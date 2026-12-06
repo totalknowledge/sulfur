@@ -61,7 +61,7 @@ static void test_ranges_and_arguments(void **state)
     assert_false(sulfur_buffer_range_valid(UINT64_MAX, UINT64_MAX - 3U, 4U));
     assert_false(sulfur_buffer_range_valid(10U, 0U, 0U));
     assert_false(sulfur_buffer_range_valid(10U, 11U, 1U));
-    assert_int_equal(sulfur_buffer_create(NULL, NULL, NULL), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_buffer_create(NULL, NULL), SULFUR_STATUS_INVALID_ARGUMENT);
     assert_int_equal(sulfur_buffer_get_info(NULL, NULL), SULFUR_STATUS_INVALID_ARGUMENT);
     assert_int_equal(sulfur_buffer_map(NULL, 0U, 1U, SULFUR_MAP_READ, NULL),
                      SULFUR_STATUS_INVALID_ARGUMENT);

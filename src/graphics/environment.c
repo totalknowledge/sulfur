@@ -170,11 +170,11 @@ sulfur_status sulfur_graphics_environment_validate(const sulfur_graphics_environ
         sulfur_environment_backdrop_quality_validate(value) : sulfur_environment_validate_quality(value);
 }
 
-static void destroy_image(VkDevice device, struct sulfur_graphics_environment_image *image)
+static void destroy_image(sulfur_device *device, struct sulfur_graphics_environment_image *image)
 {
-    vkDestroyImageView(device, image->view, NULL);
-    vkDestroyImage(device, image->image, NULL);
-    vkFreeMemory(device, image->memory, NULL);
+    vkDestroyImageView(device->logical, image->view, NULL);
+    vkDestroyImage(device->logical, image->image, NULL);
+    sulfur_device_free_memory(device, image->memory);
     *image = (struct sulfur_graphics_environment_image){0};
 }
 
@@ -197,7 +197,7 @@ void sulfur_graphics_environment_backend_destroy(sulfur_graphics_context *contex
     vkDestroyPipelineLayout(device, backend->pipeline_layout, NULL);
     vkDestroyDescriptorSetLayout(device, backend->compute_layout, NULL);
     vkDestroyDescriptorSetLayout(device, backend->render_layout, NULL);
-    destroy_image(device, &backend->brdf);
+    destroy_image(context->device, &backend->brdf);
     vkDestroySampler(device, backend->cube_sampler, NULL);
     vkDestroySampler(device, backend->panorama_sampler, NULL);
     vkDestroySampler(device, backend->repeat_sampler, NULL);
@@ -398,7 +398,7 @@ static sulfur_status create_image(sulfur_device *device, uint32_t size, uint32_t
     if (index == UINT32_MAX) return SULFUR_STATUS_UNSUPPORTED;
     const VkMemoryAllocateInfo allocate = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
         .allocationSize = memory.size, .memoryTypeIndex = index};
-    result = vkAllocateMemory(device->logical, &allocate, NULL, &image->memory);
+    result = sulfur_device_allocate_memory(device, &allocate, &image->memory);
     if (result == VK_SUCCESS) result = vkBindImageMemory(device->logical, image->image, image->memory, 0U);
     if (result == VK_SUCCESS) result = image_view(device->logical, image,
         layers == 6U ? VK_IMAGE_VIEW_TYPE_CUBE : VK_IMAGE_VIEW_TYPE_2D, 0U, levels, &image->view);
@@ -491,10 +491,10 @@ static VkResult submit_compute(struct sulfur_graphics_environment_backend *backe
     const VkSubmitInfo submit = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
         .commandBufferCount = 1U, .pCommandBuffers = &backend->command};
     if (result == VK_SUCCESS) {
-        result = vkQueueSubmit(device->queue, 1U, &submit, backend->fence);
+        result = sulfur_device_queue_submit(device, 1U, &submit, backend->fence);
     }
     if (result == VK_SUCCESS) {
-        result = vkWaitForFences(device->logical, 1U, &backend->fence, VK_TRUE, UINT64_MAX);
+        result = sulfur_device_wait_fences(device, 1U, &backend->fence, VK_TRUE, UINT64_MAX);
     }
     return result;
 }
@@ -735,7 +735,7 @@ static sulfur_status upload_backdrop(sulfur_device *device, const sulfur_environ
     }
     const sulfur_buffer_desc desc = {.size = words * sizeof(uint32_t), .usage = SULFUR_BUFFER_STORAGE,
         .preference = SULFUR_MEMORY_HOST, .required = {.host_visible = true}, .preferred = {.host_coherent = true}};
-    sulfur_status status = sulfur_buffer_create(device,&desc,upload);
+    sulfur_status status = sulfur_buffer_create_on_device(device,&desc,upload);
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_buffer_write(*upload,0,header,sizeof(header));
     float *stops = status == SULFUR_STATUS_SUCCESS && sky_size + ground_size != 0 ?
         malloc((sky_size + ground_size) * sizeof(*stops)) : NULL;
@@ -783,7 +783,7 @@ static sulfur_status preprocess(sulfur_graphics_environment *environment, const 
             header_size > properties.limits.maxStorageBufferRange-pixel_size) return SULFUR_STATUS_INVALID_RANGE;
         const sulfur_buffer_desc desc = {.size = pixel_size+header_size, .usage = SULFUR_BUFFER_STORAGE, .preference = SULFUR_MEMORY_HOST,
             .required = {.host_visible = true}, .preferred = {.host_coherent = true}};
-        sulfur_status status = sulfur_buffer_create(device, &desc, &upload);
+        sulfur_status status = sulfur_buffer_create_on_device(device, &desc, &upload);
         if (status == SULFUR_STATUS_SUCCESS && header_size != 0U) {
             for (unsigned i = 0U; i < 6U; ++i) {
                 sampling_constants(source->source_sampling[i],face_parameters[i],face_parameters[i]+4U,
@@ -804,7 +804,7 @@ static sulfur_status preprocess(sulfur_graphics_environment *environment, const 
         const sulfur_status status = create_image(device, ENV_BRDF_SIZE, 1U, 1U, &remaining, &backend->brdf);
         if (status != SULFUR_STATUS_SUCCESS) {
             sulfur_buffer_destroy(upload);
-            destroy_image(device->logical, &backend->brdf);
+            destroy_image(device, &backend->brdf);
             return status;
         }
     }
@@ -815,7 +815,7 @@ static sulfur_status preprocess(sulfur_graphics_environment *environment, const 
     result = reset_compute(backend, device->logical, result);
     for (size_t i = 0U; i < pass.view_count; ++i) vkDestroyImageView(device->logical, pass.views[i], NULL);
     sulfur_buffer_destroy(upload);
-    if (result != VK_SUCCESS && make_brdf) destroy_image(device->logical, &backend->brdf);
+    if (result != VK_SUCCESS && make_brdf) destroy_image(device, &backend->brdf);
     return sulfur_vk_status(result);
 }
 
@@ -858,7 +858,7 @@ static void release_environment(sulfur_graphics_environment *environment)
     const VkDevice device = environment->lifetime.context->device->logical;
     vkDestroyDescriptorPool(device, environment->pool, NULL);
     vkDestroyImageView(device,environment->backdrop_view,NULL);
-    for (size_t i = 0U; i < 3U; ++i) destroy_image(device, &environment->images[i]);
+    for (size_t i = 0U; i < 3U; ++i) destroy_image(environment->lifetime.context->device, &environment->images[i]);
 }
 
 static sulfur_status build_environment(sulfur_graphics_environment *environment,
@@ -952,7 +952,7 @@ sulfur_status sulfur_graphics_environment_destroy(sulfur_graphics_environment *e
 {
     if (environment == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
     if (environment->lifetime.frame_references != 0U) return SULFUR_STATUS_RESOURCE_BUSY;
-    const VkResult result = vkQueueWaitIdle(environment->lifetime.context->device->queue);
+    const VkResult result = sulfur_device_queue_wait_idle(environment->lifetime.context->device);
     if (result != VK_SUCCESS && result != VK_ERROR_DEVICE_LOST) return sulfur_vk_status(result);
     graphics_texture_invalidate(&environment->lifetime);
     release_environment(environment);

@@ -16,6 +16,10 @@ extern "C" {
 #endif
 
 const sulfur_audio_codec *const *sulfur_format_audio_codecs(size_t *count);
+sulfur_status sulfur_audio_load(const char *location, sulfur_audio_decoder **decoder);
+sulfur_status sulfur_audio_load_memory(const void *data, size_t size, sulfur_audio_decoder **decoder);
+sulfur_status sulfur_audio_decoder_load(const char *location, size_t max_source_bytes, sulfur_audio_decoder **decoder);
+sulfur_status sulfur_audio_decoder_load_memory(const void *data, size_t size, sulfur_audio_decoder **decoder);
 
 #ifdef __cplusplus
 }

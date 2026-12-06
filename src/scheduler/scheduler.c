@@ -453,33 +453,64 @@ sulfur_status sulfur_scheduler_open_device(sulfur_scheduler *scheduler, size_t i
         }
         return SULFUR_STATUS_SUCCESS;
     }
-    sulfur_compute_capabilities base_features = required;
-    base_features.float_64 |= dev->info.capabilities.float_64;
-    base_features.integer_64 |= dev->info.capabilities.integer_64;
-    base_features.storage_buffer_float_64 |= dev->info.capabilities.storage_buffer_float_64;
-    base_features.storage_buffer_integer_64 |= dev->info.capabilities.storage_buffer_integer_64;
-    base_features.subgroup_arithmetic |= dev->info.capabilities.subgroup_arithmetic;
-    base_features.subgroup_ballot |= dev->info.capabilities.subgroup_ballot;
-    base_features.subgroup_vote |= dev->info.capabilities.subgroup_vote;
-    base_features.subgroup_shuffle |= dev->info.capabilities.subgroup_shuffle;
-    base_features.subgroup_compute |= dev->info.capabilities.subgroup_compute;
+    return sulfur_device_open_scheduled(scheduler->context, index, required, &dev->device);
+}
 
-    sulfur_compute_capabilities open_features = base_features;
-    open_features.cooperative_matrix |= dev->info.capabilities.cooperative_matrix;
-    open_features.ray_query |= dev->info.capabilities.ray_query;
-    open_features.integer_dot_product |= dev->info.capabilities.integer_dot_product;
-    sulfur_status status = sulfur_device_open(scheduler->context, index, &open_features,
-                                              &dev->device);
-    if (status != SULFUR_STATUS_SUCCESS && open_features.ray_query && !required.ray_query) {
-        open_features.ray_query = false;
-        status = sulfur_device_open(scheduler->context, index, &open_features, &dev->device);
+sulfur_status sulfur_scheduler_place_batch(const sulfur_compute_batch *batch, sulfur_device_place_fn place,
+    void *user, sulfur_device **device)
+{
+    sulfur_compute_capabilities required = {0};
+    const sulfur_device *resident = NULL;
+    bool common_queue = true;
+    for (uint32_t i = 0U; i < batch->stage_count; ++i) {
+        const sulfur_compute_stage *stage = &batch->stages[i];
+        const sulfur_compute_capabilities features = stage->pipeline->program->required_features;
+        required.integer_8 |= features.integer_8;
+        required.integer_16 |= features.integer_16;
+        required.integer_32 |= features.integer_32;
+        required.integer_64 |= features.integer_64;
+        required.float_16 |= features.float_16;
+        required.float_32 |= features.float_32;
+        required.float_64 |= features.float_64;
+        required.storage_buffer_8 |= features.storage_buffer_8;
+        required.storage_buffer_16 |= features.storage_buffer_16;
+        required.storage_buffer_integer_64 |= features.storage_buffer_integer_64;
+        required.storage_buffer_float_16 |= features.storage_buffer_float_16;
+        required.storage_buffer_float_32 |= features.storage_buffer_float_32;
+        required.storage_buffer_float_64 |= features.storage_buffer_float_64;
+        required.atomic_storage_buffer |= features.atomic_storage_buffer;
+        required.atomic_storage_image |= features.atomic_storage_image;
+        required.subgroup_arithmetic |= features.subgroup_arithmetic;
+        required.subgroup_ballot |= features.subgroup_ballot;
+        required.subgroup_vote |= features.subgroup_vote;
+        required.subgroup_shuffle |= features.subgroup_shuffle;
+        required.subgroup_compute |= features.subgroup_compute;
+        required.cooperative_matrix |= features.cooperative_matrix;
+        required.ray_query |= features.ray_query;
+        required.integer_dot_product |= features.integer_dot_product;
+        for (uint32_t j = 0U; j < stage->dispatch.binding_count; ++j) {
+            const sulfur_device *owner = stage->dispatch.bindings[j].buffer->device;
+            if (resident == NULL) {
+                resident = owner;
+            } else if (!sulfur_device_shares_queue(resident, owner)) {
+                common_queue = false;
+            }
+        }
     }
-    if (status != SULFUR_STATUS_SUCCESS &&
-        ((open_features.cooperative_matrix && !required.cooperative_matrix) ||
-         (open_features.integer_dot_product && !required.integer_dot_product))) {
-        status = sulfur_device_open(scheduler->context, index, &base_features, &dev->device);
+    if (common_queue && resident != NULL && resident->info->queue_families[resident->queue_family].compute &&
+        sulfur_compute_features_supported(required, resident->enabled_features)) {
+        sulfur_device *shared = NULL;
+        sulfur_status status = sulfur_device_share(resident, &shared);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = place(shared, user);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                *device = shared;
+                return SULFUR_STATUS_SUCCESS;
+            }
+            (void)sulfur_device_close(shared);
+        }
     }
-    return status;
+    return sulfur_device_place(required, true, place, user, device);
 }
 
 static sulfur_status ensure_resident_staging(sulfur_scheduler_device *dev, uint64_t bytes)
@@ -508,9 +539,9 @@ static sulfur_status ensure_resident_staging(sulfur_scheduler_device *dev, uint6
         .usage = SULFUR_BUFFER_TRANSFER_DESTINATION,
         .preference = SULFUR_MEMORY_READBACK,
     };
-    if (sulfur_buffer_create(dev->device, &up_desc, &dev->resident_upload_staging) !=
+    if (sulfur_buffer_create_on_device(dev->device, &up_desc, &dev->resident_upload_staging) !=
             SULFUR_STATUS_SUCCESS ||
-        sulfur_buffer_create(dev->device, &dn_desc, &dev->resident_readback_staging) !=
+        sulfur_buffer_create_on_device(dev->device, &dn_desc, &dev->resident_readback_staging) !=
             SULFUR_STATUS_SUCCESS) {
         sulfur_buffer_destroy(dev->resident_upload_staging);
         sulfur_buffer_destroy(dev->resident_readback_staging);
@@ -546,7 +577,7 @@ sulfur_status sulfur_scheduler_resident_pipeline(sulfur_scheduler *scheduler,
         }
     }
     sulfur_compute_pipeline *prepared = NULL;
-    status = sulfur_compute_prepare(program, dev->device, &prepared);
+    status = sulfur_compute_prepare_on_device(program, dev->device, &prepared);
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
@@ -629,7 +660,7 @@ sulfur_status sulfur_scheduler_resident_acquire(sulfur_scheduler *scheduler,
         .preference = SULFUR_MEMORY_DEVICE,
     };
     sulfur_buffer *created = NULL;
-    sulfur_status status = sulfur_buffer_create(dev->device, &desc, &created);
+    sulfur_status status = sulfur_buffer_create_on_device(dev->device, &desc, &created);
     if (status == SULFUR_STATUS_ALLOCATION_FAILED) {
         sulfur_scheduler_evict_idle(scheduler, device_index, true, false);
         if (slot->buffer != NULL) {
@@ -638,7 +669,7 @@ sulfur_status sulfur_scheduler_resident_acquire(sulfur_scheduler *scheduler,
             slot->capacity = 0U;
             resident_slot_clear_ranges(slot);
         }
-        status = sulfur_buffer_create(dev->device, &desc, &created);
+        status = sulfur_buffer_create_on_device(dev->device, &desc, &created);
     }
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
@@ -1366,7 +1397,7 @@ static sulfur_status scheduler_execute(sulfur_scheduler *scheduler,
                                                   workload->program->required_features);
         }
         if (status == SULFUR_STATUS_SUCCESS && device->pipeline == NULL) {
-            status = sulfur_compute_prepare(workload->program, device->device, &device->pipeline);
+            status = sulfur_compute_prepare_on_device(workload->program, device->device, &device->pipeline);
             if (status == SULFUR_STATUS_SUCCESS) {
                 device->program_id = workload->program->id;
             }

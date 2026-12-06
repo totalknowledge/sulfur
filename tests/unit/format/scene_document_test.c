@@ -1,6 +1,8 @@
 #include <sulfur/format/scene_document.h>
+#include <sulfur/format/image.h>
 
 #include <linux/input-event-codes.h>
+#include <math.h>
 #include <setjmp.h>
 #include <stdarg.h>
 #include <stddef.h>
@@ -125,6 +127,23 @@ static void test_x3d_document(void **state)
     sulfur_scene_document_destroy(document);
 }
 
+static void test_x3d_default_viewpoint(void **state)
+{
+    (void)state;
+    static const char xml[] = "<X3D profile='Immersive' version='3.3'><Scene>"
+        "<Transform translation='60 40 0'><Shape><Box size='10 8 4'/></Shape></Transform></Scene></X3D>";
+    sulfur_scene_document *document;
+    sulfur_scene_instance *instance;
+    assert_int_equal(sulfur_scene_document_load_memory(xml, sizeof(xml) - 1U, NULL, NULL, NULL, &document), SUCCESS);
+    assert_int_equal(sulfur_scene_document_instance_create(document, &instance), SUCCESS);
+    const uint32_t camera = sulfur_scene_instance_binding(instance, SULFUR_SCENE_BIND_VIEWPOINT).occurrence;
+    sulfur_scene_camera_pose pose;
+    assert_int_equal(sulfur_scene_instance_camera_pose(instance, camera, 1.f, &pose), SUCCESS);
+    assert_true(fabs(pose.pivot.x - 60.) < 1e-9 && fabs(pose.pivot.y - 40.) < 1e-9);
+    sulfur_scene_instance_destroy(instance);
+    sulfur_scene_document_destroy(document);
+}
+
 static void test_obj_document(void **state)
 {
     (void)state;
@@ -136,8 +155,8 @@ static void test_obj_document(void **state)
     assert_int_equal(info.format, SULFUR_SCENE_DOCUMENT_OBJ);
     assert_null(info.source);
     assert_null(info.title);
-    assert_int_equal(info.viewpoint_count, 0U);
-    assert_int_equal(info.initial_viewpoint, SULFUR_SCENE_DOCUMENT_NONE);
+    assert_int_equal(info.viewpoint_count, 1U);
+    assert_int_equal(info.initial_viewpoint, 0U);
     assert_false(info.interactive);
     assert_int_equal(info.diagnostic_count, 0U);
     sulfur_scene_document_diagnostic diagnostic;
@@ -152,7 +171,13 @@ static void test_obj_document(void **state)
     assert_int_equal(sulfur_scene_document_runtime_create(document, instance, NULL, &runtime), SUCCESS);
     assert_null(sulfur_scene_document_runtime_get_x3d(runtime));
     assert_int_equal(sulfur_scene_document_runtime_step(runtime, 1., 1.f), SUCCESS);
-    assert_int_equal(sulfur_scene_document_runtime_select_viewpoint(runtime, 0U, 1.f, 1.), SULFUR_STATUS_INVALID_RANGE);
+    assert_int_equal(sulfur_scene_document_runtime_select_viewpoint(runtime, 0U, .5f, 1.), SUCCESS);
+    const uint32_t camera = sulfur_scene_instance_binding(instance, SULFUR_SCENE_BIND_VIEWPOINT).occurrence;
+    sulfur_scene_camera_pose pose;
+    assert_int_equal(sulfur_scene_instance_camera_pose(instance, camera, .5f, &pose), SUCCESS);
+    assert_true(fabs(pose.pivot.x - .5) < 1e-9);
+    assert_true(fabs(pose.pivot.y - .5) < 1e-9);
+    assert_true(pose.origin.z > 0. && pose.near_plane > 0.f && pose.far_plane > pose.near_plane);
     assert_int_equal(sulfur_scene_document_runtime_play_animation(runtime, 0U, NULL), SULFUR_STATUS_INVALID_RANGE);
     bool captured = true;
     assert_int_equal(sulfur_scene_document_runtime_pointer(runtime, 1., (sulfur_scene_viewport){.width = 1., .height = 1.},
@@ -174,6 +199,56 @@ static void test_obj_document(void **state)
     assert_null(runtime);
     sulfur_scene_instance_destroy(instance);
     sulfur_scene_document_destroy(other);
+    sulfur_scene_document_destroy(document);
+}
+
+static void test_simultaneous_animations(void **state)
+{
+    (void)state;
+    static const char input[] = "{\"asset\":{\"version\":\"2.0\"},"
+        "\"scenes\":[{\"nodes\":[0]}],\"nodes\":[{\"name\":\"moving\"}],"
+        "\"buffers\":[{\"byteLength\":56,\"uri\":\"data:application/octet-stream;base64,AAAAAAAAAEAAAAAAAAAAAAAAAAAAAIBAAAAAAAAAAAAAAIA/AACAPwAAgD8AAEBAAABAQAAAQEA=\"}],"
+        "\"bufferViews\":[{\"buffer\":0,\"byteLength\":8},{\"buffer\":0,\"byteOffset\":8,\"byteLength\":24},"
+        "{\"buffer\":0,\"byteOffset\":32,\"byteLength\":24}],"
+        "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":2,\"type\":\"SCALAR\",\"min\":[0],\"max\":[2]},"
+        "{\"bufferView\":1,\"componentType\":5126,\"count\":2,\"type\":\"VEC3\"},"
+        "{\"bufferView\":2,\"componentType\":5126,\"count\":2,\"type\":\"VEC3\"}],"
+        "\"animations\":[{\"samplers\":[{\"input\":0,\"output\":1}],\"channels\":["
+        "{\"sampler\":0,\"target\":{\"node\":0,\"path\":\"translation\"}}]},"
+        "{\"samplers\":[{\"input\":0,\"output\":1}],\"channels\":["
+        "{\"sampler\":0,\"target\":{\"node\":0,\"path\":\"translation\"}}]},"
+        "{\"samplers\":[{\"input\":0,\"output\":2}],\"channels\":["
+        "{\"sampler\":0,\"target\":{\"node\":0,\"path\":\"scale\"}}]}]}";
+    sulfur_scene_document *document;
+    sulfur_scene_instance *instance;
+    sulfur_scene_document_runtime *runtime;
+    assert_int_equal(sulfur_scene_document_load_memory(input, sizeof(input) - 1U, NULL, NULL, NULL, &document), SUCCESS);
+    assert_int_equal(sulfur_scene_document_instance_create(document, &instance), SUCCESS);
+    assert_int_equal(sulfur_scene_document_runtime_create(document, instance, NULL, &runtime), SUCCESS);
+    assert_int_equal(sulfur_scene_document_runtime_set_animation(runtime, 0U, NULL, 1.f), SUCCESS);
+    assert_int_equal(sulfur_scene_document_runtime_set_animation(runtime, 1U,
+        &(const sulfur_animation_playback){.speed = 2.}, 3.f), SUCCESS);
+    assert_int_equal(sulfur_scene_document_runtime_set_animation(runtime, 2U,
+        &(const sulfur_animation_playback){.time = 1., .speed = 1., .paused = true}, 1.f), SUCCESS);
+    assert_int_equal(sulfur_scene_document_runtime_step(runtime, .5, 1.f), SUCCESS);
+    uint32_t moving;
+    sulfur_mat4d world;
+    assert_int_equal(sulfur_scene_instance_find_occurrence(instance, UINT32_MAX, "moving", &moving), SUCCESS);
+    assert_int_equal(sulfur_scene_instance_get_world_f64(instance, moving, &world, NULL), SUCCESS);
+    assert_true(fabs(world.m[3] - 1.75) < 1e-6);
+    assert_true(fabs(world.m[0] - 2.) < 1e-6);
+
+    sulfur_animation_playback playback;
+    float weight;
+    assert_int_equal(sulfur_scene_document_runtime_get_animation(runtime, 1U, &playback, &weight), SUCCESS);
+    assert_true(playback.time == 1. && weight == 3.f);
+    assert_int_equal(sulfur_scene_document_runtime_stop_animation(runtime, 1U), SUCCESS);
+    assert_int_equal(sulfur_scene_document_runtime_step(runtime, .75, 1.f), SUCCESS);
+    assert_int_equal(sulfur_scene_instance_get_world_f64(instance, moving, &world, NULL), SUCCESS);
+    assert_true(fabs(world.m[3] - 1.5) < 1e-6);
+    assert_true(fabs(world.m[0] - 2.) < 1e-6);
+    sulfur_scene_document_runtime_destroy(runtime);
+    sulfur_scene_instance_destroy(instance);
     sulfur_scene_document_destroy(document);
 }
 
@@ -265,6 +340,154 @@ static void test_resolver(void **state)
     sulfur_scene_document_destroy(document);
 }
 
+struct provider_calls {
+    size_t root, gltf, buffer, obj, mtl, image;
+};
+
+static sulfur_status load_fixture(const char *source, const char *url, size_t max_bytes, void *user,
+    sulfur_asset_resource *resource, sulfur_asset_location *location)
+{
+    static const char root[] =
+        "<X3D profile='Immersive' version='3.3'><Scene>"
+        "<Inline url='&quot;models/part.gltf?revision=1&quot;'/>"
+        "<Inline url='&quot;fixture://store/parts/model.gltf&quot;'/>"
+        "<Inline url='&quot;../models/shape&quot;'/>"
+        "</Scene></X3D>";
+    static const char gltf[] = "\xef\xbb\xbf{\"asset\":{\"version\":\"2.0\"},"
+        "\"buffers\":[{\"byteLength\":4,\"uri\":\"../data/values.bin\"},"
+        "{\"byteLength\":4,\"uri\":\"fixture://store/data/values.bin\"}],"
+        "\"nodes\":[{\"name\":\"nested\"}],\"scenes\":[{\"nodes\":[0]}]}";
+    static const char obj[] = "mtllib paint.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl red\nf 1 2 3\n";
+    static const char mtl[] = "newmtl red\nKd 1 0 0\nmap_Kd pixel.ppm\n";
+    static const char ppm[] = "P6\n1 1\n255\n\xff\0\0";
+    struct provider_calls *calls = user;
+    const struct {
+        const char *requested, *effective, *source, *data;
+        size_t size, *count;
+    } fixtures[] = {
+        {"fixture://store/entry", "fixture://store/world/main.x3d", NULL, root, sizeof(root) - 1U, &calls->root},
+        {"fixture://store/world/models/part.gltf?revision=1", "fixture://store/parts/model.gltf",
+            "fixture://store/world/main.x3d", gltf, sizeof(gltf) - 1U, &calls->gltf},
+        {"fixture://store/data/values.bin", NULL, "fixture://store/parts/model.gltf", "abcd", 4U, &calls->buffer},
+        {"fixture://store/models/shape", "fixture://store/models/shape.obj", "fixture://store/world/main.x3d",
+            obj, sizeof(obj) - 1U, &calls->obj},
+        {"fixture://store/models/paint.mtl", "fixture://store/materials/paint.mtl",
+            "fixture://store/models/shape.obj", mtl, sizeof(mtl) - 1U, &calls->mtl},
+        {"fixture://store/materials/pixel.ppm", NULL, "fixture://store/materials/paint.mtl",
+            ppm, sizeof(ppm) - 1U, &calls->image},
+    };
+    for (size_t i = 0; i < sizeof(fixtures) / sizeof(fixtures[0]); ++i) {
+        if (strcmp(url, fixtures[i].requested) == 0) {
+            if (source != NULL && fixtures[i].source != NULL) {
+                assert_string_equal(source, fixtures[i].source);
+            }
+            ++*fixtures[i].count;
+            if (max_bytes < fixtures[i].size) {
+                return SULFUR_STATUS_INVALID_RANGE;
+            }
+            *resource = (sulfur_asset_resource){.data = fixtures[i].data, .size = fixtures[i].size};
+            location->effective = fixtures[i].effective;
+            return SUCCESS;
+        }
+    }
+    return SULFUR_STATUS_TRANSFER_FAILED;
+}
+
+static void test_provider_loading(void **state)
+{
+    (void)state;
+    struct provider_calls calls = {0};
+    assert_int_equal(sulfur_asset_provider_register("http", load_fixture, &calls), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_asset_provider_register("fixture", load_fixture, &calls), SUCCESS);
+    assert_int_equal(sulfur_asset_provider_register("FIXTURE", load_fixture, &calls), SULFUR_STATUS_RESOURCE_BUSY);
+
+    sulfur_scene_document *document;
+    sulfur_scene_document_diagnostic diagnostic;
+    assert_int_equal(sulfur_scene_load("fixture://store/entry", &document), SUCCESS);
+    sulfur_scene_document_info info;
+    assert_int_equal(sulfur_scene_document_get_info(document, &info), SUCCESS);
+    assert_string_equal(info.source, "fixture://store/world/main.x3d");
+    assert_int_equal(info.diagnostic_count, 0);
+    assert_int_equal(calls.root, 1);
+    assert_int_equal(calls.gltf, 1);
+    assert_int_equal(calls.buffer, 1);
+    assert_int_equal(calls.obj, 1);
+    assert_int_equal(calls.mtl, 1);
+    assert_int_equal(calls.image, 1);
+    const sulfur_scene_asset *composed = sulfur_scene_document_get_scene(document);
+    assert_int_equal(composed->mesh_count, 1);
+    assert_int_equal(composed->meshes[0].geometry.image_count, 1);
+    sulfur_scene_document_destroy(document);
+
+    assert_int_equal(sulfur_scene_document_load_location("fixture://store/models/shape", NULL, &diagnostic, &document),
+        SUCCESS);
+    const sulfur_scene_asset *asset = sulfur_scene_document_get_scene(document);
+    assert_int_equal(asset->mesh_count, 1);
+    assert_int_equal(asset->meshes[0].geometry.image_count, 1);
+    assert_int_equal(calls.obj, 2);
+    assert_int_equal(calls.mtl, 2);
+    assert_int_equal(calls.image, 2);
+    sulfur_scene_document_destroy(document);
+
+    sulfur_image *image;
+    assert_int_equal(sulfur_image_load("fixture://store/materials/pixel.ppm", NULL, &image), SUCCESS);
+    sulfur_image_destroy(image);
+    assert_int_equal(calls.image, 3);
+
+    sulfur_asset_resource resource;
+    assert_int_equal(sulfur_asset_load("fixture://store/materials/pixel.ppm", 1, &resource),
+        SULFUR_STATUS_INVALID_RANGE);
+    assert_null(resource.data);
+    assert_int_equal(sulfur_asset_load("fixture://store/materials/pixel.ppm", 32, &resource), SUCCESS);
+    assert_int_equal(sulfur_asset_provider_unregister("fixture"), SULFUR_STATUS_RESOURCE_BUSY);
+    sulfur_asset_resource_release(&resource);
+    assert_int_equal(sulfur_asset_provider_unregister("FIXTURE"), SUCCESS);
+    assert_int_equal(sulfur_asset_load("fixture://store/entry", 1024, &resource), SULFUR_STATUS_UNSUPPORTED);
+
+    assert_int_equal(sulfur_asset_load("data:application/octet-stream,abcd", 4, &resource), SUCCESS);
+    assert_memory_equal(resource.data, "abcd", 4);
+    sulfur_asset_resource_release(&resource);
+}
+
+static sulfur_status resolve_inline_fbx(const char *source, const char *reference, size_t limit, void *user,
+    sulfur_asset_resource *resource, sulfur_asset_location *location)
+{
+    (void)user;
+    if (strcmp(reference, "motion.fbx") != 0) {
+        return SULFUR_STATUS_TRANSFER_FAILED;
+    }
+    assert_string_equal(source, "gallery.x3d");
+    location->effective = "examples/graphics/fbx_motion.fbx";
+    return sulfur_asset_load(location->effective, limit, resource);
+}
+
+static void test_inline_fbx(void **state)
+{
+    (void)state;
+    const char xml[] = "<X3D profile='Immersive' version='3.3'><Scene>"
+        "<Inline url='&quot;motion.fbx&quot;'/></Scene></X3D>";
+    const sulfur_scene_document_config config = {.resolver.relative = resolve_inline_fbx};
+    sulfur_scene_document *document = NULL;
+    sulfur_scene_document_diagnostic diagnostic;
+    const sulfur_status status = sulfur_scene_document_load_memory(xml, sizeof(xml) - 1U, "gallery.x3d",
+        &config, &diagnostic, &document);
+    if (status != SUCCESS) {
+        fprintf(stderr, "%s at %s\n", diagnostic.reason, diagnostic.source);
+        assert_int_equal(status, SUCCESS);
+    }
+    sulfur_scene_document_info info;
+    assert_int_equal(sulfur_scene_document_get_info(document, &info), SUCCESS);
+    assert_int_equal(info.diagnostic_count, 0);
+    const sulfur_scene_asset *scene = sulfur_scene_document_get_scene(document);
+    bool found = false;
+    for (uint32_t i = 0; i < scene->node_count; ++i) {
+        const char *name = scene->nodes[i].name;
+        found |= name != NULL && strcmp(name, "JointTip") == 0;
+    }
+    assert_true(found);
+    sulfur_scene_document_destroy(document);
+}
+
 static void test_fbx_file(void **state)
 {
     (void)state;
@@ -336,10 +559,14 @@ int main(void)
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_identify),
         cmocka_unit_test(test_x3d_document),
+        cmocka_unit_test(test_x3d_default_viewpoint),
         cmocka_unit_test(test_obj_document),
         cmocka_unit_test(test_gltf_document),
+        cmocka_unit_test(test_simultaneous_animations),
         cmocka_unit_test(test_resolver),
+        cmocka_unit_test(test_provider_loading),
         cmocka_unit_test(test_fbx_file),
+        cmocka_unit_test(test_inline_fbx),
         cmocka_unit_test(test_failures),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);

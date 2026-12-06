@@ -30,9 +30,8 @@ sulfur_ui_layer_skin *sulfur_ui_layer_skin_find(sulfur_ui_layer_skins *skins,
     return NULL;
 }
 
-sulfur_status sulfur_ui_layer_skin_set(sulfur_ui_control *control, sulfur_ui_layer_skins *skins,
-    unsigned layer, unsigned value, unsigned appearance, const sulfur_svg *document,
-    sulfur_svg *owned, const char *element_id, sulfur_ui_skin_sizing sizing, sulfur_ui_insets nine_slice)
+static sulfur_status set_layer_skin(sulfur_ui_control *control, sulfur_ui_layer_skins *skins,
+    unsigned layer, unsigned value, unsigned appearance, sulfur_ui_skin replacement, const char *element_id)
 {
     sulfur_ui_layer_skin *entry = sulfur_ui_layer_skin_find(skins, layer, value, appearance);
     bool added = entry == NULL;
@@ -40,12 +39,12 @@ sulfur_status sulfur_ui_layer_skin_set(sulfur_ui_control *control, sulfur_ui_lay
         if (skins->count == skins->capacity) {
             size_t capacity = skins->capacity == 0U ? 4U : skins->capacity * 2U;
             if (capacity < skins->capacity || capacity > SIZE_MAX / sizeof(*skins->entries)) {
-                sulfur_svg_destroy(owned);
+                sulfur_ui_skin_release(&replacement);
                 return SULFUR_STATUS_INVALID_RANGE;
             }
             sulfur_ui_layer_skin *entries = realloc(skins->entries, capacity * sizeof(*entries));
             if (entries == NULL) {
-                sulfur_svg_destroy(owned);
+                sulfur_ui_skin_release(&replacement);
                 return SULFUR_STATUS_ALLOCATION_FAILED;
             }
             skins->entries = entries;
@@ -56,8 +55,7 @@ sulfur_status sulfur_ui_layer_skin_set(sulfur_ui_control *control, sulfur_ui_lay
     }
     sulfur_ui_context *context = control->context;
     ++context->operation_depth;
-    sulfur_status status = sulfur_ui_skin_replace(context, &entry->skin,
-        document, owned, element_id, sizing, nine_slice);
+    sulfur_status status = sulfur_ui_skin_replace_artwork(context, &entry->skin, replacement, element_id);
     if (status == SULFUR_STATUS_SUCCESS) {
         sulfur_ui_control_redraw(control);
     } else if (added) {
@@ -68,41 +66,69 @@ sulfur_status sulfur_ui_layer_skin_set(sulfur_ui_control *control, sulfur_ui_lay
     return status;
 }
 
-static sulfur_status set_artwork(sulfur_ui_control *control, const sulfur_ui_artwork *artwork,
-    const sulfur_svg *document, sulfur_svg *owned)
+sulfur_status sulfur_ui_layer_skin_set(sulfur_ui_control *control, sulfur_ui_layer_skins *skins,
+    unsigned layer, unsigned value, unsigned appearance, const sulfur_svg *document,
+    sulfur_svg *owned, const char *element_id, sulfur_ui_skin_sizing sizing, sulfur_ui_insets nine_slice)
 {
-    if (control == NULL || control->binary == NULL || document == NULL || artwork == NULL ||
+    return set_layer_skin(control, skins, layer, value, appearance, (sulfur_ui_skin){
+        .document = document, .owned_document = owned, .sizing = sizing, .nine_slice = nine_slice,
+    }, element_id);
+}
+
+static sulfur_status set_artwork(sulfur_ui_control *control, const sulfur_ui_artwork *artwork,
+    sulfur_ui_skin replacement)
+{
+    if (control == NULL || control->binary == NULL || artwork == NULL ||
+        (replacement.document == NULL && replacement.image == NULL) ||
         artwork->layer < SULFUR_UI_ARTWORK_BACKGROUND || artwork->layer > SULFUR_UI_ARTWORK_INCREMENT ||
         (control->binary->artwork_layers & (1U << artwork->layer)) == 0U ||
         artwork->appearance < SULFUR_UI_ARTWORK_NORMAL || artwork->appearance > SULFUR_UI_ARTWORK_DISABLED) {
-        sulfur_svg_destroy(owned);
+        sulfur_ui_skin_release(&replacement);
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    return sulfur_ui_layer_skin_set(control, &control->binary->skins, artwork->layer,
-        artwork->selected, artwork->appearance, document, owned, artwork->element_id,
-        artwork->sizing, artwork->nine_slice);
+    replacement.sizing = artwork->sizing;
+    replacement.nine_slice = artwork->nine_slice;
+    return set_layer_skin(control, &control->binary->skins, artwork->layer,
+        artwork->selected, artwork->appearance, replacement, artwork->element_id);
 }
 
 sulfur_status sulfur_ui_control_set_skin_svg(sulfur_ui_control *control,
     const sulfur_ui_artwork *artwork, const sulfur_svg *document)
 {
-    return set_artwork(control, artwork, document, NULL);
+    return set_artwork(control, artwork, (sulfur_ui_skin){.document = document});
+}
+
+static sulfur_status set_visual_skin(sulfur_ui_control *control, const sulfur_ui_artwork *artwork,
+    const sulfur_visual *visual, sulfur_visual *owned)
+{
+    return set_artwork(control, artwork, (sulfur_ui_skin){
+        .document = sulfur_visual_get_svg(visual), .image = sulfur_visual_get_image(visual), .owned_visual = owned,
+    });
+}
+
+sulfur_status sulfur_ui_control_set_skin(sulfur_ui_control *control,
+    const sulfur_ui_artwork *artwork, const sulfur_visual *visual)
+{
+    return set_visual_skin(control, artwork, visual, NULL);
 }
 
 sulfur_status sulfur_ui_control_set_skin_memory(sulfur_ui_control *control,
     const sulfur_ui_artwork *artwork, const void *data, size_t byte_count)
 {
-    sulfur_svg *document = NULL;
-    sulfur_status status = sulfur_svg_load_memory(data, byte_count, &document);
-    return status == SULFUR_STATUS_SUCCESS ? set_artwork(control, artwork, document, document) : status;
+    sulfur_visual *visual = NULL;
+    sulfur_status status = sulfur_visual_load_memory(data, byte_count, NULL, &visual);
+    return status == SULFUR_STATUS_SUCCESS ? set_visual_skin(control, artwork, visual, visual) : status;
 }
 
 sulfur_status sulfur_ui_control_set_skin_file(sulfur_ui_control *control,
     const sulfur_ui_artwork *artwork, const char *path)
 {
-    sulfur_svg *document = NULL;
-    sulfur_status status = sulfur_svg_load_file(path, &document);
-    return status == SULFUR_STATUS_SUCCESS ? set_artwork(control, artwork, document, document) : status;
+    sulfur_visual *visual = NULL;
+    sulfur_status status = sulfur_visual_load(path, &visual);
+    if (status == SULFUR_STATUS_TRANSFER_FAILED) {
+        status = SULFUR_STATUS_INITIALIZATION_FAILED;
+    }
+    return status == SULFUR_STATUS_SUCCESS ? set_visual_skin(control, artwork, visual, visual) : status;
 }
 
 sulfur_status sulfur_ui_control_invalidate_skins(sulfur_ui_control *control)

@@ -286,6 +286,19 @@ static void write_file(const char *path, const char *data)
     assert_int_equal(fclose(file), 0);
 }
 
+static sulfur_status resolve_local_texture(const char *source, const char *reference, size_t limit, void *user,
+    sulfur_asset_resource *resource, sulfur_asset_location *location)
+{
+    (void)location;
+    assert_string_equal(source, (const char *)user);
+    assert_string_equal(reference, "obj-fixture://storage/texture.bmp");
+    if (limit < sizeof(pixel_bmp)) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    *resource = (sulfur_asset_resource){.data = pixel_bmp, .size = sizeof(pixel_bmp)};
+    return SULFUR_STATUS_SUCCESS;
+}
+
 static void test_file_boundary(void **state)
 {
     (void)state;
@@ -317,6 +330,13 @@ static void test_file_boundary(void **state)
     write_file(model, "mtllib link.mtl\nv 1 2 3\np 1\n");
     assert_int_equal(sulfur_obj_load_file(model, &config, &diagnostic, &obj), SULFUR_STATUS_TRANSFER_FAILED);
     assert_null(obj);
+    write_file(library, "newmtl green\nmap_Kd obj-fixture://storage/texture.bmp\n");
+    write_file(model, "mtllib good.mtl\nv 1 2 3\nusemtl green\np 1\n");
+    assert_int_equal(sulfur_asset_provider_register("obj-fixture", resolve_local_texture, library), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_obj_load_file(model, &config, &diagnostic, &obj), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_obj_get_mesh(obj)->image_count, 1U);
+    sulfur_obj_destroy(obj);
+    assert_int_equal(sulfur_asset_provider_unregister("obj-fixture"), SULFUR_STATUS_SUCCESS);
     assert_int_equal(unlink(link_path), 0);
     assert_int_equal(unlink(library), 0);
     assert_int_equal(unlink(model), 0);

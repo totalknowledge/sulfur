@@ -122,7 +122,7 @@ static void rq_buf_destroy(sulfur_device *device, rq_vk_buf *b)
         vkDestroyBuffer(logical, b->buffer, NULL);
     }
     if (b->memory != VK_NULL_HANDLE) {
-        vkFreeMemory(logical, b->memory, NULL);
+        sulfur_device_free_memory(device, b->memory);
         if (device->active_buffers > 0U) {
             --device->active_buffers;
         }
@@ -253,7 +253,7 @@ static sulfur_status rq_buf_ensure(sulfur_device *device, rq_vk_buf *b, VkDevice
         .allocationSize = req.size,
         .memoryTypeIndex = mem_type,
     };
-    res = vkAllocateMemory(device->logical, &ai, NULL, &b->memory);
+    res = sulfur_device_allocate_memory(device, &ai, &b->memory);
     if (res != VK_SUCCESS) {
         vkDestroyBuffer(device->logical, b->buffer, NULL);
         *b = (rq_vk_buf){0};
@@ -919,10 +919,10 @@ static sulfur_status ray_query_execute_f32(sulfur_math_context *context, size_t 
             .commandBufferCount = 1U,
             .pCommandBuffers = &st->cmd,
         };
-        res = vkQueueSubmit(sdev->device->queue, 1U, &si, st->fence);
+        res = sulfur_device_queue_submit(sdev->device, 1U, &si, st->fence);
     }
     if (res == VK_SUCCESS) {
-        res = vkWaitForFences(sdev->device->logical, 1U, &st->fence, VK_TRUE, UINT64_MAX);
+        res = sulfur_device_wait_fences(sdev->device, 1U, &st->fence, VK_TRUE, UINT64_MAX);
     }
     if (res != VK_SUCCESS) {
         return sulfur_vk_status(res);

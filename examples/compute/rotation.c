@@ -9,9 +9,12 @@
 #include <time.h>
 
 #include <sulfur/compute.h>
+#include "compute/compute_internal.h"
 
 #include "examples/compute/rotation_fp32.inc"
 #include "examples/compute/rotation_fp64.inc"
+
+enum { ROTATION_AUTOMATIC_DEVICE = -1, ROTATION_ALL_DEVICES = -2 };
 
 typedef struct rotation_options {
     uint32_t matrices;
@@ -278,7 +281,11 @@ static bool rotation_individual(rotation_device *device, rotation_data *data,
     device->individual_total = rotation_median(scratch, data->options.repeat);
     device->throughput = (double)data->options.matrices * data->options.iterations /
                          device->individual_compute;
-    printf("\nDevice %zu\n--------\nName: %s\n", device->index, device->name);
+    if (device->device != NULL) {
+        printf("\nDevice %zu (%s)\n", device->index, device->name);
+    } else {
+        printf("\n%s\n", device->name);
+    }
     printf("Device, pipeline and buffer initialization: %.6f s\n", device->initialization);
     printf("Upload: %.6f s\nHost execution: %.6f s\nReadback: %.6f s\n",
            upload, device->individual_compute, readback);
@@ -458,7 +465,7 @@ int main(int argc, char **argv)
             .repeat = 1U,
             .axis = 'Z',
             .angle = 0.01,
-            .selected_device = -1,
+            .selected_device = ROTATION_AUTOMATIC_DEVICE,
         },
     };
     for (int i = 1; i < argc; ++i) {
@@ -501,6 +508,10 @@ int main(int argc, char **argv)
                 return 1;
             }
         } else if (strcmp(option, "--device") == 0) {
+            if (strcmp(value, "all") == 0) {
+                data.options.selected_device = ROTATION_ALL_DEVICES;
+                continue;
+            }
             uint32_t index = 0U;
             if (!rotation_parse_u32(value, &index) && strcmp(value, "0") != 0) {
                 return 1;
@@ -583,7 +594,62 @@ int main(int argc, char **argv)
            data.options.axis, data.options.angle, data.options.repeat);
 
     sulfur_device_context *context = NULL;
-    sulfur_status status = sulfur_device_init(&context);
+    sulfur_compute_program *program = NULL;
+    const sulfur_compute_binding_desc binding_descs[2] = {
+        {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
+        {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_WRITE},
+    };
+    const sulfur_compute_program_desc program_desc = {
+        .spirv = data.options.fp64 ? (const void *)sulfur_rotation_fp64_spirv :
+                                  (const void *)sulfur_rotation_fp32_spirv,
+        .spirv_size = data.options.fp64 ? sizeof(sulfur_rotation_fp64_spirv) :
+                                       sizeof(sulfur_rotation_fp32_spirv),
+        .entry_point = "main",
+        .bindings = binding_descs,
+        .binding_count = 2U,
+        .push_constant_size = data.options.fp64 ? sizeof(rotation_push_f64) :
+                                                sizeof(rotation_push_f32),
+        .local_size = {64U, 1U, 1U},
+        .required_features = {.float_64 = data.options.fp64},
+    };
+    const double program_started = rotation_now();
+    sulfur_status status = sulfur_compute_program_create(&program_desc, &program);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        fprintf(stderr, "Program creation failed: %s\n", sulfur_status_string(status));
+        goto failure;
+    }
+    printf("Program initialization: %.6f s\n", rotation_now() - program_started);
+    if (data.options.selected_device == ROTATION_AUTOMATIC_DEVICE) {
+        rotation_device automatic = {.name = "Automatic placement"};
+        const sulfur_buffer_desc desc = {.size = data.bytes, .usage = SULFUR_BUFFER_STORAGE,
+            .preference = SULFUR_MEMORY_DEVICE};
+        const double initialized_at = rotation_now();
+        status = sulfur_compute_prepare(program, &automatic.pipeline);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_buffer_create(&desc, &automatic.input);
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_buffer_create(&desc, &automatic.output);
+        }
+        automatic.initialization = rotation_now() - initialized_at;
+        const bool verified = status == SULFUR_STATUS_SUCCESS &&
+            rotation_individual(&automatic, &data, samples, scratch);
+        const bool released = rotation_release_devices(&automatic, 1U);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            fprintf(stderr, "Automatic placement failed: %s\n", sulfur_status_string(status));
+        }
+        if (!verified || !released) {
+            goto failure;
+        }
+        (void)sulfur_compute_program_destroy(program);
+        free(data.input);
+        free(data.output);
+        free(samples);
+        free(scratch);
+        return 0;
+    }
+
+    status = sulfur_device_init(&context);
     if (status != SULFUR_STATUS_SUCCESS) {
         fprintf(stderr, "Discovery failed: %s\n", sulfur_status_string(status));
         goto failure;
@@ -602,32 +668,6 @@ int main(int argc, char **argv)
     if (devices == NULL) {
         goto failure;
     }
-    const sulfur_compute_binding_desc binding_descs[2] = {
-        {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
-        {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_WRITE},
-    };
-    const sulfur_compute_program_desc program_desc = {
-        .spirv = data.options.fp64 ? (const void *)sulfur_rotation_fp64_spirv :
-                                  (const void *)sulfur_rotation_fp32_spirv,
-        .spirv_size = data.options.fp64 ? sizeof(sulfur_rotation_fp64_spirv) :
-                                       sizeof(sulfur_rotation_fp32_spirv),
-        .entry_point = "main",
-        .bindings = binding_descs,
-        .binding_count = 2U,
-        .push_constant_size = data.options.fp64 ? sizeof(rotation_push_f64) :
-                                                sizeof(rotation_push_f32),
-        .local_size = {64U, 1U, 1U},
-        .required_features = {.float_64 = data.options.fp64},
-    };
-    sulfur_compute_program *program = NULL;
-    const double program_started = rotation_now();
-    status = sulfur_compute_program_create(&program_desc, &program);
-    if (status != SULFUR_STATUS_SUCCESS) {
-        fprintf(stderr, "Program creation failed: %s\n", sulfur_status_string(status));
-        free(devices);
-        goto failure;
-    }
-    printf("Program initialization: %.6f s\n", rotation_now() - program_started);
     size_t compatible = 0U;
     bool passed = true;
     for (size_t i = 0U; i < discovered; ++i) {
@@ -671,7 +711,7 @@ int main(int argc, char **argv)
         sulfur_compute_capabilities requested = {.float_64 = data.options.fp64};
         status = sulfur_device_open(context, i, &requested, &current->device);
         if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_compute_prepare(program, current->device, &current->pipeline);
+            status = sulfur_compute_prepare_on_device(program, current->device, &current->pipeline);
         }
         const sulfur_buffer_desc buffer_desc = {
             .size = data.bytes,
@@ -679,10 +719,10 @@ int main(int argc, char **argv)
             .preference = SULFUR_MEMORY_DEVICE,
         };
         if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_buffer_create(current->device, &buffer_desc, &current->input);
+            status = sulfur_buffer_create_on_device(current->device, &buffer_desc, &current->input);
         }
         if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_buffer_create(current->device, &buffer_desc, &current->output);
+            status = sulfur_buffer_create_on_device(current->device, &buffer_desc, &current->output);
         }
         if (status != SULFUR_STATUS_SUCCESS) {
             fprintf(stderr, "%s: setup failed: %s\n", info.name, sulfur_status_string(status));
@@ -731,6 +771,9 @@ int main(int argc, char **argv)
     return passed ? 0 : 1;
 
 failure:
+    if (program != NULL) {
+        (void)sulfur_compute_program_destroy(program);
+    }
     sulfur_device_destroy(context);
     free(data.input);
     free(data.output);

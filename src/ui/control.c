@@ -930,33 +930,39 @@ void sulfur_ui_skin_release(sulfur_ui_skin *skin)
 {
     sulfur_ui_skin_release_texture(skin);
     sulfur_svg_destroy(skin->owned_document);
+    sulfur_visual_destroy(skin->owned_visual);
     free(skin->element_id);
     *skin = (sulfur_ui_skin){0};
+}
+
+sulfur_status sulfur_ui_skin_replace_artwork(sulfur_ui_context *context, sulfur_ui_skin *skin,
+    sulfur_ui_skin replacement, const char *element_id)
+{
+    if (context == NULL || skin == NULL || replacement.sizing < SULFUR_UI_SKIN_STRETCH ||
+        replacement.sizing > SULFUR_UI_SKIN_NINE_SLICE || !sulfur_ui_valid_insets(replacement.nine_slice) ||
+        (replacement.image != NULL && element_id != NULL)) {
+        sulfur_ui_skin_release(&replacement);
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    replacement.element_id = element_id == NULL ? NULL : strdup(element_id);
+    if (element_id != NULL && replacement.element_id == NULL) {
+        sulfur_ui_skin_release(&replacement);
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    sulfur_ui_skin_release(skin);
+    *skin = replacement;
+    sulfur_ui_mark_dirty(context);
+    sulfur_ui_notify_dirty(context);
+    return SULFUR_STATUS_SUCCESS;
 }
 
 sulfur_status sulfur_ui_skin_replace(sulfur_ui_context *context, sulfur_ui_skin *skin,
     const sulfur_svg *document, sulfur_svg *owned, const char *element_id,
     sulfur_ui_skin_sizing sizing, sulfur_ui_insets nine_slice)
 {
-    if (context == NULL || skin == NULL ||
-        sizing < SULFUR_UI_SKIN_STRETCH || sizing > SULFUR_UI_SKIN_NINE_SLICE ||
-        !sulfur_ui_valid_insets(nine_slice)) {
-        sulfur_svg_destroy(owned);
-        return SULFUR_STATUS_INVALID_ARGUMENT;
-    }
-    char *id = element_id == NULL ? NULL : strdup(element_id);
-    if (element_id != NULL && id == NULL) {
-        sulfur_svg_destroy(owned);
-        return SULFUR_STATUS_ALLOCATION_FAILED;
-    }
-    sulfur_ui_skin_release(skin);
-    *skin = (sulfur_ui_skin){
-        .document = document, .owned_document = owned,
-        .element_id = id, .sizing = sizing, .nine_slice = nine_slice,
-    };
-    sulfur_ui_mark_dirty(context);
-    sulfur_ui_notify_dirty(context);
-    return SULFUR_STATUS_SUCCESS;
+    return sulfur_ui_skin_replace_artwork(context, skin, (sulfur_ui_skin){
+        .document = document, .owned_document = owned, .sizing = sizing, .nine_slice = nine_slice,
+    }, element_id);
 }
 
 static sulfur_status ensure_quad(sulfur_ui_context *context)
@@ -1024,13 +1030,31 @@ static sulfur_status ensure_skin_texture(sulfur_ui_context *context,
     sulfur_ui_skin *skin, sulfur_ui_rect bounds, double scale,
     double *draw_width, double *draw_height)
 {
-    sulfur_svg_info info = {0};
-    sulfur_status status = sulfur_svg_get_info(skin->document, &info);
-    if (status != SULFUR_STATUS_SUCCESS) return status;
+    const bool raster_artwork = skin->image != NULL;
+    double intrinsic_width = 0.0, intrinsic_height = 0.0;
+    double aspect = bounds.width / bounds.height;
+    sulfur_status status;
+    sulfur_image_info raster = {0};
+    if (raster_artwork) {
+        status = sulfur_image_get_info(skin->image, &raster);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        intrinsic_width = raster.width;
+        intrinsic_height = raster.height;
+        aspect = intrinsic_width / intrinsic_height;
+    } else {
+        sulfur_svg_info info = {0};
+        status = sulfur_svg_get_info(skin->document, &info);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        if (info.has_aspect_ratio) {
+            aspect = info.aspect_ratio;
+        }
+        if (info.has_intrinsic_pixels) {
+            intrinsic_width = info.intrinsic_pixel_width;
+            intrinsic_height = info.intrinsic_pixel_height;
+        }
+    }
     *draw_width = bounds.width;
     *draw_height = bounds.height;
-    double aspect = info.has_aspect_ratio ? info.aspect_ratio
-        : bounds.width / bounds.height;
     if ((skin->sizing == SULFUR_UI_SKIN_CONTAIN ||
          skin->sizing == SULFUR_UI_SKIN_COVER) && aspect > 0.0) {
         double current = bounds.width / bounds.height;
@@ -1040,32 +1064,36 @@ static sulfur_status ensure_skin_texture(sulfur_ui_context *context,
         else *draw_width = bounds.height * aspect;
     } else if (skin->sizing == SULFUR_UI_SKIN_NATURAL ||
                skin->sizing == SULFUR_UI_SKIN_NINE_SLICE) {
-        if (!info.has_intrinsic_pixels) return SULFUR_STATUS_INVALID_RANGE;
-        *draw_width = info.intrinsic_pixel_width;
-        *draw_height = info.intrinsic_pixel_height;
+        if (intrinsic_width <= 0.0 || intrinsic_height <= 0.0) return SULFUR_STATUS_INVALID_RANGE;
+        *draw_width = intrinsic_width;
+        *draw_height = intrinsic_height;
     }
-    double width = ceil(*draw_width * scale);
-    double height = ceil(*draw_height * scale);
+    double width = raster_artwork ? raster.width : ceil(*draw_width * scale);
+    double height = raster_artwork ? raster.height : ceil(*draw_height * scale);
     if (width < 1.0 || height < 1.0 || width > UINT32_MAX || height > UINT32_MAX) {
         return SULFUR_STATUS_INVALID_RANGE;
     }
-    uint64_t revision = sulfur_svg_revision(skin->document);
+    uint64_t revision = raster_artwork ? 0U : sulfur_svg_revision(skin->document);
     uint32_t raster_width = (uint32_t)width;
     uint32_t raster_height = (uint32_t)height;
     if (skin->texture != NULL && skin->raster_width == raster_width &&
-        skin->raster_height == raster_height && skin->scale == scale &&
+        skin->raster_height == raster_height && (raster_artwork || skin->scale == scale) &&
         skin->revision == revision) {
         return SULFUR_STATUS_SUCCESS;
     }
-    sulfur_svg_raster_options options = {
-        .width = raster_width, .height = raster_height,
-        .element_id = skin->element_id,
-        .element_mode = SULFUR_SVG_ELEMENT_LAYER,
-        .stretch = skin->sizing == SULFUR_UI_SKIN_STRETCH,
-    };
     sulfur_graphics_texture *texture = NULL;
-    status = sulfur_graphics_texture_create_from_svg_options(
-        context->config.graphics, skin->document, &options, &texture);
+    if (raster_artwork) {
+        status = sulfur_graphics_texture_create_from_image(context->config.graphics, skin->image, &texture);
+    } else {
+        const sulfur_svg_raster_options options = {
+            .width = raster_width, .height = raster_height,
+            .element_id = skin->element_id,
+            .element_mode = SULFUR_SVG_ELEMENT_LAYER,
+            .stretch = skin->sizing == SULFUR_UI_SKIN_STRETCH,
+        };
+        status = sulfur_graphics_texture_create_from_svg_options(
+            context->config.graphics, skin->document, &options, &texture);
+    }
     if (status != SULFUR_STATUS_SUCCESS) return status;
     sulfur_graphics_texture_release(skin->texture);
     skin->texture = texture;
@@ -1135,7 +1163,7 @@ sulfur_status sulfur_ui_skin_draw(sulfur_ui_context *context,
         &width, &height);
     if (status != SULFUR_STATUS_SUCCESS) return status;
     if (skin->sizing == SULFUR_UI_SKIN_NINE_SLICE) {
-        return draw_nine_slice(context, skin, bounds, target, tint, scale);
+        return draw_nine_slice(context, skin, bounds, target, tint, skin->image != NULL ? 1.0 : scale);
     }
     double x = bounds.x + (bounds.width - width) * 0.5;
     double y = bounds.y + (bounds.height - height) * 0.5;
@@ -1243,8 +1271,25 @@ sulfur_status sulfur_ui_content_set_image(sulfur_ui_control *control, sulfur_ui_
     return SULFUR_STATUS_SUCCESS;
 }
 
+static sulfur_status set_content_icon(sulfur_ui_control *control, sulfur_ui_content *content,
+    const sulfur_svg *document, const sulfur_image *image, double width, double height)
+{
+    if (content == NULL || !isfinite(width) || !isfinite(height) ||
+        ((document != NULL || image != NULL) && (width <= 0.0 || height <= 0.0))) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_ui_content_release_texture(content);
+    content->image_texture = NULL;
+    content->image_data = image;
+    content->icon_svg = document;
+    content->image_width = document == NULL && image == NULL ? 0.0 : width;
+    content->image_height = document == NULL && image == NULL ? 0.0 : height;
+    sulfur_ui_control_invalidate(control);
+    return SULFUR_STATUS_SUCCESS;
+}
+
 sulfur_status sulfur_ui_content_set_image_data(sulfur_ui_control *control, sulfur_ui_content *content,
-                                               const sulfur_image *image)
+    const sulfur_image *image)
 {
     if (content == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
     sulfur_image_info info = {0};
@@ -1252,31 +1297,39 @@ sulfur_status sulfur_ui_content_set_image_data(sulfur_ui_control *control, sulfu
         sulfur_status status = sulfur_image_get_info(image, &info);
         if (status != SULFUR_STATUS_SUCCESS) return status;
     }
-    sulfur_ui_content_release_texture(content);
-    content->image_texture = NULL;
-    content->image_data = image;
-    content->icon_svg = NULL;
-    content->image_width = info.width;
-    content->image_height = info.height;
-    sulfur_ui_control_invalidate(control);
-    return SULFUR_STATUS_SUCCESS;
+    return set_content_icon(control, content, NULL, image, info.width, info.height);
 }
 
 sulfur_status sulfur_ui_content_set_svg_icon(sulfur_ui_control *control, sulfur_ui_content *content,
     const sulfur_svg *document, double width, double height)
 {
-    if (content == NULL || !isfinite(width) || !isfinite(height) ||
-        (document != NULL && (width <= 0.0 || height <= 0.0))) {
+    return set_content_icon(control, content, document, NULL, width, height);
+}
+
+sulfur_status sulfur_ui_control_set_icon(sulfur_ui_control *control,
+    const sulfur_visual *visual, double width, double height)
+{
+    if (control == NULL || control->content == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    sulfur_ui_content_release_texture(content);
-    content->image_texture = NULL;
-    content->image_data = NULL;
-    content->icon_svg = document;
-    content->image_width = document == NULL ? 0.0 : width;
-    content->image_height = document == NULL ? 0.0 : height;
-    sulfur_ui_control_invalidate(control);
-    return SULFUR_STATUS_SUCCESS;
+    const sulfur_svg *document = sulfur_visual_get_svg(visual);
+    const sulfur_image *image = sulfur_visual_get_image(visual);
+    if (width == 0.0 && height == 0.0) {
+        if (document == NULL) {
+            return sulfur_ui_content_set_image_data(control, control->content, image);
+        }
+        sulfur_svg_info info;
+        sulfur_status status = sulfur_svg_get_info(document, &info);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+        if (!info.has_intrinsic_pixels) {
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+        width = info.intrinsic_pixel_width;
+        height = info.intrinsic_pixel_height;
+    }
+    return set_content_icon(control, control->content, document, image, width, height);
 }
 
 sulfur_status sulfur_ui_content_set_content_layout(sulfur_ui_control *control, sulfur_ui_content *content,

@@ -153,7 +153,7 @@ typedef struct sulfur_x3d_config {
     void *cancel_user;
     sulfur_x3d_composition_limits composition;
     bool skip_invalid_polygon_faces, skip_invalid_interpolators, recover_malformed_assets, suppress_headlight, enable_scripts;
-    bool allow_nonplanar_polygons;
+    bool allow_nonplanar_polygons, frame_default_viewpoint;
 } sulfur_x3d_config;
 
 typedef enum sulfur_x3d_diagnostic_kind {

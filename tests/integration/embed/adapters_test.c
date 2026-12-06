@@ -10,6 +10,7 @@
 #include <sulfur/embed/javascript.h>
 #include <sulfur/embed/python.h>
 #include <sulfur/embed/runtime.h>
+#include <sulfur/format/asset.h>
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-parameter"
@@ -423,6 +424,67 @@ static void test_execution_controls(void **unused)
     assert_int_equal(sulfur_embed_context_destroy(context), SULFUR_STATUS_SUCCESS);
 }
 
+static sulfur_status resolve_module(const char *source, const char *reference, size_t limit,
+    void *user, sulfur_asset_resource *resource, sulfur_asset_location *location)
+{
+    (void)source;
+    (void)location;
+    ++*(unsigned *)user;
+    assert_string_equal(reference, "embed-test://scripts/main.mjs?version=1");
+    static const char script[] = "export const number = 42; globalThis.answer = number;";
+    assert_true(limit >= sizeof(script) - 1U);
+    *resource = (sulfur_asset_resource){.data = script, .size = sizeof(script) - 1U};
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static void test_generic_load(void **unused)
+{
+    (void)unused;
+    static const char python[] = "answer = 42\n";
+    static const char javascript[] = "globalThis.answer = 42;";
+    const struct {
+        const char *language, *data;
+        size_t size;
+    } scripts[] = {{"python", python, sizeof(python) - 1U}, {"javascript", javascript, sizeof(javascript) - 1U}};
+
+    sulfur_embed_context *context = NULL;
+    sulfur_embed_diagnostic diagnostic;
+    for (size_t i = 0; i < sizeof(scripts) / sizeof(scripts[0]); ++i) {
+        assert_int_equal(sulfur_embed_load_memory(scripts[i].language, scripts[i].data, scripts[i].size, NULL,
+            &context, &diagnostic), SULFUR_STATUS_SUCCESS);
+        sulfur_embed_value result = {0};
+        expect(context, evaluate(context, "answer", true, &result));
+        assert_int_equal(result.as.i64, 42);
+        sulfur_embed_value_release(&result);
+        assert_int_equal(sulfur_embed_context_destroy(context), SULFUR_STATUS_SUCCESS);
+    }
+
+    unsigned resolved = 0;
+    assert_int_equal(sulfur_asset_provider_register("embed-test", resolve_module, &resolved), SULFUR_STATUS_SUCCESS);
+    const char *location = "embed-test://scripts/main.mjs?version=1";
+    const sulfur_execution_policy restricted = {.mode = SULFUR_EXECUTION_RESTRICTED};
+    const sulfur_embed_config config = {.execution_policy = &restricted};
+    assert_int_equal(sulfur_embed_load(location, &config, &context, &diagnostic), SULFUR_STATUS_UNSUPPORTED);
+    assert_int_equal(diagnostic.kind, SULFUR_EMBED_ERROR_POLICY);
+    assert_int_equal(resolved, 0);
+    assert_null(context);
+    assert_int_equal(sulfur_embed_load(location, NULL, &context, &diagnostic), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(resolved, 1);
+    sulfur_embed_value result = {0};
+    expect(context, evaluate(context, "answer", true, &result));
+    assert_int_equal(result.as.i64, 42);
+    sulfur_embed_value_release(&result);
+    assert_int_equal(sulfur_embed_context_destroy(context), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_asset_provider_unregister("embed-test"), SULFUR_STATUS_SUCCESS);
+
+    assert_int_equal(sulfur_embed_load_memory("javascript", "const ;", 7, NULL, &context, &diagnostic),
+        SULFUR_STATUS_INVALID_PROGRAM);
+    assert_null(context);
+    assert_int_equal(diagnostic.kind, SULFUR_EMBED_ERROR_RUNTIME);
+    assert_int_equal(sulfur_embed_context_open("unavailable", NULL, &context, &diagnostic), SULFUR_STATUS_UNSUPPORTED);
+    assert_null(context);
+}
+
 static void test_artifacts_and_files(void **unused)
 {
     (void)unused;
@@ -568,7 +630,7 @@ int main(void)
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_python), cmocka_unit_test(test_javascript), cmocka_unit_test(test_coexistence),
         cmocka_unit_test(test_concurrency), cmocka_unit_test(test_execution_controls),
-        cmocka_unit_test(test_artifacts_and_files), cmocka_unit_test(test_thread_handoff),
+        cmocka_unit_test(test_artifacts_and_files), cmocka_unit_test(test_generic_load), cmocka_unit_test(test_thread_handoff),
     };
     int failures = cmocka_run_group_tests(tests, NULL, NULL);
     if (failures == 0 && Py_IsInitialized()) {

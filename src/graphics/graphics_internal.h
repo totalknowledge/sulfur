@@ -282,6 +282,9 @@ sulfur_status graphics_material_attributes(sulfur_graphics_geometry *geometry,
     const sulfur_mesh_attribute_set *sets, uint32_t count, const sulfur_vec4f *tangents,
     struct sulfur_memory_budget *budget);
 sulfur_status graphics_material_uv_offset(const sulfur_graphics_geometry *geometry, uint32_t set, uint32_t *offset);
+sulfur_status graphics_texture_upload_rgba_buffer(sulfur_graphics_context *context,
+    uint32_t width, uint32_t height, const sulfur_buffer *buffer, sulfur_graphics_texture **texture);
+sulfur_status graphics_target_copy_pixels(sulfur_graphics_target *target, sulfur_buffer *buffer, bool hdr);
 void graphics_texture_record_upload(const sulfur_graphics_texture *texture, VkCommandBuffer command, VkBuffer staging,
     sulfur_graphics_image_region region, VkDeviceSize offset, VkDeviceSize layer_bytes,
     const VkBufferImageCopy *authored);
@@ -346,6 +349,22 @@ struct sulfur_graphics_shadow_region {
     size_t first_draw;
     size_t end_draw;
     bool dirty;
+};
+
+struct sulfur_graphics_state {
+    sulfur_mat4f mapping;
+    float clip[4];
+    uint32_t clip_path_head, clip_path_depth;
+    uint32_t clip_path_stack[32];
+    size_t primitive_count, edge_count, aux_count, draw_count;
+    sulfur_graphics_texture *deferred_textures;
+};
+
+struct sulfur_graphics_recording_info {
+    sulfur_graphics_context *context;
+    uint32_t width, height, scale;
+    float pane_x, pane_y;
+    bool active;
 };
 
 struct sulfur_graphics_target {
@@ -415,6 +434,8 @@ struct sulfur_graphics_target {
     uint8_t *aux_tags;
     size_t aux_count;
     size_t aux_capacity;
+    struct sulfur_graphics_state *states;
+    size_t state_count, state_capacity;
     uint32_t clip_path_head;
     uint32_t clip_path_stack[32];
     uint32_t clip_path_depth;
@@ -456,6 +477,13 @@ sulfur_status sulfur_graphics_sprite_mesh_build(
     uint32_t *required_vertices, struct sulfur_graphics_sprite_mesh *mesh);
 void sulfur_graphics_sprite_mesh_free(struct sulfur_graphics_sprite_mesh *mesh);
 void sulfur_graphics_font_release(sulfur_graphics_font *font);
+sulfur_status sulfur_graphics_draw_image(sulfur_graphics_target *target, const sulfur_image *image,
+    float x, float y, float width, float height);
+struct sulfur_graphics_recording_info sulfur_graphics_target_recording(const sulfur_graphics_target *target);
+void sulfur_graphics_reset_path_clip(sulfur_graphics_target *target);
+uint32_t sulfur_graphics_current_path_clip(const sulfur_graphics_target *target);
+sulfur_graphics_context *sulfur_graphics_texture_update_context(const sulfur_graphics_texture *texture);
+sulfur_graphics_context *sulfur_graphics_sprite_context(const sulfur_graphics_sprite_geometry *sprite);
 sulfur_status sulfur_graphics_push_clip_union_with_shape_clips(
     sulfur_graphics_target *target, const sulfur_graphics_path_contour *const *shape_contours,
     const size_t *shape_contour_counts, const sulfur_graphics_fill_rule *shape_rules,

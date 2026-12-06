@@ -131,6 +131,12 @@ const sulfur_embed_adapter *sulfur_embed_registry_at(const sulfur_embed_registry
 sulfur_status sulfur_embed_context_create(const sulfur_embed_adapter *adapter,
     const sulfur_embed_config *config, sulfur_embed_context **context,
     sulfur_embed_diagnostic *diagnostic);
+sulfur_status sulfur_embed_context_open(const char *language, const sulfur_embed_config *config,
+    sulfur_embed_context **context, sulfur_embed_diagnostic *diagnostic);
+sulfur_status sulfur_embed_load(const char *location, const sulfur_embed_config *config,
+    sulfur_embed_context **context, sulfur_embed_diagnostic *diagnostic);
+sulfur_status sulfur_embed_load_memory(const char *language, const void *data, size_t size,
+    const sulfur_embed_config *config, sulfur_embed_context **context, sulfur_embed_diagnostic *diagnostic);
 sulfur_status sulfur_embed_context_initialize(sulfur_embed_context *context);
 sulfur_status sulfur_embed_context_destroy(sulfur_embed_context *context);
 sulfur_status sulfur_embed_context_release_thread(sulfur_embed_context *context);

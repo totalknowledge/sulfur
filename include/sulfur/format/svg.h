@@ -91,6 +91,7 @@ sulfur_status sulfur_svg_load_memory_config(const void *data, size_t byte_count,
                                              const sulfur_svg_config *config,
                                              sulfur_svg **svg);
 sulfur_status sulfur_svg_load_string(const char *markup, sulfur_svg **svg);
+sulfur_status sulfur_svg_load(const char *location, const sulfur_svg_config *config, sulfur_svg **svg);
 sulfur_status sulfur_svg_load_file(const char *path, sulfur_svg **svg);
 sulfur_status sulfur_svg_load_file_config(const char *path,
                                            const sulfur_svg_config *config,

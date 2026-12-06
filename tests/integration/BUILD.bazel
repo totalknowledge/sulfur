@@ -50,7 +50,7 @@ cc_test(
     name = "scheduler_test",
     srcs = ["scheduler_test.c", ":compute_embed"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    deps = ["//:sulfur"],
+    deps = ["//:sulfur", "//:sulfur_graphics"],
 )
 
 exports_files(["distribution/webtransport_consumer.c", "distribution/webtransport_credentials.sh"])

@@ -1,4 +1,5 @@
 #include <sulfur/format/video/recording.h>
+#include <sulfur/format/video/av1.h>
 
 #include <stdlib.h>
 #include <string.h>
@@ -12,6 +13,12 @@ struct sulfur_video_recording {
     sulfur_video_encoder *video;
     sulfur_audio_opus_packet_encoder *audio;
     sulfur_webm_writer *writer;
+    sulfur_video_frame_desc capture_frame;
+    sulfur_audio_source *audio_source;
+    sulfur_audio_renderer *audio_renderer;
+    sulfur_audio_buffer *capture_audio;
+    size_t max_frame_bytes;
+    uint64_t audio_frames;
     packet_queue pending_video, pending_audio;
     size_t capacity, max_packet_bytes;
     sulfur_status failure;
@@ -89,11 +96,13 @@ static sulfur_status write_audio_packet(const sulfur_audio_opus_packet *packet, 
     });
 }
 
-sulfur_status sulfur_video_recording_open(const sulfur_video_context *context,
-    const sulfur_video_recording_config *config, const char *path, sulfur_video_recording **recording)
+static sulfur_status open_recording(const sulfur_video_context *context, const sulfur_video_recording_config *config,
+    const sulfur_video_recording_inputs *inputs, const char *path, sulfur_video_recording **recording)
 {
     if (!context || !config || !path || !recording || config->queue_packets < 4 ||
         config->queue_packets > SIZE_MAX / sizeof(sulfur_webm_packet) ||
+        (inputs && (((inputs->audio_source || inputs->audio_renderer) && !config->audio.channel_count) ||
+            (inputs->audio_source && inputs->audio_renderer))) ||
         (config->audio.channel_count && config->audio.sample_rate != SULFUR_AUDIO_OPUS_SAMPLE_RATE)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
@@ -101,6 +110,12 @@ sulfur_status sulfur_video_recording_open(const sulfur_video_context *context,
     sulfur_video_recording *created = calloc(1, sizeof(*created));
     if (!created) {
         return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    created->capture_frame = config->video.frame;
+    created->max_frame_bytes = config->video.max_frame_bytes;
+    if (inputs) {
+        created->audio_source = inputs->audio_source;
+        created->audio_renderer = inputs->audio_renderer;
     }
     created->capacity = config->queue_packets;
     created->max_packet_bytes = config->limits.max_packet_bytes;
@@ -111,6 +126,12 @@ sulfur_status sulfur_video_recording_open(const sulfur_video_context *context,
     sulfur_status status = SULFUR_STATUS_ALLOCATION_FAILED;
     if (!created->pending_video.packets || (config->audio.channel_count && !created->pending_audio.packets)) {
         goto fail;
+    }
+    if (created->audio_source || created->audio_renderer) {
+        status = sulfur_audio_buffer_create(&config->audio, 960, &created->capture_audio);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            goto fail;
+        }
     }
     status = sulfur_video_encoder_create(context, &config->video,
         config->preferred_backend, config->allow_fallback, &created->video);
@@ -160,6 +181,31 @@ sulfur_status sulfur_video_recording_open(const sulfur_video_context *context,
 fail:
     sulfur_video_recording_destroy(created);
     return status;
+}
+
+sulfur_status sulfur_video_recording_create(const sulfur_video_recording_config *config,
+    const sulfur_video_recording_inputs *inputs, const char *path, sulfur_video_recording **recording)
+{
+    if (!recording) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *recording = NULL;
+    sulfur_video_context *context = NULL;
+    sulfur_status status = sulfur_video_context_create(1, &context);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_video_context_register(context, sulfur_video_av1_software_backend());
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = open_recording(context, config, inputs, path, recording);
+    }
+    sulfur_video_context_destroy(context);
+    return status;
+}
+
+sulfur_status sulfur_video_recording_open(const sulfur_video_context *context,
+    const sulfur_video_recording_config *config, const char *path, sulfur_video_recording **recording)
+{
+    return open_recording(context, config, NULL, path, recording);
 }
 
 static sulfur_status receive_video(sulfur_video_recording *recording)
@@ -213,9 +259,84 @@ sulfur_status sulfur_video_recording_submit_audio(sulfur_video_recording *record
     }
     sulfur_status status = sulfur_audio_opus_packet_encoder_write(recording->audio, audio);
     if (status == SULFUR_STATUS_SUCCESS) {
+        recording->audio_frames += audio->frames;
         status = multiplex(recording);
     }
     recording->failure = status;
+    return status;
+}
+
+static uint64_t audio_sample(uint64_t time_ns)
+{
+    return time_ns / 1000000000ULL * SULFUR_AUDIO_OPUS_SAMPLE_RATE +
+        (time_ns % 1000000000ULL * SULFUR_AUDIO_OPUS_SAMPLE_RATE + 500000000ULL) / 1000000000ULL;
+}
+
+static sulfur_status capture_audio_until(sulfur_video_recording *recording, uint64_t end)
+{
+    while (recording->audio_frames < end) {
+        sulfur_audio_buffer_view block;
+        sulfur_status status = sulfur_audio_buffer_get_view(recording->capture_audio, &block);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+        uint64_t remaining = end - recording->audio_frames;
+        if (remaining < block.frames) {
+            block.frames = (size_t)remaining;
+        }
+        if (recording->audio_renderer) {
+            status = sulfur_audio_renderer_render(recording->audio_renderer, recording->audio_frames, &block);
+        } else {
+            size_t read;
+            status = sulfur_audio_source_read(recording->audio_source, &block, &read);
+            if (status == SULFUR_STATUS_SUCCESS && read < block.frames) {
+                sulfur_audio_buffer_view tail;
+                status = sulfur_audio_buffer_view_slice(&block, read, block.frames - read, &tail);
+                if (status == SULFUR_STATUS_SUCCESS) {
+                    status = sulfur_audio_buffer_view_silence(&tail);
+                }
+            }
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_video_recording_submit_audio(recording, &block);
+        }
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_video_recording_capture(sulfur_video_recording *recording, sulfur_video_capture_source source,
+    uint64_t timestamp_ns, uint64_t duration_ns)
+{
+    if (!recording || !source.capture || !duration_ns || timestamp_ns > INT64_MAX ||
+        duration_ns > INT64_MAX - timestamp_ns || recording->finalizing ||
+        (recording->capture_audio && recording->audio_frames != audio_sample(timestamp_ns))) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (recording->failure != SULFUR_STATUS_SUCCESS) {
+        return recording->failure;
+    }
+    if (recording->pending_video.count == recording->capacity) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    sulfur_video_frame_desc desc = recording->capture_frame;
+    desc.timestamp_ns = timestamp_ns;
+    desc.duration_ns = duration_ns;
+    sulfur_video_frame *frame = NULL;
+    sulfur_status status = sulfur_video_frame_create(&desc, recording->max_frame_bytes, &frame);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = source.capture(source.context, source.target, frame);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_video_recording_submit_frame(recording, frame);
+    }
+    sulfur_video_frame_release(frame);
+    if (status == SULFUR_STATUS_SUCCESS && recording->capture_audio) {
+        status = capture_audio_until(recording, audio_sample(timestamp_ns + duration_ns));
+        recording->failure = status;
+    }
     return status;
 }
 
@@ -249,6 +370,7 @@ sulfur_status sulfur_video_recording_finalize(sulfur_video_recording *recording)
 void sulfur_video_recording_destroy(sulfur_video_recording *recording)
 {
     if (recording) {
+        sulfur_audio_buffer_destroy(recording->capture_audio);
         sulfur_video_encoder_destroy(recording->video);
         sulfur_audio_opus_packet_encoder_destroy(recording->audio);
         sulfur_webm_writer_destroy(recording->writer);

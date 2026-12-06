@@ -4,12 +4,18 @@ cc_test(
     name = "round_trip_test",
     srcs = ["round_trip_test.c"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror", "-UNDEBUG"],
-    deps = ["//:sulfur_format_video_av1", "//:sulfur_format_webm"],
+    deps = ["//:sulfur_format_video_av1", "//:sulfur_format_webm", "//:sulfur_video_load"],
 )
 
 cc_test(
     name = "recording_test",
     srcs = ["recording_test.c"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror", "-UNDEBUG"],
-    deps = ["//:sulfur_format_video_av1", "//:sulfur_format_webm_audio", "//:sulfur_video_recording"],
+    deps = [
+        "//:audio_internal_headers",
+        "//:sulfur_format_video_av1",
+        "//:sulfur_format_webm_audio",
+        "//:sulfur_format_webm_video",
+        "//:sulfur_video_recording",
+    ],
 )

@@ -3,21 +3,23 @@
 #include <stdlib.h>
 #include <string.h>
 
+static bool valid_buffer_desc(const sulfur_buffer_desc *desc)
+{
+    return desc != NULL && desc->size != 0U && desc->usage != 0U &&
+        (desc->usage & ~((1U << 7) - 1U)) == 0U &&
+        (unsigned)desc->preference <= SULFUR_MEMORY_READBACK;
+}
+
 sulfur_status sulfur_buffer_create_budgeted(sulfur_device *device,
     const sulfur_buffer_desc *desc, struct sulfur_memory_budget *budget,
     sulfur_buffer **buffer)
 {
-    if (device == NULL || desc == NULL || buffer == NULL) {
+    if (buffer == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     *buffer = NULL;
-    if (desc->size == 0U || desc->usage == 0U ||
-        (desc->usage & ~((1U << 7) - 1U)) != 0U ||
-        desc->preference > SULFUR_MEMORY_READBACK) {
+    if (device == NULL || !valid_buffer_desc(desc)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
-    }
-    if (device->active_allocations >= device->info->limits.max_memory_allocation_count) {
-        return SULFUR_STATUS_ALLOCATION_FAILED;
     }
     sulfur_buffer *created = calloc(1U, sizeof(*created));
     if (created == NULL) {
@@ -78,13 +80,13 @@ sulfur_status sulfur_buffer_create_budgeted(sulfur_device *device,
         .allocationSize = requirements.size,
         .memoryTypeIndex = created->memory_type,
     };
-    result = vkAllocateMemory(device->logical, &allocation_info, NULL, &created->allocation);
+    result = sulfur_device_allocate_memory(device, &allocation_info, &created->allocation);
     if (result == VK_SUCCESS) {
         result = vkBindBufferMemory(device->logical, created->handle, created->allocation, 0U);
     }
     if (result != VK_SUCCESS) {
         if (created->allocation != VK_NULL_HANDLE) {
-            vkFreeMemory(device->logical, created->allocation, NULL);
+            sulfur_device_free_memory(device, created->allocation);
         }
         vkDestroyBuffer(device->logical, created->handle, NULL);
         sulfur_memory_budget_release(budget, requirements.size);
@@ -110,10 +112,40 @@ sulfur_status sulfur_buffer_create_budgeted(sulfur_device *device,
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_buffer_create(sulfur_device *device, const sulfur_buffer_desc *desc,
+sulfur_status sulfur_buffer_create_on_device(sulfur_device *device, const sulfur_buffer_desc *desc,
                                    sulfur_buffer **buffer)
 {
     return sulfur_buffer_create_budgeted(device, desc, NULL, buffer);
+}
+
+struct buffer_placement {
+    const sulfur_buffer_desc *desc;
+    sulfur_buffer **buffer;
+};
+
+static sulfur_status place_buffer(sulfur_device *device, void *user)
+{
+    struct buffer_placement *placement = user;
+    return sulfur_buffer_create_on_device(device, placement->desc, placement->buffer);
+}
+
+sulfur_status sulfur_buffer_create(const sulfur_buffer_desc *desc, sulfur_buffer **buffer)
+{
+    if (buffer == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *buffer = NULL;
+    if (!valid_buffer_desc(desc)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    struct buffer_placement placement = {desc, buffer};
+    sulfur_device *device = NULL;
+    const sulfur_status status = sulfur_device_place((sulfur_compute_capabilities){0}, false,
+        place_buffer, &placement, &device);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        (*buffer)->owns_device = true;
+    }
+    return status;
 }
 
 void sulfur_buffer_destroy(sulfur_buffer *buffer)
@@ -130,11 +162,14 @@ void sulfur_buffer_destroy(sulfur_buffer *buffer)
         (void)sulfur_buffer_unmap(buffer);
     }
     vkDestroyBuffer(device->logical, buffer->handle, NULL);
-    vkFreeMemory(device->logical, buffer->allocation, NULL);
+    sulfur_device_free_memory(device, buffer->allocation);
     --device->active_buffers;
     --device->active_allocations;
     device->allocated_bytes -= buffer->allocated_size;
     sulfur_memory_budget_release(buffer->budget, buffer->allocated_size);
+    if (buffer->owns_device) {
+        (void)sulfur_device_close(device);
+    }
     free(buffer);
 }
 
@@ -156,7 +191,7 @@ sulfur_status sulfur_buffer_get_info(const sulfur_buffer *buffer, sulfur_buffer_
         .allocated_size = buffer->allocated_size,
         .usage = buffer->usage,
         .memory = buffer->properties,
-        .device = buffer->device,
+        .device = buffer->owns_device ? NULL : buffer->device,
     };
     return SULFUR_STATUS_SUCCESS;
 }
@@ -167,7 +202,7 @@ sulfur_status sulfur_buffer_map(sulfur_buffer *buffer, uint64_t offset, uint64_t
     if (buffer == NULL || data == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    if (buffer->destroy_pending || buffer->device->active_compute != NULL) {
+    if (buffer->destroy_pending || buffer->compute_references != 0U || buffer->device->active_compute != NULL) {
         return SULFUR_STATUS_RESOURCE_BUSY;
     }
     *data = NULL;

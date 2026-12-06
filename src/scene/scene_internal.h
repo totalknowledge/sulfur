@@ -29,6 +29,6 @@ sulfur_status sulfur_scene_resolve_joint(const sulfur_scene_instance *instance, 
     uint32_t definition, uint32_t *joint);
 
 sulfur_status sulfur_scene_add_subscene(sulfur_scene *scene, uint32_t parent, const sulfur_scene_asset *child,
-    double scale, uint32_t scope);
+    double scale, uint32_t scope, void (*release)(void *), void *owner);
 
 #endif

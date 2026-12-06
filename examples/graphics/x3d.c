@@ -3,7 +3,7 @@
 #include "examples/graphics/x3d_remote.h"
 
 #include <sulfur/animation.h>
-#include <sulfur/audio/pipewire.h>
+#include <sulfur/audio.h>
 #include <sulfur/format/x3d_static_scene.h>
 #include <sulfur/network.h>
 #include <sulfur/format/svg.h>
@@ -512,7 +512,6 @@ static void open_audio(gallery *state)
     sulfur_audio_format format = {.sample_type = SULFUR_AUDIO_SAMPLE_F32,.layout = SULFUR_AUDIO_INTERLEAVED,
         .sample_rate = GALLERY_AUDIO_RATE};
     sulfur_status status = sulfur_audio_context_create(&state->audio);
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_audio_backend_initialize(state->audio,sulfur_audio_pipewire_backend());
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_audio_layout_get_standard(SULFUR_AUDIO_LAYOUT_STEREO,&stereo);
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_audio_layout_fill_format(&stereo,&format);
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_audio_playback_create(state->audio,

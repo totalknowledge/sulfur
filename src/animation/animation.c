@@ -435,6 +435,7 @@ struct animation_workspace {
     float *morphs;
     bool *animated_weights;
     size_t *definition_morph_offsets;
+    double *layer_weights;
     size_t targets, weights;
 };
 
@@ -442,6 +443,7 @@ static void destroy_workspace(void *data)
 {
     struct animation_workspace *workspace = data;
     free(workspace->definition_morph_offsets);
+    free(workspace->layer_weights);
     free(workspace->animated_weights);
     free(workspace->morphs);
     free(workspace->animated);
@@ -491,13 +493,10 @@ static sulfur_status create_workspace(sulfur_scene_instance *instance, struct an
     workspace->animated = malloc(targets * 2U * sizeof(*workspace->animated));
     if (workspace->weights != 0U) {
         workspace->morphs = malloc(workspace->weights * 2U * sizeof(*workspace->morphs));
-        if (asset->native_scene != NULL) {
-            workspace->animated_weights = malloc(workspace->weights * 2U * sizeof(*workspace->animated_weights));
-        }
+        workspace->animated_weights = malloc(workspace->weights * 2U * sizeof(*workspace->animated_weights));
     }
     if (workspace->transforms == NULL || workspace->animated == NULL ||
-        (workspace->weights != 0U && (workspace->morphs == NULL ||
-        (asset->native_scene != NULL && workspace->animated_weights == NULL)))) {
+        (workspace->weights != 0U && (workspace->morphs == NULL || workspace->animated_weights == NULL))) {
         destroy_workspace(workspace);
         return SULFUR_STATUS_ALLOCATION_FAILED;
     }
@@ -600,7 +599,7 @@ static sulfur_status evaluate_sample(sulfur_scene_instance *instance, const stru
         }
         default: return SULFUR_STATUS_INVALID_ARGUMENT;
         }
-        pose->animated[target] = 1U;
+        pose->animated[target] |= (uint8_t)(1U << track->target);
     }
     return SULFUR_STATUS_SUCCESS;
 }
@@ -610,30 +609,12 @@ static sulfur_vec3f mix(sulfur_vec3f a, sulfur_vec3f b, float t)
     return sulfur_vec3f_add(sulfur_vec3f_scale(a, 1.f - t), sulfur_vec3f_scale(b, t));
 }
 
-sulfur_status sulfur_animation_apply(sulfur_scene_instance *instance, const sulfur_animation_sample *first,
-    const sulfur_animation_sample *second, float blend)
+static sulfur_status commit_pose(sulfur_scene_instance *instance, const struct animation_workspace *workspace,
+    struct animation_pose a, struct animation_pose b, float blend, bool reset_flat)
 {
-    if (instance == NULL || !isfinite(blend) || blend < 0.f || blend > 1.f) {
-        return SULFUR_STATUS_INVALID_ARGUMENT;
-    }
     const sulfur_scene_asset *asset = sulfur_scene_instance_get_asset(instance);
-    struct animation_workspace *workspace = sulfur_scene_get_evaluation_workspace(instance);
-    if (workspace == NULL) {
-        const sulfur_status status = create_workspace(instance, &workspace);
-        if (status != SULFUR_STATUS_SUCCESS) {
-            return status;
-        }
-    }
     const size_t targets = workspace->targets, weights = workspace->weights;
-    struct animation_pose a = {.transforms = workspace->transforms, .animated = workspace->animated,
-        .weights = workspace->morphs, .animated_weights = workspace->animated_weights};
-    struct animation_pose b = {.transforms = a.transforms + targets, .animated = a.animated + targets,
-        .weights = a.weights != NULL ? a.weights + weights : NULL,
-        .animated_weights = a.animated_weights != NULL ? a.animated_weights + weights : NULL};
-    sulfur_status status = evaluate_sample(instance, workspace, first, &a);
-    if (status == SULFUR_STATUS_SUCCESS && blend != 0.f) {
-        status = evaluate_sample(instance, workspace, second, &b);
-    }
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
     for (size_t target = 0U; target < targets && status == SULFUR_STATUS_SUCCESS; ++target) {
         const sulfur_scene_node *node = target_node(asset, target);
         if (node == NULL) {
@@ -662,10 +643,10 @@ sulfur_status sulfur_animation_apply(sulfur_scene_instance *instance, const sulf
                 sulfur_mat4f_mul(rotation, sulfur_transform_scale_f32(transform.scale)));
             status = shared ? sulfur_scene_instance_set_definition_local(instance, index, local) :
                 sulfur_scene_instance_set_local(instance, index, local);
-        } else if (asset->native_scene == NULL) {
+        } else if (reset_flat) {
             status = sulfur_scene_instance_set_local(instance, index, node->local);
         }
-        if (a.animated_weights != NULL && status == SULFUR_STATUS_SUCCESS) {
+        if (!reset_flat && a.animated_weights != NULL && status == SULFUR_STATUS_SUCCESS) {
             const sulfur_scene_mesh *mesh = target_mesh(instance, target);
             if (mesh == NULL || mesh->morph_count == 0U) {
                 continue;
@@ -683,7 +664,7 @@ sulfur_status sulfur_animation_apply(sulfur_scene_instance *instance, const sulf
         }
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        if (asset->native_scene == NULL) {
+        if (reset_flat) {
             if (blend != 0.f) {
                 for (size_t i = 0U; i < weights; ++i) {
                     a.weights[i] = a.weights[i] * (1.f - blend) + b.weights[i] * blend;
@@ -692,6 +673,118 @@ sulfur_status sulfur_animation_apply(sulfur_scene_instance *instance, const sulf
             sulfur_scene_commit_morphs(instance, a.weights);
         }
         status = sulfur_scene_instance_update(instance);
+    }
+    return status;
+}
+
+sulfur_status sulfur_animation_apply(sulfur_scene_instance *instance, const sulfur_animation_sample *first,
+    const sulfur_animation_sample *second, float blend)
+{
+    if (instance == NULL || !isfinite(blend) || blend < 0.f || blend > 1.f) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    struct animation_workspace *workspace = sulfur_scene_get_evaluation_workspace(instance);
+    if (workspace == NULL) {
+        const sulfur_status status = create_workspace(instance, &workspace);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+    }
+    const size_t targets = workspace->targets, weights = workspace->weights;
+    struct animation_pose a = {.transforms = workspace->transforms, .animated = workspace->animated,
+        .weights = workspace->morphs, .animated_weights = workspace->animated_weights};
+    struct animation_pose b = {.transforms = a.transforms + targets, .animated = a.animated + targets,
+        .weights = a.weights != NULL ? a.weights + weights : NULL,
+        .animated_weights = a.animated_weights != NULL ? a.animated_weights + weights : NULL};
+    sulfur_status status = evaluate_sample(instance, workspace, first, &a);
+    if (status == SULFUR_STATUS_SUCCESS && blend != 0.f) {
+        status = evaluate_sample(instance, workspace, second, &b);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = commit_pose(instance, workspace, a, b, blend, sulfur_scene_instance_get_asset(instance)->native_scene == NULL);
+    }
+    return status;
+}
+
+static float layer_fraction(double *total, double weight)
+{
+    *total += weight;
+    return (float)(weight / *total);
+}
+
+sulfur_status sulfur_animation_apply_layers(sulfur_scene_instance *instance,
+    const sulfur_animation_layer *layers, size_t count)
+{
+    if (instance == NULL || (count != 0U && layers == NULL)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (count == 0U) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    struct animation_workspace *workspace = sulfur_scene_get_evaluation_workspace(instance);
+    if (workspace == NULL) {
+        const sulfur_status status = create_workspace(instance, &workspace);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+    }
+    const size_t targets = workspace->targets, weights = workspace->weights;
+    if (targets > (SIZE_MAX / sizeof(double) - weights) / 3U) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    const size_t slots = targets * 3U + weights;
+    if (workspace->layer_weights == NULL && slots != 0U) {
+        workspace->layer_weights = malloc(slots * sizeof(*workspace->layer_weights));
+        if (workspace->layer_weights == NULL) {
+            return SULFUR_STATUS_ALLOCATION_FAILED;
+        }
+    }
+    if (slots != 0U) {
+        memset(workspace->layer_weights, 0, slots * sizeof(*workspace->layer_weights));
+    }
+    struct animation_pose result = {.transforms = workspace->transforms, .animated = workspace->animated,
+        .weights = workspace->morphs, .animated_weights = workspace->animated_weights};
+    struct animation_pose sample = {.transforms = result.transforms + targets, .animated = result.animated + targets,
+        .weights = result.weights != NULL ? result.weights + weights : NULL,
+        .animated_weights = result.animated_weights != NULL ? result.animated_weights + weights : NULL};
+    sulfur_status status = evaluate_sample(instance, workspace, NULL, &result);
+    for (size_t i = 0; i < count && status == SULFUR_STATUS_SUCCESS; ++i) {
+        const float weight = layers[i].weight;
+        if (!isfinite(weight) || weight < 0.f) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        if (weight == 0.f) {
+            continue;
+        }
+        status = evaluate_sample(instance, workspace, &layers[i].sample, &sample);
+        for (size_t n = 0; n < targets && status == SULFUR_STATUS_SUCCESS; ++n) {
+            const uint8_t channels = sample.animated[n];
+            double *totals = workspace->layer_weights + n * 3U;
+            sulfur_scene_transform *to = &result.transforms[n];
+            const sulfur_scene_transform *from = &sample.transforms[n];
+            if (channels & (1U << SULFUR_ANIMATION_TRANSLATION)) {
+                to->translation = mix(to->translation, from->translation, layer_fraction(&totals[0], weight));
+            }
+            if (channels & (1U << SULFUR_ANIMATION_ROTATION)) {
+                const float fraction = layer_fraction(&totals[1], weight);
+                status = sulfur_quatf_slerp(fraction == 1.f ? from->rotation : to->rotation,
+                    from->rotation, fraction, &to->rotation);
+            }
+            if (channels & (1U << SULFUR_ANIMATION_SCALE)) {
+                to->scale = mix(to->scale, from->scale, layer_fraction(&totals[2], weight));
+            }
+            result.animated[n] |= channels;
+        }
+        for (size_t n = 0; n < weights && status == SULFUR_STATUS_SUCCESS; ++n) {
+            if (sample.animated_weights[n]) {
+                const float t = layer_fraction(&workspace->layer_weights[targets * 3U + n], weight);
+                result.weights[n] = result.weights[n] * (1.f - t) + sample.weights[n] * t;
+                result.animated_weights[n] = true;
+            }
+        }
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = commit_pose(instance, workspace, result, sample, 0.f, false);
     }
     return status;
 }

@@ -161,6 +161,7 @@ static sulfur_x3d_config effective_config(const sulfur_x3d_config *requested)
         config.recover_malformed_assets = requested->recover_malformed_assets;
         config.suppress_headlight = requested->suppress_headlight;
         config.enable_scripts = requested->enable_scripts;
+        config.frame_default_viewpoint = requested->frame_default_viewpoint;
 #define APPLY(member) if (requested->composition.member != 0) config.composition.member = requested->composition.member
         APPLY(max_inline_depth);
         APPLY(max_documents);
@@ -2017,7 +2018,10 @@ sulfur_status sulfur_x3d_document_load_memory(const void *data, size_t size, con
     if (data == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    const sulfur_x3d_config config = effective_config(requested);
+    sulfur_x3d_config config = effective_config(requested);
+    if (config.resolve == NULL && config.resolve_relative == NULL && asset_location_is_remote(source)) {
+        config.resolve_relative = asset_resolve_location;
+    }
     if (size > config.limits.max_bytes || sizeof(sulfur_x3d_document) > config.limits.max_retained_bytes) {
         diagnostic(out_diagnostic, SULFUR_X3D_DIAGNOSTIC_LIMIT, 0, 0, NULL, NULL, "Document size limit exceeded");
         diagnostic_source(out_diagnostic, source);
@@ -2126,19 +2130,28 @@ sulfur_status sulfur_x3d_document_load_file(const char *path, const sulfur_x3d_c
     if (path == NULL || *path == '\0') {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    const sulfur_x3d_config config = effective_config(requested);
-    void *bytes;
-    size_t size;
-    const asset_read_error error = asset_read_file(open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK),
-        config.limits.max_bytes, true, &bytes, &size);
-    if (error != ASSET_READ_OK) {
-        diagnostic(out_diagnostic, error == ASSET_READ_LIMIT ? SULFUR_X3D_DIAGNOSTIC_LIMIT : SULFUR_X3D_DIAGNOSTIC_IO,
-            0, 0, NULL, NULL, error == ASSET_READ_LIMIT ? "Input byte limit exceeded" : "Could not read X3D file");
-        return error == ASSET_READ_ALLOCATE ? SULFUR_STATUS_ALLOCATION_FAILED : error == ASSET_READ_LIMIT ?
-            SULFUR_STATUS_INVALID_RANGE : SULFUR_STATUS_TRANSFER_FAILED;
+    sulfur_x3d_config config = effective_config(requested);
+    const asset_deadline deadline = asset_deadline_start(config.composition.max_duration_ms,
+        config.cancelled, config.cancel_user);
+    sulfur_asset_resource resource;
+    sulfur_asset_location location;
+    sulfur_status status = asset_load_location(path, config.limits.max_bytes, &deadline, &resource, &location);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        const char *source = location.effective;
+        char *canonical = source != NULL && !asset_location_is_uri(source) ? realpath(source, NULL) : NULL;
+        if (config.resolve == NULL && config.resolve_relative == NULL && source != NULL) {
+            config.resolve_relative = asset_resolve_location;
+        }
+        status = sulfur_x3d_document_load_memory(resource.data, resource.size,
+            canonical != NULL ? canonical : source, &config, out_diagnostic, out);
+        free(canonical);
+    } else {
+        diagnostic(out_diagnostic, status == SULFUR_STATUS_INVALID_RANGE ? SULFUR_X3D_DIAGNOSTIC_LIMIT :
+            SULFUR_X3D_DIAGNOSTIC_IO, 0, 0, NULL, NULL,
+            location.failure_reason[0] != '\0' ? location.failure_reason : sulfur_status_string(status));
+        diagnostic_source(out_diagnostic, location.failure_url[0] != '\0' ? location.failure_url : path);
     }
-    const sulfur_status status = sulfur_x3d_document_load_memory(bytes, size, path, &config, out_diagnostic, out);
-    free(bytes);
+    sulfur_asset_resource_release(&resource);
     return status;
 }
 

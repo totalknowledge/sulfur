@@ -1,5 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
-#include <sulfur/format/x3d_static_scene.h>
+#include <sulfur/format/scene_document.h>
 
 #include <stdarg.h>
 #include <stddef.h>
@@ -196,35 +196,37 @@ static void test_script_origins(void **unused)
         "<Script url='&quot;redirect.js&quot; &quot;fallback.js&quot;'/>"
         "<Inline url='&quot;inline.x3d&quot;'/><Inline url='&quot;inline.x3d&quot;'/>"
         "</Scene></X3D>";
-    sulfur_x3d_config config;
-    sulfur_x3d_config_default(&config);
-    config.enable_scripts = true;
-    config.resolve_relative = resolve_script_origin;
-    sulfur_x3d_document *document;
-    sulfur_x3d *model;
+    sulfur_scene_document_config config;
+    sulfur_scene_document_config_default(&config);
+    config.retain_scripts = true;
+    config.resolver.relative = resolve_script_origin;
+    sulfur_scene_document *document;
     sulfur_scene_instance *instance;
-    sulfur_x3d_runtime *runtime;
-    assert_int_equal(sulfur_x3d_document_load_memory(root, sizeof(root)-1, root_origin, &config, NULL, &document),
+    sulfur_scene_document_runtime *runtime;
+    assert_int_equal(sulfur_scene_document_load_memory(root, sizeof(root)-1, root_origin, &config, NULL, &document),
         SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_x3d_document_convert(document, NULL, &model), SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_scene_instance_create(sulfur_x3d_get_scene(model), &instance), SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_x3d_runtime_create(model, instance, &runtime), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_document_instance_create(document, &instance), SULFUR_STATUS_SUCCESS);
     char worker[4096];
     assert_true(snprintf(worker, sizeof(worker), "%s/%s/sulfur_embed_javascript_worker",
         getenv("TEST_SRCDIR"), getenv("TEST_WORKSPACE")) < (int)sizeof(worker));
     struct permission_observations seen = {0};
-    const sulfur_x3d_script_config scripts = {.worker_path = worker, .print = observe_script_origin, .print_user = &seen};
-    assert_int_equal(sulfur_x3d_runtime_enable_scripts_with_permission(runtime, &scripts, allow_script_origin, &seen),
-        SULFUR_STATUS_SUCCESS);
-    drain(runtime, 1);
+    sulfur_scene_document_runtime_config runtime_config;
+    sulfur_scene_document_runtime_config_default(&runtime_config);
+    runtime_config.script_worker_path = worker;
+    runtime_config.print = observe_script_origin;
+    runtime_config.print_user = &seen;
+    const sulfur_scene_document_script_permissions permissions = {.allow_script = allow_script_origin, .user = &seen};
+    assert_int_equal(sulfur_scene_document_runtime_create_with_script_permissions(document, instance,
+        &runtime_config, &permissions, &runtime), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_document_runtime_step(runtime, 1, 1), SULFUR_STATUS_SUCCESS);
+    drain(sulfur_scene_document_runtime_get_x3d(runtime), 1);
     assert_int_equal(seen.blocked_documents, 2);
     assert_int_equal(seen.blocked_resources, 1);
     assert_int_equal(seen.allowed_resources, 1);
     assert_int_equal(seen.executions, 1);
-    sulfur_x3d_runtime_destroy(runtime);
+    sulfur_scene_document_runtime_destroy(runtime);
     sulfur_scene_instance_destroy(instance);
-    sulfur_x3d_destroy(model);
-    sulfur_x3d_document_destroy(document);
+    sulfur_scene_document_destroy(document);
 }
 
 int main(void)

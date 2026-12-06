@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include <sulfur/format/video/av1.h>
 #include <sulfur/format/webm.h>
+#include <sulfur/video_playback.h>
 
 #include <assert.h>
 #include <stdio.h>
@@ -40,6 +41,15 @@ static sulfur_status resolve_fixture(const char *path, size_t max_bytes, void *u
     return SULFUR_STATUS_SUCCESS;
 }
 
+static sulfur_status resolve_custom(const char *source, const char *reference, size_t max_bytes,
+    void *user, sulfur_asset_resource *resource, sulfur_asset_location *location)
+{
+    (void)source;
+    (void)location;
+    assert(strcmp(reference, "video-test://library/fixture.webm") == 0);
+    return resolve_fixture("fixture.webm", max_bytes, user, resource);
+}
+
 static void verify_inputs(const char *path, sulfur_webm_limits limits)
 {
     FILE *file = fopen(path, "rb");
@@ -67,6 +77,19 @@ static void verify_inputs(const char *path, sulfur_webm_limits limits)
         SULFUR_STATUS_INVALID_RANGE);
     assert(diagnostic.status == SULFUR_STATUS_INVALID_RANGE);
     sulfur_asset_transfer_budget_destroy(budget);
+    fixture.released = false;
+    CHECK(sulfur_asset_provider_register("video-test", resolve_custom, &fixture));
+    sulfur_video_playback *playback = NULL;
+    CHECK(sulfur_video_load("video-test://library/fixture.webm", &playback));
+    assert(sulfur_video_playback_duration(playback) == 125000000);
+    sulfur_video_frame *frame = NULL;
+    CHECK(sulfur_video_playback_seek(playback, 67000000));
+    CHECK(sulfur_video_playback_step(playback, &frame));
+    assert(frame && sulfur_video_frame_description(frame)->timestamp_ns == 67000000);
+    sulfur_video_frame_release(frame);
+    sulfur_video_playback_destroy(playback);
+    CHECK(sulfur_asset_provider_unregister("video-test"));
+    assert(fixture.released);
     free(fixture.data);
 }
 

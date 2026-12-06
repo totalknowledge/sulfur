@@ -11,7 +11,7 @@
 
 struct node_state {
     uint32_t parent, lod_level, lod_child, child_count, fog_child, navigation_child;
-    bool dirty, changed, visible, resolved_visible, exclude_from_shadows;
+    bool dirty, changed, visible, resolved_visible, hidden, exclude_from_shadows;
 };
 
 enum property_override {
@@ -1748,6 +1748,38 @@ sulfur_status sulfur_scene_instance_set_parent(sulfur_scene_instance *instance, 
     return SULFUR_STATUS_SUCCESS;
 }
 
+sulfur_status sulfur_scene_instance_find_occurrence(const sulfur_scene_instance *instance, uint32_t scope,
+    const char *name, uint32_t *occurrence)
+{
+    if (occurrence == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *occurrence = UINT32_MAX;
+    if (instance == NULL || name == NULL || *name == '\0' ||
+        (scope != UINT32_MAX && !valid_node(instance, scope))) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    for (uint32_t i = 0; i < instance->asset->node_count; ++i) {
+        if (!valid_node(instance, i)) {
+            continue;
+        }
+        const sulfur_scene_node *node = &instance->asset->nodes[i];
+        const char *authored = node->definition != NULL ? node->definition->name : node->name;
+        if (authored == NULL || strcmp(authored, name) != 0) {
+            continue;
+        }
+        uint32_t ancestor = i;
+        while (ancestor != scope && ancestor != UINT32_MAX) {
+            ancestor = instance->nodes[ancestor].parent;
+        }
+        if (ancestor == scope) {
+            *occurrence = i;
+            break;
+        }
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
 sulfur_status sulfur_scene_instance_set_visible(sulfur_scene_instance *instance, uint32_t node, bool visible)
 {
     if (!valid_node(instance, node)) {
@@ -1760,6 +1792,18 @@ sulfur_status sulfur_scene_instance_set_visible(sulfur_scene_instance *instance,
         instance->overrides[node] |= OVERRIDE_VISIBILITY;
     }
     instance->nodes[node].visible = visible;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_scene_instance_set_hidden(sulfur_scene_instance *instance, uint32_t node, bool hidden)
+{
+    if (!valid_node(instance, node)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (instance->nodes[node].hidden != hidden) {
+        instance->nodes[node].hidden = hidden;
+        dirty(instance, node);
+    }
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -2095,7 +2139,7 @@ sulfur_status sulfur_scene_instance_update_at(sulfur_scene_instance *instance, d
                 choice->switch_choice : instance->asset->nodes[parent].switch_choice;
             switch_visible = selected >= 0 && (uint32_t)selected == node->lod_child;
         }
-        node->resolved_visible = switch_visible && effective_visibility(instance,i) && !source->collision_proxy &&
+        node->resolved_visible = switch_visible && !node->hidden && effective_visibility(instance,i) && !source->collision_proxy &&
             (parent == UINT32_MAX || (instance->nodes[parent].resolved_visible &&
                 (!instance->asset->nodes[parent].lod || node->lod_child == instance->nodes[parent].lod_level)));
         node->dirty = false;
@@ -4485,6 +4529,7 @@ static sulfur_status migrate_spatial_state(const sulfur_scene_instance *previous
         if (valid_node(previous,i)) {
             next->local[i] = previous->local[i];
             next->nodes[i].visible = previous->nodes[i].visible;
+            next->nodes[i].hidden = previous->nodes[i].hidden;
             next->nodes[i].exclude_from_shadows = previous->nodes[i].exclude_from_shadows;
             next->nodes[i].lod_level = previous->nodes[i].lod_level;
             next->overrides[i] = previous->overrides != NULL ? previous->overrides[i] :
@@ -5071,6 +5116,44 @@ static sulfur_status append_subscene_resources(sulfur_scene *scene, const sulfur
     return SULFUR_STATUS_SUCCESS;
 }
 
+sulfur_status sulfur_scene_instance_add_default_viewpoint(sulfur_scene_instance *instance, uint32_t *occurrence)
+{
+    if (instance == NULL || occurrence == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *occurrence = UINT32_MAX;
+    sulfur_scene *scene = NULL;
+    sulfur_status status = stage_hierarchy(instance, &scene);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    const sulfur_scene_camera camera = {
+        .name = "Default Viewpoint", .vertical_fov = SULFUR_MATH_PI_F32 / 4.f,
+        .near_plane = .01f, .far_plane = 1000.f, .forward = {0, 0, -1}, .up = {0, 1, 0},
+        .automatic_near = true, .automatic_far = true, .frame_on_bind = true,
+    };
+    sulfur_scene_node node = sulfur_scene_node_default();
+    node.name = camera.name;
+    node.local.m[11] = 10.f;
+    node.rest.translation.z = 10.f;
+    node.camera = scene->asset.camera_count;
+    const sulfur_scene_subscene_mapping table = {.camera = node.camera, .mesh = scene->asset.mesh_count,
+        .light = scene->asset.light_count};
+    status = append_subscene_resources(scene, &(const sulfur_scene_asset){.cameras = &camera, .camera_count = 1}, table);
+    uint32_t added = UINT32_MAX;
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_scene_add_node(scene, &node, &added);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = commit_hierarchy(instance, scene);
+    }
+    sulfur_scene_destroy(scene);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        *occurrence = added;
+    }
+    return status;
+}
+
 static sulfur_status remap_subscene_skins(sulfur_scene *scene, const sulfur_scene_asset *child,
     sulfur_scene_subscene_mapping base, struct scene_subscene *subscene)
 {
@@ -5130,12 +5213,40 @@ static sulfur_status remap_subscene_skins(sulfur_scene *scene, const sulfur_scen
     return SULFUR_STATUS_SUCCESS;
 }
 
+static int signed_axis(sulfur_scene_axis axis)
+{
+    const int direction = ((int)axis + 1) / 2;
+    return ((int)axis & 1) != 0 ? direction : -direction;
+}
+
 static sulfur_status attach_subscene(sulfur_scene *scene, uint32_t parent, const sulfur_scene_asset *child,
     double scale, uint32_t scope, struct scene_subscene *subscene)
 {
+    if (child != NULL && scale == 0.) {
+        scale = child->unit_meters / scene->asset.unit_meters;
+    }
     if (sulfur_scene_get_definition(scene, parent) == NULL || child == NULL || scene == child->native_scene ||
         (child->node_count != 0 && child->nodes == NULL) || !(scale >= FLT_MIN && scale <= FLT_MAX)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const sulfur_scene_axes source = child->axes, destination = scene->asset.axes;
+    sulfur_mat4d basis = sulfur_transform_scale_f64((sulfur_vec3d){scale, scale, scale});
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    if (source.right != SULFUR_SCENE_AXIS_UNKNOWN && destination.right != SULFUR_SCENE_AXIS_UNKNOWN) {
+        const int from[] = {signed_axis(source.right), signed_axis(source.up), signed_axis(source.front)};
+        const int to[] = {signed_axis(destination.right), signed_axis(destination.up), signed_axis(destination.front)};
+        status = sulfur_coordinate_axes_transform_f64(from, to, scale, &basis);
+    }
+    sulfur_scene_node wrapper = sulfur_scene_node_default();
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_transform_relative_f32(basis, (sulfur_vec3d){0}, &wrapper.local);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_transform_decompose_trs_f32(wrapper.local, &wrapper.rest.translation,
+            &wrapper.rest.rotation, &wrapper.rest.scale);
+    }
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
     }
     const bool native = child->native_scene != NULL;
     const uint32_t count = native ? sulfur_scene_definition_slots(child) : child->node_count;
@@ -5145,12 +5256,10 @@ static sulfur_status attach_subscene(sulfur_scene *scene, uint32_t parent, const
     }
     const sulfur_scene_subscene_mapping base = {.definition = scene->definition_count + 1, .mesh = scene->asset.mesh_count,
         .camera = scene->asset.camera_count, .light = scene->asset.light_count};
-    sulfur_status status = append_subscene_resources(scene, child, base);
+    status = append_subscene_resources(scene, child, base);
     if (status == SULFUR_STATUS_SUCCESS) {
         status = remap_subscene_skins(scene, child, base, subscene);
     }
-    sulfur_scene_node wrapper = sulfur_scene_node_default();
-    wrapper.local = sulfur_transform_scale_uniform_f32((float)scale);
     wrapper.id = (uint64_t)scope << 32;
     uint32_t wrapper_id;
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_add_definition(scene,&wrapper,&wrapper_id);
@@ -5248,20 +5357,28 @@ static sulfur_status reserve_subscene(sulfur_scene *scene, uint32_t parent, cons
 }
 
 sulfur_status sulfur_scene_add_subscene(sulfur_scene *scene, uint32_t parent, const sulfur_scene_asset *child,
-    double scale, uint32_t scope)
+    double scale, uint32_t scope, void (*release)(void *), void *owner)
 {
-    if (scene == NULL || child == NULL || child->native_scene == NULL || scene == child->native_scene) {
+    if (scene == NULL || child == NULL || scene == child->native_scene ||
+        (release == NULL) != (owner == NULL) || (release == NULL && child->native_scene == NULL)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     struct scene_subscene *subscene;
     sulfur_status status = reserve_subscene(scene, parent, child, &subscene);
-    if (status == SULFUR_STATUS_SUCCESS) {
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    if (release == NULL) {
         if (!retain_scene(child->native_scene)) {
             return SULFUR_STATUS_INVALID_RANGE;
         }
         subscene->release = release_scene_resource;
         subscene->owner = child->native_scene;
-        status = attach_subscene(scene, parent, child, scale, scope, subscene);
+    }
+    status = attach_subscene(scene, parent, child, scale, scope, subscene);
+    if (status == SULFUR_STATUS_SUCCESS && release != NULL) {
+        subscene->release = release;
+        subscene->owner = owner;
     }
     return status;
 }

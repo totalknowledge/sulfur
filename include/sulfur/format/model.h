@@ -39,6 +39,8 @@ typedef struct sulfur_model_diagnostic {
     sulfur_gltf_diagnostic gltf;
 } sulfur_model_diagnostic;
 
+sulfur_status sulfur_model_load(const char *location, const sulfur_model_config *config,
+    sulfur_model_diagnostic *diagnostic, sulfur_model **model);
 sulfur_status sulfur_model_load_file(const char *path, const sulfur_model_config *config,
     sulfur_model_diagnostic *diagnostic, sulfur_model **model);
 sulfur_status sulfur_model_load_memory(const void *data, size_t size, const char *source_name,

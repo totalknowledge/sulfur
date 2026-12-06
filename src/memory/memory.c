@@ -4,6 +4,15 @@
 #include <stdlib.h>
 #include <string.h>
 
+struct sulfur_memory_budget *sulfur_memory_budget_create(uint64_t limit)
+{
+    struct sulfur_memory_budget *budget = malloc(sizeof(*budget));
+    if (budget != NULL) {
+        *budget = (struct sulfur_memory_budget){.limit = limit, .references = 1U};
+    }
+    return budget;
+}
+
 bool sulfur_memory_budget_acquire(struct sulfur_memory_budget *budget, uint64_t bytes)
 {
     if (budget == NULL) {

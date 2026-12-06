@@ -1,6 +1,10 @@
 #include <sulfur/format/video/webm.h>
+#include <sulfur/format/audio/webm.h>
+#include <sulfur/format/video/av1.h>
+#include <sulfur/video_playback.h>
 
 #include <stdlib.h>
+#include <string.h>
 
 struct sulfur_webm_video_stream {
     sulfur_webm_reader *reader;
@@ -125,4 +129,185 @@ sulfur_status sulfur_webm_video_stream_read(sulfur_webm_video_stream *stream, si
             return status;
         }
     }
+}
+
+typedef struct webm_playback {
+    sulfur_asset_resource resource;
+    sulfur_webm_reader *video_reader, *audio_reader;
+    sulfur_webm_video_stream *video;
+    sulfur_webm_audio_stream *audio;
+    uint64_t minimum_time, frame_duration;
+} webm_playback;
+
+static void close_playback(void *user)
+{
+    webm_playback *source = user;
+    sulfur_webm_audio_stream_destroy(source->audio);
+    sulfur_webm_video_stream_destroy(source->video);
+    sulfur_webm_reader_destroy(source->audio_reader);
+    sulfur_webm_reader_destroy(source->video_reader);
+    sulfur_asset_resource_release(&source->resource);
+    free(source);
+}
+
+static sulfur_status seek_playback(uint64_t position, void *user)
+{
+    webm_playback *source = user;
+    sulfur_status status = sulfur_webm_video_stream_seek(source->video, position);
+    if (status == SULFUR_STATUS_SUCCESS && source->audio) {
+        status = sulfur_webm_audio_stream_seek(source->audio, position);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        source->minimum_time = position;
+    }
+    return status;
+}
+
+static sulfur_status read_video(void *user, sulfur_video_frame **frame, bool *eof)
+{
+    webm_playback *source = user;
+    for (size_t i = 0; i < 16; ++i) {
+        sulfur_status status = sulfur_webm_video_stream_read(source->video, 4, frame, eof);
+        if (status != SULFUR_STATUS_SUCCESS || !*frame) {
+            return status;
+        }
+        const sulfur_video_frame_desc *desc = sulfur_video_frame_description(*frame);
+        const uint64_t duration = desc->duration_ns ? desc->duration_ns : source->frame_duration;
+        if (desc->timestamp_ns >= source->minimum_time || source->minimum_time - desc->timestamp_ns < duration) {
+            return SULFUR_STATUS_SUCCESS;
+        }
+        sulfur_video_frame_release(*frame);
+        *frame = NULL;
+    }
+    return SULFUR_STATUS_RESOURCE_BUSY;
+}
+
+static sulfur_status read_audio(void *user, sulfur_audio_buffer_view *samples, uint64_t *first_sample, bool *eof)
+{
+    webm_playback *source = user;
+    return sulfur_webm_audio_stream_read(source->audio, 16, samples, first_sample, eof);
+}
+
+static sulfur_status initialize_playback(webm_playback *source, const sulfur_webm_limits *limits,
+    const sulfur_video_load_options *options, sulfur_video_playback **playback)
+{
+    sulfur_status status = sulfur_webm_reader_open_memory(source->resource.data, source->resource.size, limits,
+        &source->video_reader);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    const sulfur_webm_info *info = sulfur_webm_reader_info(source->video_reader);
+    const sulfur_webm_track *video = NULL, *audio = NULL;
+    for (size_t i = 0; i < info->track_count; ++i) {
+        const sulfur_webm_track *track = sulfur_webm_reader_track(source->video_reader, i);
+        if (track->codec == SULFUR_WEBM_AV1 && !video) {
+            video = track;
+        }
+        if (track->codec == SULFUR_WEBM_OPUS && !audio) {
+            audio = track;
+        }
+    }
+    if (!video) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+
+    sulfur_video_context *context = NULL;
+    status = sulfur_video_context_create(1, &context);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_video_context_register(context, sulfur_video_av1_software_backend());
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        sulfur_video_codec_config codec;
+        sulfur_video_codec_config_default(&codec);
+        status = sulfur_webm_video_stream_create(source->video_reader, video->number, context, &codec, NULL, true,
+            &source->video);
+    }
+    sulfur_video_context_destroy(context);
+    if (status == SULFUR_STATUS_SUCCESS && audio && !(options && options->muted)) {
+        status = sulfur_webm_reader_open_memory(source->resource.data, source->resource.size, limits, &source->audio_reader);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_webm_audio_stream_create(source->audio_reader, audio->number, &source->audio);
+        }
+    }
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    source->frame_duration = video->default_duration_ns ? video->default_duration_ns : 33333333;
+    const sulfur_video_playback_source input = {
+        .read_video = read_video, .read_audio = source->audio ? read_audio : NULL, .destroy = close_playback,
+    };
+    return sulfur_video_playback_create_with_source(&(sulfur_video_playback_config){
+        .queue_frames = 4, .preload_frames = 2,
+        .duration_ns = info->duration_ns, .default_frame_duration_ns = source->frame_duration,
+        .seek = seek_playback, .user = source,
+        .events = options ? options->events : NULL, .event_id = options ? options->event_id : 0,
+    }, &input, options ? options->audio : NULL, playback);
+}
+
+static void release_playback_memory(const void *data, void *user)
+{
+    (void)data;
+    free(user);
+}
+
+static sulfur_status load_playback(const char *location, const void *data, size_t size,
+    const sulfur_video_load_options *options, sulfur_video_playback **playback)
+{
+    if (!playback) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *playback = NULL;
+    if (!location && (!data || !size)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_webm_limits limits;
+    sulfur_webm_limits_default(&limits);
+    if (size > limits.max_source_bytes) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    webm_playback *source = calloc(1, sizeof(*source));
+    if (!source) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    if (location) {
+        status = sulfur_asset_load(location, limits.max_source_bytes, &source->resource);
+    } else {
+        void *copy = malloc(size);
+        if (copy) {
+            memcpy(copy, data, size);
+            source->resource = (sulfur_asset_resource){copy, size, release_playback_memory, copy};
+        } else {
+            status = SULFUR_STATUS_ALLOCATION_FAILED;
+        }
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = initialize_playback(source, &limits, options, playback);
+    }
+    if (status != SULFUR_STATUS_SUCCESS) {
+        close_playback(source);
+    }
+    return status;
+}
+
+sulfur_status sulfur_video_load_with_options(const char *location, const sulfur_video_load_options *options,
+    sulfur_video_playback **playback)
+{
+    return load_playback(location, NULL, 0, options, playback);
+}
+
+sulfur_status sulfur_video_load_memory_with_options(const void *data, size_t size, const sulfur_video_load_options *options,
+    sulfur_video_playback **playback)
+{
+    return load_playback(NULL, data, size, options, playback);
+}
+
+sulfur_status sulfur_video_load(const char *location, sulfur_video_playback **playback)
+{
+    return sulfur_video_load_with_options(location, NULL, playback);
+}
+
+sulfur_status sulfur_video_load_memory(const void *data, size_t size, sulfur_video_playback **playback)
+{
+    return sulfur_video_load_memory_with_options(data, size, NULL, playback);
 }

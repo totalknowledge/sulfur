@@ -6,34 +6,6 @@
 
 static _Atomic uint64_t sulfur_next_program_id = 0U;
 
-bool sulfur_compute_features_supported(sulfur_compute_capabilities required,
-                                        sulfur_compute_capabilities enabled)
-{
-    return (!required.integer_8 || enabled.integer_8) &&
-           (!required.integer_16 || enabled.integer_16) &&
-           (!required.integer_32 || enabled.integer_32) &&
-           (!required.integer_64 || enabled.integer_64) &&
-           (!required.float_16 || enabled.float_16) &&
-           (!required.float_32 || enabled.float_32) &&
-           (!required.float_64 || enabled.float_64) &&
-           (!required.storage_buffer_8 || enabled.storage_buffer_8) &&
-           (!required.storage_buffer_16 || enabled.storage_buffer_16) &&
-           (!required.storage_buffer_integer_64 || enabled.storage_buffer_integer_64) &&
-           (!required.storage_buffer_float_16 || enabled.storage_buffer_float_16) &&
-           (!required.storage_buffer_float_32 || enabled.storage_buffer_float_32) &&
-           (!required.storage_buffer_float_64 || enabled.storage_buffer_float_64) &&
-           (!required.atomic_storage_buffer || enabled.atomic_storage_buffer) &&
-           (!required.atomic_storage_image || enabled.atomic_storage_image) &&
-           (!required.subgroup_arithmetic || enabled.subgroup_arithmetic) &&
-           (!required.subgroup_ballot || enabled.subgroup_ballot) &&
-           (!required.subgroup_vote || enabled.subgroup_vote) &&
-           (!required.subgroup_shuffle || enabled.subgroup_shuffle) &&
-           (!required.subgroup_compute || enabled.subgroup_compute) &&
-           (!required.cooperative_matrix || enabled.cooperative_matrix) &&
-           (!required.ray_query || enabled.ray_query) &&
-           (!required.integer_dot_product || enabled.integer_dot_product);
-}
-
 uint32_t sulfur_spirv_find_entry(const uint32_t *words, size_t word_count,
     uint32_t execution_model, const char *entry_point)
 {

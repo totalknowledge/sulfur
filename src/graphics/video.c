@@ -1,5 +1,6 @@
 #include <sulfur/graphics_video.h>
 #include <sulfur/compute.h>
+#include "compute/compute_internal.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -10,7 +11,7 @@
 typedef struct video_conversion {
     uint32_t width, height, chroma_width, chroma_height;
     uint32_t step_x, step_y, depth, full_range;
-    uint32_t transfer, to_video;
+    uint32_t transfer, to_video, premultiplied;
     float kr, kb;
 } video_conversion;
 
@@ -85,11 +86,6 @@ sulfur_status sulfur_graphics_video_create(sulfur_graphics_context *context,
         sulfur_graphics_video_destroy(created);
         return SULFUR_STATUS_UNSUPPORTED;
     }
-    created->rgba = malloc(created->pixels * 4);
-    if (!created->rgba) {
-        sulfur_graphics_video_destroy(created);
-        return SULFUR_STATUS_ALLOCATION_FAILED;
-    }
     static const sulfur_compute_binding_desc bindings[] = {
         {0, SULFUR_COMPUTE_STORAGE_BUFFER, SULFUR_COMPUTE_READ},
         {1, SULFUR_COMPUTE_STORAGE_BUFFER, SULFUR_COMPUTE_WRITE},
@@ -107,13 +103,13 @@ sulfur_status sulfur_graphics_video_create(sulfur_graphics_context *context,
         status = sulfur_compute_program_create(&program, &created->program);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_compute_prepare(created->program, device, &created->pipeline);
+        status = sulfur_compute_prepare_on_device(created->program, device, &created->pipeline);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_buffer_create(device, &buffer, &created->input);
+        status = sulfur_buffer_create_on_device(device, &buffer, &created->input);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_buffer_create(device, &buffer, &created->output);
+        status = sulfur_buffer_create_on_device(device, &buffer, &created->output);
     }
     if (status != SULFUR_STATUS_SUCCESS) {
         sulfur_graphics_video_destroy(created);
@@ -195,16 +191,30 @@ sulfur_status sulfur_graphics_video_update(sulfur_graphics_video *video, const s
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     sulfur_status status = SULFUR_STATUS_SUCCESS;
-    const uint8_t *rgba = video->rgba;
-    if (desc->format == SULFUR_VIDEO_RGBA8) {
-        rgba = planes[0].data;
-    } else if (desc->format == SULFUR_VIDEO_RGB8) {
-        const uint8_t *rgb = planes[0].data;
-        for (size_t i = 0; i < video->pixels; ++i) {
-            memcpy(video->rgba + i * 4, rgb + i * 3, 3);
-            video->rgba[i * 4 + 3] = 255;
+    const uint8_t *rgba = planes[0].data;
+    if (desc->format == SULFUR_VIDEO_RGB8 ||
+        (desc->format == SULFUR_VIDEO_RGBA8 && planes[0].stride != (size_t)video->width * 4U)) {
+        if (!video->rgba) {
+            video->rgba = malloc(video->pixels * 4U);
+            if (!video->rgba) {
+                return SULFUR_STATUS_ALLOCATION_FAILED;
+            }
         }
-    } else {
+        const uint8_t *pixels = planes[0].data;
+        for (size_t y = 0; y < video->height; ++y) {
+            const uint8_t *src = pixels + y * planes[0].stride;
+            uint8_t *dst = video->rgba + y * video->width * 4U;
+            if (desc->format == SULFUR_VIDEO_RGBA8) {
+                memcpy(dst, src, (size_t)video->width * 4U);
+            } else {
+                for (size_t x = 0; x < video->width; ++x) {
+                    memcpy(dst + x * 4U, src + x * 3U, 3U);
+                    dst[x * 4U + 3U] = 255U;
+                }
+            }
+        }
+        rgba = video->rgba;
+    } else if (desc->format != SULFUR_VIDEO_RGBA8) {
         video_conversion conversion;
         status = conversion_for(desc, false, &conversion);
         void *data;
@@ -219,12 +229,11 @@ sulfur_status sulfur_graphics_video_update(sulfur_graphics_video *video, const s
         if (status == SULFUR_STATUS_SUCCESS) {
             status = convert(video, &conversion);
         }
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_buffer_read(video->output, 0, video->rgba, video->pixels * 4);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
         }
-    }
-    if (status != SULFUR_STATUS_SUCCESS) {
-        return status;
+        return graphics_texture_upload_rgba_buffer(video->context, video->width, video->height,
+            video->output, &video->texture);
     }
     if (!video->texture) {
         return sulfur_graphics_texture_create(video->context, video->width, video->height, rgba, &video->texture);
@@ -251,12 +260,10 @@ sulfur_status sulfur_graphics_video_capture(sulfur_graphics_video *video,
     video_conversion conversion;
     sulfur_status status = conversion_for(desc, true, &conversion);
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_graphics_target_read_rgba8(target, video->rgba, video->pixels * 4);
+        status = graphics_target_copy_pixels(target, video->input, false);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_buffer_write(video->input, 0, video->rgba, video->pixels * 4);
-    }
-    if (status == SULFUR_STATUS_SUCCESS) {
+        conversion.premultiplied = target->offscreen_texture->premultiplied;
         status = convert(video, &conversion);
     }
     void *data;
@@ -269,4 +276,15 @@ sulfur_status sulfur_graphics_video_capture(sulfur_graphics_video *video,
         status = sulfur_buffer_unmap(video->output);
     }
     return status;
+}
+
+static sulfur_status capture_source(void *context, void *target, sulfur_video_frame *frame)
+{
+    return sulfur_graphics_video_capture(context, target, frame);
+}
+
+sulfur_video_capture_source sulfur_graphics_video_capture_source(sulfur_graphics_video *video,
+    sulfur_graphics_target *target)
+{
+    return (sulfur_video_capture_source){.capture = capture_source, .context = video, .target = target};
 }

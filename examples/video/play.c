@@ -1,7 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
 
-#include <sulfur/format/video/av1.h>
-#include <sulfur/format/video/webm.h>
 #include <sulfur/graphics_video.h>
 #include <sulfur/video_playback.h>
 #include <sulfur/window.h>
@@ -21,24 +19,6 @@
     } \
 } while (false)
 
-typedef struct pane_source {
-    sulfur_webm_video_stream *stream;
-    sulfur_video_frame *pending;
-    bool eof;
-} pane_source;
-
-static sulfur_status seek(uint64_t timestamp_ns, void *user)
-{
-    pane_source *source = user;
-    const sulfur_status status = sulfur_webm_video_stream_seek(source->stream, timestamp_ns);
-    if (status == SULFUR_STATUS_SUCCESS) {
-        sulfur_video_frame_release(source->pending);
-        source->pending = NULL;
-        source->eof = false;
-    }
-    return status;
-}
-
 static uint64_t monotonic_ns(void)
 {
     struct timespec time;
@@ -48,43 +28,15 @@ static uint64_t monotonic_ns(void)
     return (uint64_t)time.tv_sec * 1000000000ULL + time.tv_nsec;
 }
 
-static sulfur_status feed(pane_source *source, sulfur_video_playback *playback)
-{
-    for (size_t i = 0; i < 4 && !source->eof; ++i) {
-        sulfur_status status = SULFUR_STATUS_SUCCESS;
-        if (!source->pending) {
-            status = sulfur_webm_video_stream_read(source->stream, 4, &source->pending, &source->eof);
-            if (status == SULFUR_STATUS_RESOURCE_BUSY) {
-                return SULFUR_STATUS_SUCCESS;
-            }
-            if (status != SULFUR_STATUS_SUCCESS) {
-                return status;
-            }
-            if (source->eof) {
-                sulfur_video_playback_end_input(playback);
-                break;
-            }
-        }
-        status = sulfur_video_playback_queue(playback, source->pending);
-        if (status == SULFUR_STATUS_RESOURCE_BUSY) {
-            return SULFUR_STATUS_SUCCESS;
-        }
-        if (status != SULFUR_STATUS_SUCCESS) {
-            return status;
-        }
-        sulfur_video_frame_release(source->pending);
-        source->pending = NULL;
-    }
-    return SULFUR_STATUS_SUCCESS;
-}
-
 int main(int argc, char **argv)
 {
     unsigned long frame_limit = 0;
-    bool spatial = false, options_valid = argc >= 2;
+    bool spatial = false, muted = false, options_valid = argc >= 2;
     for (int i = 2; i < argc && options_valid; ++i) {
         if (!strcmp(argv[i], "--spatial")) {
             spatial = true;
+        } else if (!strcmp(argv[i], "--muted")) {
+            muted = true;
         } else if (!strcmp(argv[i], "--frames") && i + 1 < argc) {
             char *end;
             errno = 0;
@@ -95,40 +47,25 @@ int main(int argc, char **argv)
         }
     }
     if (!options_valid) {
-        fprintf(stderr, "Usage: %s INPUT.webm [--frames N] [--spatial]\n", argv[0]);
+        fprintf(stderr, "Usage: %s LOCATION [--frames N] [--spatial] [--muted]\n", argv[0]);
         return EXIT_FAILURE;
     }
-    sulfur_webm_reader *reader = NULL;
-    sulfur_video_context *context = NULL;
     sulfur_video_playback *playback = NULL;
     sulfur_window_context *windows = NULL;
     sulfur_window *window = NULL;
     sulfur_graphics_video *video = NULL;
     sulfur_graphics_geometry *screen = NULL;
     sulfur_video_frame *frame = NULL;
-    pane_source source = {0};
     sulfur_status status;
-    sulfur_webm_limits limits;
-    sulfur_webm_limits_default(&limits);
-    TRY(sulfur_webm_reader_open_file(argv[1], &limits, &reader));
-    TRY(sulfur_video_context_create(1, &context));
-    TRY(sulfur_video_context_register(context, sulfur_video_av1_software_backend()));
-    sulfur_video_codec_config codec;
-    sulfur_video_codec_config_default(&codec);
-    TRY(sulfur_webm_video_stream_create(reader, 0, context, &codec, NULL, true, &source.stream));
-    const uint64_t duration = sulfur_webm_reader_info(reader)->duration_ns;
-    const sulfur_video_playback_config playback_config = {
-        .queue_frames = 8, .preload_frames = 2, .duration_ns = duration,
-        .default_frame_duration_ns = 33333333, .seek = seek, .user = &source,
-    };
-    TRY(sulfur_video_playback_create(&playback_config, &playback));
+    TRY(sulfur_video_load_with_options(argv[1], &(sulfur_video_load_options){.muted = muted}, &playback));
+    const uint64_t duration = sulfur_video_playback_duration(playback);
     if (duration) {
         TRY(sulfur_video_playback_loop(playback, true, 0, duration));
     }
     TRY(sulfur_window_context_create(&windows));
     sulfur_window_config config;
     sulfur_window_config_default(&config);
-    config.title = "Sulfur WebM Playback";
+    config.title = "Sulfur Video Playback";
     config.width = 960;
     config.height = 540;
     TRY(sulfur_window_create(windows, &config, &window));
@@ -154,7 +91,6 @@ int main(int argc, char **argv)
         if (sulfur_window_should_close(window)) {
             break;
         }
-        TRY(feed(&source, playback));
         TRY(sulfur_video_playback_update(playback, monotonic_ns(), NULL, &frame));
         if (frame) {
             const sulfur_video_frame_desc *desc = sulfur_video_frame_description(frame);
@@ -205,11 +141,7 @@ int main(int argc, char **argv)
     }
 cleanup:
     sulfur_video_frame_release(frame);
-    sulfur_video_frame_release(source.pending);
     sulfur_video_playback_destroy(playback);
-    sulfur_webm_video_stream_destroy(source.stream);
-    sulfur_video_context_destroy(context);
-    sulfur_webm_reader_destroy(reader);
     sulfur_graphics_geometry_release(screen);
     sulfur_graphics_video_destroy(video);
     sulfur_window_destroy(window);

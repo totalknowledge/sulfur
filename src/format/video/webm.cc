@@ -344,6 +344,29 @@ sulfur_status walk(sulfur_webm_reader &reader, cursor &position)
 
 }
 
+extern "C" sulfur_status sulfur_webm_reader_open(const char *location, const sulfur_webm_limits *limits,
+    sulfur_webm_reader **reader) try
+{
+    if (!location || !valid_limits(limits) || !reader) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *reader = nullptr;
+    if (location[std::strcspn(location, ":/")] != ':') {
+        return sulfur_webm_reader_open_file(location, limits, reader);
+    }
+    auto created = std::make_unique<sulfur_webm_reader>();
+    created->limits = *limits;
+    const auto status = sulfur_asset_load(location, limits->max_source_bytes, &created->source.resource);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    created->source.data = static_cast<const unsigned char *>(created->source.resource.data);
+    created->source.size = created->source.resource.size;
+    return created->source.size > 0 ? finish_open(created, reader) : SULFUR_STATUS_INVALID_RANGE;
+} catch (const std::bad_alloc &) {
+    return SULFUR_STATUS_ALLOCATION_FAILED;
+}
+
 extern "C" sulfur_status sulfur_webm_reader_open_file(const char *path, const sulfur_webm_limits *limits,
     sulfur_webm_reader **reader) try
 {
@@ -351,6 +374,9 @@ extern "C" sulfur_status sulfur_webm_reader_open_file(const char *path, const su
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     *reader = nullptr;
+    if (path[std::strcspn(path, ":/")] == ':') {
+        return sulfur_webm_reader_open(path, limits, reader);
+    }
     auto created = std::make_unique<sulfur_webm_reader>();
     created->limits = *limits;
     const int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);

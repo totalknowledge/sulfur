@@ -49,6 +49,8 @@ typedef struct sulfur_graphics_mesh_draw {
  * this call returns. All sections share one vertex and one index buffer. */
 sulfur_status sulfur_graphics_mesh_create(sulfur_graphics_context *context,
     const sulfur_mesh_asset *asset, sulfur_graphics_mesh **mesh);
+sulfur_status sulfur_graphics_mesh_create_from_primitive(sulfur_graphics_context *context,
+    const sulfur_primitive_mesh *primitive, sulfur_graphics_mesh **mesh);
 sulfur_status sulfur_graphics_mesh_create_with_shared_images(sulfur_graphics_mesh *owner, const sulfur_mesh_asset *asset,
     sulfur_graphics_mesh **mesh);
 sulfur_status sulfur_graphics_mesh_create_material_variant(sulfur_graphics_mesh *mesh, const sulfur_mesh_asset *asset,

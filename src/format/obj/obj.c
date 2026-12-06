@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -99,6 +100,7 @@ typedef struct obj_parser {
     const char *object;
     const char *group;
     const char *file;
+    char *local_root;
     size_t line;
     int root;
     locale_t locale;
@@ -637,9 +639,19 @@ static sulfur_status parse_primitive(obj_parser *parser, sulfur_mesh_topology to
     return SULFUR_STATUS_SUCCESS;
 }
 
+static bool shared_reference(const obj_parser *parser, const char *base, const char *path)
+{
+    return parser->config.resolve_relative != NULL || asset_location_available(path) ||
+        strncasecmp(path, "data:", 5U) == 0 ||
+        (parser->config.resolve == NULL && asset_location_is_remote(base));
+}
+
 static sulfur_status normalized_path(obj_parser *parser, const char *base, const char *path,
     uint32_t *id)
 {
+    if (shared_reference(parser, base, path)) {
+        return intern(parser, path, id);
+    }
     if (*path == '\0' || *path == '/' || strchr(path, ':') != NULL || strchr(path, '\\') != NULL) {
         return fail(parser, SULFUR_STATUS_INVALID_ARGUMENT, "expected a relative asset path");
     }
@@ -985,7 +997,8 @@ static sulfur_status resolve_callback(const char *path, size_t limit, void *user
     return status;
 }
 
-static sulfur_status resolve(obj_parser *parser, const char *path, sulfur_obj_resource *resource)
+static sulfur_status resolve(obj_parser *parser, const char *path, sulfur_obj_resource *resource,
+    const char **effective)
 {
     if (parser->references == parser->config.max_references) {
         return fail(parser, SULFUR_STATUS_INVALID_RANGE, "referenced asset count limit exceeded");
@@ -1002,11 +1015,36 @@ static sulfur_status resolve(obj_parser *parser, const char *path, sulfur_obj_re
     sulfur_obj_profile *profile = parser->config.profile;
     uint64_t start = profile ? obj_time() : 0;
     sulfur_status status;
-    if (parser->config.resolve != NULL) {
+    const bool shared_path = shared_reference(parser, parser->file, path);
+    if (shared_path || parser->config.resolve != NULL) {
         sulfur_asset_resource shared;
         sulfur_asset_location location;
-        status = asset_resolve(parser->file,path,limit,true,NULL,resolve_callback,parser,&shared,&location,NULL);
-        *resource = (sulfur_obj_resource){shared.data,shared.size,shared.release,shared.user};
+        char *local_source = NULL;
+        if (shared_path && parser->local_root != NULL && parser->config.resolve_relative == NULL &&
+            !asset_location_is_uri(parser->file)) {
+            const char *separator = strcmp(parser->local_root, "/") == 0 ? "" : "/";
+            if (asprintf(&local_source, "%s%s%s", parser->local_root, separator, parser->file) < 0) {
+                return fail(parser, SULFUR_STATUS_ALLOCATION_FAILED, "cannot retain the containing asset location");
+            }
+        }
+        status = asset_resolve(local_source != NULL ? local_source : parser->file, path, limit, true,
+            parser->config.resolve_relative, shared_path ? NULL : resolve_callback,
+            shared_path ? parser->config.resolve_user : parser, &shared, &location, NULL);
+        free(local_source);
+        if (status == SULFUR_STATUS_SUCCESS && effective != NULL) {
+            const char *identity = location.effective != NULL ? location.effective : location.resolved;
+            if (identity != NULL) {
+                uint32_t id;
+                status = intern(parser, identity, &id);
+                if (status == SULFUR_STATUS_SUCCESS) {
+                    *effective = name_at(parser, id);
+                }
+            }
+        }
+        if (status != SULFUR_STATUS_SUCCESS) {
+            sulfur_asset_resource_release(&shared);
+        }
+        *resource = (sulfur_obj_resource){shared.data, shared.size, shared.release, shared.user};
     } else {
         obj_array copy = {0};
         size_t length = strlen(path) + 1;
@@ -1047,7 +1085,7 @@ static sulfur_status parse_text(obj_parser *parser, const void *data, size_t siz
 static sulfur_status load_library(obj_parser *parser, const char *path)
 {
     const bool resolve_library = parser->config.load_materials &&
-        (parser->root >= 0 || parser->config.resolve != NULL);
+        (parser->root >= 0 || parser->config.resolve != NULL || shared_reference(parser, parser->file, path));
     uint32_t id;
     sulfur_status status = resolve_library ? normalized_path(parser, parser->file, path, &id) :
         intern(parser, path, &id);
@@ -1073,9 +1111,10 @@ static sulfur_status load_library(obj_parser *parser, const char *path)
     size_t line = parser->line;
     const char *library = entry->text;
     sulfur_obj_resource resource = {0};
-    status = resolve(parser, library, &resource);
+    const char *effective = library;
+    status = resolve(parser, library, &resource, &effective);
     if (status == SULFUR_STATUS_SUCCESS) {
-        parser->file = library;
+        parser->file = effective;
         status = parse_text(parser, resource.data, resource.size, true);
         release_resource(parser, &resource);
     }
@@ -1185,15 +1224,31 @@ static sulfur_status load_image(obj_parser *parser, sulfur_mesh_map *map)
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
+    const bool shared_path = shared_reference(parser, parser->file, map->path);
     obj_name *entry = (obj_name *)parser->obj->names.data + name;
-    if (entry->image != OBJ_NONE) {
+    if (!shared_path && entry->image != OBJ_NONE) {
         map->image = entry->image;
         return SULFUR_STATUS_SUCCESS;
     }
     sulfur_obj_resource resource = {0};
-    status = resolve(parser, map->path, &resource);
+    const char *effective = NULL;
+    status = resolve(parser, map->path, &resource, &effective);
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
+    }
+    if (effective != NULL) {
+        map->path = effective;
+        status = intern(parser, effective, &name);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            release_resource(parser, &resource);
+            return status;
+        }
+    }
+    entry = (obj_name *)parser->obj->names.data + name;
+    if ((!shared_path || effective != NULL) && entry->image != OBJ_NONE) {
+        map->image = entry->image;
+        release_resource(parser, &resource);
+        return SULFUR_STATUS_SUCCESS;
     }
     size_t limit = parser->config.max_decoded_bytes - parser->decoded_bytes;
     size_t available = parser->config.max_retained_bytes - parser->bytes;
@@ -1235,14 +1290,17 @@ static sulfur_status load_image(obj_parser *parser, sulfur_mesh_map *map)
         sulfur_image_destroy(image);
         return status;
     }
-    map->image = entry->image = (uint32_t)parser->images.count++;
+    map->image = (uint32_t)parser->images.count++;
+    if (!shared_path || effective != NULL) {
+        entry->image = map->image;
+    }
     ((sulfur_mesh_image *)parser->images.data)[map->image] = (sulfur_mesh_image){.path = map->path, .image = image, .has_transparency = alpha};
     return SULFUR_STATUS_SUCCESS;
 }
 
 static sulfur_status load_images(obj_parser *parser)
 {
-    if (!parser->config.load_textures || (parser->root < 0 && parser->config.resolve == NULL)) {
+    if (!parser->config.load_textures) {
         return SULFUR_STATUS_SUCCESS;
     }
     obj_material *materials = parser->materials.data;
@@ -1253,7 +1311,8 @@ static sulfur_status load_images(obj_parser *parser)
         obj_material *entry = materials + i;
         for (unsigned j = 0U; j < OBJ_MAP_COUNT && status == SULFUR_STATUS_SUCCESS; ++j) {
             sulfur_mesh_map *map = obj_material_map(&entry->material,j);
-            if (map->path != NULL) {
+            if (map->path != NULL && (parser->root >= 0 || parser->config.resolve != NULL ||
+                shared_reference(parser, entry->map_files[j], map->path))) {
                 parser->file = entry->map_files[j];
                 parser->line = entry->map_lines[j];
                 status = load_image(parser,map);
@@ -1430,7 +1489,9 @@ static sulfur_status open_source(obj_parser *parser, const char *path, bool mtl,
                         open(canonical, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK),
                         parser->config.max_source_bytes, source);
                     if (status == SULFUR_STATUS_SUCCESS) {
-                        parser->file = name_at(parser, name);
+                        parser->file = parser->config.resolve_relative != NULL ? path : name_at(parser, name);
+                        parser->local_root = root;
+                        root = NULL;
                     }
                 }
             }
@@ -1491,7 +1552,8 @@ static sulfur_status load(const void *data, size_t size, const char *source_name
         if (profile != NULL) {
             profile->read_ns += obj_time() - start;
         }
-    } else if (source_name != NULL && (parser.config.resolve != NULL || mtl)) {
+    } else if (source_name != NULL && !asset_location_is_remote(source_name) &&
+        parser.config.resolve_relative == NULL && (parser.config.resolve != NULL || mtl)) {
         uint32_t id;
         status = normalized_path(&parser, NULL, source_name, &id);
         if (status == SULFUR_STATUS_SUCCESS) {
@@ -1534,6 +1596,7 @@ static sulfur_status load(const void *data, size_t size, const char *source_name
     if (parser.root >= 0) {
         close(parser.root);
     }
+    free(parser.local_root);
     if (parser.locale != (locale_t)0) {
         freelocale(parser.locale);
     }
@@ -1551,16 +1614,61 @@ static sulfur_status load(const void *data, size_t size, const char *source_name
     return status;
 }
 
+static sulfur_status load_location(const char *path, const sulfur_obj_config *config, bool mtl,
+    sulfur_obj_diagnostic *diagnostic, sulfur_obj **out)
+{
+    if (!asset_location_is_uri(path)) {
+        return load(NULL, 0, path, true, mtl, config, diagnostic, out);
+    }
+    if (diagnostic != NULL) {
+        *diagnostic = (sulfur_obj_diagnostic){0};
+    }
+    if (out == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *out = NULL;
+    if (strncasecmp(path, "file:", 5) == 0) {
+        char *local;
+        sulfur_status status = asset_file_uri_path(path, &local);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = load(NULL, 0, local, true, mtl, config, diagnostic, out);
+        }
+        free(local);
+        return status;
+    }
+    sulfur_obj_config defaults;
+    sulfur_obj_config_default(&defaults);
+    asset_load_scope scope = {0};
+    const bool owner = asset_scope_begin(&scope);
+    sulfur_asset_resource resource;
+    sulfur_asset_location identity;
+    sulfur_status status = asset_load_location(path, config != NULL ? config->max_source_bytes :
+        defaults.max_source_bytes, NULL, &resource, &identity);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = load(resource.data, resource.size, identity.effective, false, mtl, config, diagnostic, out);
+    } else {
+        obj_parser parser = {.diagnostic = diagnostic, .file = path};
+        fail(&parser, status, identity.failure_reason[0] != '\0' ? identity.failure_reason : sulfur_status_string(status));
+    }
+    sulfur_asset_resource_release(&resource);
+    asset_scope_end(&scope, owner);
+    return status;
+}
+
 sulfur_status sulfur_obj_load_file(const char *path, const sulfur_obj_config *config,
     sulfur_obj_diagnostic *diagnostic, sulfur_obj **obj)
 {
-    return load(NULL, 0, path, true, false, config, diagnostic, obj);
+    return load_location(path, config, false, diagnostic, obj);
 }
 
 sulfur_status sulfur_obj_load_memory(const void *data, size_t size, const char *source_name,
     const sulfur_obj_config *config, sulfur_obj_diagnostic *diagnostic, sulfur_obj **obj)
 {
-    return load(data, size, source_name, false, false, config, diagnostic, obj);
+    asset_load_scope scope = {0};
+    const bool owner = asset_scope_begin(&scope);
+    const sulfur_status status = load(data, size, source_name, false, false, config, diagnostic, obj);
+    asset_scope_end(&scope, owner);
+    return status;
 }
 
 sulfur_status sulfur_obj_load_string(const char *text, const char *source_name,
@@ -1577,11 +1685,15 @@ sulfur_status sulfur_obj_load_string(const char *text, const char *source_name,
 sulfur_status sulfur_mtl_load_file(const char *path, const sulfur_obj_config *config,
     sulfur_obj_diagnostic *diagnostic, sulfur_obj **library)
 {
-    return load(NULL, 0, path, true, true, config, diagnostic, library);
+    return load_location(path, config, true, diagnostic, library);
 }
 
 sulfur_status sulfur_mtl_load_memory(const void *data, size_t size, const char *source_name,
     const sulfur_obj_config *config, sulfur_obj_diagnostic *diagnostic, sulfur_obj **library)
 {
-    return load(data, size, source_name, false, true, config, diagnostic, library);
+    asset_load_scope scope = {0};
+    const bool owner = asset_scope_begin(&scope);
+    const sulfur_status status = load(data, size, source_name, false, true, config, diagnostic, library);
+    asset_scope_end(&scope, owner);
+    return status;
 }

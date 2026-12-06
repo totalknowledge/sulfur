@@ -2,6 +2,8 @@
 #define SULFUR_FORMAT_ASSET_IO_INTERNAL_H
 
 #include <sulfur/format/asset.h>
+#include <sulfur/cache.h>
+#include <sulfur/network.h>
 #include <time.h>
 
 typedef struct asset_deadline {
@@ -62,6 +64,32 @@ sulfur_status asset_diagnostic(sulfur_asset_diagnostic *diagnostic, sulfur_asset
 sulfur_status asset_resolve(const char *source, const char *reference, size_t limit, bool allow_empty,
     sulfur_asset_resolve_relative_fn relative, sulfur_asset_resolve_fn legacy, void *user,
     sulfur_asset_resource *resource, sulfur_asset_location *location, sulfur_asset_diagnostic *diagnostic);
+
+typedef struct asset_load_scope {
+    sulfur_cache *cache;
+    sulfur_cache_entry *alias;
+    uint32_t class_id;
+    const asset_deadline *deadline;
+    const sulfur_http_config *http, *cache_http;
+    sulfur_asset_location *failure;
+    size_t limit;
+    const char *source, *root, *previous_root;
+    const asset_deadline *previous_deadline;
+    bool network_references;
+} asset_load_scope;
+
+sulfur_status asset_file_uri_path(const char *uri, char **path);
+bool asset_location_is_uri(const char *location);
+bool asset_location_is_remote(const char *location);
+bool asset_location_available(const char *location);
+bool asset_scope_begin(asset_load_scope *scope);
+void asset_scope_end(asset_load_scope *scope, bool owner);
+sulfur_status asset_load_location(const char *path, size_t max_bytes, const asset_deadline *deadline,
+    sulfur_asset_resource *resource, sulfur_asset_location *location);
+sulfur_status asset_resolve_location(const char *source, const char *reference, size_t max_bytes,
+    void *user, sulfur_asset_resource *resource, sulfur_asset_location *location);
+sulfur_status filesystem_resource(asset_budget *budget, const asset_uri_policy *policy,
+    const char *uri, size_t limit, asset_uri_resource *destination, sulfur_asset_diagnostic *diagnostic);
 
 typedef enum asset_path_result {
     ASSET_PATH_VALID,

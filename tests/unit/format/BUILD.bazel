@@ -93,7 +93,7 @@ cc_test(
     srcs = ["x3d_script_test.c"],
     data = ["//:sulfur_embed_javascript_worker"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    deps = ["//:sulfur_execution_policy", "//:sulfur_format_x3d_static_scene", "@cmocka//:cmocka"],
+    deps = ["//:sulfur_execution_policy", "//:sulfur_format_scene_document", "//:sulfur_format_x3d_static_scene", "@cmocka//:cmocka"],
     target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
 )
 
@@ -116,5 +116,5 @@ cc_test(
     srcs = ["scene_document_test.c"],
     data = ["//examples/graphics:fbx_assets"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    deps = ["//:sulfur_format_scene_document", "@cmocka//:cmocka"],
+    deps = ["//:sulfur_format_asset", "//:sulfur_format_image", "//:sulfur_format_scene_document", "//:sulfur_format_x3d_static_scene", "@cmocka//:cmocka"],
 )

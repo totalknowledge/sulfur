@@ -1,4 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
+#include "compute/compute_internal.h"
 #include "benchmarks/sulfur_compute_helper.h"
 
 #include <stdio.h>
@@ -172,7 +173,7 @@ bool sulfur_bench_buffer_create(sulfur_bench_compute *sc, uint64_t size, sulfur_
                  SULFUR_BUFFER_TRANSFER_DESTINATION,
         .preference = SULFUR_MEMORY_DEVICE,
     };
-    return sulfur_buffer_create(sc->device, &desc, out) == SULFUR_STATUS_SUCCESS;
+    return sulfur_buffer_create_on_device(sc->device, &desc, out) == SULFUR_STATUS_SUCCESS;
 }
 
 bool sulfur_bench_upload(sulfur_bench_compute *sc, sulfur_buffer *dst, const void *src,
@@ -194,7 +195,7 @@ bool sulfur_bench_upload(sulfur_bench_compute *sc, sulfur_buffer *dst, const voi
             .usage = SULFUR_BUFFER_TRANSFER_SOURCE,
             .preference = SULFUR_MEMORY_UPLOAD,
         };
-        if (sulfur_buffer_create(sc->device, &desc, &sc->upload_staging) != SULFUR_STATUS_SUCCESS) {
+        if (sulfur_buffer_create_on_device(sc->device, &desc, &sc->upload_staging) != SULFUR_STATUS_SUCCESS) {
             return false;
         }
         sc->upload_cap = size;
@@ -234,7 +235,7 @@ bool sulfur_bench_readback(sulfur_bench_compute *sc, sulfur_buffer *src, void *d
             .usage = SULFUR_BUFFER_TRANSFER_DESTINATION,
             .preference = SULFUR_MEMORY_READBACK,
         };
-        if (sulfur_buffer_create(sc->device, &desc, &sc->readback_staging) !=
+        if (sulfur_buffer_create_on_device(sc->device, &desc, &sc->readback_staging) !=
             SULFUR_STATUS_SUCCESS) {
             return false;
         }
@@ -296,7 +297,7 @@ bool sulfur_bench_pipeline_create_features(sulfur_bench_compute *sc, const void 
     if (sulfur_compute_program_create(&desc, &out->program) != SULFUR_STATUS_SUCCESS) {
         return false;
     }
-    if (sulfur_compute_prepare(out->program, sc->device, &out->pipeline) != SULFUR_STATUS_SUCCESS) {
+    if (sulfur_compute_prepare_on_device(out->program, sc->device, &out->pipeline) != SULFUR_STATUS_SUCCESS) {
         sulfur_compute_program_destroy(out->program);
         out->program = NULL;
         return false;

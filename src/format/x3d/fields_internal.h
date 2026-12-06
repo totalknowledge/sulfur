@@ -44,4 +44,40 @@ const sulfur_x3d_document_diagnostic *x3d_document_proto_diagnostics(const sulfu
 sulfur_status x3d_document_resolve_reference(const sulfur_x3d_document *document,uint32_t id,const char *reference,
     size_t max_bytes,sulfur_asset_resource *resource,sulfur_asset_location *location);
 
+#ifdef SULFUR_X3D_SCENE_DOCUMENT
+#include <sulfur/format/x3d_static_scene.h>
+
+typedef struct sulfur_x3d_scene_document_api {
+    typeof(sulfur_x3d_config_default) *config_default;
+    typeof(sulfur_x3d_destroy) *destroy;
+    typeof(sulfur_x3d_document_convert) *document_convert;
+    typeof(sulfur_x3d_document_destroy) *document_destroy;
+    typeof(sulfur_x3d_document_load_file) *document_load_file;
+    typeof(sulfur_x3d_document_load_memory) *document_load_memory;
+    typeof(sulfur_x3d_get_config) *get_config;
+    typeof(sulfur_x3d_get_scene) *get_scene;
+    typeof(sulfur_x3d_get_scene_info) *get_scene_info;
+    typeof(sulfur_x3d_inline_job_cancel) *inline_job_cancel;
+    typeof(sulfur_x3d_inline_job_destroy) *inline_job_destroy;
+    typeof(sulfur_x3d_inline_job_load) *inline_job_load;
+    typeof(sulfur_x3d_route_count) *route_count;
+    typeof(sulfur_x3d_runtime_cancel_input) *runtime_cancel_input;
+    typeof(sulfur_x3d_runtime_complete_inline) *runtime_complete_inline;
+    typeof(sulfur_x3d_runtime_create) *runtime_create;
+    typeof(sulfur_x3d_runtime_destroy) *runtime_destroy;
+    typeof(sulfur_x3d_runtime_diagnostics) *runtime_diagnostics;
+    typeof(sulfur_x3d_runtime_enable_audio) *runtime_enable_audio;
+    typeof(sulfur_x3d_runtime_enable_scripts_with_permission) *runtime_enable_scripts_with_permission;
+    typeof(sulfur_x3d_runtime_inline_deadline) *runtime_inline_deadline;
+    typeof(sulfur_x3d_runtime_key_input) *runtime_key_input;
+    typeof(sulfur_x3d_runtime_pointer) *runtime_pointer;
+    typeof(sulfur_x3d_runtime_shutdown_scripts) *runtime_shutdown_scripts;
+    typeof(sulfur_x3d_runtime_step) *runtime_step;
+    typeof(sulfur_x3d_runtime_take_inline) *runtime_take_inline;
+    typeof(sulfur_x3d_select_viewpoint_at) *select_viewpoint_at;
+} sulfur_x3d_scene_document_api;
+
+const sulfur_x3d_scene_document_api *sulfur_x3d_scene_document_adapter(void);
+#endif
+
 #endif

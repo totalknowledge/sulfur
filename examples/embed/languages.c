@@ -1,6 +1,4 @@
 #include <sulfur/embed/binding.h>
-#include <sulfur/embed/javascript.h>
-#include <sulfur/embed/python.h>
 #include <sulfur/embed/runtime.h>
 #include <sulfur/math.h>
 
@@ -76,13 +74,10 @@ static void unborrow(void *user)
     (void)user;
 }
 
-static sulfur_status prepare(demo *example, const sulfur_embed_adapter *adapter,
+static sulfur_status prepare(demo *example, const char *language,
     const sulfur_embed_value *samples, sulfur_embed_context **context, bool python)
 {
-    sulfur_status status = sulfur_embed_context_create(adapter, NULL, context, NULL);
-    if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_embed_context_initialize(*context);
-    }
+    sulfur_status status = sulfur_embed_context_open(language, NULL, context, NULL);
     const sulfur_embed_binding bindings[] = {
         {.name = "sulfur_sum", .kind = SULFUR_EMBED_BIND_FUNCTION, .as.function = {sum, example}},
         {.name = "record", .kind = SULFUR_EMBED_BIND_FUNCTION, .as.function = {record, example}},
@@ -116,7 +111,7 @@ int main(int argc, char **argv)
 {
     demo example = {0};
     sulfur_embed_context *contexts[2] = {0};
-    const sulfur_embed_adapter *adapters[] = {sulfur_embed_python_adapter(), sulfur_embed_javascript_adapter()};
+    const char *languages[] = {"python", "javascript"};
     double data[] = {1.0, 2.0, 3.0, 4.0};
     const size_t length = sizeof data / sizeof data[0];
     sulfur_embed_value samples = {
@@ -133,7 +128,7 @@ int main(int argc, char **argv)
         status = sulfur_embed_value_own(&samples, unborrow, NULL);
     }
     for (size_t i = 0; i < 2U && status == SULFUR_STATUS_SUCCESS; ++i) {
-        status = prepare(&example, adapters[i], &samples, &contexts[i], i == 0U);
+        status = prepare(&example, languages[i], &samples, &contexts[i], i == 0U);
     }
     const sulfur_embed_request run = {.operation = SULFUR_EMBED_CALL, .as.call.name = "run"};
     for (size_t i = 0; i < 2U && status == SULFUR_STATUS_SUCCESS; ++i) {
@@ -144,7 +139,7 @@ int main(int argc, char **argv)
             status = sulfur_embed_value_to_f64(&result, &value);
         }
         if (status == SULFUR_STATUS_SUCCESS && value == 10.0) {
-            printf("%s delegated the sum to Sulfur Math: %.1f\n", adapters[i]->name, value);
+            printf("%s delegated the sum to Sulfur Math: %.1f\n", languages[i], value);
         } else if (status == SULFUR_STATUS_SUCCESS) {
             status = SULFUR_STATUS_INVALID_PROGRAM;
         }
@@ -162,7 +157,7 @@ int main(int argc, char **argv)
         for (size_t i = 0; i < 2U; ++i) {
             const sulfur_embed_diagnostic *error = sulfur_embed_last_diagnostic(contexts[i]);
             if (error != NULL && error->kind != SULFUR_EMBED_ERROR_NONE) {
-                fprintf(stderr, "%s: %s\n", adapters[i]->name, error->message);
+                fprintf(stderr, "%s: %s\n", languages[i], error->message);
             }
         }
     }

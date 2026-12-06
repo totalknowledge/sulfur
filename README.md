@@ -21,18 +21,58 @@ Sulfur is intended to support:
 
 Capabilities are independent. A command-line numerical application should not require windowing or graphics initialization, and an offscreen graphics application should not require a window or UI.
 
-## Architectural Direction
+## Architectural Contract
 
-- Computation is a fundamental capability, independent of graphics.
-- Graphics, windowing, input, and UI have separate public responsibilities and explicit dependencies.
-- Native CPU execution and Vulkan execution may coexist.
-- GPU acceleration is not assumed to be preferable for every workload.
-- Unnecessary CPU/GPU data transfers and unused subsystem initialization should be avoided.
-- Platform-specific functionality should remain isolated.
-- Public APIs should provide access to native functionality where appropriate.
-- Framework dependencies should reflect actual functional requirements, not subsystem membership.
+This contract governs new designs and changes to Sulfur. It takes precedence over conflicting implementation patterns, examples, and API recipes. Existing entry points that conflict with it are migration work for the roadmap.
 
-Sulfur does not establish a central application object, mandatory event loop, game-engine entity model, or application-specific execution architecture during initialization.
+### Public API
+
+Public APIs must be generic and organized around capabilities. Applications describe what they want to accomplish. They may specify desired output formats, operational requirements, and resource constraints. Sulfur determines how to carry out the operation.
+
+- Applications must not select computational devices or coordinate CPU/GPU execution, resource transfers, or Vulkan synchronization.
+- Applications must not select or register format adapters or codec implementations, or dispatch operations by file format.
+- Using a public capability must never require knowledge of a particular file format adapter, scripting engine, platform backend, codec implementation, or execution device. A language or format can identify the data or requested output while Sulfur resolves the implementation.
+- A generic interface must carry out the operation through Sulfur. A wrapper that hands specific adapters or their coordination back to the caller does not satisfy this contract.
+
+### Adapters
+
+Adapters translate format-specific, language-specific, or platform-specific representations into Sulfur's common data and operations. They own source-specific interpretation and diagnostics. Adapters must reuse foundational functionality and add any missing general capability to its owning subsystem. Adapters must use another subsystem's supported interfaces and must never mutate its private implementation state.
+
+X3D, glTF, GLB, FBX, and OBJ must all use the same Scene, Mesh, Math, Animation, and Graphics foundations as applicable. A scene containing resources of multiple supported formats must work through the same public operations without application-managed dispatch.
+
+### Foundational ownership
+
+| Subsystem | Owns |
+| --- | --- |
+| Math | Mathematical operations, including geometry and physics |
+| Mesh | Mesh construction and manipulation |
+| Scene | Scene representation and management |
+| Animation | Animation processing and playback |
+| Graphics | Rendering |
+| Audio | Sound processing and playback |
+| Video | Video processing and playback |
+| Device | Automatic computational device management |
+| Memory | Computational resource management |
+| Scheduler | Workload distribution |
+| Assets | Resource locations, provider dispatch and bounded retrieval |
+| Embed | Common scripting execution and bindings |
+| Event and Runtime | Event dispatch and the execution lifecycle |
+
+Foundations own reusable functionality independently of their consumers. Foundational subsystems must never depend on specific format adapters. Device, Memory, Scheduler, and the execution infrastructure own device selection, resource placement and transfers, and execution coordination within Sulfur. Graphics owns Vulkan synchronization for rendering.
+
+### Modularity
+
+Every subsystem must remain independently usable wherever its operational requirements permit. Optional adapters and integrations must keep their dependencies out of unrelated foundational libraries. Native Math must operate without Vulkan. Graphics must operate without audio or video codecs. Audio must operate without Graphics. Headless Scene processing must operate without Windowing. Script execution must work with only the runtime needed for the script.
+
+Sulfur must support modular and monolithic distributions. The build or installation determines which modules and adapters are available. Sulfur resolves the available implementations internally. Computation remains independent of Graphics. A central application object, mandatory event loop, or application-specific entity model is unnecessary.
+
+### Implementation discipline
+
+1. Identify the foundational subsystem that owns the capability.
+2. Check the repository for equivalent functionality.
+3. Extend the existing generic implementation and route consumers through it.
+4. Check the public interface for unnecessary implementation details and responsibilities that belong inside Sulfur.
+5. Verify that the dependency direction and the modular and monolithic builds preserve subsystem independence.
 
 ## Project Layout
 
@@ -203,8 +243,22 @@ export PKG_CONFIG_PATH=/path/to/sdk/lib/pkgconfig
 cc -std=c23 app.c $(pkg-config --cflags --libs sulfur) -o app
 ```
 
-Use `sulfur-format`, `sulfur-math`, or other module names for narrower
-consumers. `sulfur` selects the primary modular libraries. Link to
+Use the package for the capability you need.
+
+| Package | Capability |
+| --- | --- |
+| `sulfur-image` | Image storage, pixel access, and image creation |
+| `sulfur-format-image`, `sulfur-format-svg` | Raster decoding, SVG parsing, and visual resource loading |
+| `sulfur-format-model`, `sulfur-format-scene` | Model parsing and the generic scene document runtime |
+| `sulfur-format-x3d` | X3D adapter, discovered on demand by shared scene loading |
+| `sulfur-format-audio`, `sulfur-format-opus`, `sulfur-format-video` | Audio formats, standalone Opus, and video loading and recording |
+| `sulfur-graphics`, `sulfur-graphics-svg`, `sulfur-graphics-video` | Rendering and the optional SVG and video bridges |
+| `sulfur-pane`, `sulfur-window` | Virtual panes and layout, and native Wayland windows |
+
+For static X3D loading, include `sulfur-format-x3d` on the link line.
+`sulfur-format` is a pkg-config bundle for the format modules. The `sulfur`
+package selects the primary modular libraries, and `--monolithic` also builds
+the bundled library. Link to
 `sulfur-embed-javascript`, `sulfur-embed-python`,
 `sulfur-embed-webassembly`, or `sulfur-embed-java` to use that adapter, and
 to `sulfur-audio-pipewire` for the PipeWire Audio backend.
@@ -317,7 +371,7 @@ Use `-- --list` to list examples or `-- --directory ui` to review the UI example
 
 ## Device Discovery
 
-The first implemented capability is hardware-independent Vulkan device discovery.
+This section documents the existing Vulkan discovery interface for diagnostics and maintenance. Explicit device selection in the following low-level interfaces is migration work under the [architectural contract](#architectural-contract).
 
 Public API:
 
@@ -341,11 +395,20 @@ bazel run //examples/device:discovery
 
 ## Logical Devices and Buffers
 
-Open a discovered device with `sulfur_device_open(context, index, requested_features, &device)`. A null feature request enables only the built-in capabilities needed for memory transfers. Requested optional features must be available or opening returns `SULFUR_STATUS_UNSUPPORTED`. `sulfur_device_enabled_features` reports the enabled set separately from the discovered capabilities. Opening requires a transfer-capable queue, with a compute-capable queue preferred; graphics and presentation are not required. Multiple logical devices can be open at once.
+The current low-level `sulfur_device_open(context, index, requested_features, &device)` interface opens a discovered device by index. A null feature request enables only the built-in capabilities needed for memory transfers. Requested optional features must be available or opening returns `SULFUR_STATUS_UNSUPPORTED`. `sulfur_device_enabled_features` reports the enabled set separately from the discovered capabilities. Opening requires a transfer-capable queue, with a compute-capable queue preferred; graphics and presentation are not required. Multiple logical devices can be open at once.
 
-Create a buffer with `sulfur_buffer_create(device, &description, &buffer)`. `description.usage` specifies one or more of storage, uniform, transfer source, transfer destination, vertex, index and indirect use. The implementation enables transfer access internally for reads, writes and copies regardless of the declared usage. `description.preference` selects automatic, host, device, shared, upload or readback placement. Host, shared, upload and readback require host-visible memory. Device and automatic prefer device-local memory. `description.required` specifies mandatory device-local, host-visible, coherent or cached properties; `description.preferred` only affects selection. A request with no compatible memory type returns `SULFUR_STATUS_UNSUPPORTED`. Device-local does not necessarily mean dedicated GPU memory, and shared placement does not make unsynchronized simultaneous host and device access safe.
+Graphics and Scheduler automatically reuse a compatible open logical device.
+Device checks the enabled features and queue capabilities. For a window, it
+also checks swapchain support and presentation to that surface. Graphics
+prefers an existing device within the same hardware or CPU preference tier.
+Each consumer owns its resources and command state. The native device and
+instance stay alive until their last owner releases them, and Sulfur
+serializes host access to a shared queue. Scheduler and compute can run
+without creating windows, surfaces, or swapchains.
 
-`sulfur_buffer_get_info` returns the requested size, actual allocation size, usage, actual memory properties and owning logical device. `sulfur_device_memory_stats` reports active buffers and allocations, current and peak bytes allocated by Sulfur, transfer totals, and per-heap budget and usage where supported. The allocation totals include temporary staging allocations while they exist; they are not total system GPU consumption. Vulkan memory budgets are advisory and can change before an allocation.
+Create a buffer with `sulfur_buffer_create(&description, &buffer)`. Sulfur selects a device and memory type from the requested usage and placement properties. `description.usage` specifies one or more of storage, uniform, transfer source, transfer destination, vertex, index and indirect use. The implementation enables transfer access internally for reads, writes and copies regardless of the declared usage. `description.preference` selects automatic, host, device, shared, upload or readback placement. Host, shared, upload and readback require host-visible memory. Device and automatic prefer device-local memory. `description.required` specifies mandatory device-local, host-visible, coherent or cached properties; `description.preferred` only affects selection. A request with no compatible memory type returns `SULFUR_STATUS_UNSUPPORTED`. Device-local does not necessarily mean dedicated GPU memory, and shared placement does not make unsynchronized simultaneous host and device access safe.
+
+`sulfur_buffer_get_info` returns the requested size, actual allocation size, usage, actual memory properties. Public allocations keep their device private. `sulfur_device_memory_stats` reports active buffers and allocations, current and peak bytes allocated by Sulfur, transfer totals, and per-heap budget and usage where supported. The allocation totals include temporary staging allocations while they exist; they are not total system GPU consumption. Vulkan memory budgets are advisory and can change before an allocation.
 
 ```c
 uint32_t values[4] = {1, 2, 3, 4};
@@ -356,7 +419,7 @@ sulfur_buffer_desc description = {
     .preference = SULFUR_MEMORY_DEVICE,
 };
 sulfur_buffer *buffer = NULL;
-sulfur_status status = sulfur_buffer_create(device, &description, &buffer);
+sulfur_status status = sulfur_buffer_create(&description, &buffer);
 if (status == SULFUR_STATUS_SUCCESS) {
     status = sulfur_buffer_write(buffer, 0, values, sizeof(values));
 }
@@ -370,7 +433,9 @@ sulfur_buffer_destroy(buffer);
 
 `sulfur_buffer_map` maps a host-visible range for read, write or read-write access. The pointer is valid only until `sulfur_buffer_unmap`, which flushes noncoherent writes. Mapping for reading invalidates noncoherent data. Only one mapping per buffer is allowed, and buffer reads, writes and copies are rejected while mapped. The caller must avoid concurrent host and device access to mapped memory, even when it is host-coherent. Explicitly unmap before destroying a buffer if the unmap result matters.
 
-The caller owns each buffer and must destroy it before closing its logical device. `sulfur_device_close` returns `SULFUR_STATUS_RESOURCE_BUSY` while buffers remain. The discovery context may be destroyed after opening devices; its Vulkan instance remains alive until the last logical device closes. Do not use the discovery context again after destroying it. Calls that mutate a discovery context or a given logical device, its queue, command pool or buffers must be serialized by the caller; independent logical devices may be used concurrently. Null pointers, invalid ranges, unsupported properties, allocation failures, transfer failures and device loss return `sulfur_status` values where the API has a return value. Stale or fabricated non-null handles cannot be validated.
+Destroy the buffer when it is no longer needed. The buffer retains its
+allocation and the device that backs it. Serialize operations on the same
+buffer. Sulfur coordinates access to shared Vulkan queues internally.
 
 Run the memory example with:
 
@@ -382,16 +447,23 @@ bazel run //examples/memory:buffer
 
 The public [compute API](include/sulfur/compute.h) accepts SPIR-V bytes in memory. A program description names a `GLCompute` entry point, declares its local workgroup dimensions, descriptor bindings, push constant size, shared memory use and required device features. Sulfur validates the SPIR-V header, instruction boundaries, entry point and declared static `LocalSize` before passing the module to Vulkan. Programs using specialization-constant `LocalSizeId` are not supported. Applications must declare metadata that matches their shader; Sulfur does not perform general SPIR-V reflection or compile shader source at runtime.
 
-Prepare a program for each chosen logical device with `sulfur_compute_prepare`. Each prepared pipeline maintains a growable reusable descriptor pool and set array so multiple dependent dispatches in a single batch can reuse the same pipeline with distinct bindings without clobbering previously recorded dispatches. The logical device retains reusable command buffer, fence, and dynamically sized timestamp query pool resources. Storage and uniform bindings accept Sulfur buffers with byte offsets and ranges. The library checks ownership, usage, ranges, alignment and device limits. It also checks requested features against the logical device's **enabled** features. A program can be prepared on multiple devices, but pipelines, descriptors and buffers belong to their individual devices.
+Call `sulfur_compute_prepare(program, &pipeline)` to create a reusable pipeline
+handle. Sulfur selects a compatible device at submission, when the buffer
+bindings and workgroup counts are known. It reuses resident buffers on the
+selected device and transfers needed ranges when placement differs. Shader
+writes to transferred buffers are available after wait or synchronous
+execution. Sulfur checks enabled features, binding offsets and ranges,
+workgroup limits and shared memory requirements before submitting work.
 
-`sulfur_compute_submit_batch` and `sulfur_compute_execute_batch` record multiple dependent compute stages (potentially across different pipelines, bindings, push constants, and workgroup dimensions) into a single Vulkan command buffer and queue submission, emitting explicit compute memory barriers for declared RAW, WAR, and WAW dependencies and optional per-stage GPU timestamp measurements (`measure_stages`). `sulfur_compute_submit` and `sulfur_compute_execute` share this execution infrastructure for single-stage dispatches. `sulfur_compute_wait` waits on an operation's fence and reports host submission-to-wait time plus total and optional per-stage device timestamp time when supported. Its timing also reports validation, resource preparation, command recording, submission time, stage count, and barrier count. `sulfur_compute_execution_destroy` waits if needed and releases the handle; reusable resources remain with the pipeline or logical device until their owners are destroyed. A waited handle remains valid while a later dispatch reuses internal resources. The shader must handle invocations outside its application-level element count. Sulfur does not select devices or split workgroups.
+`sulfur_compute_submit_batch` and `sulfur_compute_execute_batch` record multiple dependent compute stages (potentially across different pipelines, bindings, push constants, and workgroup dimensions) into a single Vulkan command buffer and queue submission, emitting explicit compute memory barriers for declared RAW, WAR, and WAW dependencies and optional per-stage GPU timestamp measurements (`measure_stages`). `sulfur_compute_submit` and `sulfur_compute_execute` share this execution infrastructure for single-stage dispatches. `sulfur_compute_wait` waits on an operation's fence and reports host submission-to-wait time plus total and optional per-stage device timestamp time when supported. Its timing also reports validation, resource preparation, command recording, submission time, stage count, and barrier count. `sulfur_compute_execution_destroy` waits if needed and releases the handle; reusable resources remain with the pipeline or logical device until their owners are destroyed. A waited handle remains valid while a later dispatch reuses internal resources. The shader must handle invocations outside its application-level element count. A dependent batch runs on one compatible device. Use
+`sulfur_scheduler_execute` for a workload that can be partitioned across devices.
 
 `sulfur_compute_device_stats` reports cumulative descriptor, command buffer, fence, query pool, and submission creation or reuse counts for a logical device. These counters include all pipelines prepared on that device and reset when the logical device is closed.
 `sulfur_compute_timing` separates resource acquisition, descriptor updates, command recording, queue submission, fence waiting, timestamp retrieval, and synchronous handle cleanup. The phase values are diagnostic subsets; `complete_host_seconds` is the whole synchronous call.
 
-Pending execution keeps its bound buffers alive. A buffer destroy during a pending execution is deferred until completion; that pointer becomes invalid immediately for the caller. Pipeline and program destruction return `SULFUR_STATUS_RESOURCE_BUSY` while dependent objects exist. Buffer reads, writes, mapping and copies on a device with pending compute work return `SULFUR_STATUS_RESOURCE_BUSY`. A successful wait makes shader writes available to subsequent Sulfur memory reads and dependent compute submissions. Calls that mutate a logical device, its command pool or queue must be serialized by the caller. Separate logical devices can submit work concurrently. Program preparation and destruction must also be serialized by the caller. The compute API returns status values for malformed programs, unsupported features, invalid bindings or dispatch sizes, allocation and pipeline failures, submission failures and device loss.
+Pending execution keeps its bound buffers alive. A buffer destroy during a pending execution is deferred until completion; that pointer becomes invalid immediately for the caller. Pipeline and program destruction return `SULFUR_STATUS_RESOURCE_BUSY` while dependent objects exist. Buffer reads, writes, mapping and copies on a device with pending compute work return `SULFUR_STATUS_RESOURCE_BUSY`. A successful wait makes shader writes available to subsequent Sulfur memory reads and dependent compute submissions. Serialize use of the same pipeline and its bound buffers. Sulfur synchronizes shared queue submissions. Program preparation and destruction must also be serialized by the caller. The compute API returns status values for malformed programs, unsupported features, invalid bindings or dispatch sizes, allocation and pipeline failures, submission failures and device loss.
 
-The [rotation example](examples/compute/rotation.c) uses row-major 3 × 3 matrices stored as nine tightly packed FP32 or FP64 scalars. It computes `R × M` for each independent matrix, keeping intermediate values within one shader invocation. It accepts `--matrices`, `--iterations`, `--precision fp32|fp64`, `--axis X|Y|Z`, `--angle` in radians, `--device` as a discovered index and `--repeat`. Defaults are 262144 matrices, 1024 rotations per matrix, FP32, Z axis, 0.01 radians and one measured repetition. When two compatible devices are available, the example also runs equal and throughput-weighted partitions with both devices submitted before either is waited on. It reports upload, host execution, device timestamp where available, readback and end-to-end times separately; repeated runs report medians. A sampled native C reference verifies finite results with an absolute tolerance of `2e-4 + iterations × 5e-7` and relative tolerance `1e-4` for FP32, or `1e-10 + iterations × 1e-12` and `1e-9` for FP64.
+The [rotation example](examples/compute/rotation.c) uses row-major 3 × 3 matrices stored as nine tightly packed FP32 or FP64 scalars. It computes `R × M` for each independent matrix, keeping intermediate values within one shader invocation. It accepts `--matrices`, `--iterations`, `--precision fp32|fp64`, `--axis X|Y|Z`, `--angle` in radians, and `--repeat`. Defaults are 262144 matrices, 1024 rotations per matrix, FP32, Z axis, 0.01 radians and one measured repetition. The default path uses automatic placement. For diagnostic benchmarks, use `--device INDEX` to measure one discovered device or `--device all` to compare compatible devices and combined partitions. It reports upload, host execution, device timestamp where available, readback and end-to-end times separately; repeated runs report medians. A sampled native C reference verifies finite results with an absolute tolerance of `2e-4 + iterations × 5e-7` and relative tolerance `1e-4` for FP32, or `1e-10 + iterations × 1e-12` and `1e-9` for FP64.
 
 Bazel compiles `examples/compute/rotation.comp` to FP32 and FP64 SPIR-V with the project-local SDK's `glslc`, validates each binary with `spirv-val`, and embeds generated C byte arrays in the executable. Changing the shader rebuilds those outputs. No shader file or compiler is needed at runtime. The SDK tools are exposed to Bazel through a local repository in `MODULE.bazel` because the SDK resides under the workspace's `external/` directory.
 
@@ -581,7 +653,11 @@ Graphics provides Vulkan presentation, 2D primitives, blending, and TrueType tex
 
 ## Embedded languages
 
-`//:sulfur_embed` is the C23 embedding harness. Register adapters with an application-owned registry and inspect their ABI version and capability flags before creating contexts. Each context has one owner thread at a time. With `SULFUR_EMBED_THREAD_HANDOFF`, the owner can release an idle context and another thread can acquire it, including a native Scheduler worker. Release runtime-owned values and detach Event handlers, timers, Runtime hooks, and pending tasks before handing off a context. The new owner can register them again. CPython contexts configured to allow Python threads refuse handoff. Supported adapters can process an interrupt request from another thread while the owner is executing. A failed destruction due to retained values has already detached its Event and Runtime registrations.
+`//:sulfur_embed` is the C23 embedding harness. Call `sulfur_embed_context_open` with `"javascript"`, `"python"`, `"webassembly"`, or `"java"` to initialize an independent context. Use this entry point when bindings must be installed before loading code. Use `sulfur_embed_load` to initialize a context and load a location, or `sulfur_embed_load_memory` to load bytes with an explicit language. Locations use the shared asset resolver. Sulfur recognizes JavaScript `.js` and `.mjs`, Python `.py`, WebAssembly `.wasm`, and Java `.class` and `.jar`. Memory loads accept JavaScript or Python source and WebAssembly or Java artifacts.
+
+Available languages are determined by the build and installation. Link the relevant adapter targets in Bazel, link their packages in a static SDK build, or install the companions alongside the shared Embed SDK. The selected language's external runtime must be available where applicable. The descriptor API and application-owned registry remain available for custom adapters.
+
+Each context has one owner thread at a time. With `SULFUR_EMBED_THREAD_HANDOFF`, the owner can release an idle context and another thread can acquire it, including a native Scheduler worker. Release runtime-owned values and detach Event handlers, timers, Runtime hooks, and pending tasks before handing off a context. The new owner can register them again. CPython contexts configured to allow Python threads refuse handoff. Supported adapters can process an interrupt request from another thread while the owner is executing. A failed destruction due to retained values has already detached its Event and Runtime registrations.
 
 The independent `//:sulfur_embed_python` target embeds CPython 3.15.2 on Linux x86-64. Select the pinned free-threaded distribution with `--define sulfur_python=free_threaded`. Each context owns a subinterpreter with isolated interpreter state. Process-wide initialization is shared. If the adapter initialized CPython, the initializing thread can call `sulfur_embed_python_finalize` after destroying all contexts and stopping other Python clients. Native extension modules must support subinterpreters and the selected threading ABI. Python interruption and time limits are cooperative at trace events.
 
@@ -649,6 +725,38 @@ bazel test //tests/integration/embed:sandbox_test
 bazel test --define sulfur_python=free_threaded //tests/integration/embed:sandbox_test
 ```
 
+## Resource loading
+
+Pass a path, `file://` URL, HTTP(S) URL, `data:` URI, or application URI
+to the loader for the resource you need. Use
+`sulfur_scene_document_load_location` for scenes,
+`sulfur_image_load` for raster images, `sulfur_svg_load` for SVG,
+`sulfur_font_load` for fonts and `sulfur_audio_decoder_load` for encoded
+audio. `sulfur_webm_reader_open` accepts the same locations for WebM and
+retains seekable reads for plain local paths. The memory entry points accept
+bytes directly. Scene memory loads can use a URL or provider URI as their
+source when relative dependencies need a base. The generic scene, image
+and audio loaders identify the encoding from the content.
+
+Register a custom URI scheme once with `sulfur_asset_provider_register`
+from `<sulfur/format/asset.h>`. For example, register `catalog` and pass
+`catalog://project/models/room.gltf` to the scene loader. The callback
+receives the containing source, canonical resource URI and byte limit.
+It supplies immutable bytes and may provide an effective URI in the same
+scheme. Sulfur resolves nested references against that effective URI and
+reuses successful provider and HTTP reads within a composed load. A later
+load retrieves fresh bytes. Local filesystem dependencies stay within the
+loader's allowed root.
+
+Provider callbacks may run concurrently. Keep their state and returned
+bytes valid until Sulfur calls the resource's release callback, or until
+the provider is successfully unregistered for static borrowed bytes.
+Unregistering a provider with outstanding reads or retained resources
+returns `SULFUR_STATUS_RESOURCE_BUSY`. For direct byte access,
+`sulfur_asset_load` returns a resource released by
+`sulfur_asset_resource_release`. `sulfur_asset_resolve` also accepts a
+containing source and optional HTTP policy and cancellation settings.
+
 ## Formats and SVG
 
 `//:sulfur_format_svg` uses pinned Expat 2.10.0 for namespace-aware XML parsing. It retains a Sulfur-owned element tree, text, attributes, dimensions, ViewBox, and an ID index. Loading from strings, explicit-length memory, and files does not initialize or link Vulkan. The parser rejects document types and external entities and enforces source, retained-storage, depth, element, attribute, and ID limits. `sulfur_svg_get_info` and `sulfur_svg_has_element` are available without Graphics.
@@ -659,7 +767,9 @@ The Vulkan renderer supports linear and radial gradients, gradient stops and spr
 
 SVG text uses the default Sulfur TrueType font or the caller's borrowed explicit font with `sulfur_graphics_draw_svg_with_font`. It handles UTF-8 through the shared Graphics glyph support, mixed text and spans, chunk anchoring, single-value position attributes, font sizes, fill and stroke. CSS font-family selection, text on a path, glyph position lists, complex shaping, and automatic text wrapping are outside the supported subset. See the Graphics text section for supported font formats and codepoints.
 
-The standalone Formats image decoder supports binary PGM (`P5`) and PPM (`P6`) with maximum sample value 255, uncompressed 24-bit BGR and 32-bit BGRA BMP, static PNG, and baseline or progressive JPEG. SVG images accept base64 or percent-encoded data URIs, including nested SVG, with at most eight nested SVG image documents. Resource references are in-document IDs or embedded data. Files can be loaded explicitly by the application.
+The standalone Formats image decoder supports binary PGM (`P5`) and PPM (`P6`) with maximum sample value 255, uncompressed 24-bit BGR and 32-bit BGRA BMP, static PNG, and baseline or progressive JPEG. SVG images accept base64 or percent-encoded data URIs and external raster or
+SVG locations. Loading an SVG by location provides the base for its relative
+images. Rendering supports at most eight nested SVG image documents.
 
 ### glTF 2.0 and GLB inspection
 
@@ -671,12 +781,10 @@ extras. The document also exposes its sized JSON chunk for fields beyond the
 typed inspection surface.
 
 Buffers can come from a GLB binary chunk, a binary data URI, a file below the
-approved asset root, or a caller-provided resolver. Memory loads require a
-resolver for external buffers. A file load defaults to the source directory.
-For remote assets, provide a relative resolver and use Sulfur Networking
-separately. Resolve each authored reference against its containing document
-with `sulfur_http_resolve_url`, apply the application's host and redirect
-policy, and return the requested and effective locations with the resource.
+approved asset root, an HTTP(S) URL, or a registered provider. A plain file
+load defaults to the source directory. Memory input can name a remote or
+provider source for relative references. A per-load resolver can override
+the default resolution policy.
 
 Use `sulfur_gltf_accessor_read_f32` for normalized floating-point values,
 `sulfur_gltf_accessor_read_u32` for exact unsigned values, and
@@ -913,7 +1021,7 @@ Map options are validated for the statement they modify. Later occurrences of an
 
 File loads resolve libraries relative to the OBJ and maps relative to their MTL. The source directory is the default filesystem root. Set `asset_root` to an approved ancestor when assets use sibling directories. The filesystem resolver accepts regular files and rejects rooted or URI references, paths escaping the root, and symlink components in external references. Missing libraries and missing or undecodable textures fail the load, with the referencing statement in the diagnostic. Set `load_textures = false` to keep material metadata without opening texture files, or `load_materials = false` to load geometry and material names without opening libraries.
 
-Memory and string loads use only the application resolver. Pass a virtual root-relative `source_name` such as `models/part.obj` if references require a base directory. The callback receives a normalized root-relative path, an upper byte bound, and its application context. Returned bytes remain valid until the optional release callback runs, or until the load returns if the callback is absent. Without a resolver, OBJ loads geometry and material names and retains library references for inspection. Sulfur performs no network retrieval.
+Memory and string loads accept a URL or provider URI as their source. For a legacy path resolver, pass a virtual root-relative `source_name` such as `models/part.obj` if references require a base directory. The callback receives a normalized root-relative path, an upper byte bound, and its application context. Returned bytes remain valid until the optional release callback runs, or until the load returns if the callback is absent. Without a resolvable source, OBJ loads geometry and material names and retains library references for inspection.
 
 Defaults allow 64 MiB per source or referenced file, 64 MiB across resolved external files, 64 KiB per logical line, 256 MiB of tracked live parser and retained asset data, and 64 MiB of decoded RGBA pixels. Defaults bound the source positions, normals, texture coordinates, and faces to two million each, unified vertices to four million, indices to twelve million, materials to 4,096, and external references to 256. Images are limited to 8,192 pixels per side. Faces have a default limit of 256 corners and a hard configurable ceiling of 4,096. A cumulative polygon work budget bounds triangulation and intersection validation. The image decoder also uses temporary scratch bounded separately by the encoded file and decoded image limits. Profile peak tracks importer buffers and retained pixels.
 
@@ -929,7 +1037,7 @@ Scene nodes are parent-first. `UINT32_MAX` marks an absent parent, mesh, camera 
 
 Mesh assets retain indexed polygon-corner attributes, bounds, material sections and control-point correspondence. Mesh instances share geometry and can supply their own material assignments. Graphics can share uploaded textures across meshes with the same image ordering, and material variants share the original mesh geometry and images. Imported material maps use the existing Graphics sampling and color paths. One UV set is selected per material section. Conflicting UV sets, rotating UV transforms, separate wrap modes per axis, layered textures and procedural textures have limited support and can generate diagnostics. Applications may select supported point, directional and spot lights for a draw. FBX decay metadata is retained separately from Graphics' existing attenuation model.
 
-External textures resolve within the approved asset root. Relative references use the source directory within that root. The default filesystem resolver rejects absolute, URI, parent-directory and symlink paths. Memory loads can provide a virtual source name and the same callback interface. Embedded images decode from memory. Missing or unsupported textures produce diagnostics and leave their material values usable. Parser allocations, depth, scene and geometry counts, decoded images, external and embedded resources, animation work and retained data have configurable limits.
+External textures resolve within the approved asset root. Relative references use the source directory within that root. The default filesystem resolver rejects absolute, URI, parent-directory and symlink paths. Memory loads can provide a remote or provider URI as their source or use an explicit resolver. Embedded images decode from memory. Missing or unsupported textures produce diagnostics and leave their material values usable. Parser allocations, depth, scene and geometry counts, decoded images, external and embedded resources, animation work and retained data have configurable limits.
 
 `//:sulfur_animation` is shared by all scene sources. Use `sulfur_scene_instance_create` with a scene whose lifetime covers the instance. Mutable pose, root, morph weights and material overrides belong to each instance. Sample clips by absolute time, advance independent playback with caller-supplied elapsed time, or blend two sampled clips with an application-supplied crossfade weight. Baked FBX steps use adjacent double timestamps and rotations use shortest-path spherical interpolation. Caller-authored tracks also support stepped, linear and Hermite interpolation for vectors and scalar values. Scalar tracks are available for application sampling. Use `sulfur_animation_bind` with an independently loaded clip to resolve paths and check hierarchy, unit scale and rest matrices, or provide explicit target node indices. Full retargeting, arbitrary property application and layered animation at runtime are outside the supported subset.
 
@@ -1161,16 +1269,24 @@ trailing, above, and below placement. Accessibility exposes radio and switch
 roles and the state in `selected`. Radios expose group ID, one-based position,
 and member count.
 
-Set SVG artwork with `sulfur_ui_control_set_skin_svg`, `_memory`, or `_file`.
+Load raster or SVG artwork with `sulfur_visual_load` or `sulfur_visual_load_memory`.
+Use `sulfur_ui_control_set_icon` for control content. Pass positive dimensions
+for a specific display size, or pass zero for both to use the visual's intrinsic
+pixel dimensions. Use `sulfur_ui_control_set_skin` to apply loaded artwork to a
+supported control layer. `sulfur_ui_control_set_skin_memory` and
+`sulfur_ui_control_set_skin_file` load and own the artwork. The file setter also
+accepts URLs and registered provider locations.
+
 Radio layers cover the background, ring, mark, overlay, and focus. Switch
 layers cover the background, track, thumb, optional track content, overlay,
-and focus. Each layer accepts separate selected/on and unselected/off SVGs and
-normal, hovered, pressed, or disabled variants. A variant falls back to the
+and focus. Each layer accepts separate selected/on and unselected/off visuals
+and normal, hovered, pressed, or disabled variants. A variant falls back to the
 same value's normal artwork, then to unselected/off artwork for shared
-layers. Marks and track content are value-specific. The API copies named
-element IDs. Borrowed parsed documents, fonts, images, and textures must
-outlive their use by the control. Memory and file setters own their parsed
-documents. The UI reuses cached artwork when only the thumb position changes.
+layers. Marks and track content are value-specific. SVG skins support copied
+element IDs and revision-aware rendering. Raster skins use the image's native
+pixels for nine-slice source insets. Keep borrowed visuals, SVG documents, fonts,
+images, and textures alive through their use by the control. The UI reuses
+cached artwork when only the thumb position changes.
 
 Subscribe to `sulfur_ui_selection_event_type` and
 `sulfur_ui_switch_event_type` for previous and committed values, IDs, activation
@@ -1388,7 +1504,10 @@ Run `bazel run --config=release //examples/graphics:geometry -- --demo shadows` 
 
 ### Vulkan interoperability
 
-After the first target selects a device, `sulfur_graphics_get_native` returns the context's Vulkan instance, physical device, logical device, queue, and queue family. These handles are borrowed; the Graphics context owns them. Create custom Vulkan pipelines, descriptors, and resources with this `VkDevice`, and use its queue family for resources accessed by Sulfur. Keep application-owned objects alive through their last GPU use, destroy them before the Graphics context, and never destroy Sulfur-owned handles. External queue submissions must be synchronized on the host against Sulfur's use of the shared queue. If application commands on another queue or submission produce data for a Sulfur frame, the application must arrange Vulkan semaphores or fences, access barriers, and queue-family ownership transfers as required before that frame uses the data.
+This section records the current native integration interface. Application-side
+Vulkan synchronization is migration work under the [architectural contract](#architectural-contract).
+
+After the first target selects a device, `sulfur_graphics_get_native` returns the context's Vulkan instance, physical device, logical device, queue, and queue family. These handles are borrowed; the Graphics context owns them. Create custom Vulkan pipelines, descriptors, and resources with this `VkDevice`, and use its queue family for resources accessed by Sulfur. Keep application-owned objects alive through their last GPU use, destroy them before the Graphics context, and never destroy Sulfur-owned handles. External queue submissions must be synchronized on the host against all Sulfur consumers of that queue, including Scheduler. If application commands on another queue or submission produce data for a Sulfur frame, the application must arrange Vulkan semaphores or fences, access barriers, and queue-family ownership transfers as required before that frame uses the data.
 
 `sulfur_graphics_geometry_get_native` returns borrowed vertex and optional index `VkBuffer` handles. Use the returned `vertex_stride` when creating Vulkan vertex bindings. It is 36 bytes for geometry with no normals and 48 bytes when normals are present. Position, color, and UV retain offsets 0, 12, and 28. The optional `vec3` surface normal begins at offset 36, and `has_normals` reports whether it is present. The public `SULFUR_GRAPHICS_VERTEX_*` constants describe these layouts. Planar positions have z = 0. Absent colors are white and absent texture coordinates are zero. Recompile native consumers against the current headers when using the expanded material structures. Indices use `VK_INDEX_TYPE_UINT32`. Keep these read-only buffers and their geometry alive through their final GPU use.
 
@@ -1447,14 +1566,59 @@ Run `bazel run //examples/graphics:geometry -- --demo lighting-scene` (or `--sce
 
 ## Format-independent scene documents
 
-Link `//:sulfur_format_scene_document` and include `<sulfur/format/scene_document.h>` to consume any supported scene format without format-specific calls. The SDK ships it in `libsulfur-format-x3d`, beside the X3D composition it uses.
+Link `//:sulfur_format_scene_document` in Bazel or `sulfur-format-scene` in the SDK and include `<sulfur/format/scene_document.h>`. This loads glTF, GLB, OBJ and FBX independently. For X3D, include `//:sulfur_format_x3d_static_scene` in Bazel, install `sulfur-format-x3d` for shared SDK discovery, or link its package in a static SDK build.
 
-1. `sulfur_scene_document_identify` recognizes X3D XML, glTF JSON, GLB, OBJ and FBX from the leading bytes, then from the source name's suffix. `sulfur_scene_document_load_memory` and `sulfur_scene_document_load_file` identify the format unless `format` is set, select the loader and convert the result into a shared Scene asset. One `sulfur_asset_resolver` resolves every dependent resource of every format, including composed X3D Inline documents. Memory loads perform no I/O except through that resolver. Optional `x3d` and `model` settings reach the format loaders for specialized needs.
+1. Call `sulfur_scene_load(location, &document)` with a local path, URL, or registered provider location. Use `sulfur_scene_document_load_memory` for bytes and supply the source location when they have external references. Both identify X3D XML, glTF JSON, GLB, OBJ and FBX. X3D Inline uses the same identification and model loading. Register an application provider once with `sulfur_asset_provider_register`. Use `sulfur_scene_document_load_location` to receive diagnostics or pass optional adapter settings.
 2. A failure fills `sulfur_scene_document_diagnostic` with the format, a format-independent kind, the status, the location and the reason. Recovered composition problems are counted in `sulfur_scene_document_info` and read with `sulfur_scene_document_get_diagnostic`. The info also reports the title, viewpoints, the initial viewpoint and animations.
-3. `sulfur_scene_document_instance_create` creates and evaluates an instance with the scene's initial bindings. For model scenes that bind no viewpoint it binds the first camera occurrence.
-4. `sulfur_scene_document_runtime_create` executes the document's behavior on a borrowed instance. Steps run X3D routes, sensors, interpolators, scripts and sound through the X3D runtime and Sulfur Event, or advance and apply an Animation clip for model scenes. Pointer, key and cancellation entry points publish input and report whether the document used it. Scripts run only when the document was loaded with `retain_scripts` and the runtime is given a worker path. Deferred loads use `take_load`, `load_run` on any thread, and `complete_load`.
+3. `sulfur_scene_document_instance_create` creates and evaluates an instance with its initial bindings. It uses the first authored camera when the model provides no initial binding. For a scene with no camera, the generated viewpoint frames the visible bounds through `sulfur_scene_camera_frame` at the requested aspect ratio.
+4. `sulfur_scene_document_runtime_create` executes the document's behavior on a borrowed instance. Steps run X3D routes, sensors, interpolators, scripts and sound through the X3D runtime and Sulfur Event, or advance the active Animation clips for model scenes. Pointer, key and cancellation entry points publish input and report whether the document used it. Scripts run only when the document was loaded with `retain_scripts` and the runtime is given a worker path. To authorize individual document and external script origins, pass `sulfur_scene_document_script_permissions` to `sulfur_scene_document_runtime_create_with_script_permissions`. The callback receives the document origin and a null resource for document authorization, then the effective resource origin for external script authorization. Keep the callback's user data alive for the runtime. Deferred loads use `take_load`, `load_run` on any thread, and `complete_load`.
+
+Use `sulfur_scene_document_runtime_set_animation` to add or update a clip by index without restarting the others.
+`sulfur_scene_document_runtime_get_animation` returns its independent clock, speed, pause, loop and weight.
+Clips blend by relative weight among the layers that animate each property. Disjoint tracks play
+together at full strength. `sulfur_scene_document_runtime_stop_animation` stops one clip.
+`sulfur_scene_document_runtime_play_animation` selects a single clip, and passing
+`SULFUR_SCENE_DOCUMENT_NONE` stops all clips.
+
+`sulfur_scene_instance_find_occurrence` returns the first matching live occurrence by name in the
+given subtree, including its root. Pass `UINT32_MAX` for the whole instance. A miss leaves the output
+at `UINT32_MAX`. `sulfur_scene_instance_set_hidden` hides an occurrence and its descendants after the
+next Scene update. Clearing the override reveals the current authored or animated visibility.
+
+When Scene attaches a subscene, it converts the child axes to the destination axes when both are
+known. Passing zero scale to `sulfur_scene_instance_replace_subscene` uses the ratio of the scenes'
+units. Inline supplies the ratio for its containing document. Reflections stay in the subscene
+transform so instances keep the original meshes. Math exposes the underlying signed-axis conversion
+through `sulfur_coordinate_axes_transform_f64`, where `1`, `2`, and `3` represent X, Y, and Z and
+the sign gives the direction. `sulfur_transform_decompose_trs_f64` extracts a translation, rotation
+and signed scale from an affine TRS matrix in double precision.
 
 Destroy runtimes before their instances and instances before the document. `sulfur_scene_document_get_x3d`, `sulfur_scene_document_get_model` and `sulfur_scene_document_runtime_get_x3d` expose the format-specific objects to specialized consumers. The format-specific APIs remain available and unchanged.
+
+## Loading and drawing visuals
+
+Include `<sulfur/format.h>` and `<sulfur/graphics.h>`. Call `sulfur_visual_load` with
+a local path, URL, or registered provider location. Use `sulfur_visual_load_memory`
+for bytes and pass the source location when the SVG contains external references.
+`sulfur_graphics_draw_visual` draws into the supplied rectangle within an active
+frame. SVG uses the vector renderer at draw time. Raster images use the image
+decoder and Graphics texture upload. Destroy the loaded object with
+`sulfur_visual_destroy`. Bazel exposes `//:sulfur_format_visual` for CPU-only loading
+and `//:sulfur_graphics_visual` for drawing.
+
+`sulfur_graphics_push_state` saves the active target's mapping and clips.
+`sulfur_graphics_pop_state` restores them and keeps the recorded draws.
+`sulfur_graphics_discard_state` restores the state and drops the draws and their
+resource references. Close each state scope before ending its pane or frame
+or clearing the entire target.
+
+## Rendering Math primitives
+
+Pass a `sulfur_primitive_mesh` from Math directly to `sulfur_graphics_mesh_create_from_primitive`.
+Graphics uploads its attributes, indices and sections through the shared Mesh path.
+After upload, the application can destroy the CPU primitive and draw the uploaded mesh with
+`sulfur_graphics_draw_mesh`. To assign per-section materials before upload, use
+`sulfur_mesh_asset_from_primitive` and `sulfur_graphics_mesh_create`.
 
 ## Format-independent scene renderer
 
@@ -1756,17 +1920,13 @@ outside the supported conversion subset.
 [X3D Networking and Inline](https://www.web3d.org/specifications/X3Dv4/ISO-IEC19775-1v4-IS/Part01/components/networking.html#Inline) ·
 [X3D viewpoint selection](https://www.web3d.org/specifications/X3Dv4/ISO-IEC19775-1v4-IS/Part01/components/navigation.html)
 
-Install `sulfur_asset_resolve_relative_fn` in `sulfur_x3d_config.resolve_relative`
-to authorize external resources. The callback receives the referencing document's
-source, the unmodified authored reference and a byte limit. It returns resource
-bytes with their release callback and, when available, canonical requested and
-effective locations. These locations are borrowed for the lifetime of the bytes.
-The existing resolver remains available for callers with a fixed resource policy.
-Formats leaves filesystem and network authorization to the application.
-Active-source cycle checks use the resolver's canonical identities. Relative XML
-references use the effective location of the document that supplied the URL,
-including an Inline URL supplied through a prototype. Absolute HTTP(S) references
-resolve independently of that base and still use the application’s network policy.
+Location-based X3D loads resolve relative references from the document that
+supplied the URL, including Inline references supplied through a prototype.
+Redirects change the effective base. Canonical identities are used for cycle
+checks and dependency reuse. A custom `resolve_relative` callback remains
+available for explicit resolution policy. It receives the containing source,
+authored reference and byte limit and returns bytes with their canonical
+requested and effective locations when available.
 Inline and external prototype loads report missing, malformed and unsupported
 candidates. A later successful XML candidate marks earlier failures as recovered.
 Supported content elsewhere continues rendering.
@@ -2153,7 +2313,7 @@ Use `sulfur_x3d_runtime_send` for the scalar Inline fields and
 `sulfur_x3d_runtime_send_strings` for URL lists. An application checks
 `sulfur_x3d_runtime_inline_deadline`, takes a job on the Scene owner thread with
 `sulfur_x3d_runtime_take_inline`, and gives it to a worker to call
-`sulfur_x3d_inline_job_load` with the application's resolver configuration.
+`sulfur_x3d_inline_job_load` with the document configuration.
 After the worker returns, pass the result back to the Scene owner thread through
 `sulfur_x3d_runtime_complete_inline` and release the caller's job reference with
 `sulfur_x3d_inline_job_destroy`. The application can cancel a job with
@@ -3338,7 +3498,7 @@ audio hardware, or a running audio service. Audio failures do not affect
 other Sulfur subsystems. The distribution stages it as `libsulfur-audio`
 with the `sulfur-audio` pkg-config module, which requires `libsulfur-math`. The Linux PipeWire backend is a
 separate target, `//:sulfur_audio_pipewire`, staged as
-`libsulfur-audio-pipewire`. Only applications that link it need
+`libsulfur-audio-pipewire`. Applications that use the PipeWire backend need
 `libpipewire-0.3.so.0` at run time.
 
 ### Implemented functionality
@@ -4687,10 +4847,23 @@ of the sample rate are skipped, and a voice ends once its level falls below
 `sulfur_audio_sound_create_generator`, so impacts can play through any
 renderer element.
 
+### Format-independent audio loading
+
+Include `<sulfur/format/audio.h>` and call `sulfur_audio_load` with a resource
+location. The loader uses the available codec adapters and caps the source at
+64 MiB. For another limit use `sulfur_audio_decoder_load`. Use
+`sulfur_audio_load_memory` for bytes. Its decoder owns a copy, so it can keep
+reading after the application releases the input buffer. Use
+`sulfur_audio_decoder_read`, `sulfur_audio_decoder_feed`, or
+`sulfur_audio_decoder_create_resource` to consume the decoded audio.
+
 ### PipeWire backend
 
-Link `//:sulfur_audio_pipewire`, include `<sulfur/audio/pipewire.h>`, and
-pass `sulfur_audio_pipewire_backend()` to `sulfur_audio_backend_initialize`.
+On Linux, `sulfur_audio_playback_create` and `sulfur_audio_capture_create` initialize
+the available PipeWire backend on first use. The backend can be linked with
+`//:sulfur_audio_pipewire` or installed as the SDK's `libsulfur-audio-pipewire`
+companion. `sulfur_audio_backend_initialize` remains available for applications
+that choose offline processing or supply their own backend.
 Each context opens its own connection to the session's PipeWire daemon, so
 contexts stay independent. When no daemon is reachable, initialization
 returns `SULFUR_STATUS_INITIALIZATION_FAILED` and the context remains usable

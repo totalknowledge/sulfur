@@ -7,14 +7,12 @@ double sulfur_compute_timestamp_seconds(uint64_t start, uint64_t end, uint32_t v
     return (double)((end - start) & mask) * period_nanoseconds / 1.0e9;
 }
 
-sulfur_status sulfur_compute_validate_dispatch(const sulfur_compute_pipeline *pipeline,
-                                                const sulfur_compute_dispatch *dispatch)
+sulfur_status sulfur_compute_validate_placement(const sulfur_compute_program *program,
+    const sulfur_compute_dispatch *dispatch, const sulfur_device *device, bool allow_foreign)
 {
-    if (pipeline == NULL || dispatch == NULL) {
+    if (program == NULL || dispatch == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    const sulfur_compute_program *program = pipeline->program;
-    const sulfur_device *device = pipeline->device;
     if (dispatch->binding_count != program->binding_count ||
         (dispatch->binding_count != 0U && dispatch->bindings == NULL) ||
         dispatch->push_constant_size != program->push_constant_size ||
@@ -23,7 +21,7 @@ sulfur_status sulfur_compute_validate_dispatch(const sulfur_compute_pipeline *pi
     }
     for (uint32_t axis = 0U; axis < 3U; ++axis) {
         if (dispatch->workgroups[axis] == 0U ||
-            dispatch->workgroups[axis] > device->info->limits.max_workgroup_count[axis]) {
+            (device != NULL && dispatch->workgroups[axis] > device->info->limits.max_workgroup_count[axis])) {
             return SULFUR_STATUS_INVALID_RANGE;
         }
     }
@@ -42,10 +40,11 @@ sulfur_status sulfur_compute_validate_dispatch(const sulfur_compute_pipeline *pi
             return SULFUR_STATUS_INVALID_ARGUMENT;
         }
         const sulfur_buffer *buffer = actual->buffer;
-        if (buffer->device != device) {
+        if (device != NULL && !sulfur_device_shares_queue(buffer->device, device) && !allow_foreign) {
             return SULFUR_STATUS_INVALID_ARGUMENT;
         }
-        if (buffer->mapping != NULL || buffer->destroy_pending) {
+        if (buffer->mapping != NULL || buffer->destroy_pending ||
+            (buffer->compute_references != 0U && (device == NULL || buffer->device != device))) {
             return SULFUR_STATUS_RESOURCE_BUSY;
         }
         if (!sulfur_buffer_range_valid(buffer->size, actual->offset, actual->size)) {
@@ -53,15 +52,27 @@ sulfur_status sulfur_compute_validate_dispatch(const sulfur_compute_pipeline *pi
         }
         if (expected->kind == SULFUR_COMPUTE_STORAGE_BUFFER) {
             if ((buffer->usage & SULFUR_BUFFER_STORAGE) == 0U ||
-                actual->offset % device->info->limits.min_storage_buffer_offset_alignment != 0U ||
-                actual->size > device->info->limits.max_storage_buffer_range) {
+                (device != NULL &&
+                 (actual->offset % device->info->limits.min_storage_buffer_offset_alignment != 0U ||
+                  actual->size > device->info->limits.max_storage_buffer_range))) {
                 return SULFUR_STATUS_UNSUPPORTED;
             }
         } else if ((buffer->usage & SULFUR_BUFFER_UNIFORM) == 0U ||
-                   actual->offset % device->info->limits.min_uniform_buffer_offset_alignment != 0U ||
-                   actual->size > device->info->limits.max_uniform_buffer_range) {
+                   (device != NULL &&
+                    (actual->offset % device->info->limits.min_uniform_buffer_offset_alignment != 0U ||
+                     actual->size > device->info->limits.max_uniform_buffer_range))) {
             return SULFUR_STATUS_UNSUPPORTED;
         }
     }
     return SULFUR_STATUS_SUCCESS;
+}
+
+
+sulfur_status sulfur_compute_validate_dispatch(const sulfur_compute_pipeline *pipeline,
+    const sulfur_compute_dispatch *dispatch)
+{
+    if (pipeline == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    return sulfur_compute_validate_placement(pipeline->program, dispatch, pipeline->device, false);
 }

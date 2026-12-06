@@ -460,6 +460,142 @@ sulfur_status sulfur_embed_execute(sulfur_embed_context *context,
     return status;
 }
 
+sulfur_status sulfur_embed_context_open(const char *language, const sulfur_embed_config *config,
+    sulfur_embed_context **context, sulfur_embed_diagnostic *diagnostic)
+{
+    sulfur_embed_diagnostic local = {0};
+    if (diagnostic == NULL) {
+        diagnostic = &local;
+    }
+    *diagnostic = (sulfur_embed_diagnostic){0};
+    if (context == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *context = NULL;
+    if (!name_present(language)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const sulfur_embed_adapter *adapter = sulfur_embed_available_adapter(language, diagnostic);
+    if (adapter == NULL) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    sulfur_status status = sulfur_embed_context_create(adapter, config, context, diagnostic);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_embed_context_initialize(*context);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            *diagnostic = *sulfur_embed_last_diagnostic(*context);
+            sulfur_embed_context_destroy(*context);
+            *context = NULL;
+        }
+    }
+    return status;
+}
+
+static sulfur_status execute_loaded_script(sulfur_embed_context **context, const sulfur_embed_request *request,
+    sulfur_embed_diagnostic *diagnostic)
+{
+    sulfur_status status = sulfur_embed_execute(*context, request, NULL);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        if (diagnostic != NULL) {
+            *diagnostic = *sulfur_embed_last_diagnostic(*context);
+        }
+        sulfur_embed_context_destroy(*context);
+        *context = NULL;
+    }
+    return status;
+}
+
+static const char *language_from_location(const char *location)
+{
+    if (sulfur_embed_source_suffix(location, ".js") || sulfur_embed_source_suffix(location, ".mjs")) {
+        return "javascript";
+    }
+    if (sulfur_embed_source_suffix(location, ".py")) {
+        return "python";
+    }
+    if (sulfur_embed_source_suffix(location, ".wasm")) {
+        return "webassembly";
+    }
+    if (sulfur_embed_source_suffix(location, ".class") || sulfur_embed_source_suffix(location, ".jar")) {
+        return "java";
+    }
+    return NULL;
+}
+
+static bool artifact_language(const char *language)
+{
+    return strcmp(language, "java") == 0 || strcmp(language, "webassembly") == 0;
+}
+
+sulfur_status sulfur_embed_load(const char *location, const sulfur_embed_config *config,
+    sulfur_embed_context **context, sulfur_embed_diagnostic *diagnostic)
+{
+    sulfur_embed_diagnostic local = {0};
+    if (diagnostic == NULL) {
+        diagnostic = &local;
+    }
+    *diagnostic = (sulfur_embed_diagnostic){0};
+    if (context == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *context = NULL;
+    if (!name_present(location)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const char *language = language_from_location(location);
+    if (language == NULL) {
+        diagnostic->kind = SULFUR_EMBED_ERROR_RUNTIME;
+        snprintf(diagnostic->message, sizeof(diagnostic->message), "Could not identify script language: %s", location);
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    sulfur_status status = sulfur_embed_context_open(language, config, context, diagnostic);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+
+    const sulfur_embed_request file = {.operation = SULFUR_EMBED_LOAD_SOURCE_FILE, .as.file.path = location};
+    if (!artifact_language(language)) {
+        return execute_loaded_script(context, &file, diagnostic);
+    }
+    status = check_request(*context, &file, diagnostic);
+    char *data = NULL;
+    size_t size = 0;
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_embed_read_source(location, &data, &size, diagnostic);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        const sulfur_embed_request artifact = {.operation = SULFUR_EMBED_LOAD_ARTIFACT, .as.artifact = {data, size}};
+        status = execute_loaded_script(context, &artifact, diagnostic);
+        free(data);
+    } else {
+        sulfur_embed_context_destroy(*context);
+        *context = NULL;
+    }
+    return status;
+}
+
+sulfur_status sulfur_embed_load_memory(const char *language, const void *data, size_t size,
+    const sulfur_embed_config *config, sulfur_embed_context **context, sulfur_embed_diagnostic *diagnostic)
+{
+    if (data == NULL) {
+        if (context != NULL) {
+            *context = NULL;
+        }
+        if (diagnostic != NULL) {
+            *diagnostic = (sulfur_embed_diagnostic){0};
+        }
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_status status = sulfur_embed_context_open(language, config, context, diagnostic);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    const sulfur_embed_request request = artifact_language(language) ?
+        (sulfur_embed_request){.operation = SULFUR_EMBED_LOAD_ARTIFACT, .as.artifact = {data, size}} :
+        (sulfur_embed_request){.operation = SULFUR_EMBED_EVALUATE, .as.evaluate = {.source = data, .size = size}};
+    return execute_loaded_script(context, &request, diagnostic);
+}
+
 sulfur_status sulfur_embed_interrupt(sulfur_embed_context *context)
 {
     if (context == NULL) {

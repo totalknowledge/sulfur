@@ -2,6 +2,7 @@
 #include <string.h>
 
 #include <sulfur/memory.h>
+#include "memory/memory_internal.h"
 
 enum { DATA_SIZE = 257 };
 
@@ -92,12 +93,12 @@ int main(void)
         for (size_t j = 0U; j < DATA_SIZE; ++j) {
             input[j] = (unsigned char)(j ^ 0xA5U);
         }
-        status = sulfur_buffer_create(device, &device_desc, &source);
+        status = sulfur_buffer_create_on_device(device, &device_desc, &source);
         if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_buffer_create(device, &device_desc, &destination);
+            status = sulfur_buffer_create_on_device(device, &device_desc, &destination);
         }
         if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_buffer_create(device, &host_desc, &host);
+            status = sulfur_buffer_create_on_device(device, &host_desc, &host);
         }
         if (status == SULFUR_STATUS_SUCCESS) {
             sulfur_buffer_info source_info;
@@ -152,7 +153,7 @@ int main(void)
         for (size_t repetition = 0U; status == SULFUR_STATUS_SUCCESS && repetition < 8U;
              ++repetition) {
             sulfur_buffer *temporary = NULL;
-            status = sulfur_buffer_create(device, &host_desc, &temporary);
+            status = sulfur_buffer_create_on_device(device, &host_desc, &temporary);
             sulfur_buffer_destroy(temporary);
         }
         if (status == SULFUR_STATUS_SUCCESS && first_buffer != NULL) {

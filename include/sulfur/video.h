@@ -44,6 +44,11 @@ typedef struct sulfur_video_frame sulfur_video_frame;
 typedef struct sulfur_video_frame_pool sulfur_video_frame_pool;
 typedef void (*sulfur_video_native_release_fn)(void *native);
 
+typedef struct sulfur_video_capture_source {
+    sulfur_status (*capture)(void *context, void *target, sulfur_video_frame *frame);
+    void *context, *target;
+} sulfur_video_capture_source;
+
 sulfur_status sulfur_video_frame_layout(const sulfur_video_frame_desc *desc, sulfur_video_plane planes[3],
     size_t *plane_count, size_t *bytes);
 sulfur_status sulfur_video_frame_create(const sulfur_video_frame_desc *desc, size_t max_bytes,

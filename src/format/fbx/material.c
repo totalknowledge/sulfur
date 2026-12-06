@@ -6,6 +6,7 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 static bool fbx_relative_path(char *path)
 {
@@ -31,7 +32,16 @@ static uint32_t fbx_texture_image(fbx_import *import, uint32_t file_id)
         resource.data = file->content.data;
         resource.size = file->content.size;
     } else {
-        if (!fbx_relative_path(path) || (import->root < 0 && import->config.resolve == NULL)) {
+        const bool shared = import->config.resolve_relative != NULL || asset_location_available(path) ||
+            strncasecmp(path, "data:", 5U) == 0 ||
+            (import->config.resolve == NULL && asset_location_is_remote(import->name));
+        if (shared) {
+            for (char *separator = path; *separator != '\0'; ++separator) {
+                if (*separator == '\\') {
+                    *separator = '/';
+                }
+            }
+        } else if (!fbx_relative_path(path) || (import->root < 0 && import->config.resolve == NULL)) {
             fbx_warn(import, SULFUR_FBX_DIAGNOSTIC_RESOURCE, "external texture requires a safe relative path and asset root or resolver");
             return UINT32_MAX;
         }
@@ -40,7 +50,7 @@ static uint32_t fbx_texture_image(fbx_import *import, uint32_t file_id)
             return UINT32_MAX;
         }
         const char *prefix = import->resource_prefix;
-        if (prefix != NULL && *prefix != '\0') {
+        if (!shared && prefix != NULL && *prefix != '\0') {
             const size_t length = strlen(prefix);
             const size_t suffix = strlen(path);
             if (length > SIZE_MAX - suffix - 2U) {
@@ -61,8 +71,9 @@ static uint32_t fbx_texture_image(fbx_import *import, uint32_t file_id)
         ++import->references;
         const size_t limit = import->config.max_external_bytes - import->external;
         sulfur_asset_location location;
-        const sulfur_status status = import->config.resolve != NULL ?
-            asset_resolve(import->name,path,limit,true,NULL,import->config.resolve,
+        const sulfur_status status = (shared || import->config.resolve != NULL) ?
+            asset_resolve(import->name,path,limit,true,import->config.resolve_relative,
+                shared ? NULL : import->config.resolve,
                 import->config.resolve_user,&resource,&location,NULL) :
             fbx_read(open_asset(import->root, path), limit, &resource);
         if (status != SULFUR_STATUS_SUCCESS || resource.size == 0U) {

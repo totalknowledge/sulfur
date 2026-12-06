@@ -7,6 +7,8 @@
 #include <sulfur/embed/python.h>
 #include <sulfur/embed/sandbox.h>
 #include <sulfur/embed/webassembly.h>
+#include <sulfur/format.h>
+#include <sulfur/format/asset.h>
 #include <sulfur/format/audio.h>
 #include <sulfur/format/image.h>
 #include <sulfur/format/scene_document.h>
@@ -14,6 +16,7 @@
 #include <sulfur/format/x3d.h>
 #include <sulfur/format/x3d_static_scene.h>
 #include <sulfur/graphics.h>
+#include <sulfur/graphics_mesh.h>
 #include <sulfur/graphics_scene.h>
 #include <sulfur/math.h>
 #include <sulfur/math/hash.h>
@@ -66,16 +69,59 @@ static void check_x3d_audio(void)
     sulfur_x3d_destroy(model);
 }
 
+static sulfur_status load_consumer_resource(const char *source, const char *url, size_t limit, void *user,
+    sulfur_asset_resource *resource, sulfur_asset_location *location)
+{
+    (void)source;
+    (void)user;
+    (void)location;
+    static const char obj[] = "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
+    static const char image[] = "P6\n1 1\n255\n\xff\0\0";
+    if (strcmp(url, "consumer://fixture/scene") == 0) {
+        *resource = (sulfur_asset_resource){.data = obj, .size = sizeof(obj) - 1U};
+    } else if (strcmp(url, "consumer://fixture/image") == 0) {
+        *resource = (sulfur_asset_resource){.data = image, .size = sizeof(image) - 1U};
+    } else {
+        return SULFUR_STATUS_TRANSFER_FAILED;
+    }
+    return resource->size <= limit ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_INVALID_RANGE;
+}
+
 static void check_scene_document(void)
 {
-    const char obj[] = "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
+    assert(sulfur_asset_provider_register("consumer", load_consumer_resource, NULL) == SULFUR_STATUS_SUCCESS);
+    sulfur_image *image;
+    assert(sulfur_image_load("consumer://fixture/image", NULL, &image) == SULFUR_STATUS_SUCCESS);
+    sulfur_image_destroy(image);
     sulfur_scene_document *document;
-    assert(sulfur_scene_document_load_memory(obj, sizeof(obj) - 1U, NULL, NULL, NULL, &document) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_scene_load("consumer://fixture/scene", &document) ==
+        SULFUR_STATUS_SUCCESS);
+    assert(sulfur_asset_provider_unregister("consumer") == SULFUR_STATUS_SUCCESS);
     sulfur_scene_document_info info;
     assert(sulfur_scene_document_get_info(document, &info) == SULFUR_STATUS_SUCCESS);
     assert(info.format == SULFUR_SCENE_DOCUMENT_OBJ);
     sulfur_scene_instance *instance;
     assert(sulfur_scene_document_instance_create(document, &instance) == SULFUR_STATUS_SUCCESS);
+    uint32_t mesh_occurrence;
+    assert(sulfur_scene_instance_find_occurrence(instance, UINT32_MAX, "Mesh", &mesh_occurrence) == SULFUR_STATUS_SUCCESS);
+    assert(mesh_occurrence != UINT32_MAX);
+    uint32_t viewpoint = sulfur_scene_instance_binding(instance, SULFUR_SCENE_BIND_VIEWPOINT).occurrence;
+    sulfur_scene_camera_pose pose;
+    assert(sulfur_scene_instance_camera_pose(instance, viewpoint, 1.f, &pose) == SULFUR_STATUS_SUCCESS);
+    assert(pose.pivot.x == .5 && pose.pivot.y == .5);
+    assert(sulfur_scene_instance_set_hidden(instance, mesh_occurrence, true) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_scene_instance_update(instance) == SULFUR_STATUS_SUCCESS);
+    bool visible = true;
+    assert(sulfur_scene_instance_get_visible(instance, mesh_occurrence, &visible) == SULFUR_STATUS_SUCCESS);
+    assert(!visible);
+    assert(sulfur_animation_apply_layers(instance, NULL, 0U) == SULFUR_STATUS_SUCCESS);
+    sulfur_mat4d basis;
+    assert(sulfur_coordinate_axes_transform_f64((int[]){-1, 2, 3}, (int[]){1, 2, 3}, 2., &basis) ==
+        SULFUR_STATUS_SUCCESS);
+    sulfur_vec3d translation, scaling;
+    sulfur_quatd rotation;
+    assert(sulfur_transform_decompose_trs_f64(basis, &translation, &rotation, &scaling) == SULFUR_STATUS_SUCCESS);
+    assert(scaling.x == -2. && scaling.y == 2. && scaling.z == 2.);
     sulfur_scene_document_runtime *runtime;
     assert(sulfur_scene_document_runtime_create(document, instance, NULL, &runtime) == SULFUR_STATUS_SUCCESS);
     assert(sulfur_scene_document_runtime_step(runtime, 1.0, 1.0f) == SULFUR_STATUS_SUCCESS);
@@ -116,6 +162,16 @@ static void check_primary(void)
     free(mapping_storage);
     sulfur_primitive_mesh_destroy(sweep);
 
+    const uint32_t value = UINT32_C(0x87654321);
+    uint32_t readback = 0U;
+    sulfur_buffer *buffer = NULL;
+    const sulfur_buffer_desc buffer_desc = {.size = sizeof(value), .usage = SULFUR_BUFFER_STORAGE,
+        .preference = SULFUR_MEMORY_HOST};
+    assert(sulfur_buffer_create(&buffer_desc, &buffer) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_buffer_write(buffer, 0U, &value, sizeof(value)) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_buffer_read(buffer, 0U, &readback, sizeof(readback)) == SULFUR_STATUS_SUCCESS);
+    assert(readback == value);
+    sulfur_buffer_destroy(buffer);
     const sulfur_compute_program_desc invalid = {0};
     sulfur_compute_program *program = NULL;
     assert(sulfur_compute_program_create(&invalid, &program) == SULFUR_STATUS_INVALID_PROGRAM);
@@ -225,6 +281,12 @@ static void check_primary(void)
     assert(sulfur_ui_switch_create(ui, &toggle) == SULFUR_STATUS_SUCCESS);
     assert(sulfur_ui_switch_set_value(toggle, true, true) == SULFUR_STATUS_SUCCESS);
     assert(sulfur_ui_switch_get_value(toggle));
+    static const char ppm[] = "P6\n1 1\n255\n" "\xff\0\0";
+    sulfur_visual *artwork = NULL;
+    assert(sulfur_visual_load_memory(ppm, sizeof(ppm) - 1U, NULL, &artwork) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_ui_control_set_icon(sulfur_ui_button_control(button), artwork, 12, 12) == SULFUR_STATUS_SUCCESS);
+    const sulfur_ui_artwork background = {.layer = SULFUR_UI_ARTWORK_BACKGROUND};
+    assert(sulfur_ui_control_set_skin(sulfur_ui_switch_control(toggle), &background, artwork) == SULFUR_STATUS_SUCCESS);
     sulfur_ui_dropdown *dropdown = NULL;
     const sulfur_ui_dropdown_item options[] = {{.id = 1U, .label = "Profile", .value = 67U}};
     assert(sulfur_ui_dropdown_create(ui, SULFUR_UI_DROPDOWN_SELECT, "Choose", &dropdown) == SULFUR_STATUS_SUCCESS);
@@ -262,6 +324,7 @@ static void check_primary(void)
     assert(sulfur_ui_progress_create(ui, &progress) == SULFUR_STATUS_SUCCESS);
     assert(sulfur_ui_progress_set_value(progress, 25) == SULFUR_STATUS_SUCCESS);
     sulfur_ui_context_destroy(ui);
+    sulfur_visual_destroy(artwork);
     assert(sulfur_pane_get_parent(tab_page) == NULL);
     sulfur_pane_destroy(tab_page);
     sulfur_pane_destroy(tab_host);
@@ -358,10 +421,8 @@ static void check_primary(void)
     const void *wav_bytes = NULL;
     size_t wav_size = 0;
     assert(sulfur_audio_encoder_finish(wav_encoder, &wav_bytes, &wav_size) == SULFUR_STATUS_SUCCESS);
-    size_t codec_count = 0;
-    const sulfur_audio_codec *const *codecs = sulfur_format_audio_codecs(&codec_count);
     sulfur_audio_decoder *wav_decoder = NULL;
-    assert(sulfur_audio_decoder_open(codecs, codec_count, wav_bytes, wav_size, &wav_decoder) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_audio_load_memory(wav_bytes, wav_size, &wav_decoder) == SULFUR_STATUS_SUCCESS);
     float decoded[4] = {0};
     sulfur_audio_buffer_view decoded_view = {.format = offline.format, .planes = {decoded}, .frames = 4};
     size_t decoded_frames = 0;
@@ -405,8 +466,22 @@ static void check_graphics(void)
     assert(sulfur_graphics_shader_create(graphics, NULL, &shader) == SULFUR_STATUS_INVALID_ARGUMENT);
     assert(sulfur_graphics_scene_renderer_set_occurrence_shader(NULL, 0, 0, NULL) == SULFUR_STATUS_INVALID_ARGUMENT);
     assert(sulfur_graphics_offscreen_target_create(graphics, 4, 4, &target) == SULFUR_STATUS_SUCCESS);
+    sulfur_primitive_mesh *primitive = NULL;
+    assert(sulfur_primitive_sphere(1.0f, 8U, 4U, NULL, &primitive) == SULFUR_STATUS_SUCCESS);
+    sulfur_graphics_mesh *mesh = NULL;
+    assert(sulfur_graphics_mesh_create_from_primitive(graphics, primitive, &mesh) == SULFUR_STATUS_SUCCESS);
+    sulfur_primitive_mesh_destroy(primitive);
+    assert(sulfur_graphics_mesh_destroy(mesh) == SULFUR_STATUS_SUCCESS);
     assert(sulfur_graphics_begin(target, 4, 4, 1) == SULFUR_STATUS_SUCCESS);
     assert(sulfur_graphics_clear(target, (sulfur_graphics_color){1, 0, 0, 1}) == SULFUR_STATUS_SUCCESS);
+    static const char markup[] = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 2 2'>"
+        "<rect width='2' height='2' fill='red'/></svg>";
+    sulfur_visual *visual = NULL;
+    assert(sulfur_visual_load_memory(markup, sizeof(markup) - 1U, NULL, &visual) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_graphics_push_state(target) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_graphics_draw_visual(target, visual, 0.f, 0.f, 2.f, 2.f) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_graphics_pop_state(target) == SULFUR_STATUS_SUCCESS);
+    sulfur_visual_destroy(visual);
     assert(sulfur_graphics_end(target) == SULFUR_STATUS_SUCCESS);
     assert(sulfur_graphics_target_read_rgba8(target, pixels, sizeof(pixels)) == SULFUR_STATUS_SUCCESS);
     for (size_t offset = 0; offset < sizeof(pixels); offset += 4) {

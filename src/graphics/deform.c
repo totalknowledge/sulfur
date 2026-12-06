@@ -38,7 +38,7 @@ static sulfur_status make_buffer(sulfur_device *device, uint64_t bytes, uint32_t
 {
     const sulfur_buffer_desc desc = {.size = bytes != 0U ? bytes : sizeof(float), .usage = usage,
         .preference = SULFUR_MEMORY_HOST, .required = {.host_visible = true}, .preferred = {.host_coherent = true}};
-    return sulfur_buffer_create(device, &desc, buffer);
+    return sulfur_buffer_create_on_device(device, &desc, buffer);
 }
 
 static void drop_gpu(sulfur_graphics_mesh_deformer *deformer)
@@ -265,7 +265,7 @@ static sulfur_status prepare_gpu(sulfur_graphics_mesh_deformer *deformer)
             .spirv_size = sizeof(sulfur_graphics_deform_spirv), .entry_point = "main", .bindings = bindings,
             .binding_count = 8U, .push_constant_size = 6U * sizeof(uint32_t), .local_size = {64U,1U,1U}};
         status = sulfur_compute_program_create(&desc, &deformer->program);
-        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_compute_prepare(deformer->program, device, &deformer->pipeline);
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_compute_prepare_on_device(deformer->program, device, &deformer->pipeline);
     }
     if (status != SULFUR_STATUS_SUCCESS) drop_gpu(deformer);
     return status;

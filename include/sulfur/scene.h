@@ -469,6 +469,7 @@ sulfur_status sulfur_scene_instance_camera_pose(const sulfur_scene_instance *ins
     float aspect, sulfur_scene_camera_pose *pose);
 sulfur_status sulfur_scene_instance_set_camera_pose(sulfur_scene_instance *instance, uint32_t occurrence,
     float aspect, const sulfur_scene_camera_pose *pose);
+sulfur_status sulfur_scene_instance_add_default_viewpoint(sulfur_scene_instance *instance, uint32_t *occurrence);
 sulfur_status sulfur_scene_camera_frame(sulfur_scene_camera_pose *pose, sulfur_aabbd bounds, float aspect);
 sulfur_scene_navigation sulfur_scene_navigation_default(void);
 bool sulfur_scene_navigation_allows(const sulfur_scene_navigation *navigation, sulfur_scene_navigation_mode mode);
@@ -483,6 +484,8 @@ sulfur_status sulfur_scene_instance_pick(const sulfur_scene_instance *instance, 
     double maximum_distance, sulfur_scene_pick_deform deform, void *user, sulfur_scene_pick_hit *hits,
     size_t capacity, size_t *count);
 uint32_t sulfur_scene_instance_parent(const sulfur_scene_instance *instance, uint32_t occurrence);
+sulfur_status sulfur_scene_instance_find_occurrence(const sulfur_scene_instance *instance, uint32_t scope,
+    const char *name, uint32_t *occurrence);
 sulfur_status sulfur_scene_instance_get_world_rotation(const sulfur_scene_instance *instance, uint32_t occurrence,
     sulfur_quatd *rotation);
 sulfur_status sulfur_scene_camera_projection(const sulfur_scene_camera_pose *pose, float aspect, sulfur_mat4f *projection);
@@ -660,6 +663,7 @@ sulfur_status sulfur_scene_instance_get_local_f64(const sulfur_scene_instance *i
 sulfur_status sulfur_scene_instance_set_root_f64(sulfur_scene_instance *instance, sulfur_mat4d transform);
 sulfur_status sulfur_scene_instance_set_parent(sulfur_scene_instance *instance, uint32_t node, uint32_t parent);
 sulfur_status sulfur_scene_instance_set_visible(sulfur_scene_instance *instance, uint32_t node, bool visible);
+sulfur_status sulfur_scene_instance_set_hidden(sulfur_scene_instance *instance, uint32_t node, bool hidden);
 sulfur_status sulfur_scene_instance_get_visible(const sulfur_scene_instance *instance, uint32_t node, bool *visible);
 sulfur_status sulfur_scene_instance_set_cast_shadow(sulfur_scene_instance *instance, uint32_t node, bool cast_shadow);
 sulfur_status sulfur_scene_instance_get_cast_shadow(const sulfur_scene_instance *instance, uint32_t node, bool *cast_shadow);

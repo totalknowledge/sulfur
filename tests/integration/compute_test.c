@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include <sulfur/compute.h>
+#include "compute/compute_internal.h"
 
 #include "tests/integration/compute.inc"
 
@@ -30,6 +31,104 @@ static bool check_values(sulfur_buffer *buffer, uint32_t increment)
         }
     }
     return true;
+}
+
+static bool check_automatic_dispatch(sulfur_compute_program *program, sulfur_device_context *context)
+{
+    enum { OFFSET = 256 };
+    uint32_t values[VALUE_COUNT];
+    for (uint32_t i = 0U; i < VALUE_COUNT; ++i) {
+        values[i] = i * 7U;
+    }
+    const uint32_t factor = 5U, push[] = {VALUE_COUNT, 3U}, guard = UINT32_C(0x12345678);
+    const sulfur_buffer_desc storage = {.size = OFFSET + sizeof(values) + sizeof(guard),
+        .usage = SULFUR_BUFFER_STORAGE};
+    const sulfur_buffer_desc uniform = {.size = sizeof(factor), .usage = SULFUR_BUFFER_UNIFORM,
+        .preference = SULFUR_MEMORY_UPLOAD, .required.host_visible = true};
+    sulfur_buffer *input = NULL, *middle = NULL, *output = NULL, *parameters = NULL;
+    sulfur_compute_pipeline *first = NULL, *second = NULL;
+    sulfur_compute_execution *execution = NULL;
+    sulfur_device *foreign = NULL;
+    bool passed = false;
+    if (sulfur_compute_prepare(program, &first) != SULFUR_STATUS_SUCCESS ||
+        sulfur_compute_prepare(program, &second) != SULFUR_STATUS_SUCCESS ||
+        sulfur_buffer_create(&storage, &input) != SULFUR_STATUS_SUCCESS ||
+        sulfur_buffer_create(&storage, &output) != SULFUR_STATUS_SUCCESS ||
+        sulfur_buffer_create(&uniform, &parameters) != SULFUR_STATUS_SUCCESS ||
+        sulfur_buffer_write(input, OFFSET, values, sizeof(values)) != SULFUR_STATUS_SUCCESS ||
+        sulfur_buffer_write(parameters, 0U, &factor, sizeof(factor)) != SULFUR_STATUS_SUCCESS) {
+        goto cleanup;
+    }
+    sulfur_buffer_info info;
+    if (sulfur_buffer_get_info(parameters, &info) != SULFUR_STATUS_SUCCESS ||
+        !info.memory.host_visible || info.device != NULL ||
+        sulfur_device_open(context, 0U, NULL, &foreign) != SULFUR_STATUS_SUCCESS ||
+        sulfur_buffer_create_on_device(foreign, &storage, &middle) != SULFUR_STATUS_SUCCESS ||
+        sulfur_buffer_write(middle, 0U, &guard, sizeof(guard)) != SULFUR_STATUS_SUCCESS ||
+        sulfur_buffer_write(middle, OFFSET + sizeof(values), &guard, sizeof(guard)) != SULFUR_STATUS_SUCCESS) {
+        goto cleanup;
+    }
+    const sulfur_compute_buffer_binding bindings[][3] = {
+        {{0U, input, OFFSET, sizeof(values)}, {1U, middle, OFFSET, sizeof(values)}, {2U, parameters, 0U, sizeof(factor)}},
+        {{0U, middle, OFFSET, sizeof(values)}, {1U, output, OFFSET, sizeof(values)}, {2U, parameters, 0U, sizeof(factor)}},
+    };
+    sulfur_compute_stage stages[] = {
+        {.pipeline = first, .dispatch = {bindings[0], 3U, push, sizeof(push), {8U, 1U, 1U}}},
+        {.pipeline = second, .dispatch = {bindings[1], 3U, push, sizeof(push), {8U, 1U, 1U}},
+         .dependencies = SULFUR_COMPUTE_DEPENDENCY_READ_AFTER_WRITE},
+    };
+    const sulfur_compute_batch batch = {.stages = stages, .stage_count = 2U, .measure_stages = true};
+    sulfur_compute_timing timing;
+    if (sulfur_compute_submit_batch(&batch, &execution) != SULFUR_STATUS_SUCCESS ||
+        sulfur_compute_pipeline_destroy(second) != SULFUR_STATUS_RESOURCE_BUSY ||
+        sulfur_buffer_read(middle, OFFSET, values, sizeof(values)) != SULFUR_STATUS_RESOURCE_BUSY ||
+        sulfur_compute_wait(execution, &timing) != SULFUR_STATUS_SUCCESS ||
+        timing.stage_count != 2U || timing.barrier_count != 1U) {
+        goto cleanup;
+    }
+    if (sulfur_buffer_read(output, OFFSET, values, sizeof(values)) != SULFUR_STATUS_SUCCESS) {
+        goto cleanup;
+    }
+    for (uint32_t i = 0U; i < VALUE_COUNT; ++i) {
+        if (values[i] != i * 7U + 16U) {
+            goto cleanup;
+        }
+    }
+    uint32_t before, after;
+    if (sulfur_buffer_read(middle, 0U, &before, sizeof(before)) != SULFUR_STATUS_SUCCESS ||
+        sulfur_buffer_read(middle, OFFSET + sizeof(values), &after, sizeof(after)) != SULFUR_STATUS_SUCCESS ||
+        before != guard || after != guard) {
+        goto cleanup;
+    }
+    const sulfur_compute_buffer_binding resident[] = {
+        {0U, input, OFFSET, sizeof(values)}, {1U, output, OFFSET, sizeof(values)}, {2U, parameters, 0U, sizeof(factor)},
+    };
+    sulfur_compute_dispatch dispatch = stages[0].dispatch;
+    dispatch.bindings = resident;
+    passed = sulfur_compute_execute(first, &dispatch, NULL) == SULFUR_STATUS_SUCCESS &&
+        sulfur_buffer_read(output, OFFSET, values, sizeof(values)) == SULFUR_STATUS_SUCCESS;
+    for (uint32_t i = 0U; passed && i < VALUE_COUNT; ++i) {
+        passed = values[i] == i * 7U + 8U;
+    }
+
+cleanup:
+    if (execution != NULL) {
+        passed &= sulfur_compute_execution_destroy(execution) == SULFUR_STATUS_SUCCESS;
+    }
+    if (first != NULL) {
+        passed &= sulfur_compute_pipeline_destroy(first) == SULFUR_STATUS_SUCCESS;
+    }
+    if (second != NULL) {
+        passed &= sulfur_compute_pipeline_destroy(second) == SULFUR_STATUS_SUCCESS;
+    }
+    sulfur_buffer_destroy(input);
+    sulfur_buffer_destroy(middle);
+    sulfur_buffer_destroy(output);
+    sulfur_buffer_destroy(parameters);
+    if (foreign != NULL) {
+        passed &= sulfur_device_close(foreign) == SULFUR_STATUS_SUCCESS;
+    }
+    return passed;
 }
 
 int main(void)
@@ -70,6 +169,12 @@ int main(void)
         sulfur_device_destroy(context);
         return 1;
     }
+    if (!check_automatic_dispatch(program, context)) {
+        fputs("Device-independent buffer and compute batch verification failed\n", stderr);
+        (void)sulfur_compute_program_destroy(program);
+        sulfur_device_destroy(context);
+        return 1;
+    }
     test_device *devices = calloc(count, sizeof(*devices));
     if (devices == NULL) {
         (void)sulfur_compute_program_destroy(program);
@@ -96,7 +201,7 @@ int main(void)
         test_device *current = &devices[compatible++];
         status = sulfur_device_open(context, index, NULL, &current->device);
         if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_compute_prepare(program, current->device, &current->pipeline);
+            status = sulfur_compute_prepare_on_device(program, current->device, &current->pipeline);
         }
         const sulfur_buffer_desc storage_desc = {
             .size = VALUE_COUNT * sizeof(uint32_t),
@@ -109,16 +214,16 @@ int main(void)
             .preference = SULFUR_MEMORY_UPLOAD,
         };
         if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_buffer_create(current->device, &storage_desc, &current->input);
+            status = sulfur_buffer_create_on_device(current->device, &storage_desc, &current->input);
         }
         if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_buffer_create(current->device, &storage_desc, &current->output);
+            status = sulfur_buffer_create_on_device(current->device, &storage_desc, &current->output);
         }
         if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_buffer_create(current->device, &storage_desc, &current->dependent);
+            status = sulfur_buffer_create_on_device(current->device, &storage_desc, &current->dependent);
         }
         if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_buffer_create(current->device, &uniform_desc, &current->uniform);
+            status = sulfur_buffer_create_on_device(current->device, &uniform_desc, &current->uniform);
         }
         uint32_t input[VALUE_COUNT];
         for (uint32_t i = 0U; i < VALUE_COUNT; ++i) {
@@ -223,7 +328,7 @@ int main(void)
             /* Test multi-stage dependent batch with multiple pipelines, ping-pong bindings,
              * RAW/WAR/WAW barriers, per-stage timestamps, async submit/wait, and reuse. */
             sulfur_compute_pipeline *pipe2 = NULL;
-            status = sulfur_compute_prepare(program, current->device, &pipe2);
+            status = sulfur_compute_prepare_on_device(program, current->device, &pipe2);
             if (status == SULFUR_STATUS_SUCCESS) {
                 const uint32_t p0[2] = {VALUE_COUNT, 3U};
                 const uint32_t p1[2] = {VALUE_COUNT, 4U};

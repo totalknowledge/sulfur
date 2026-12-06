@@ -52,7 +52,7 @@ static bool stage_bindings_match(const sulfur_compute_stage *a, const sulfur_com
     return true;
 }
 
-sulfur_status sulfur_compute_submit_batch(const sulfur_compute_batch *batch,
+static sulfur_status submit_prepared_batch(const sulfur_compute_batch *batch,
                                           sulfur_compute_execution **execution)
 {
     if (batch == NULL || execution == NULL || batch->stage_count == 0U || batch->stages == NULL) {
@@ -425,7 +425,7 @@ sulfur_status sulfur_compute_submit_batch(const sulfur_compute_batch *batch,
         .commandBufferCount = 1U,
         .pCommandBuffers = &device->compute_command_buffer,
     };
-    result = vkQueueSubmit(device->queue, 1U, &submit, device->compute_fence);
+    result = sulfur_device_queue_submit(device, 1U, &submit, device->compute_fence);
     if (result != VK_SUCCESS) {
         status = result == VK_ERROR_DEVICE_LOST ? SULFUR_STATUS_DEVICE_LOST :
                  SULFUR_STATUS_COMPUTE_FAILED;
@@ -451,6 +451,276 @@ sulfur_status sulfur_compute_submit_batch(const sulfur_compute_batch *batch,
 failure:
     free(stage_sets);
     (void)sulfur_compute_execution_destroy(created);
+    return status;
+}
+
+struct placed_buffer {
+    sulfur_buffer *original, *replica;
+    uint64_t offset, size;
+    bool owns_replica, writes;
+};
+
+struct sulfur_compute_placement {
+    const sulfur_compute_batch *requested;
+    sulfur_compute_batch batch;
+    sulfur_compute_stage *stages;
+    sulfur_compute_pipeline **pipelines;
+    sulfur_compute_buffer_binding *bindings;
+    struct placed_buffer *buffers;
+    uint32_t buffer_count;
+    sulfur_device *owned_device;
+};
+
+static void release_placed_pipelines(struct sulfur_compute_placement *placement)
+{
+    const sulfur_compute_pipeline *cached = placement->pipelines[0]->prepared;
+    for (uint32_t i = 0U; i < placement->batch.stage_count; ++i) {
+        sulfur_compute_pipeline *pipeline = placement->stages[i].pipeline;
+        if (pipeline != NULL && pipeline != cached) {
+            for (uint32_t j = i + 1U; j < placement->batch.stage_count; ++j) {
+                if (placement->stages[j].pipeline == pipeline) {
+                    placement->stages[j].pipeline = NULL;
+                }
+            }
+            (void)sulfur_compute_pipeline_destroy(pipeline);
+        }
+        placement->stages[i].pipeline = NULL;
+    }
+}
+
+static sulfur_status release_placed_buffers(struct sulfur_compute_placement *placement, bool submitted, bool copy_back)
+{
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    if (submitted) {
+        for (uint32_t i = 0U; i < placement->buffer_count; ++i) {
+            if (placement->buffers[i].owns_replica) {
+                --placement->buffers[i].original->compute_references;
+            }
+        }
+    }
+    if (copy_back) {
+        for (uint32_t i = 0U; i < placement->buffer_count; ++i) {
+            const struct placed_buffer *buffer = &placement->buffers[i];
+            if (buffer->writes && !buffer->original->destroy_pending) {
+                const sulfur_status copied = sulfur_buffer_copy(buffer->replica, buffer->offset,
+                    buffer->original, buffer->offset, buffer->size);
+                if (status == SULFUR_STATUS_SUCCESS) {
+                    status = copied;
+                }
+            }
+        }
+    }
+    for (uint32_t i = 0U; i < placement->buffer_count; ++i) {
+        const struct placed_buffer *buffer = &placement->buffers[i];
+        if (buffer->owns_replica) {
+            sulfur_buffer_destroy(buffer->replica);
+            if (submitted && buffer->original->destroy_pending) {
+                sulfur_buffer_destroy(buffer->original);
+            }
+        }
+    }
+    placement->buffer_count = 0U;
+    return status;
+}
+
+static void destroy_placement(struct sulfur_compute_placement *placement)
+{
+    if (placement->stages != NULL && placement->pipelines != NULL && placement->pipelines[0] != NULL) {
+        release_placed_pipelines(placement);
+    }
+    (void)release_placed_buffers(placement, false, false);
+    if (placement->owned_device != NULL) {
+        (void)sulfur_device_close(placement->owned_device);
+    }
+    free(placement->buffers);
+    free(placement->bindings);
+    free(placement->pipelines);
+    free(placement->stages);
+    free(placement);
+}
+
+static sulfur_status place_binding(struct sulfur_compute_placement *placement, sulfur_device *device,
+    sulfur_compute_buffer_binding *binding, bool writes)
+{
+    sulfur_buffer *original = binding->buffer;
+    if (sulfur_device_shares_queue(original->device, device)) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    sulfur_buffer *replica = NULL;
+    for (uint32_t i = 0U; i < placement->buffer_count; ++i) {
+        if (placement->buffers[i].original == original) {
+            replica = placement->buffers[i].replica;
+            break;
+        }
+    }
+    const bool owns_replica = replica == NULL;
+    if (owns_replica) {
+        uint64_t needed = 0U;
+        for (uint32_t i = 0U; i < placement->requested->stage_count; ++i) {
+            const sulfur_compute_dispatch *dispatch = &placement->requested->stages[i].dispatch;
+            for (uint32_t j = 0U; j < dispatch->binding_count; ++j) {
+                const sulfur_compute_buffer_binding *used = &dispatch->bindings[j];
+                if (used->buffer == original && used->offset + used->size > needed) {
+                    needed = used->offset + used->size;
+                }
+            }
+        }
+        const sulfur_buffer_desc desc = {.size = needed, .usage = original->usage,
+            .preference = SULFUR_MEMORY_DEVICE};
+        const sulfur_status status = sulfur_buffer_create_on_device(device, &desc, &replica);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+    }
+    placement->buffers[placement->buffer_count++] = (struct placed_buffer){
+        .original = original, .replica = replica, .offset = binding->offset, .size = binding->size,
+        .owns_replica = owns_replica, .writes = writes,
+    };
+    binding->buffer = replica;
+    return sulfur_buffer_copy(original, binding->offset, replica, binding->offset, binding->size);
+}
+
+static sulfur_status place_compute_batch(sulfur_device *device, void *user)
+{
+    struct sulfur_compute_placement *placement = user;
+    const sulfur_compute_batch *batch = placement->requested;
+    if (device->active_compute != NULL) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    uint32_t next_binding = 0U;
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    for (uint32_t i = 0U; i < batch->stage_count && status == SULFUR_STATUS_SUCCESS; ++i) {
+        const sulfur_compute_stage *requested = &batch->stages[i];
+        sulfur_compute_program *program = requested->pipeline->program;
+        status = sulfur_compute_validate_placement(program, &requested->dispatch, device, true);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            break;
+        }
+        sulfur_compute_pipeline *prepared = placement->pipelines[0]->prepared;
+        if (prepared == NULL || prepared->device != device || prepared->program != program) {
+            prepared = NULL;
+            for (uint32_t j = 0U; j < i; ++j) {
+                if (placement->stages[j].pipeline->program == program) {
+                    prepared = placement->stages[j].pipeline;
+                    break;
+                }
+            }
+        }
+        if (prepared == NULL) {
+            status = sulfur_compute_prepare_on_device(program, device, &prepared);
+            if (status != SULFUR_STATUS_SUCCESS) {
+                break;
+            }
+        }
+        sulfur_compute_stage *stage = &placement->stages[i];
+        *stage = *requested;
+        stage->pipeline = prepared;
+        if (program->binding_count != 0U) {
+            sulfur_compute_buffer_binding *bindings = placement->bindings + next_binding;
+            memcpy(bindings, requested->dispatch.bindings, (size_t)program->binding_count * sizeof(*bindings));
+            stage->dispatch.bindings = bindings;
+            next_binding += program->binding_count;
+            for (uint32_t j = 0U; j < program->binding_count && status == SULFUR_STATUS_SUCCESS; ++j) {
+                const sulfur_compute_binding_desc *desc = &program->bindings[j];
+                uint32_t slot = 0U;
+                while (bindings[slot].binding != desc->binding) {
+                    ++slot;
+                }
+                status = place_binding(placement, device, &bindings[slot], (desc->access & SULFUR_COMPUTE_WRITE) != 0U);
+            }
+        }
+    }
+    if (status != SULFUR_STATUS_SUCCESS) {
+        (void)release_placed_buffers(placement, false, false);
+        release_placed_pipelines(placement);
+    }
+    return status;
+}
+
+sulfur_status sulfur_compute_submit_batch(const sulfur_compute_batch *batch, sulfur_compute_execution **execution)
+{
+    if (execution == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *execution = NULL;
+    if (batch == NULL || batch->stage_count == 0U || batch->stages == NULL || batch->stages[0].pipeline == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_compute_pipeline *leader = batch->stages[0].pipeline;
+    if (leader->device != NULL) {
+        return submit_prepared_batch(batch, execution);
+    }
+
+    const double started = sulfur_compute_now();
+    uint32_t binding_count = 0U;
+    for (uint32_t i = 0U; i < batch->stage_count; ++i) {
+        const sulfur_compute_stage *stage = &batch->stages[i];
+        if (stage->pipeline == NULL || stage->pipeline->device != NULL ||
+            (stage->dependencies & ~SULFUR_COMPUTE_DEPENDENCY_ALL) != 0U) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        const sulfur_status status = sulfur_compute_validate_dispatch(stage->pipeline, &stage->dispatch);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+        if (stage->dispatch.binding_count > UINT32_MAX - binding_count) {
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+        binding_count += stage->dispatch.binding_count;
+    }
+
+    struct sulfur_compute_placement *placement = calloc(1U, sizeof(*placement));
+    if (placement == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    placement->requested = batch;
+    placement->batch = *batch;
+    placement->stages = calloc(batch->stage_count, sizeof(*placement->stages));
+    placement->pipelines = calloc(batch->stage_count, sizeof(*placement->pipelines));
+    if (binding_count != 0U) {
+        placement->bindings = calloc(binding_count, sizeof(*placement->bindings));
+        placement->buffers = calloc(binding_count, sizeof(*placement->buffers));
+    }
+    if (placement->stages == NULL || placement->pipelines == NULL ||
+        (binding_count != 0U && (placement->bindings == NULL || placement->buffers == NULL))) {
+        destroy_placement(placement);
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    placement->batch.stages = placement->stages;
+    for (uint32_t i = 0U; i < batch->stage_count; ++i) {
+        placement->pipelines[i] = batch->stages[i].pipeline;
+    }
+    if (leader->prepared != NULL && leader->prepared->device->active_compute != NULL) {
+        destroy_placement(placement);
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    sulfur_status status = leader->prepared == NULL ? SULFUR_STATUS_UNSUPPORTED :
+        place_compute_batch(leader->prepared->device, placement);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        status = sulfur_scheduler_place_batch(batch, place_compute_batch, placement, &placement->owned_device);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        const double placement_seconds = sulfur_compute_duration(started);
+        status = submit_prepared_batch(&placement->batch, execution);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            if (leader->prepared == NULL) {
+                leader->prepared = placement->stages[0].pipeline;
+                placement->owned_device = NULL;
+            }
+            for (uint32_t i = 0U; i < batch->stage_count; ++i) {
+                ++placement->pipelines[i]->executions;
+            }
+            for (uint32_t i = 0U; i < placement->buffer_count; ++i) {
+                if (placement->buffers[i].owns_replica) {
+                    ++placement->buffers[i].original->compute_references;
+                }
+            }
+            (*execution)->timing.preparation_seconds += placement_seconds;
+            (*execution)->placement = placement;
+            return SULFUR_STATUS_SUCCESS;
+        }
+    }
+    destroy_placement(placement);
     return status;
 }
 
@@ -483,7 +753,7 @@ sulfur_status sulfur_compute_wait(sulfur_compute_execution *execution,
     if (!execution->completed) {
         sulfur_device *device = execution->device;
         const double wait_started = sulfur_compute_now();
-        VkResult result = vkWaitForFences(device->logical, 1U, &device->compute_fence,
+        VkResult result = sulfur_device_wait_fences(device, 1U, &device->compute_fence,
                                           VK_TRUE, UINT64_MAX);
         execution->timing.fence_wait_seconds = sulfur_compute_duration(wait_started);
         execution->result = result == VK_SUCCESS ? SULFUR_STATUS_SUCCESS :
@@ -540,6 +810,13 @@ sulfur_status sulfur_compute_wait(sulfur_compute_execution *execution,
             }
         }
         execution->buffers = NULL;
+        if (execution->placement != NULL) {
+            const sulfur_status status = release_placed_buffers(execution->placement, true,
+                execution->result == SULFUR_STATUS_SUCCESS);
+            if (execution->result == SULFUR_STATUS_SUCCESS) {
+                execution->result = status;
+            }
+        }
     }
     if (timing != NULL) {
         *timing = execution->timing;
@@ -592,6 +869,13 @@ sulfur_status sulfur_compute_execution_destroy(sulfur_compute_execution *executi
         if (execution->pipelines[i] != NULL) {
             --execution->pipelines[i]->executions;
         }
+    }
+    if (execution->placement != NULL) {
+        struct sulfur_compute_placement *placement = execution->placement;
+        for (uint32_t i = 0U; i < placement->batch.stage_count; ++i) {
+            --placement->pipelines[i]->executions;
+        }
+        destroy_placement(placement);
     }
     free(execution->pipelines);
     free(execution->stage_device_seconds);

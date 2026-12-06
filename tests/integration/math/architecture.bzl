@@ -36,7 +36,7 @@ def _assert_architecture(ctx):
         if dep not in allowed + [ctx.attr.scene.label, ctx.attr.mesh_types.label, ctx.attr.appearance.label, ctx.attr.scheduler_native.label]:
             fail("Scene depends on %s" % dep)
     for dep in _dependencies(ctx.attr.audio):
-        if dep not in [ctx.attr.audio.label, ctx.attr.core.label, ctx.attr.status.label, ctx.attr.ed25519.label]:
+        if dep not in [ctx.attr.audio.label, ctx.attr.core.label, ctx.attr.status.label, ctx.attr.ed25519.label] and dep.name != "sulfur_audio_headers":
             fail("Audio depends on %s" % dep)
     for dep in _dependencies(ctx.attr.scheduler_native):
         if dep != ctx.attr.scheduler_native.label:
@@ -45,8 +45,10 @@ def _assert_architecture(ctx):
         for dep in _dependencies(target):
             if dep not in allowed + [ctx.attr.appearance.label, ctx.attr.mesh_types.label]:
                 fail("Shared description target %s depends on %s" % (target.label, dep))
-    if ctx.attr.scene.label in _dependencies(ctx.attr.graphics):
-        fail("Direct Graphics depends on Scene")
+    for dep in _dependencies(ctx.attr.graphics):
+        if dep == ctx.attr.scene.label or dep.name.startswith(("sulfur_format_image", "sulfur_format_audio",
+                            "sulfur_format_video", "sulfur_format_model", "sulfur_video", "sulfur_audio")):
+            fail("Direct Graphics depends on %s" % dep)
     renderer_deps = _dependencies(ctx.attr.graphics_scene)
     for dependency in [ctx.attr.scene, ctx.attr.graphics, ctx.attr.animation]:
         if dependency.label not in renderer_deps:

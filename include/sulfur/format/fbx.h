@@ -97,6 +97,7 @@ typedef struct sulfur_fbx_config {
     sulfur_asset_resolve_fn resolve;
     void *resolve_user;
     sulfur_fbx_profile *profile;
+    sulfur_asset_resolve_relative_fn resolve_relative;
 } sulfur_fbx_config;
 
 void sulfur_fbx_config_default(sulfur_fbx_config *config);

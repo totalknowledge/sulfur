@@ -1,4 +1,7 @@
+#include <sulfur/format.h>
 #include <sulfur/graphics_svg.h>
+
+#include <assert.h>
 
 #include <stdio.h>
 #include <string.h>
@@ -473,6 +476,45 @@ static sulfur_status test_filter_primitives(sulfur_graphics_context *graphics)
     return SULFUR_STATUS_SUCCESS;
 }
 
+static void test_visual_and_state(sulfur_graphics_context *graphics)
+{
+    static const char markup[] = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 4 4'>"
+        "<rect width='4' height='4' fill='#00ff00'/></svg>";
+    sulfur_visual *vector = NULL, *raster = NULL;
+    assert(sulfur_visual_load_memory(markup, sizeof(markup) - 1U, NULL, &vector) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_visual_load("data:image/x-portable-pixmap;base64,UDYKMSAxCjI1NQr/AAA=", &raster) ==
+        SULFUR_STATUS_SUCCESS);
+    sulfur_graphics_target *target = NULL;
+    assert(sulfur_graphics_offscreen_target_create(graphics, 12U, 4U, &target) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_graphics_begin(target, 12U, 4U, 1U) == SULFUR_STATUS_SUCCESS);
+    const sulfur_graphics_color black = {0.f, 0.f, 0.f, 1.f};
+    assert(sulfur_graphics_clear(target, black) == SULFUR_STATUS_SUCCESS);
+
+    assert(sulfur_graphics_push_state(target) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_graphics_set_mapping(target, sulfur_transform_translation_f32((sulfur_vec3f){4, 0, 0})) ==
+        SULFUR_STATUS_SUCCESS);
+    assert(sulfur_graphics_set_clip(target, 4.f, 0.f, 4.f, 4.f) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_graphics_draw_visual(target, vector, 0.f, 0.f, 4.f, 4.f) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_graphics_pop_state(target) == SULFUR_STATUS_SUCCESS);
+
+    assert(sulfur_graphics_push_state(target) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_graphics_draw_visual(target, raster, 8.f, 0.f, 4.f, 4.f) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_graphics_clear(target, black) == SULFUR_STATUS_RESOURCE_BUSY);
+    assert(sulfur_graphics_end(target) == SULFUR_STATUS_RESOURCE_BUSY);
+    assert(sulfur_graphics_discard_state(target) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_graphics_draw_visual(target, raster, 0.f, 0.f, 4.f, 4.f) == SULFUR_STATUS_SUCCESS);
+    sulfur_visual_destroy(vector);
+    sulfur_visual_destroy(raster);
+
+    assert(sulfur_graphics_end(target) == SULFUR_STATUS_SUCCESS);
+    uint8_t pixels[12U * 4U * 4U];
+    assert(sulfur_graphics_target_read_rgba8(target, pixels, sizeof(pixels)) == SULFUR_STATUS_SUCCESS);
+    assert(memcmp(pixels + (12U + 1U) * 4U, (const uint8_t[]){255, 0, 0, 255}, 4U) == 0);
+    assert(memcmp(pixels + (12U + 5U) * 4U, (const uint8_t[]){0, 255, 0, 255}, 4U) == 0);
+    assert(memcmp(pixels + (12U + 9U) * 4U, (const uint8_t[]){0, 0, 0, 255}, 4U) == 0);
+    sulfur_graphics_target_destroy(target);
+}
+
 int main(void)
 {
     const char *markup =
@@ -495,6 +537,9 @@ int main(void)
         puts("SKIP: no Vulkan graphics device is available");
         sulfur_svg_destroy(svg);
         return 0;
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        test_visual_and_state(graphics);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         stage = "nested image depth and pixels";

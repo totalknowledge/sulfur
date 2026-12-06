@@ -1,3 +1,5 @@
+#include <sulfur/format.h>
+#include "../asset_io_internal.h"
 #include <sulfur/math/arithmetic.h>
 #include "svg_internal.h"
 
@@ -109,7 +111,7 @@ struct sulfur_svg {
     size_t base_retained_bytes;
     sulfur_svg_config config;
     sulfur_svg_info info;
-    char *stylesheet;
+    char *stylesheet, *source;
     svg_css_sheet doc_sheet;
     svg_css_sheet ext_sheet;
     uint64_t revision;
@@ -4095,11 +4097,40 @@ sulfur_status sulfur_svg_load_string(const char *markup, sulfur_svg **svg)
     return sulfur_svg_load_memory(markup, strlen(markup), svg);
 }
 
-sulfur_status sulfur_svg_load_file_config(const char *path,
-                                           const sulfur_svg_config *config,
-                                           sulfur_svg **svg)
+sulfur_status svg_load_memory_from(const void *data, size_t size, const char *source,
+    const sulfur_svg_config *config, sulfur_svg **svg)
 {
-    if (path == NULL || svg == NULL) {
+    sulfur_status status = sulfur_svg_load_memory_config(data, size, config, svg);
+    if (status != SULFUR_STATUS_SUCCESS || source == NULL) {
+        return status;
+    }
+    const size_t bytes = strlen(source) + 1U;
+    if (bytes > (*svg)->config.max_retained_bytes - (*svg)->base_retained_bytes) {
+        status = SULFUR_STATUS_INVALID_RANGE;
+    } else {
+        (*svg)->source = malloc(bytes);
+        if ((*svg)->source != NULL) {
+            memcpy((*svg)->source, source, bytes);
+            (*svg)->base_retained_bytes += bytes;
+        } else {
+            status = SULFUR_STATUS_ALLOCATION_FAILED;
+        }
+    }
+    if (status != SULFUR_STATUS_SUCCESS) {
+        sulfur_svg_destroy(*svg);
+        *svg = NULL;
+    }
+    return status;
+}
+
+const char *svg_source_location(const sulfur_svg *svg)
+{
+    return svg->source;
+}
+
+sulfur_status sulfur_svg_load(const char *location, const sulfur_svg_config *config, sulfur_svg **svg)
+{
+    if (svg == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     *svg = NULL;
@@ -4111,54 +4142,87 @@ sulfur_status sulfur_svg_load_file_config(const char *path,
     if (effective.max_source_bytes == 0U) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    FILE *file = fopen(path, "rb");
-    if (file == NULL) {
-        return SULFUR_STATUS_INITIALIZATION_FAILED;
-    }
-    uint8_t *data = NULL;
-    size_t used = 0U;
-    size_t capacity = 0U;
-    sulfur_status status = SULFUR_STATUS_SUCCESS;
-    for (;;) {
-        if (used == capacity) {
-            size_t next = capacity == 0U ? 8192U : capacity * 2U;
-            if (next < capacity || next > effective.max_source_bytes) {
-                next = effective.max_source_bytes;
-            }
-            if (next == capacity) {
-                int extra = fgetc(file);
-                if (extra != EOF) {
-                    status = SULFUR_STATUS_INVALID_RANGE;
-                } else if (ferror(file)) {
-                    status = SULFUR_STATUS_INITIALIZATION_FAILED;
-                }
-                break;
-            }
-            uint8_t *grown = realloc(data, next);
-            if (grown == NULL) {
-                status = SULFUR_STATUS_ALLOCATION_FAILED;
-                break;
-            }
-            data = grown;
-            capacity = next;
-        }
-        size_t count = fread(data + used, 1U, capacity - used, file);
-        used += count;
-        if (count == 0U) {
-            if (ferror(file)) {
-                status = SULFUR_STATUS_INITIALIZATION_FAILED;
-            }
-            break;
-        }
-    }
-    if (fclose(file) != 0 && status == SULFUR_STATUS_SUCCESS) {
-        status = SULFUR_STATUS_INITIALIZATION_FAILED;
-    }
+    sulfur_asset_resource resource;
+    sulfur_asset_location identity;
+    sulfur_status status = asset_load_location(location, effective.max_source_bytes, NULL, &resource, &identity);
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_svg_load_memory_config(data, used, &effective, svg);
+        status = svg_load_memory_from(resource.data, resource.size, identity.effective, &effective, svg);
     }
-    free(data);
+    sulfur_asset_resource_release(&resource);
     return status;
+}
+
+sulfur_status sulfur_visual_load_memory(const void *data, size_t size, const char *source, sulfur_visual **out)
+{
+    if (out == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *out = NULL;
+    if (data == NULL || size == 0U) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_visual *visual = calloc(1U, sizeof(*visual));
+    if (visual == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    const unsigned char *bytes = data;
+    size_t first = size >= 3U && memcmp(bytes, "\xEF\xBB\xBF", 3U) == 0 ? 3U : 0U;
+    while (first < size && (bytes[first] == ' ' || bytes[first] == '\t' ||
+        bytes[first] == '\n' || bytes[first] == '\r')) {
+        ++first;
+    }
+    const bool xml = (first < size && bytes[first] == '<') ||
+        (size >= 2U && (memcmp(bytes, "\xff\xfe", 2U) == 0 || memcmp(bytes, "\xfe\xff", 2U) == 0 ||
+        (bytes[0] == 0 && bytes[1] == '<')));
+    const sulfur_status status = xml ? svg_load_memory_from(data, size, source, NULL, &visual->svg) :
+        sulfur_image_decode_memory_with_limits(data, size, NULL, &visual->image);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        *out = visual;
+    } else {
+        sulfur_visual_destroy(visual);
+    }
+    return status;
+}
+
+sulfur_status sulfur_visual_load(const char *location, sulfur_visual **out)
+{
+    if (out == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *out = NULL;
+    sulfur_asset_resource resource;
+    sulfur_asset_location identity;
+    sulfur_status status = asset_load_location(location, 64U << 20U, NULL, &resource, &identity);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_visual_load_memory(resource.data, resource.size, identity.effective, out);
+    }
+    sulfur_asset_resource_release(&resource);
+    return status;
+}
+
+const sulfur_svg *sulfur_visual_get_svg(const sulfur_visual *visual)
+{
+    return visual == NULL ? NULL : visual->svg;
+}
+
+const sulfur_image *sulfur_visual_get_image(const sulfur_visual *visual)
+{
+    return visual == NULL ? NULL : visual->image;
+}
+
+void sulfur_visual_destroy(sulfur_visual *visual)
+{
+    if (visual != NULL) {
+        sulfur_svg_destroy(visual->svg);
+        sulfur_image_destroy(visual->image);
+        free(visual);
+    }
+}
+
+sulfur_status sulfur_svg_load_file_config(const char *path, const sulfur_svg_config *config, sulfur_svg **svg)
+{
+    const sulfur_status status = sulfur_svg_load(path, config, svg);
+    return status == SULFUR_STATUS_TRANSFER_FAILED ? SULFUR_STATUS_INITIALIZATION_FAILED : status;
 }
 
 sulfur_status sulfur_svg_load_file(const char *path, sulfur_svg **svg)
@@ -4175,6 +4239,7 @@ void sulfur_svg_destroy(sulfur_svg *svg)
     svg_css_sheet_free(&svg->ext_sheet);
     free(svg->id_index);
     free(svg->stylesheet);
+    free(svg->source);
     svg_xml_destroy(svg->document);
     free(svg);
 }

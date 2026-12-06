@@ -470,12 +470,15 @@ static void test_managed_shaders(void **state)
     assert_int_equal(pixels[(12 * size + 12) * 4 + 2], 255);
     assert_int_equal(pixels[(12 * size + 20) * 4 + 2], 0);
 
-    const sulfur_vec3f positions[] = {{-.5f, -.5f, 0}, {.5f, -.5f, 0}, {-.5f, .5f, 0}, {.5f, .5f, 0}};
-    const sulfur_mesh_section section = {.topology = SULFUR_MESH_TRIANGLES, .index_count = 6, .material = UINT32_MAX};
-    const sulfur_mesh_asset asset = {.positions = positions, .vertex_count = 4, .indices = indices, .index_count = 6,
-        .sections = &section, .section_count = 1};
+    const sulfur_primitive_plane_desc plane = {
+        .width = 1, .height = 1, .x_segments = 1, .y_segments = 1,
+        .normal = {0, 0, 1}, .up = {0, 1, 0},
+    };
+    sulfur_primitive_mesh *primitive = NULL;
+    assert_int_equal(sulfur_primitive_plane(&plane, NULL, &primitive), SULFUR_STATUS_SUCCESS);
     sulfur_graphics_mesh *mesh = NULL;
-    assert_int_equal(sulfur_graphics_mesh_create(context, &asset, &mesh), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_mesh_create_from_primitive(context, primitive, &mesh), SULFUR_STATUS_SUCCESS);
+    sulfur_primitive_mesh_destroy(primitive);
     material.color = (sulfur_graphics_color){0, 1, 0, 1};
     material.inputs.parameters[0] = 0;
     assert_int_equal(sulfur_graphics_mesh_set_section_shader(mesh, 0, &material), SULFUR_STATUS_SUCCESS);

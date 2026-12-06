@@ -3,6 +3,10 @@
 
 #include <sulfur/embed.h>
 
+const sulfur_embed_adapter *sulfur_embed_available_adapter(const char *language,
+    sulfur_embed_diagnostic *diagnostic);
+bool sulfur_embed_source_suffix(const char *location, const char *suffix);
+
 sulfur_status sulfur_embed_read_source(const char *path, char **source, size_t *size,
                                         sulfur_embed_diagnostic *diagnostic);
 char *sulfur_embed_copy_source(const char *source, size_t size);

@@ -31,6 +31,23 @@ typedef struct sulfur_asset_location {
 typedef sulfur_status (*sulfur_asset_resolve_relative_fn)(const char *source, const char *reference,
     size_t max_bytes, void *user, sulfur_asset_resource *resource, sulfur_asset_location *location);
 
+sulfur_status sulfur_asset_provider_register(const char *scheme, sulfur_asset_resolve_relative_fn load, void *user);
+sulfur_status sulfur_asset_provider_unregister(const char *scheme);
+
+struct sulfur_http_config;
+
+typedef struct sulfur_asset_load_options {
+    const struct sulfur_http_config *http;
+    bool (*cancelled)(void *user);
+    void *cancel_user;
+    uint32_t max_duration_ms;
+} sulfur_asset_load_options;
+
+sulfur_status sulfur_asset_resolve(const char *source, const char *reference, size_t max_bytes,
+    const sulfur_asset_load_options *options, sulfur_asset_resource *resource, sulfur_asset_location *location);
+
+sulfur_status sulfur_asset_load(const char *location, size_t max_bytes, sulfur_asset_resource *resource);
+
 typedef struct sulfur_asset_transfer_budget sulfur_asset_transfer_budget;
 
 typedef struct sulfur_asset_transfer_usage {

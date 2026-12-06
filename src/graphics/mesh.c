@@ -1061,6 +1061,29 @@ sulfur_status sulfur_graphics_mesh_create(sulfur_graphics_context *context,
     return mesh_create(context,asset,NULL,NULL,0U,out);
 }
 
+sulfur_status sulfur_graphics_mesh_create_from_primitive(sulfur_graphics_context *context,
+    const sulfur_primitive_mesh *primitive, sulfur_graphics_mesh **out)
+{
+    if (out == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *out = NULL;
+    if (context == NULL || primitive == NULL || primitive->section_count == 0U) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_mesh_section *sections = calloc(primitive->section_count, sizeof(*sections));
+    if (sections == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    sulfur_mesh_asset asset;
+    sulfur_status status = sulfur_mesh_asset_from_primitive(primitive, sections, primitive->section_count, &asset);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_mesh_create(context, &asset, out);
+    }
+    free(sections);
+    return status;
+}
+
 sulfur_status sulfur_graphics_mesh_create_with_shared_images(sulfur_graphics_mesh *owner, const sulfur_mesh_asset *asset,
     sulfur_graphics_mesh **out)
 {
@@ -1751,7 +1774,7 @@ sulfur_status sulfur_graphics_mesh_destroy(sulfur_graphics_mesh *mesh)
             return SULFUR_STATUS_RESOURCE_BUSY;
         }
     }
-    VkResult result = vkQueueWaitIdle(mesh->context->device->queue);
+    VkResult result = sulfur_device_queue_wait_idle(mesh->context->device);
     if (result != VK_SUCCESS && result != VK_ERROR_DEVICE_LOST) {
         return sulfur_vk_status(result);
     }

@@ -14,6 +14,7 @@
 extern "C" {
 #endif
 
+typedef struct sulfur_visual sulfur_visual;
 typedef struct sulfur_graphics_context sulfur_graphics_context;
 typedef struct sulfur_graphics_target sulfur_graphics_target;
 typedef struct sulfur_graphics_geometry sulfur_graphics_geometry;
@@ -767,6 +768,8 @@ sulfur_status sulfur_graphics_shadow_pack(uint32_t width, uint32_t height,
 sulfur_status sulfur_graphics_shadow_views(const sulfur_graphics_light *light,
     const sulfur_graphics_shadow_camera *camera, const sulfur_graphics_shadow_bounds *bounds,
     sulfur_graphics_shadow_view *views, size_t view_count);
+sulfur_status sulfur_graphics_draw_visual(sulfur_graphics_target *target, const sulfur_visual *visual,
+    float x, float y, float width, float height);
 sulfur_status sulfur_graphics_draw_textured(sulfur_graphics_target *target,
                                             sulfur_graphics_geometry *geometry,
                                             sulfur_graphics_texture *texture,
@@ -779,6 +782,9 @@ sulfur_status sulfur_graphics_draw_spatial_textured(
     sulfur_graphics_filter filter, sulfur_graphics_color color,
     sulfur_mat4f model, sulfur_mat4f view, sulfur_mat4f projection,
     sulfur_graphics_depth_state depth);
+sulfur_status sulfur_graphics_push_state(sulfur_graphics_target *target);
+sulfur_status sulfur_graphics_pop_state(sulfur_graphics_target *target);
+sulfur_status sulfur_graphics_discard_state(sulfur_graphics_target *target);
 sulfur_status sulfur_graphics_set_mapping(sulfur_graphics_target *target,
                                           sulfur_mat4f geometry_to_pane);
 sulfur_status sulfur_graphics_get_mapping(const sulfur_graphics_target *target,

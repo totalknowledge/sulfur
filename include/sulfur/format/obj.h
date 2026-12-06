@@ -1,6 +1,7 @@
 #ifndef SULFUR_FORMAT_OBJ_H
 #define SULFUR_FORMAT_OBJ_H
 
+#include <sulfur/format/asset.h>
 #include <sulfur/format/image.h>
 #include <sulfur/mesh.h>
 
@@ -63,6 +64,7 @@ typedef struct sulfur_obj_config {
     sulfur_obj_resolve_fn resolve;
     void *resolve_user;
     sulfur_obj_profile *profile;
+    sulfur_asset_resolve_relative_fn resolve_relative;
 } sulfur_obj_config;
 
 void sulfur_obj_config_default(sulfur_obj_config *config);

@@ -153,11 +153,10 @@ source sizes follow.
 
 ## Build and distribution
 
-`//:sulfur-format` and `//:libsulfur_format_shared` build the Format archive
-and shared object. `//:sulfur-scene` and `//:libsulfur_scene_shared` package
-the native Scene and Mesh implementation. The Format library links against
-Scene for mesh construction. The packaged `sulfur-format` pkg-config entry
-includes that dependency. Use `sulfur-scene` for native mesh construction.
+`//:sulfur-format-model` and `//:libsulfur_format_model_shared` build the
+model format archive and shared object. The `sulfur-format-model` pkg-config
+package brings in Scene for mesh construction and the image decoders for
+textures. Use `sulfur-scene` for native mesh construction.
 
 ### Building geometry from a glTF or GLB document
 

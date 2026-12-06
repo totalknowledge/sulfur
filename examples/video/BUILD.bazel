@@ -5,7 +5,7 @@ _CINEMATIC_DEPS = [
     "//:sulfur_format_video_av1",
     "//:sulfur_format_webm_video",
     "//:sulfur_video_recording",
-    "//:sulfur_graphics",
+    "//:sulfur_graphics_video",
 ]
 
 cc_binary(
@@ -33,5 +33,5 @@ cc_binary(
     name = "play",
     srcs = ["play.c"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    deps = ["//:sulfur_format_video_av1", "//:sulfur_format_webm_video", "//:sulfur_graphics", "//:sulfur_video_playback", "//:sulfur_window"],
+    deps = ["//:sulfur_graphics_video", "//:sulfur_video_load", "//:sulfur_window"],
 )

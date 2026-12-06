@@ -954,9 +954,7 @@ static sulfur_status execute(void *user, const sulfur_embed_request *request,
         const char *path = request->as.file.path;
         status = sulfur_embed_read_source(path, &source, &length, diagnostic);
         if (status == SULFUR_STATUS_SUCCESS) {
-            size_t path_length = strlen(path);
-            int flags = path_length > 4U && strcmp(path + path_length - 4U, ".mjs") == 0
-                ? JS_EVAL_TYPE_MODULE : JS_EVAL_TYPE_GLOBAL;
+            int flags = sulfur_embed_source_suffix(path, ".mjs") ? JS_EVAL_TYPE_MODULE : JS_EVAL_TYPE_GLOBAL;
             value = JS_Eval(js, source, length, path, flags);
             free(source);
         }

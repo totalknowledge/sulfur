@@ -1,8 +1,35 @@
 #include "device_internal.h"
 
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+struct sulfur_device_instance {
+    VkInstance instance;
+    size_t references;
+    bool surface_maintenance_khr, surface_maintenance_ext;
+    bool presentation;
+};
+
+struct sulfur_logical_device {
+    struct sulfur_logical_device *next;
+    struct sulfur_device_instance *instance;
+    VkPhysicalDevice physical;
+    VkDevice logical;
+    VkQueue queue;
+    uint32_t family;
+    sulfur_compute_capabilities features;
+    size_t references;
+    pthread_mutex_t queue_mutex;
+    atomic_bool lost;
+    atomic_uint_least32_t allocations;
+    bool graphics, swapchain, present_fences, wide_lines, large_points;
+};
+
+static pthread_mutex_t device_registry_mutex = PTHREAD_MUTEX_INITIALIZER;
+static struct sulfur_device_instance *presentation_instance, *headless_instance;
+static struct sulfur_logical_device *logical_devices;
 
 static void sulfur_copy_string(char *destination, size_t destination_size, const char *source)
 {
@@ -469,14 +496,8 @@ static sulfur_status sulfur_fill_device(VkInstance instance, VkPhysicalDevice ph
     return SULFUR_STATUS_SUCCESS;
 }
 
-static sulfur_status sulfur_device_init_internal(sulfur_device_context **context,
-                                                 bool graphics)
+static sulfur_status create_instance(bool graphics, struct sulfur_device_instance **instance)
 {
-    if (context == NULL) {
-        return SULFUR_STATUS_INVALID_ARGUMENT;
-    }
-    *context = NULL;
-
     uint32_t api_version = VK_API_VERSION_1_0;
     const VkResult version_result = vkEnumerateInstanceVersion(&api_version);
     if (version_result != VK_SUCCESS) {
@@ -554,56 +575,115 @@ static sulfur_status sulfur_device_init_internal(sulfur_device_context **context
         .ppEnabledExtensionNames = enabled_instance_count != 0U ? enabled_instance_extensions : NULL,
     };
 
-    sulfur_device_context *created = calloc(1U, sizeof(*created));
+    struct sulfur_device_instance *created = calloc(1U, sizeof(*created));
     if (created == NULL) {
         return SULFUR_STATUS_ALLOCATION_FAILED;
     }
     created->references = 1U;
+    created->presentation = graphics;
     created->surface_maintenance_khr = surface_maintenance_khr;
     created->surface_maintenance_ext = surface_maintenance_ext;
 
     VkResult result = vkCreateInstance(&instance_info, NULL, &created->instance);
-    if (result == VK_ERROR_EXTENSION_NOT_PRESENT && graphics) {
-        const VkInstanceCreateInfo fallback_info = {
-            .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
-            .pApplicationInfo = &application_info,
-        };
-        result = vkCreateInstance(&fallback_info, NULL, &created->instance);
-    }
     if (result == VK_ERROR_INCOMPATIBLE_DRIVER || result == VK_ERROR_INITIALIZATION_FAILED) {
         free(created);
         return SULFUR_STATUS_NO_VULKAN_IMPLEMENTATION;
+    }
+    if (result == VK_ERROR_EXTENSION_NOT_PRESENT) {
+        free(created);
+        return SULFUR_STATUS_UNSUPPORTED;
     }
     if (result != VK_SUCCESS) {
         free(created);
         return SULFUR_STATUS_INITIALIZATION_FAILED;
     }
 
-    uint32_t count = 0U;
-    result = vkEnumeratePhysicalDevices(created->instance, &count, NULL);
-    if (result == VK_ERROR_INITIALIZATION_FAILED) {
-        vkDestroyInstance(created->instance, NULL);
+    *instance = created;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status acquire_instance(bool graphics, struct sulfur_device_instance **instance)
+{
+    pthread_mutex_lock(&device_registry_mutex);
+    struct sulfur_device_instance *available = presentation_instance;
+    if (available == NULL && !graphics) {
+        available = headless_instance;
+    }
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    if (available != NULL) {
+        ++available->references;
+    } else {
+        status = create_instance(true, &available);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            presentation_instance = available;
+        } else if (!graphics) {
+            status = create_instance(false, &available);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                headless_instance = available;
+            }
+        }
+    }
+    pthread_mutex_unlock(&device_registry_mutex);
+    *instance = available;
+    return status;
+}
+
+static void release_instance(struct sulfur_device_instance *instance)
+{
+    pthread_mutex_lock(&device_registry_mutex);
+    const bool destroy = --instance->references == 0U;
+    if (destroy) {
+        if (instance->presentation) {
+            presentation_instance = NULL;
+        } else {
+            headless_instance = NULL;
+        }
+    }
+    pthread_mutex_unlock(&device_registry_mutex);
+    if (destroy) {
+        vkDestroyInstance(instance->instance, NULL);
+        free(instance);
+    }
+}
+
+static sulfur_status sulfur_device_init_internal(sulfur_device_context **context, bool graphics)
+{
+    if (context == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *context = NULL;
+    sulfur_device_context *created = calloc(1U, sizeof(*created));
+    if (created == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    const sulfur_status status = acquire_instance(graphics, &created->owner);
+    if (status != SULFUR_STATUS_SUCCESS) {
         free(created);
+        return status;
+    }
+    atomic_init(&created->references, 1U);
+    created->instance = created->owner->instance;
+    created->surface_maintenance_khr = created->owner->surface_maintenance_khr;
+    created->surface_maintenance_ext = created->owner->surface_maintenance_ext;
+    uint32_t count = 0U;
+    VkResult result = vkEnumeratePhysicalDevices(created->instance, &count, NULL);
+    if (result == VK_ERROR_INITIALIZATION_FAILED) {
+        sulfur_device_destroy(created);
         return SULFUR_STATUS_INITIALIZATION_FAILED;
     }
     if (result != VK_SUCCESS) {
-        vkDestroyInstance(created->instance, NULL);
-        free(created);
+        sulfur_device_destroy(created);
         return SULFUR_STATUS_ENUMERATION_FAILED;
     }
     if (count == 0U) {
-        vkDestroyInstance(created->instance, NULL);
-        free(created);
+        sulfur_device_destroy(created);
         return SULFUR_STATUS_NO_PHYSICAL_DEVICES;
     }
 
     created->physical_devices = calloc(count, sizeof(*created->physical_devices));
     created->devices = calloc(count, sizeof(*created->devices));
     if (created->physical_devices == NULL || created->devices == NULL) {
-        free(created->physical_devices);
-        free(created->devices);
-        vkDestroyInstance(created->instance, NULL);
-        free(created);
+        sulfur_device_destroy(created);
         return SULFUR_STATUS_ALLOCATION_FAILED;
     }
 
@@ -670,13 +750,13 @@ void sulfur_device_destroy(sulfur_device_context *context)
         return;
     }
 
-    if (--context->references != 0U) {
+    if (atomic_fetch_sub_explicit(&context->references, 1U, memory_order_acq_rel) != 1U) {
         return;
     }
     free(context->physical_devices);
     free(context->devices);
-    if (context->instance != VK_NULL_HANDLE) {
-        vkDestroyInstance(context->instance, NULL);
+    if (context->owner != NULL) {
+        release_instance(context->owner);
     }
     free(context);
 }
@@ -696,10 +776,193 @@ sulfur_status sulfur_vk_status(VkResult result)
     return SULFUR_STATUS_INITIALIZATION_FAILED;
 }
 
+bool sulfur_compute_features_supported(sulfur_compute_capabilities required,
+                                        sulfur_compute_capabilities enabled)
+{
+    return (!required.integer_8 || enabled.integer_8) &&
+           (!required.integer_16 || enabled.integer_16) &&
+           (!required.integer_32 || enabled.integer_32) &&
+           (!required.integer_64 || enabled.integer_64) &&
+           (!required.float_16 || enabled.float_16) &&
+           (!required.float_32 || enabled.float_32) &&
+           (!required.float_64 || enabled.float_64) &&
+           (!required.storage_buffer_8 || enabled.storage_buffer_8) &&
+           (!required.storage_buffer_16 || enabled.storage_buffer_16) &&
+           (!required.storage_buffer_integer_64 || enabled.storage_buffer_integer_64) &&
+           (!required.storage_buffer_float_16 || enabled.storage_buffer_float_16) &&
+           (!required.storage_buffer_float_32 || enabled.storage_buffer_float_32) &&
+           (!required.storage_buffer_float_64 || enabled.storage_buffer_float_64) &&
+           (!required.atomic_storage_buffer || enabled.atomic_storage_buffer) &&
+           (!required.atomic_storage_image || enabled.atomic_storage_image) &&
+           (!required.subgroup_arithmetic || enabled.subgroup_arithmetic) &&
+           (!required.subgroup_ballot || enabled.subgroup_ballot) &&
+           (!required.subgroup_vote || enabled.subgroup_vote) &&
+           (!required.subgroup_shuffle || enabled.subgroup_shuffle) &&
+           (!required.subgroup_compute || enabled.subgroup_compute) &&
+           (!required.cooperative_matrix || enabled.cooperative_matrix) &&
+           (!required.ray_query || enabled.ray_query) &&
+           (!required.integer_dot_product || enabled.integer_dot_product);
+}
+
+static bool family_can_present(VkPhysicalDevice physical, uint32_t family, VkSurfaceKHR surface)
+{
+    VkBool32 supported = VK_FALSE;
+    return vkGetPhysicalDeviceSurfaceSupportKHR(physical, family, surface, &supported) == VK_SUCCESS &&
+        supported == VK_TRUE;
+}
+
+bool sulfur_device_can_present(const sulfur_device *device, VkSurfaceKHR surface)
+{
+    return device->swapchain && device->info->queue_families[device->queue_family].compute &&
+        family_can_present(device->physical, device->queue_family, surface);
+}
+
+static struct sulfur_logical_device *find_logical_device(struct sulfur_device_instance *instance,
+    VkPhysicalDevice physical, const sulfur_device_info *info, sulfur_compute_capabilities features,
+    bool require_graphics, bool require_compute, VkSurfaceKHR surface)
+{
+    for (struct sulfur_logical_device *entry = logical_devices; entry != NULL; entry = entry->next) {
+        if (entry->instance != instance || entry->physical != physical ||
+            atomic_load_explicit(&entry->lost, memory_order_relaxed) ||
+            !sulfur_compute_features_supported(features, entry->features) ||
+            (require_graphics && !entry->graphics) || entry->family >= info->queue_family_count ||
+            (require_compute && !info->queue_families[entry->family].compute) ||
+            (surface != VK_NULL_HANDLE && (!entry->swapchain ||
+                !family_can_present(entry->physical, entry->family, surface)))) {
+            continue;
+        }
+        ++entry->references;
+        return entry;
+    }
+    return NULL;
+}
+
+static sulfur_status acquire_logical_device(const struct sulfur_logical_device *request, bool reuse,
+    bool require_graphics, VkSurfaceKHR surface, const sulfur_device_info *info,
+    const VkDeviceCreateInfo *create_info, struct sulfur_logical_device **out)
+{
+    pthread_mutex_lock(&device_registry_mutex);
+    if (reuse) {
+        *out = find_logical_device(request->instance, request->physical, info, request->features, require_graphics,
+            info->queue_families[request->family].compute, surface);
+        if (*out != NULL) {
+            pthread_mutex_unlock(&device_registry_mutex);
+            return SULFUR_STATUS_SUCCESS;
+        }
+    }
+
+    struct sulfur_logical_device *created = malloc(sizeof(*created));
+    if (created == NULL) {
+        pthread_mutex_unlock(&device_registry_mutex);
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    *created = *request;
+    atomic_init(&created->lost, false);
+    atomic_init(&created->allocations, 0U);
+    if (pthread_mutex_init(&created->queue_mutex, NULL) != 0) {
+        free(created);
+        pthread_mutex_unlock(&device_registry_mutex);
+        return SULFUR_STATUS_INITIALIZATION_FAILED;
+    }
+
+    const VkResult result = vkCreateDevice(created->physical, create_info, NULL, &created->logical);
+    if (result != VK_SUCCESS) {
+        pthread_mutex_destroy(&created->queue_mutex);
+        free(created);
+        pthread_mutex_unlock(&device_registry_mutex);
+        return sulfur_vk_status(result);
+    }
+
+    vkGetDeviceQueue(created->logical, created->family, 0U, &created->queue);
+    created->references = 1U;
+    created->next = logical_devices;
+    logical_devices = created;
+    *out = created;
+    pthread_mutex_unlock(&device_registry_mutex);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static void release_logical_device(struct sulfur_logical_device *device)
+{
+    pthread_mutex_lock(&device_registry_mutex);
+    const bool destroy = --device->references == 0U;
+    if (destroy) {
+        struct sulfur_logical_device **link = &logical_devices;
+        while (*link != device) {
+            link = &(*link)->next;
+        }
+        *link = device->next;
+    }
+    pthread_mutex_unlock(&device_registry_mutex);
+    if (destroy) {
+        vkDestroyDevice(device->logical, NULL);
+        pthread_mutex_destroy(&device->queue_mutex);
+        free(device);
+    }
+}
+
+static sulfur_status open_device_handle(sulfur_device_context *context, size_t index,
+    struct sulfur_logical_device *shared, sulfur_device **device)
+{
+    sulfur_device *created = calloc(1U, sizeof(*created));
+    if (created == NULL) {
+        release_logical_device(shared);
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    created->context = context;
+    created->physical = shared->physical;
+    created->info = &context->devices[index];
+    created->shared = shared;
+    created->logical = shared->logical;
+    created->queue = shared->queue;
+    created->queue_family = shared->family;
+    created->present_fences = shared->present_fences;
+    created->swapchain = shared->swapchain;
+    created->wide_lines = shared->wide_lines;
+    created->large_points = shared->large_points;
+    created->enabled_features = shared->features;
+    vkGetPhysicalDeviceMemoryProperties(created->physical, &created->memory_properties);
+    VkPhysicalDeviceProperties properties;
+    vkGetPhysicalDeviceProperties(created->physical, &properties);
+    created->non_coherent_atom_size = properties.limits.nonCoherentAtomSize;
+    memcpy(created->line_width_range,properties.limits.lineWidthRange,sizeof(created->line_width_range));
+    memcpy(created->point_size_range,properties.limits.pointSizeRange,sizeof(created->point_size_range));
+
+    const VkCommandPoolCreateInfo pool_info = {
+        .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+        .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
+        .queueFamilyIndex = created->queue_family,
+    };
+    VkResult result = vkCreateCommandPool(created->logical, &pool_info, NULL, &created->command_pool);
+    if (result == VK_SUCCESS) {
+        const VkCommandBufferAllocateInfo command_info = {
+            .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+            .commandPool = created->command_pool,
+            .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+            .commandBufferCount = 1U,
+        };
+        result = vkAllocateCommandBuffers(created->logical, &command_info, &created->command_buffer);
+    }
+    if (result == VK_SUCCESS) {
+        const VkFenceCreateInfo fence_info = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        result = vkCreateFence(created->logical, &fence_info, NULL, &created->transfer_fence);
+    }
+    if (result != VK_SUCCESS) {
+        if (created->command_pool != VK_NULL_HANDLE) {
+            vkDestroyCommandPool(created->logical, created->command_pool, NULL);
+        }
+        release_logical_device(created->shared);
+        free(created);
+        return sulfur_vk_status(result);
+    }
+    atomic_fetch_add_explicit(&context->references, 1U, memory_order_relaxed);
+    *device = created;
+    return SULFUR_STATUS_SUCCESS;
+}
 static sulfur_status sulfur_device_open_internal(
     sulfur_device_context *context, size_t index,
     const sulfur_compute_capabilities *requested_features, VkSurfaceKHR surface,
-    bool require_graphics, sulfur_device **device)
+    bool require_graphics, bool reuse, bool prefer_graphics, sulfur_device **device)
 {
     if (context == NULL || device == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -712,16 +975,11 @@ static sulfur_status sulfur_device_open_internal(
     const sulfur_device_info *info = &context->devices[index];
     uint32_t family = UINT32_MAX;
     for (uint32_t i = 0U; i < info->queue_family_count; ++i) {
-        VkBool32 present = VK_FALSE;
-        if (surface != VK_NULL_HANDLE &&
-            vkGetPhysicalDeviceSurfaceSupportKHR(context->physical_devices[index], i,
-                                                 surface, &present) != VK_SUCCESS) {
-            continue;
-        }
         if (info->queue_families[i].queue_count > 0U && info->queue_families[i].transfer &&
             (!require_graphics || info->queue_families[i].graphics) &&
             (surface == VK_NULL_HANDLE || (info->queue_families[i].graphics &&
-                                           info->queue_families[i].compute && present))) {
+                                           info->queue_families[i].compute &&
+                                           family_can_present(context->physical_devices[index], i, surface)))) {
             family = i;
             if (info->queue_families[i].compute) {
                 break;
@@ -731,9 +989,10 @@ static sulfur_status sulfur_device_open_internal(
     if (family == UINT32_MAX) {
         return SULFUR_STATUS_UNSUPPORTED;
     }
-    const bool has_swapchain = sulfur_extension_available(context->physical_devices[index],
-                                                          VK_KHR_SWAPCHAIN_EXTENSION_NAME);
-    if (surface != VK_NULL_HANDLE && !has_swapchain) {
+    const bool graphics = require_graphics || (prefer_graphics && info->queue_families[family].graphics);
+    const bool swapchain = graphics && context->owner->presentation &&
+        sulfur_extension_available(context->physical_devices[index], VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+    if (surface != VK_NULL_HANDLE && !swapchain) {
         return SULFUR_STATUS_UNSUPPORTED;
     }
 
@@ -743,7 +1002,7 @@ static sulfur_status sulfur_device_open_internal(
         .storage_buffer_float_32 = true,
     };
     VkPhysicalDeviceFeatures features = {0};
-    if (require_graphics) {
+    if (graphics) {
         VkPhysicalDeviceFeatures graphics_features;
         vkGetPhysicalDeviceFeatures(context->physical_devices[index], &graphics_features);
         features.wideLines = graphics_features.wideLines;
@@ -776,7 +1035,7 @@ static sulfur_status sulfur_device_open_internal(
     };
     const char *enabled_extensions[10] = {0};
     uint32_t enabled_extension_count = 0U;
-    if (surface != VK_NULL_HANDLE || (require_graphics && has_swapchain)) {
+    if (swapchain) {
         enabled_extensions[enabled_extension_count++] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
         const char *extension = NULL;
         VkPhysicalDevice physical = context->physical_devices[index];
@@ -929,18 +1188,17 @@ static sulfur_status sulfur_device_open_internal(
         *chain_tail = &maintenance;
     }
 
-    sulfur_device *created = calloc(1U, sizeof(*created));
-    if (created == NULL) {
-        return SULFUR_STATUS_ALLOCATION_FAILED;
-    }
-    created->context = context;
-    created->physical = context->physical_devices[index];
-    created->info = info;
-    created->queue_family = family;
-    created->present_fences = maintenance.swapchainMaintenance1 != VK_FALSE;
-    created->wide_lines = features.wideLines != VK_FALSE;
-    created->large_points = features.largePoints != VK_FALSE;
-    created->enabled_features = enabled;
+    struct sulfur_logical_device request = {
+        .instance = context->owner,
+        .physical = context->physical_devices[index],
+        .family = family,
+        .features = enabled,
+        .graphics = graphics,
+        .swapchain = swapchain,
+        .present_fences = maintenance.swapchainMaintenance1 != VK_FALSE,
+        .wide_lines = features.wideLines != VK_FALSE,
+        .large_points = features.largePoints != VK_FALSE,
+    };
     const float priority = 1.0f;
     const VkDeviceQueueCreateInfo queue_info = {
         .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
@@ -957,49 +1215,16 @@ static sulfur_status sulfur_device_open_internal(
         .ppEnabledExtensionNames = enabled_extension_count > 0U ? enabled_extensions : NULL,
         .pEnabledFeatures = &features,
     };
-    VkResult result = vkCreateDevice(created->physical, &create_info, NULL, &created->logical);
-    if (result != VK_SUCCESS) {
-        free(created);
-        return sulfur_vk_status(result);
-    }
-    vkGetDeviceQueue(created->logical, family, 0U, &created->queue);
-    vkGetPhysicalDeviceMemoryProperties(created->physical, &created->memory_properties);
-    VkPhysicalDeviceProperties properties;
-    vkGetPhysicalDeviceProperties(created->physical, &properties);
-    created->non_coherent_atom_size = properties.limits.nonCoherentAtomSize;
-    memcpy(created->line_width_range,properties.limits.lineWidthRange,sizeof(created->line_width_range));
-    memcpy(created->point_size_range,properties.limits.pointSizeRange,sizeof(created->point_size_range));
-
-    const VkCommandPoolCreateInfo pool_info = {
-        .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
-        .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
-        .queueFamilyIndex = family,
-    };
-    result = vkCreateCommandPool(created->logical, &pool_info, NULL, &created->command_pool);
-    if (result == VK_SUCCESS) {
-        const VkCommandBufferAllocateInfo command_info = {
-            .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
-            .commandPool = created->command_pool,
-            .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
-            .commandBufferCount = 1U,
-        };
-        result = vkAllocateCommandBuffers(created->logical, &command_info, &created->command_buffer);
-    }
-    if (result == VK_SUCCESS) {
-        const VkFenceCreateInfo fence_info = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-        result = vkCreateFence(created->logical, &fence_info, NULL, &created->transfer_fence);
-    }
-    if (result != VK_SUCCESS) {
-        if (created->command_pool != VK_NULL_HANDLE) {
-            vkDestroyCommandPool(created->logical, created->command_pool, NULL);
+    struct sulfur_logical_device *shared = NULL;
+    const sulfur_status status = acquire_logical_device(&request, reuse, require_graphics, surface,
+        info, &create_info, &shared);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        if (graphics && !require_graphics) {
+            return sulfur_device_open_internal(context, index, requested_features, surface, false, reuse, false, device);
         }
-        vkDestroyDevice(created->logical, NULL);
-        free(created);
-        return sulfur_vk_status(result);
+        return status;
     }
-    ++context->references;
-    *device = created;
-    return SULFUR_STATUS_SUCCESS;
+    return open_device_handle(context, index, shared, device);
 }
 
 sulfur_status sulfur_device_open(sulfur_device_context *context, size_t index,
@@ -1007,13 +1232,135 @@ sulfur_status sulfur_device_open(sulfur_device_context *context, size_t index,
                                  sulfur_device **device)
 {
     return sulfur_device_open_internal(context, index, requested_features,
-                                       VK_NULL_HANDLE, false, device);
+                                       VK_NULL_HANDLE, false, false, false, device);
+}
+
+static sulfur_status open_preferred_device(sulfur_device_context *context, size_t index,
+    sulfur_compute_capabilities required, VkSurfaceKHR surface, bool graphics, sulfur_device **device)
+{
+    if (context == NULL || device == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *device = NULL;
+    if (index >= context->device_count) {
+        return SULFUR_STATUS_INVALID_DEVICE_INDEX;
+    }
+    const sulfur_compute_capabilities available = context->devices[index].capabilities;
+    sulfur_compute_capabilities base_features = required;
+    base_features.float_64 |= available.float_64;
+    base_features.integer_64 |= available.integer_64;
+    base_features.storage_buffer_float_64 |= available.storage_buffer_float_64;
+    base_features.storage_buffer_integer_64 |= available.storage_buffer_integer_64;
+    base_features.subgroup_arithmetic |= available.subgroup_arithmetic;
+    base_features.subgroup_ballot |= available.subgroup_ballot;
+    base_features.subgroup_vote |= available.subgroup_vote;
+    base_features.subgroup_shuffle |= available.subgroup_shuffle;
+    base_features.subgroup_compute |= available.subgroup_compute;
+
+    sulfur_compute_capabilities open_features = base_features;
+    open_features.cooperative_matrix |= available.cooperative_matrix;
+    open_features.ray_query |= available.ray_query;
+    open_features.integer_dot_product |= available.integer_dot_product;
+    sulfur_status status = sulfur_device_open_internal(context, index, &open_features, surface, graphics, true, true,
+        device);
+    if (status != SULFUR_STATUS_SUCCESS && open_features.ray_query && !required.ray_query) {
+        open_features.ray_query = false;
+        status = sulfur_device_open_internal(context, index, &open_features, surface, graphics, true, true, device);
+    }
+    if (status != SULFUR_STATUS_SUCCESS &&
+        ((open_features.cooperative_matrix && !required.cooperative_matrix) ||
+         (open_features.integer_dot_product && !required.integer_dot_product))) {
+        status = sulfur_device_open_internal(context, index, &base_features, surface, graphics, true, true, device);
+    }
+    return status;
+}
+
+sulfur_status sulfur_device_open_scheduled(sulfur_device_context *context, size_t index,
+    sulfur_compute_capabilities required, sulfur_device **device)
+{
+    return open_preferred_device(context, index, required, VK_NULL_HANDLE, false, device);
+}
+
+sulfur_status sulfur_device_place(sulfur_compute_capabilities features, bool compute,
+    sulfur_device_place_fn place, void *user, sulfur_device **device)
+{
+    *device = NULL;
+    sulfur_device_context *context = NULL;
+    sulfur_status status = sulfur_device_init(&context);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    sulfur_status failure = SULFUR_STATUS_UNSUPPORTED;
+    for (unsigned preference = 0U; preference < 2U && *device == NULL; ++preference) {
+        for (size_t index = 0U; index < context->device_count; ++index) {
+            const sulfur_device_info *info = &context->devices[index];
+            if ((info->type == SULFUR_DEVICE_TYPE_CPU) != (preference != 0U) ||
+                !sulfur_compute_features_supported(features, info->capabilities)) {
+                continue;
+            }
+            sulfur_device *opened = NULL;
+            status = sulfur_device_open_scheduled(context, index, features, &opened);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                status = compute && !info->queue_families[opened->queue_family].compute ?
+                    SULFUR_STATUS_UNSUPPORTED : place(opened, user);
+                if (status == SULFUR_STATUS_SUCCESS) {
+                    *device = opened;
+                    break;
+                }
+                (void)sulfur_device_close(opened);
+            }
+            if (status != SULFUR_STATUS_UNSUPPORTED) {
+                failure = status;
+            }
+        }
+    }
+    sulfur_device_destroy(context);
+    return *device != NULL ? SULFUR_STATUS_SUCCESS : failure;
+}
+
+sulfur_status sulfur_device_share(const sulfur_device *source, sulfur_device **device)
+{
+    *device = NULL;
+    struct sulfur_logical_device *shared = source->shared;
+    pthread_mutex_lock(&device_registry_mutex);
+    const bool lost = atomic_load_explicit(&shared->lost, memory_order_relaxed);
+    if (!lost) {
+        ++shared->references;
+    }
+    pthread_mutex_unlock(&device_registry_mutex);
+    return lost ? SULFUR_STATUS_DEVICE_LOST :
+        open_device_handle(source->context, (size_t)(source->info - source->context->devices), shared, device);
+}
+
+bool sulfur_device_shares_queue(const sulfur_device *a, const sulfur_device *b)
+{
+    return a == b || (a->shared != NULL && a->shared == b->shared);
+}
+
+sulfur_status sulfur_device_reuse_graphics(sulfur_device_context *context, size_t index,
+    VkSurfaceKHR surface, sulfur_device **device)
+{
+    const sulfur_device_info *info = &context->devices[index];
+    bool prefer_compute = surface != VK_NULL_HANDLE;
+    for (uint32_t i = 0U; i < info->queue_family_count; ++i) {
+        const sulfur_queue_family *family = &info->queue_families[i];
+        prefer_compute |= family->queue_count != 0U && family->graphics && family->compute && family->transfer;
+    }
+    pthread_mutex_lock(&device_registry_mutex);
+    struct sulfur_logical_device *shared = find_logical_device(context->owner, context->physical_devices[index],
+        info, (sulfur_compute_capabilities){0}, true, prefer_compute, surface);
+    pthread_mutex_unlock(&device_registry_mutex);
+    *device = NULL;
+    return shared != NULL ? open_device_handle(context, index, shared, device) : SULFUR_STATUS_UNSUPPORTED;
 }
 
 sulfur_status sulfur_device_open_graphics(sulfur_device_context *context, size_t index,
                                           VkSurfaceKHR surface, sulfur_device **device)
 {
-    return sulfur_device_open_internal(context, index, NULL, surface, true, device);
+    const sulfur_status status = open_preferred_device(context, index, (sulfur_compute_capabilities){0},
+        surface, true, device);
+    return status == SULFUR_STATUS_SUCCESS ? status :
+        sulfur_device_open_internal(context, index, NULL, surface, true, true, true, device);
 }
 
 sulfur_status sulfur_device_close(sulfur_device *device)
@@ -1036,7 +1383,7 @@ sulfur_status sulfur_device_close(sulfur_device *device)
     free(device->compute_writes);
     vkDestroyFence(device->logical, device->transfer_fence, NULL);
     vkDestroyCommandPool(device->logical, device->command_pool, NULL);
-    vkDestroyDevice(device->logical, NULL);
+    release_logical_device(device->shared);
     sulfur_device_destroy(device->context);
     free(device);
     return SULFUR_STATUS_SUCCESS;
@@ -1050,4 +1397,75 @@ sulfur_status sulfur_device_enabled_features(const sulfur_device *device,
     }
     *features = device->enabled_features;
     return SULFUR_STATUS_SUCCESS;
+}
+
+static VkResult record_device_result(sulfur_device *device, VkResult result)
+{
+    if (result == VK_ERROR_DEVICE_LOST) {
+        atomic_store_explicit(&device->shared->lost, true, memory_order_relaxed);
+    }
+    return result;
+}
+
+VkResult sulfur_device_queue_submit(sulfur_device *device, uint32_t count,
+    const VkSubmitInfo *submits, VkFence fence)
+{
+    pthread_mutex_lock(&device->shared->queue_mutex);
+    const VkResult result = record_device_result(device, vkQueueSubmit(device->queue, count, submits, fence));
+    pthread_mutex_unlock(&device->shared->queue_mutex);
+    return result;
+}
+
+VkResult sulfur_device_queue_present(sulfur_device *device, const VkPresentInfoKHR *present)
+{
+    pthread_mutex_lock(&device->shared->queue_mutex);
+    const VkResult result = record_device_result(device, vkQueuePresentKHR(device->queue, present));
+    pthread_mutex_unlock(&device->shared->queue_mutex);
+    return result;
+}
+
+VkResult sulfur_device_queue_wait_idle(sulfur_device *device)
+{
+    pthread_mutex_lock(&device->shared->queue_mutex);
+    const VkResult result = record_device_result(device, vkQueueWaitIdle(device->queue));
+    pthread_mutex_unlock(&device->shared->queue_mutex);
+    return result;
+}
+
+VkResult sulfur_device_wait_fences(sulfur_device *device, uint32_t count, const VkFence *fences,
+    VkBool32 wait_all, uint64_t timeout)
+{
+    return record_device_result(device, vkWaitForFences(device->logical, count, fences, wait_all, timeout));
+}
+
+VkResult sulfur_device_allocate_memory(sulfur_device *device, const VkMemoryAllocateInfo *allocate,
+    VkDeviceMemory *memory)
+{
+    *memory = VK_NULL_HANDLE;
+    atomic_uint_least32_t *allocations = &device->shared->allocations;
+    uint_least32_t count = atomic_load_explicit(allocations, memory_order_relaxed);
+    do {
+        if (count >= device->info->limits.max_memory_allocation_count) {
+            return VK_ERROR_TOO_MANY_OBJECTS;
+        }
+    } while (!atomic_compare_exchange_weak_explicit(allocations, &count, count + 1U,
+        memory_order_relaxed, memory_order_relaxed));
+
+    VkDeviceMemory allocation = VK_NULL_HANDLE;
+    const VkResult result = record_device_result(device,
+        vkAllocateMemory(device->logical, allocate, NULL, &allocation));
+    if (result == VK_SUCCESS) {
+        *memory = allocation;
+    } else {
+        atomic_fetch_sub_explicit(allocations, 1U, memory_order_relaxed);
+    }
+    return result;
+}
+
+void sulfur_device_free_memory(sulfur_device *device, VkDeviceMemory memory)
+{
+    if (memory != VK_NULL_HANDLE) {
+        vkFreeMemory(device->logical, memory, NULL);
+        atomic_fetch_sub_explicit(&device->shared->allocations, 1U, memory_order_relaxed);
+    }
 }

@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #define CGLTF_VALIDATE_SKIP_PARENT_CYCLES
 #define CGLTF_IMPLEMENTATION
@@ -151,6 +152,10 @@ static sulfur_status container(sulfur_gltf_format *format, const uint8_t **json,
         *format = magic ? SULFUR_GLTF_GLB : SULFUR_GLTF_JSON;
     }
     if (!magic && *format == SULFUR_GLTF_JSON) {
+        if (size >= 3U && memcmp(bytes, "\xef\xbb\xbf", 3U) == 0) {
+            *json += 3U;
+            *json_size -= 3U;
+        }
         return SULFUR_STATUS_SUCCESS;
     }
     const char *reason = "Invalid GLB header or format selection";
@@ -373,13 +378,53 @@ static sulfur_status load(const void *bytes, size_t size, const char *source, bo
 sulfur_status sulfur_gltf_document_load_file(const char *path, const sulfur_gltf_config *config,
     sulfur_gltf_diagnostic *diagnostic, sulfur_gltf_document **document)
 {
-    return load(NULL, 0, path, true, config, diagnostic, document);
+    if (!asset_location_is_uri(path)) {
+        return load(NULL, 0, path, true, config, diagnostic, document);
+    }
+    if (document == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *document = NULL;
+    if (strncasecmp(path, "file:", 5) == 0) {
+        char *local;
+        sulfur_status status = asset_file_uri_path(path, &local);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = load(NULL, 0, local, true, config, diagnostic, document);
+        }
+        free(local);
+        return status;
+    }
+    const sulfur_gltf_config effective = effective_config(config);
+    const asset_deadline deadline = asset_deadline_start(effective.limits.max_duration_ms,
+        effective.cancelled, effective.cancel_user);
+    asset_load_scope scope = {.deadline = &deadline};
+    const bool owner = asset_scope_begin(&scope);
+    sulfur_asset_resource resource;
+    sulfur_asset_location identity;
+    sulfur_status status = asset_load_location(path, effective.limits.max_source_bytes, &deadline, &resource, &identity);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = load(resource.data, resource.size, identity.effective, false, config, diagnostic, document);
+    } else if (diagnostic != NULL) {
+        *diagnostic = (sulfur_gltf_diagnostic){.kind = SULFUR_GLTF_DIAGNOSTIC_RESOURCE,
+            .asset.status = status, .asset.kind = status == SULFUR_STATUS_INVALID_RANGE ?
+                SULFUR_ASSET_RESOURCE_LIMIT : SULFUR_ASSET_TRANSFER_FAILED};
+        snprintf(diagnostic->asset.source, sizeof(diagnostic->asset.source), "%s", path);
+        snprintf(diagnostic->asset.effective, sizeof(diagnostic->asset.effective), "%s", identity.failure_url);
+        snprintf(diagnostic->asset.reason, sizeof(diagnostic->asset.reason), "%s", identity.failure_reason);
+    }
+    sulfur_asset_resource_release(&resource);
+    asset_scope_end(&scope, owner);
+    return status;
 }
 
 sulfur_status sulfur_gltf_document_load_memory(const void *data, size_t size, const char *source,
     const sulfur_gltf_config *config, sulfur_gltf_diagnostic *diagnostic, sulfur_gltf_document **document)
 {
-    return load(data, size, source, false, config, diagnostic, document);
+    asset_load_scope scope = {0};
+    const bool owner = asset_scope_begin(&scope);
+    const sulfur_status status = load(data, size, source, false, config, diagnostic, document);
+    asset_scope_end(&scope, owner);
+    return status;
 }
 
 void sulfur_gltf_document_destroy(sulfur_gltf_document *document)

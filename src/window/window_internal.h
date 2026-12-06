@@ -71,6 +71,7 @@ bool sulfur_pane_decoration_recorded(const sulfur_pane *pane, const sulfur_graph
 sulfur_status sulfur_pane_render_decoration(sulfur_pane *pane, sulfur_graphics_target *target, double scale);
 sulfur_status sulfur_pane_resize_pair(sulfur_pane *parent, sulfur_pane *first, sulfur_pane *second,
     double first_size, double second_size, bool fixed);
+uint64_t sulfur_pane_allocate_id(void);
 void sulfur_window_pane_cursor(sulfur_pane *pane, bool horizontal, bool active);
 
 struct sulfur_pane {
@@ -130,6 +131,8 @@ struct sulfur_window {
     size_t pane_count;
     size_t pane_capacity;
     sulfur_pane *default_pane;
+    sulfur_graphics_target *(*pane_target)(sulfur_pane *pane);
+    void (*pane_cursor)(sulfur_pane *pane, bool horizontal, bool active);
     void *native;
 };
 

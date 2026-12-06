@@ -21,6 +21,12 @@ typedef enum sulfur_video_playback_state {
 
 typedef sulfur_status (*sulfur_video_playback_seek_fn)(uint64_t position_ns, void *user);
 
+typedef struct sulfur_video_playback_source {
+    sulfur_status (*read_video)(void *user, sulfur_video_frame **frame, bool *eof);
+    sulfur_status (*read_audio)(void *user, sulfur_audio_buffer_view *samples, uint64_t *first_sample, bool *eof);
+    void (*destroy)(void *user);
+} sulfur_video_playback_source;
+
 typedef struct sulfur_video_playback_config {
     size_t queue_frames, preload_frames;
     uint64_t duration_ns, default_frame_duration_ns;
@@ -30,6 +36,20 @@ typedef struct sulfur_video_playback_config {
     uint64_t event_id;
 } sulfur_video_playback_config;
 
+typedef struct sulfur_video_load_options {
+    sulfur_audio_context *audio;
+    sulfur_event_context *events;
+    uint64_t event_id;
+    bool muted;
+} sulfur_video_load_options;
+
+sulfur_status sulfur_video_load(const char *location, sulfur_video_playback **playback);
+sulfur_status sulfur_video_load_memory(const void *data, size_t size, sulfur_video_playback **playback);
+sulfur_status sulfur_video_load_with_options(const char *location, const sulfur_video_load_options *options,
+    sulfur_video_playback **playback);
+sulfur_status sulfur_video_load_memory_with_options(const void *data, size_t size, const sulfur_video_load_options *options,
+    sulfur_video_playback **playback);
+
 typedef struct sulfur_video_playback_event {
     uint64_t id, position_ns;
     sulfur_video_playback_state state;
@@ -37,6 +57,8 @@ typedef struct sulfur_video_playback_event {
 
 const sulfur_event_type *sulfur_video_playback_event_type(void);
 sulfur_status sulfur_video_playback_create(const sulfur_video_playback_config *config, sulfur_video_playback **playback);
+sulfur_status sulfur_video_playback_create_with_source(const sulfur_video_playback_config *config,
+    const sulfur_video_playback_source *source, sulfur_audio_context *audio, sulfur_video_playback **playback);
 void sulfur_video_playback_destroy(sulfur_video_playback *playback);
 sulfur_status sulfur_video_playback_queue(sulfur_video_playback *playback, sulfur_video_frame *frame);
 void sulfur_video_playback_end_input(sulfur_video_playback *playback);

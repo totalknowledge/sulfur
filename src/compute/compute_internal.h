@@ -26,6 +26,7 @@ struct sulfur_compute_program {
 struct sulfur_compute_pipeline {
     sulfur_compute_program *program;
     sulfur_device *device;
+    sulfur_compute_pipeline *prepared;
     VkDescriptorSetLayout descriptor_layout;
     VkPipelineLayout layout;
     VkPipeline handle;
@@ -42,7 +43,10 @@ struct sulfur_compute_pipeline {
     double timestamp_period;
 };
 
+struct sulfur_compute_placement;
+
 struct sulfur_compute_execution {
+    struct sulfur_compute_placement *placement;
     sulfur_device *device;
     sulfur_compute_pipeline **pipelines;
     uint32_t pipeline_count;
@@ -60,12 +64,17 @@ struct sulfur_compute_execution {
     bool completed;
 };
 
+sulfur_status sulfur_compute_prepare_on_device(sulfur_compute_program *program, sulfur_device *device,
+    sulfur_compute_pipeline **pipeline);
+sulfur_status sulfur_scheduler_place_batch(const sulfur_compute_batch *batch, sulfur_device_place_fn place,
+    void *user, sulfur_device **device);
+
 sulfur_status sulfur_compute_pipeline_acquire_set(sulfur_compute_pipeline *pipeline,
                                                   VkDescriptorSet *set_out,
                                                   bool *reused_out);
 
-bool sulfur_compute_features_supported(sulfur_compute_capabilities required,
-                                        sulfur_compute_capabilities enabled);
+sulfur_status sulfur_compute_validate_placement(const sulfur_compute_program *program,
+    const sulfur_compute_dispatch *dispatch, const sulfur_device *device, bool allow_foreign);
 sulfur_status sulfur_compute_validate_dispatch(const sulfur_compute_pipeline *pipeline,
                                                 const sulfur_compute_dispatch *dispatch);
 double sulfur_compute_timestamp_seconds(uint64_t start, uint64_t end, uint32_t valid_bits,

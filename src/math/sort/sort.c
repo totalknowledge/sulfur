@@ -304,7 +304,7 @@ static sulfur_status radix_sort_device_impl(sulfur_math_context *context, void *
         context->sort_device = device;
     }
     if (context->sort_pipelines[pipe_idx] == NULL) {
-        status = sulfur_compute_prepare(program, device, &context->sort_pipelines[pipe_idx]);
+        status = sulfur_compute_prepare_on_device(program, device, &context->sort_pipelines[pipe_idx]);
         if (status != SULFUR_STATUS_SUCCESS) {
             return status;
         }
@@ -325,10 +325,10 @@ static sulfur_status radix_sort_device_impl(sulfur_math_context *context, void *
                          SULFUR_BUFFER_TRANSFER_DESTINATION,
                 .preference = SULFUR_MEMORY_DEVICE,
             };
-            status = sulfur_buffer_create(device, &desc, &context->sort_buffers[i]);
+            status = sulfur_buffer_create_on_device(device, &desc, &context->sort_buffers[i]);
             if (status == SULFUR_STATUS_ALLOCATION_FAILED) {
                 sulfur_math_evict_idle(context, device_index);
-                status = sulfur_buffer_create(device, &desc, &context->sort_buffers[i]);
+                status = sulfur_buffer_create_on_device(device, &desc, &context->sort_buffers[i]);
             }
             if (status != SULFUR_STATUS_SUCCESS) {
                 destroy_sort_buffers(context);
@@ -345,7 +345,7 @@ static sulfur_status radix_sort_device_impl(sulfur_math_context *context, void *
                          SULFUR_BUFFER_TRANSFER_DESTINATION,
                 .preference = SULFUR_MEMORY_DEVICE,
             };
-            status = sulfur_buffer_create(device, &desc, &context->sort_scan_buffers[i]);
+            status = sulfur_buffer_create_on_device(device, &desc, &context->sort_scan_buffers[i]);
             if (status != SULFUR_STATUS_SUCCESS) {
                 destroy_sort_buffers(context);
                 return status == SULFUR_STATUS_ALLOCATION_FAILED ?
@@ -368,9 +368,9 @@ static sulfur_status radix_sort_device_impl(sulfur_math_context *context, void *
                 .usage = SULFUR_BUFFER_TRANSFER_DESTINATION,
                 .preference = SULFUR_MEMORY_READBACK,
             };
-            if (sulfur_buffer_create(device, &up_desc, &context->sort_upload_staging) ==
+            if (sulfur_buffer_create_on_device(device, &up_desc, &context->sort_upload_staging) ==
                     SULFUR_STATUS_SUCCESS &&
-                sulfur_buffer_create(device, &dn_desc, &context->sort_readback_staging) ==
+                sulfur_buffer_create_on_device(device, &dn_desc, &context->sort_readback_staging) ==
                     SULFUR_STATUS_SUCCESS) {
                 context->sort_staging_capacity = stg_bytes;
                 buffer_allocations += 2U;
@@ -387,7 +387,7 @@ static sulfur_status radix_sort_device_impl(sulfur_math_context *context, void *
                      SULFUR_BUFFER_TRANSFER_DESTINATION,
             .preference = SULFUR_MEMORY_HOST,
         };
-        if (sulfur_buffer_create(device, &flag_desc, &context->sort_flag_buffer) ==
+        if (sulfur_buffer_create_on_device(device, &flag_desc, &context->sort_flag_buffer) ==
                 SULFUR_STATUS_SUCCESS) {
             ++buffer_allocations;
         } else {

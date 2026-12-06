@@ -42,10 +42,10 @@ sulfur_status sulfur_transfer_copy(sulfur_buffer *source, uint64_t source_offset
     const VkMemoryBarrier after = {
         .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
         .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
-        .dstAccessMask = VK_ACCESS_HOST_READ_BIT,
+        .dstAccessMask = VK_ACCESS_HOST_READ_BIT | VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
     };
     vkCmdPipelineBarrier(device->command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                         VK_PIPELINE_STAGE_HOST_BIT, 0U, 1U, &after,
+                         VK_PIPELINE_STAGE_HOST_BIT | VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0U, 1U, &after,
                          0U, NULL, 0U, NULL);
     result = vkEndCommandBuffer(device->command_buffer);
     if (result != VK_SUCCESS) {
@@ -60,11 +60,11 @@ sulfur_status sulfur_transfer_copy(sulfur_buffer *source, uint64_t source_offset
         .commandBufferCount = 1U,
         .pCommandBuffers = &device->command_buffer,
     };
-    result = vkQueueSubmit(device->queue, 1U, &submit, device->transfer_fence);
+    result = sulfur_device_queue_submit(device, 1U, &submit, device->transfer_fence);
     if (result != VK_SUCCESS) {
         return result == VK_ERROR_DEVICE_LOST ? SULFUR_STATUS_DEVICE_LOST : SULFUR_STATUS_TRANSFER_FAILED;
     }
-    result = vkWaitForFences(device->logical, 1U, &device->transfer_fence, VK_TRUE, UINT64_MAX);
+    result = sulfur_device_wait_fences(device, 1U, &device->transfer_fence, VK_TRUE, UINT64_MAX);
     return result == VK_SUCCESS ? SULFUR_STATUS_SUCCESS : sulfur_vk_status(result);
 }
 
@@ -81,6 +81,7 @@ sulfur_status sulfur_buffer_copy(sulfur_buffer *source, uint64_t source_offset,
     }
     if (source->mapping != NULL || destination->mapping != NULL ||
         source->destroy_pending || destination->destroy_pending ||
+        source->compute_references != 0U || destination->compute_references != 0U ||
         source->device->active_compute != NULL ||
         destination->device->active_compute != NULL) {
         return SULFUR_STATUS_RESOURCE_BUSY;
@@ -89,7 +90,7 @@ sulfur_status sulfur_buffer_copy(sulfur_buffer *source, uint64_t source_offset,
         destination_offset < source_offset + size) {
         return SULFUR_STATUS_INVALID_RANGE;
     }
-    if (source->device == destination->device) {
+    if (sulfur_device_shares_queue(source->device, destination->device)) {
         sulfur_status status = sulfur_transfer_copy(source, source_offset,
                                                     destination, destination_offset, size);
         if (status == SULFUR_STATUS_SUCCESS) {
@@ -131,7 +132,7 @@ static sulfur_status sulfur_transfer_host(sulfur_buffer *buffer, uint64_t offset
     if (!sulfur_buffer_range_valid(buffer->size, offset, size)) {
         return SULFUR_STATUS_INVALID_RANGE;
     }
-    if (buffer->mapping != NULL || buffer->destroy_pending ||
+    if (buffer->mapping != NULL || buffer->destroy_pending || buffer->compute_references != 0U ||
         buffer->device->active_compute != NULL ||
         (staging != NULL && (staging->device != buffer->device ||
          staging->mapping != NULL || !staging->properties.host_visible ||
@@ -171,7 +172,7 @@ static sulfur_status sulfur_transfer_host(sulfur_buffer *buffer, uint64_t offset
             .usage = write ? SULFUR_BUFFER_TRANSFER_SOURCE : SULFUR_BUFFER_TRANSFER_DESTINATION,
             .preference = write ? SULFUR_MEMORY_UPLOAD : SULFUR_MEMORY_READBACK,
         };
-        sulfur_status status = sulfur_buffer_create(buffer->device, &desc, &staging);
+        sulfur_status status = sulfur_buffer_create_on_device(buffer->device, &desc, &staging);
         if (status != SULFUR_STATUS_SUCCESS) {
             return status;
         }

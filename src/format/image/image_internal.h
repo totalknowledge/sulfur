@@ -1,7 +1,7 @@
 #ifndef SULFUR_FORMAT_IMAGE_INTERNAL_H
 #define SULFUR_FORMAT_IMAGE_INTERNAL_H
 
-#include <sulfur/format/asset.h>
+typedef struct sulfur_asset_resource sulfur_asset_resource;
 #include <sulfur/format/image.h>
 #include <stdatomic.h>
 
@@ -49,6 +49,18 @@ static inline sulfur_status check_image_limits(uint32_t width, uint32_t height, 
     return SULFUR_STATUS_SUCCESS;
 }
 
+typedef struct ktx2_format {
+    uint32_t vk_format;
+    sulfur_image_pixel_format pixel_format;
+    uint8_t model, block_bytes, components, block_width, block_height;
+    bool srgb, bgr;
+} ktx2_format;
+
+extern const ktx2_format ktx2_formats[];
+extern const size_t ktx2_format_count;
+
+sulfur_status image_create_rgba8(uint32_t width, uint32_t height, uint32_t frame_count, sulfur_image **image);
+sulfur_image_limits image_limits(const sulfur_image_limits *limits);
 sulfur_status sulfur_image_internal_create(uint32_t width, uint32_t height,
                                             sulfur_image **image);
 sulfur_status sulfur_image_decode_jpeg(const uint8_t *bytes, size_t size, const sulfur_image_limits *limits,

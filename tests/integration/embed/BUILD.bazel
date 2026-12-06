@@ -74,6 +74,7 @@ cc_test(
         "//:sulfur_embed_javascript",
         "//:sulfur_embed_python",
         "//:sulfur_embed_runtime",
+        "//:sulfur_format_asset",
         "@cmocka//:cmocka",
     ],
     target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],

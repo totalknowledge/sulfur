@@ -11,6 +11,7 @@
 #include <arpa/inet.h>
 #include <pthread.h>
 #include <stdio.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -22,6 +23,7 @@ typedef struct server {
     int listener;
     uint16_t port;
     pthread_t worker;
+    atomic_uint requests;
 } server;
 
 static void pause_ms(long ms)
@@ -81,7 +83,7 @@ static bool read_request(int client, char *buffer, size_t capacity)
 
 static void *serve(void *user)
 {
-    const server *local = user;
+    server *local = user;
     int client;
     unsigned scene_loads = 0;
     while ((client = accept(local->listener, NULL, NULL)) >= 0) {
@@ -92,6 +94,7 @@ static void *serve(void *user)
             close(client);
             continue;
         }
+        atomic_fetch_add(&local->requests, 1U);
         if (strncmp(request, "GET /reuse ", 11) == 0) {
             reply(client, "HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n1");
             if (read_request(client, request, sizeof(request)) && strncmp(request, "GET /reuse ", 11) == 0) {
@@ -196,6 +199,7 @@ static int server_start(void **state)
 {
     server *local = calloc(1, sizeof(*local));
     assert_non_null(local);
+    atomic_init(&local->requests, 0);
     local->listener = socket(AF_INET, SOCK_STREAM, 0);
     assert_true(local->listener >= 0);
     struct sockaddr_in address = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
@@ -641,7 +645,8 @@ static void test_x3d_remote(void **state)
     const sulfur_scene_asset *asset = sulfur_x3d_get_scene(scene.model);
     assert_int_equal(asset->mesh_count, 1);
     assert_int_equal(asset->material_image_count, 1);
-    assert_int_equal(scene.external_requests, 4);
+    const server *local = *state;
+    assert_int_equal(atomic_load(&local->requests), 7);
     const sulfur_x3d_scene_info *loaded = sulfur_x3d_get_scene_info(scene.model);
     assert_int_equal(loaded->diagnostic_count, 2);
     assert_true(loaded->diagnostics[0].recovered);
@@ -660,7 +665,7 @@ static void test_x3d_remote(void **state)
     assert_int_equal(info->inline_failure_count, 1);
     assert_non_null(strstr(info->first_inline_failure.reason, "missing.x3d"));
     assert_int_equal(sulfur_x3d_get_scene(scene.model)->material_image_count, 0);
-    assert_int_equal(scene.external_requests, 1);
+    assert_int_equal(atomic_load(&local->requests), 9);
     x3d_remote_close(&scene);
 
     assert_int_equal(open_local_scene(&scene, *state, "missing.x3d"), SULFUR_STATUS_TRANSFER_FAILED);
@@ -689,6 +694,7 @@ static void test_x3d_remote_reload(void **state)
     scene.http.allowed_hosts = hosts;
     scene.http.allowed_host_count = 1;
     const char *titles[] = {"Load 1", "Load 2"};
+    const server *local = *state;
     for (unsigned i = 0; i < sizeof(titles)/sizeof(titles[0]); ++i) {
         assert_int_equal(open_local_scene(&scene, *state, "scene"), SULFUR_STATUS_SUCCESS);
         assert_string_equal(scene.label, "remote XML");
@@ -698,7 +704,7 @@ static void test_x3d_remote_reload(void **state)
         assert_int_equal(asset->material_image_count, 1);
         assert_int_equal(asset->mesh_count, 1);
         assert_float_equal(asset->meshes[0].geometry.bounds.box.max.x, .5f*(i+1), 0);
-        assert_int_equal(scene.external_requests, 4);
+        assert_int_equal(atomic_load(&local->requests), 7 * (i + 1));
         assert_int_equal(open_local_scene(&scene, *state, "scene"), SULFUR_STATUS_INVALID_ARGUMENT);
         x3d_remote_close(&scene);
     }

@@ -1,5 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
+#ifdef SULFUR_HTTP_EVENT_BRIDGE
 #include <sulfur/event.h>
+#endif
 #include <sulfur/network.h>
 
 #include <curl/curl.h>
@@ -27,7 +29,8 @@ struct sulfur_http_request {
     bool consumed;
     atomic_int completion_fd;
     sulfur_event_loop *loop;
-    sulfur_event_source source;
+    uint64_t source;
+    sulfur_status (*detach)(sulfur_http_request *request);
     sulfur_http_ready_fn ready;
     void *ready_user;
     sulfur_http_client *client;
@@ -45,6 +48,15 @@ struct sulfur_http_request {
     sulfur_http_response response;
 };
 
+static void signal_completion(int fd)
+{
+    if (fd >= 0) {
+        while (eventfd_write(fd, 1) < 0 && errno == EINTR) {
+        }
+    }
+}
+
+#ifndef SULFUR_HTTP_EVENT_BRIDGE
 static pthread_once_t curl_once = PTHREAD_ONCE_INIT;
 static CURLcode curl_status;
 
@@ -92,28 +104,39 @@ static bool allowed_url(const sulfur_http_config *config, const char *url)
     return valid;
 }
 
-sulfur_status sulfur_http_resolve_url(const char *base, const char *reference,
-    const sulfur_http_config *config, char **url)
+sulfur_status sulfur_url_resolve(const char *base, const char *reference, char **url)
 {
-    if (url == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    if (url == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
     *url = NULL;
-    if (reference == NULL || *reference == '\0' || config == NULL ||
-        (config->allowed_host_count != 0 && config->allowed_hosts == NULL)) return SULFUR_STATUS_INVALID_ARGUMENT;
+    if (reference == NULL || *reference == '\0') {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
     if (pthread_once(&curl_once, initialize_curl) != 0 || curl_status != CURLE_OK) {
         return SULFUR_STATUS_TRANSFER_FAILED;
     }
     CURLU *parts = curl_url();
-    if (parts == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
-    char *resolved = NULL;
-    CURLUcode result = curl_url_set(parts, CURLUPART_URL, reference, CURLU_DISALLOW_USER);
-    if ((result == CURLUE_BAD_SCHEME || result == CURLUE_NO_SCHEME) && base != NULL) {
-        result = curl_url_set(parts, CURLUPART_URL, base, CURLU_DISALLOW_USER);
-        if (result == CURLUE_OK) result = curl_url_set(parts, CURLUPART_URL, reference, CURLU_DISALLOW_USER);
+    if (parts == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
     }
-    if (result == CURLUE_OK) result = curl_url_set(parts, CURLUPART_FRAGMENT, NULL, 0);
-    if (result == CURLUE_OK) result = curl_url_get(parts, CURLUPART_URL, &resolved, CURLU_NO_DEFAULT_PORT);
+    const unsigned flags = CURLU_DISALLOW_USER | CURLU_NON_SUPPORT_SCHEME;
+    CURLUcode result = curl_url_set(parts, CURLUPART_URL, reference, flags);
+    if ((result == CURLUE_BAD_SCHEME || result == CURLUE_NO_SCHEME) && base != NULL) {
+        result = curl_url_set(parts, CURLUPART_URL, base, flags);
+        if (result == CURLUE_OK) {
+            result = curl_url_set(parts, CURLUPART_URL, reference, flags);
+        }
+    }
+    if (result == CURLUE_OK) {
+        result = curl_url_set(parts, CURLUPART_FRAGMENT, NULL, 0);
+    }
+    char *resolved = NULL;
+    if (result == CURLUE_OK) {
+        result = curl_url_get(parts, CURLUPART_URL, &resolved, CURLU_NO_DEFAULT_PORT);
+    }
     sulfur_status status = SULFUR_STATUS_INVALID_ARGUMENT;
-    if (result == CURLUE_OK && allowed_url(config, resolved)) {
+    if (result == CURLUE_OK) {
         *url = strdup(resolved);
         status = *url != NULL ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_ALLOCATION_FAILED;
     } else if (result == CURLUE_OUT_OF_MEMORY) {
@@ -121,6 +144,25 @@ sulfur_status sulfur_http_resolve_url(const char *base, const char *reference,
     }
     curl_free(resolved);
     curl_url_cleanup(parts);
+    return status;
+}
+
+sulfur_status sulfur_http_resolve_url(const char *base, const char *reference,
+    const sulfur_http_config *config, char **url)
+{
+    if (url == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (config == NULL || (config->allowed_host_count != 0 && config->allowed_hosts == NULL)) {
+        *url = NULL;
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const sulfur_status status = sulfur_url_resolve(base, reference, url);
+    if (status == SULFUR_STATUS_SUCCESS && !allowed_url(config, *url)) {
+        free(*url);
+        *url = NULL;
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
     return status;
 }
 
@@ -474,13 +516,6 @@ static void release_connection(sulfur_http_request *request, CURLM *multi)
     }
 }
 
-static void signal_completion(int fd)
-{
-    if (fd >= 0) {
-        while (eventfd_write(fd, 1) < 0 && errno == EINTR) {
-        }
-    }
-}
 
 static void *worker(void *user)
 {
@@ -761,6 +796,55 @@ sulfur_status sulfur_http_response_headers(const sulfur_http_request *request,
     return SULFUR_STATUS_SUCCESS;
 }
 
+void sulfur_http_cancel(sulfur_http_request *request)
+{
+    if (request != NULL) {
+        atomic_store_explicit(&request->cancelled, true, memory_order_relaxed);
+    }
+}
+
+sulfur_status sulfur_http_poll(sulfur_http_request *request, sulfur_http_response *response)
+{
+    if (request == NULL || response == NULL || request->consumed) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (!atomic_load_explicit(&request->completed, memory_order_acquire)) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    if (atomic_load_explicit(&request->cancelled, memory_order_relaxed)) {
+        result(&request->response, SULFUR_HTTP_CANCELLED, "HTTP request cancelled");
+    }
+    *response = request->response;
+    request->response = (sulfur_http_response){0};
+    request->consumed = true;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+void sulfur_http_response_destroy(sulfur_http_response *response)
+{
+    if (response == NULL) {
+        return;
+    }
+    free(response->effective_url);
+    free(response->content_type);
+    free(response->body);
+    *response = (sulfur_http_response){0};
+}
+
+void sulfur_http_request_destroy(sulfur_http_request *request)
+{
+    if (request == NULL) {
+        return;
+    }
+    if (request->detach != NULL && request->detach(request) == SULFUR_STATUS_INVALID_ARGUMENT) {
+        return;
+    }
+    sulfur_http_cancel(request);
+    pthread_join(request->worker, NULL);
+    free_request(request);
+}
+
+#else
 sulfur_status sulfur_http_request_detach_event_loop(sulfur_http_request *request)
 {
     if (request == NULL || (request->loop != NULL && !sulfur_event_loop_is_owner_thread(request->loop))) {
@@ -771,6 +855,7 @@ sulfur_status sulfur_http_request_detach_event_loop(sulfur_http_request *request
     }
     sulfur_status status = sulfur_event_loop_remove_source(request->loop, request->source);
     request->loop = NULL;
+    request->detach = NULL;
     return status;
 }
 
@@ -816,6 +901,7 @@ sulfur_status sulfur_http_request_attach_event_loop(sulfur_http_request *request
         completion_ready, NULL, request, &request->source);
     if (status == SULFUR_STATUS_SUCCESS) {
         request->loop = loop;
+        request->detach = sulfur_http_request_detach_event_loop;
         request->ready = ready;
         request->ready_user = user;
         if (atomic_load(&request->completed)) {
@@ -824,52 +910,4 @@ sulfur_status sulfur_http_request_attach_event_loop(sulfur_http_request *request
     }
     return status;
 }
-
-void sulfur_http_cancel(sulfur_http_request *request)
-{
-    if (request != NULL) {
-        atomic_store_explicit(&request->cancelled, true, memory_order_relaxed);
-    }
-}
-
-sulfur_status sulfur_http_poll(sulfur_http_request *request, sulfur_http_response *response)
-{
-    if (request == NULL || response == NULL || request->consumed) {
-        return SULFUR_STATUS_INVALID_ARGUMENT;
-    }
-    if (!atomic_load_explicit(&request->completed, memory_order_acquire)) {
-        return SULFUR_STATUS_RESOURCE_BUSY;
-    }
-    if (atomic_load_explicit(&request->cancelled, memory_order_relaxed)) {
-        result(&request->response, SULFUR_HTTP_CANCELLED, "HTTP request cancelled");
-    }
-    *response = request->response;
-    request->response = (sulfur_http_response){0};
-    request->consumed = true;
-    return SULFUR_STATUS_SUCCESS;
-}
-
-void sulfur_http_response_destroy(sulfur_http_response *response)
-{
-    if (response == NULL) {
-        return;
-    }
-    free(response->effective_url);
-    free(response->content_type);
-    free(response->body);
-    *response = (sulfur_http_response){0};
-}
-
-void sulfur_http_request_destroy(sulfur_http_request *request)
-{
-    if (request == NULL) {
-        return;
-    }
-    if (request->loop != NULL && !sulfur_event_loop_is_owner_thread(request->loop)) {
-        return;
-    }
-    sulfur_http_request_detach_event_loop(request);
-    sulfur_http_cancel(request);
-    pthread_join(request->worker, NULL);
-    free_request(request);
-}
+#endif

@@ -40,6 +40,7 @@ typedef struct sulfur_spatial_text {
     size_t line_count, missing_glyphs;
 } sulfur_spatial_text;
 
+sulfur_status sulfur_font_load(const char *location, sulfur_font **font);
 sulfur_status sulfur_font_create(const void *data, size_t size, sulfur_font **font);
 void sulfur_font_destroy(sulfur_font *font);
 sulfur_status sulfur_font_get_metrics(const sulfur_font *font, float size, sulfur_font_metrics *metrics);

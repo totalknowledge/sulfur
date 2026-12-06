@@ -83,6 +83,9 @@ sulfur_status sulfur_coordinate_vector_f64(const sulfur_coordinate_system *syste
 sulfur_status sulfur_coordinate_measure_f64(const sulfur_coordinate_system *system, sulfur_vec3d point,
     unsigned dimension, const sulfur_vec3d *directions, double *measure);
 
+sulfur_status sulfur_coordinate_axes_transform_f64(const int from[3], const int to[3],
+    double scale, sulfur_mat4d *transform);
+
 typedef struct sulfur_reference_frame sulfur_reference_frame;
 typedef sulfur_status (*sulfur_reference_motion_fn)(double time, sulfur_mat4d *offset, void *user);
 typedef sulfur_status (*sulfur_reference_derivatives_fn)(double time, sulfur_mat4d *first,

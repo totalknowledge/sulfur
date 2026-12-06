@@ -208,7 +208,7 @@ cc_library(
         "config/aom_config.h", "config/aom_version.h",
     ],
     hdrs = glob(["aom/*.h"]) + ["common/av1_config.h"],
-    copts = ["-O2", "-std=gnu99"],
+    copts = ["-O2", "-std=c23"],
     includes = ["."],
     linkopts = ["-lm", "-pthread"],
     visibility = ["//visibility:public"],

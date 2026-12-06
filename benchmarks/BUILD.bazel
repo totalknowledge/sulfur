@@ -367,7 +367,7 @@ cc_binary(
     name = "lighting_bench",
     srcs = ["lighting_bench.c"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    deps = ["//:sulfur", "//:sulfur_graphics_mesh"],
+    deps = ["//:sulfur_format_image", "//:sulfur", "//:sulfur_graphics_mesh"],
 )
 
 cc_binary(

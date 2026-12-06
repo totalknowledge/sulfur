@@ -5,14 +5,19 @@
 
 #include <vulkan/vulkan.h>
 
+#include <stdatomic.h>
 #include <stdint.h>
 
+struct sulfur_device_instance;
+struct sulfur_logical_device;
+
 struct sulfur_device_context {
+    struct sulfur_device_instance *owner;
     VkInstance instance;
     uint32_t device_count;
     VkPhysicalDevice *physical_devices;
     sulfur_device_info *devices;
-    uint32_t references;
+    atomic_size_t references;
     bool surface_maintenance_khr;
     bool surface_maintenance_ext;
 };
@@ -20,13 +25,14 @@ struct sulfur_device_context {
 struct sulfur_compute_execution;
 
 struct sulfur_device {
+    struct sulfur_logical_device *shared;
     sulfur_device_context *context;
     VkPhysicalDevice physical;
     const sulfur_device_info *info;
     VkDevice logical;
     VkQueue queue;
     uint32_t queue_family;
-    bool present_fences;
+    bool present_fences, swapchain;
     bool wide_lines, large_points;
     float line_width_range[2], point_size_range[2];
     VkCommandPool command_pool;
@@ -70,6 +76,29 @@ bool sulfur_extension_available(VkPhysicalDevice device, const char *required_ex
 sulfur_status sulfur_device_init_graphics(sulfur_device_context **context);
 sulfur_status sulfur_device_open_graphics(sulfur_device_context *context, size_t index,
                                           VkSurfaceKHR surface, sulfur_device **device);
+
+sulfur_status sulfur_device_reuse_graphics(sulfur_device_context *context, size_t index,
+    VkSurfaceKHR surface, sulfur_device **device);
+typedef sulfur_status (*sulfur_device_place_fn)(sulfur_device *device, void *user);
+sulfur_status sulfur_device_place(sulfur_compute_capabilities features, bool compute,
+    sulfur_device_place_fn place, void *user, sulfur_device **device);
+sulfur_status sulfur_device_share(const sulfur_device *source, sulfur_device **device);
+bool sulfur_device_shares_queue(const sulfur_device *a, const sulfur_device *b);
+
+sulfur_status sulfur_device_open_scheduled(sulfur_device_context *context, size_t index,
+    sulfur_compute_capabilities required, sulfur_device **device);
+bool sulfur_compute_features_supported(sulfur_compute_capabilities required,
+    sulfur_compute_capabilities enabled);
+bool sulfur_device_can_present(const sulfur_device *device, VkSurfaceKHR surface);
+VkResult sulfur_device_queue_submit(sulfur_device *device, uint32_t count,
+    const VkSubmitInfo *submits, VkFence fence);
+VkResult sulfur_device_queue_present(sulfur_device *device, const VkPresentInfoKHR *present);
+VkResult sulfur_device_queue_wait_idle(sulfur_device *device);
+VkResult sulfur_device_wait_fences(sulfur_device *device, uint32_t count, const VkFence *fences,
+    VkBool32 wait_all, uint64_t timeout);
+VkResult sulfur_device_allocate_memory(sulfur_device *device, const VkMemoryAllocateInfo *allocate,
+    VkDeviceMemory *memory);
+void sulfur_device_free_memory(sulfur_device *device, VkDeviceMemory memory);
 
 sulfur_device_type sulfur_device_type_from_vulkan(VkPhysicalDeviceType type);
 uint32_t sulfur_device_decode_vulkan_version(uint32_t encoded_version);

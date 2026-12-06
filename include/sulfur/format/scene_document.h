@@ -115,6 +115,11 @@ typedef struct sulfur_scene_document_runtime_config {
     uint32_t audio_sample_rate;
 } sulfur_scene_document_runtime_config;
 
+typedef struct sulfur_scene_document_script_permissions {
+    bool (*allow_script)(const char *document_origin, const char *resource_origin, void *user);
+    void *user;
+} sulfur_scene_document_script_permissions;
+
 void sulfur_scene_document_config_default(sulfur_scene_document_config *config);
 void sulfur_scene_document_runtime_config_default(sulfur_scene_document_runtime_config *config);
 
@@ -127,9 +132,12 @@ const char *sulfur_scene_document_format_name(sulfur_scene_document_format forma
 /* source names the document for relative resolution and diagnostics, and may be NULL. Memory
  * loads perform no filesystem or network access except through the configured resolver. File
  * loads resolve dependencies relative to the file unless a resolver is configured. */
+sulfur_status sulfur_scene_load(const char *location, sulfur_scene_document **document);
 sulfur_status sulfur_scene_document_load_memory(const void *data, size_t size, const char *source,
     const sulfur_scene_document_config *config, sulfur_scene_document_diagnostic *diagnostic,
     sulfur_scene_document **document);
+sulfur_status sulfur_scene_document_load_location(const char *location, const sulfur_scene_document_config *config,
+    sulfur_scene_document_diagnostic *diagnostic, sulfur_scene_document **document);
 sulfur_status sulfur_scene_document_load_file(const char *path, const sulfur_scene_document_config *config,
     sulfur_scene_document_diagnostic *diagnostic, sulfur_scene_document **document);
 
@@ -149,10 +157,19 @@ sulfur_status sulfur_scene_document_instance_create(const sulfur_scene_document 
 sulfur_status sulfur_scene_document_runtime_create(const sulfur_scene_document *document,
     sulfur_scene_instance *instance, const sulfur_scene_document_runtime_config *config,
     sulfur_scene_document_runtime **runtime);
+sulfur_status sulfur_scene_document_runtime_create_with_script_permissions(const sulfur_scene_document *document,
+    sulfur_scene_instance *instance, const sulfur_scene_document_runtime_config *config,
+    const sulfur_scene_document_script_permissions *permissions, sulfur_scene_document_runtime **runtime);
 /* Advances behavior to time and evaluates the instance. Time never decreases. */
 sulfur_status sulfur_scene_document_runtime_step(sulfur_scene_document_runtime *runtime, double time, float aspect);
 sulfur_status sulfur_scene_document_runtime_play_animation(sulfur_scene_document_runtime *runtime, uint32_t animation,
     const sulfur_animation_playback *playback);
+sulfur_status sulfur_scene_document_runtime_set_animation(sulfur_scene_document_runtime *runtime, uint32_t animation,
+    const sulfur_animation_playback *playback, float weight);
+sulfur_status sulfur_scene_document_runtime_get_animation(const sulfur_scene_document_runtime *runtime,
+    uint32_t animation, sulfur_animation_playback *playback, float *weight);
+sulfur_status sulfur_scene_document_runtime_stop_animation(sulfur_scene_document_runtime *runtime, uint32_t animation);
+
 sulfur_status sulfur_scene_document_runtime_select_viewpoint(sulfur_scene_document_runtime *runtime,
     uint32_t viewpoint, float aspect, double time);
 

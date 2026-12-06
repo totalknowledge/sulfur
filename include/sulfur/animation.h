@@ -167,6 +167,11 @@ typedef struct sulfur_animation_sample {
     uint32_t definition_mapping_count;
 } sulfur_animation_sample;
 
+typedef struct sulfur_animation_layer {
+    sulfur_animation_sample sample;
+    float weight;
+} sulfur_animation_layer;
+
 typedef enum sulfur_animation_binding_issue {
     SULFUR_ANIMATION_BINDING_NONE,
     SULFUR_ANIMATION_BINDING_COORDINATES,
@@ -218,6 +223,8 @@ sulfur_status sulfur_animation_bind_with_diagnostic(const sulfur_scene_asset *so
     sulfur_animation_binding_diagnostic *diagnostic);
 sulfur_status sulfur_animation_apply(sulfur_scene_instance *instance, const sulfur_animation_sample *first,
     const sulfur_animation_sample *second, float blend);
+sulfur_status sulfur_animation_apply_layers(sulfur_scene_instance *instance,
+    const sulfur_animation_layer *layers, size_t count);
 sulfur_status sulfur_morph_sample(const sulfur_scene_morph *morph, float weight, uint32_t indices[2], float factors[2]);
 typedef struct sulfur_skin_joint_weights {
     const int32_t *vertices;

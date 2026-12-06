@@ -18,6 +18,9 @@ bool audio_codec_channel_positions(const sulfur_audio_format *format, const sulf
                                    uint32_t *positions);
 float audio_codec_quality(const sulfur_audio_encoder_options *options, float fallback);
 
+void audio_decoder_own_source(sulfur_audio_decoder *decoder, const void *data,
+    void (*release)(const void *, void *), void *user);
+
 struct sulfur_audio_codec {
     bool (*recognize)(const unsigned char *data, size_t size);
     sulfur_status (*open)(const unsigned char *data, size_t size, sulfur_audio_format *format,

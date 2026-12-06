@@ -531,7 +531,7 @@ sulfur_status sulfur_scheduler_buffers(sulfur_scheduler_device *device,
                          SULFUR_BUFFER_STORAGE,
                 .preference = SULFUR_MEMORY_DEVICE,
             };
-            status = sulfur_buffer_create(device->device, &desc, &buffers[i]);
+            status = sulfur_buffer_create_on_device(device->device, &desc, &buffers[i]);
             if (status != SULFUR_STATUS_SUCCESS) {
                 break;
             }
@@ -627,7 +627,7 @@ sulfur_status sulfur_scheduler_buffers(sulfur_scheduler_device *device,
             .preference = i == 0U ? SULFUR_MEMORY_UPLOAD : SULFUR_MEMORY_READBACK,
         };
         sulfur_buffer *replacement = NULL;
-        sulfur_status status = sulfur_buffer_create(device->device, &desc, &replacement);
+        sulfur_status status = sulfur_buffer_create_on_device(device->device, &desc, &replacement);
         if (status == SULFUR_STATUS_ALLOCATION_FAILED && device->cached_buffers != NULL) {
             for (uint32_t j = 0U; j < device->cached_count; ++j) {
                 sulfur_buffer_destroy(device->cached_buffers[j]);
@@ -636,7 +636,7 @@ sulfur_status sulfur_scheduler_buffers(sulfur_scheduler_device *device,
             device->cached_buffers = NULL;
             device->cached_count = 0U;
             device->cached_elements = 0U;
-            status = sulfur_buffer_create(device->device, &desc, &replacement);
+            status = sulfur_buffer_create_on_device(device->device, &desc, &replacement);
         }
         if (status != SULFUR_STATUS_SUCCESS) {
             return status;

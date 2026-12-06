@@ -1,7 +1,9 @@
 #ifndef SULFUR_FORMAT_IMAGE_H
 #define SULFUR_FORMAT_IMAGE_H
 
-#include <sulfur/device.h>
+#include <sulfur/status.h>
+
+#include <stdbool.h>
 
 #include <stddef.h>
 #include <stdint.h>
@@ -178,6 +180,7 @@ sulfur_status sulfur_image_get_jpeg_info(const sulfur_image *image, sulfur_image
 sulfur_status sulfur_image_get_animation_info(const sulfur_image *image, sulfur_image_animation_info *info);
 sulfur_status sulfur_image_get_animation_frame(const sulfur_image *image, uint32_t index, sulfur_image_frame *frame);
 sulfur_status sulfur_image_animation_frame_at(const sulfur_image *image, uint64_t elapsed_ms, uint32_t *index);
+sulfur_status sulfur_image_load(const char *location, const sulfur_image_limits *limits, sulfur_image **image);
 sulfur_status sulfur_image_load_file(const char *path, const sulfur_image_limits *limits, sulfur_image **image);
 sulfur_status sulfur_image_decode_memory_with_limits(const void *data, size_t byte_count,
     const sulfur_image_limits *limits, sulfur_image **image);

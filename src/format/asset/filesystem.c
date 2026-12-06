@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -221,7 +222,32 @@ static asset_path_result decode_path(char *out, const char *uri, size_t prefix)
     return asset_normalize_path(out, out + prefix, prefix, true, false);
 }
 
-static sulfur_status filesystem_resource(asset_budget *budget, const asset_uri_policy *policy,
+sulfur_status asset_file_uri_path(const char *uri, char **path)
+{
+    *path = NULL;
+    if (strncasecmp(uri, "file://", 7) != 0) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    const char *absolute = uri + 7;
+    if (strncasecmp(absolute, "localhost/", 10) == 0) {
+        absolute += 9;
+    }
+    if (*absolute != '/') {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    char *decoded = strdup(absolute);
+    if (decoded == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    if (decode_path(decoded + 1, absolute + 1, 0) != ASSET_PATH_VALID) {
+        free(decoded);
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *path = decoded;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status filesystem_resource(asset_budget *budget, const asset_uri_policy *policy,
     const char *uri, size_t limit, asset_uri_resource *destination, sulfur_asset_diagnostic *diagnostic)
 {
     const char *source = policy->source;
@@ -296,14 +322,14 @@ static sulfur_status filesystem_resource(asset_budget *budget, const asset_uri_p
 sulfur_status asset_external_uri(asset_budget *budget, const asset_uri_policy *policy,
     const char *uri, size_t minimum, size_t capacity, asset_uri_resource *destination, sulfur_asset_diagnostic *diagnostic)
 {
-    const size_t scheme = strcspn(uri, ":/?#");
-    const bool has_scheme = uri[scheme] == ':';
+    const bool relative = policy->relative != NULL || asset_location_is_remote(policy->source) ||
+        asset_location_available(uri);
     const bool http = strncasecmp(uri, "https://", 8) == 0 || strncasecmp(uri, "http://", 7) == 0;
-    if (has_scheme && !http) {
+    if (asset_location_is_uri(uri) && !http && !relative) {
         return asset_diagnostic(diagnostic, SULFUR_ASSET_UNSUPPORTED_SCHEME, SULFUR_STATUS_UNSUPPORTED,
             "Unsupported external resource URI scheme");
     }
-    if (uri[0] == '/' || uri[0] == '\\' || uri[0] == 0 || (http && policy->relative == NULL)) {
+    if (uri[0] == '\0' || (!relative && (uri[0] == '/' || uri[0] == '\\' || http))) {
         return asset_diagnostic(diagnostic, SULFUR_ASSET_UNAUTHORIZED, SULFUR_STATUS_UNSUPPORTED,
             "External resource needs an authorized resolver or relative asset path");
     }
@@ -321,10 +347,10 @@ sulfur_status asset_external_uri(asset_budget *budget, const asset_uri_policy *p
     }
     sulfur_asset_location location = {0};
     sulfur_status status;
-    if (policy->relative != NULL) {
+    if (relative && (policy->relative != NULL || policy->legacy == NULL)) {
         status = asset_resolve(policy->source, uri, request_limit, true,
-            policy->relative, policy->legacy, policy->user,
-            &destination->resource, &location, diagnostic);
+            policy->relative != NULL ? policy->relative : asset_resolve_location, policy->legacy,
+            policy->relative != NULL ? policy->user : &budget->deadline, &destination->resource, &location, diagnostic);
     } else if (policy->legacy != NULL) {
         char path[sizeof(diagnostic->resolved)];
         if (strlen(uri) >= sizeof(path) || decode_path(path, uri, 0) != ASSET_PATH_VALID) {

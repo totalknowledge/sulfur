@@ -109,7 +109,7 @@ def sdk_libraries():
         spec = SDK_LIBRARIES[key]
         _shared("monolithic/" + stem, ":" + stem, [":libsulfur.so." + SULFUR_RELEASE_VERSION],
                 spec["linkopts"], runtime)
-        worker_archives = [":" + stem, ":sulfur-embed", ":sulfur-core"]
+        worker_archives = [":" + stem, ":sulfur-embed", ":sulfur-network", ":sulfur-core"]
         cc_binary(
             name = "sdk_" + key + "_worker",
             srcs = ["src/embed/sandbox_worker.c"],
@@ -119,7 +119,7 @@ def sdk_libraries():
             copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
             linkopts = ["$(location %s)" % dep for dep in worker_archives] +
                        ["$(locations %s)" % dep for dep in runtime] +
-                       spec["linkopts"] + SDK_LIBRARIES["embed"]["linkopts"],
+                       spec["linkopts"] + SDK_LIBRARIES["embed"]["linkopts"] + SDK_LIBRARIES["network"]["linkopts"],
             target_compatible_with = _LINUX_X86_64,
         )
 

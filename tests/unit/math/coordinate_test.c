@@ -233,11 +233,46 @@ static void test_frame_and_differentials(void **state)
     close_to(point.x, 1, 1e-14); close_to(point.y, 2, 1e-14);
 }
 
+static void test_axis_conversion_and_double_trs(void **state)
+{
+    (void)state;
+    sulfur_mat4d basis;
+    assert_int_equal(sulfur_coordinate_axes_transform_f64((const int[]){3, 2, 1}, (const int[]){1, 2, 3},
+        .01, &basis), SULFUR_STATUS_SUCCESS);
+    sulfur_vec3d point;
+    assert_int_equal(sulfur_transform_point_f64(basis, (sulfur_vec3d){200, 100, 300}, &point), SULFUR_STATUS_SUCCESS);
+    close_to(point.x, 3, 1e-15);
+    close_to(point.y, 1, 1e-15);
+    close_to(point.z, 2, 1e-15);
+    assert_int_equal(sulfur_coordinate_axes_transform_f64((const int[]){1, -1, 3}, (const int[]){1, 2, 3},
+        1., &basis), SULFUR_STATUS_INVALID_ARGUMENT);
+
+    basis.m[3] = 100000000000.125;
+    basis.m[7] = -3.75;
+    basis.m[11] = 0.00000003;
+    sulfur_vec3d translation, scale;
+    sulfur_quatd rotation;
+    assert_int_equal(sulfur_transform_decompose_trs_f64(basis, &translation, &rotation, &scale), SULFUR_STATUS_SUCCESS);
+    assert_true(scale.x < 0.);
+    close_to(translation.x, basis.m[3], 0.);
+    sulfur_mat4d spin;
+    assert_int_equal(sulfur_transform_from_quat_f64(rotation, &spin), SULFUR_STATUS_SUCCESS);
+    const sulfur_mat4d result = sulfur_mat4d_mul(sulfur_transform_translation_f64(translation),
+        sulfur_mat4d_mul(spin, sulfur_transform_scale_f64(scale)));
+    for (unsigned i = 0; i < 16; ++i) {
+        close_to(result.m[i], basis.m[i], 1e-16);
+    }
+    basis.m[0] = .002;
+    assert_int_equal(sulfur_transform_decompose_trs_f64(basis, &translation, &rotation, &scale),
+        SULFUR_STATUS_INVALID_ARGUMENT);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_builtins), cmocka_unit_test(test_adm_polar), cmocka_unit_test(test_geodetic),
         cmocka_unit_test(test_custom_and_geometry), cmocka_unit_test(test_frame_and_differentials),
+        cmocka_unit_test(test_axis_conversion_and_double_trs),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

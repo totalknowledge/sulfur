@@ -3,6 +3,7 @@
 #include <ctype.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 int asset_hex_digit(unsigned char digit)
 {
@@ -55,7 +56,7 @@ sulfur_status asset_data_uri_decode_until(const char *uri, size_t max_bytes,
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     while (isspace((unsigned char)*uri)) ++uri;
-    if (strncmp(uri, "data:", 5U) != 0) {
+    if (strncasecmp(uri, "data:", 5U) != 0) {
         return SULFUR_STATUS_UNSUPPORTED;
     }
     const char *comma = strchr(uri + 5U, ',');

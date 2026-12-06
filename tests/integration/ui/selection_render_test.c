@@ -32,6 +32,23 @@ static const uint8_t *pixel(const uint8_t *pixels, sulfur_ui_control *control, d
     return pixels + (y * width + x) * 4;
 }
 
+static const char raster_artwork[] = "P6\n3 3\n255\n"
+    "\xff\x00\x00" "\x00\x00\xff" "\xff\x00\x00"
+    "\x00\x00\xff" "\x00\x00\xff" "\x00\x00\xff"
+    "\xff\x00\x00" "\x00\x00\xff" "\xff\x00\x00";
+
+static sulfur_status resolve_artwork(const char *source, const char *reference, size_t maximum,
+    void *user, sulfur_asset_resource *resource, sulfur_asset_location *location)
+{
+    (void)source;
+    (void)location;
+    assert_string_equal(reference, "ui-test://artwork/panel.ppm");
+    assert_true(maximum >= sizeof raster_artwork - 1U);
+    ++*(unsigned *)user;
+    *resource = (sulfur_asset_resource){.data = raster_artwork, .size = sizeof raster_artwork - 1U};
+    return SULFUR_STATUS_SUCCESS;
+}
+
 static void selection_pixels(void **state)
 {
     (void)state;
@@ -110,9 +127,12 @@ static void selection_pixels(void **state)
     assert_int_equal(sulfur_ui_control_set_skin_svg(track, &(sulfur_ui_artwork){
         .layer = SULFUR_UI_ARTWORK_THUMB, .element_id = "violet",
     }, document), SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_ui_control_set_skin_svg(track, &(sulfur_ui_artwork){
+    sulfur_visual *vector = NULL;
+    assert_int_equal(sulfur_visual_load_memory(artwork, sizeof artwork - 1U, NULL, &vector),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_control_set_skin(track, &(sulfur_ui_artwork){
         .layer = SULFUR_UI_ARTWORK_TRACK, .selected = true, .element_id = "cyan",
-    }, document), SULFUR_STATUS_SUCCESS);
+    }, vector), SULFUR_STATUS_SUCCESS);
 
     sulfur_ui_modal *modal = NULL;
     sulfur_pane *modal_pane = NULL;
@@ -182,7 +202,52 @@ static void selection_pixels(void **state)
     const uint8_t *modal_thumb = pixel(pixels, modal_control, 34, 16);
     assert_true(modal_thumb[1] > 230 && modal_thumb[0] < 20 && modal_thumb[2] < 20);
 
+    assert_int_equal(sulfur_ui_modal_close(modal, SULFUR_UI_MODAL_CLOSED_PROGRAMMATIC), SULFUR_STATUS_SUCCESS);
+    sulfur_visual *bitmap = NULL;
+    assert_int_equal(sulfur_visual_load_memory(raster_artwork, sizeof raster_artwork - 1U, NULL, &bitmap),
+        SULFUR_STATUS_SUCCESS);
+    sulfur_ui_control *icon = NULL;
+    assert_int_equal(sulfur_ui_label_create(ui, &icon), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_control_set_bounds(icon, (sulfur_ui_rect){12, 90, 32, 32}), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_control_set_content_layout(icon, SULFUR_UI_CONTENT_IMAGE_ONLY), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_control_set_alignment(icon, SULFUR_UI_ALIGN_CENTER, SULFUR_UI_ALIGN_CENTER),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_control_set_icon(icon, bitmap, 12, 12), SULFUR_STATUS_SUCCESS);
+
+    unsigned resolved = 0;
+    assert_int_equal(sulfur_asset_provider_register("ui-test", resolve_artwork, &resolved), SULFUR_STATUS_SUCCESS);
+    sulfur_ui_artwork panel = {
+        .layer = SULFUR_UI_ARTWORK_BACKGROUND, .sizing = SULFUR_UI_SKIN_NINE_SLICE, .nine_slice = {1, 1, 1, 1},
+    };
+    assert_int_equal(sulfur_ui_control_set_skin_file(track, &panel, "ui-test://artwork/panel.ppm"), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(resolved, 1U);
+    assert_int_equal(sulfur_asset_provider_unregister("ui-test"), SULFUR_STATUS_SUCCESS);
+    panel.element_id = "svg-only";
+    assert_int_equal(sulfur_ui_control_set_skin(track, &panel, bitmap), SULFUR_STATUS_INVALID_ARGUMENT);
+
+    render(ui, target, 1.5, pixels);
+    const uint8_t *bitmap_icon = pixel(pixels, icon, 16, 16);
+    assert_true(bitmap_icon[0] < 50 && bitmap_icon[1] < 20 && bitmap_icon[2] > 230);
+    const uint8_t *corner = pixel(pixels, track, 0, 0);
+    assert_true(corner[0] > 230 && corner[1] < 20 && corner[2] < 20);
+    const uint8_t *center = pixel(pixels, track, 100, 16);
+    assert_true(center[0] < 20 && center[1] < 20 && center[2] > 230);
+    sulfur_ui_layer_skin *panel_entry = sulfur_ui_layer_skin_find(&track->binary->skins, SULFUR_UI_ARTWORK_BACKGROUND,
+        false, SULFUR_UI_ARTWORK_NORMAL);
+    sulfur_graphics_texture *cached_panel = panel_entry->skin.texture;
+    assert_non_null(cached_panel);
+    assert_int_equal(panel_entry->skin.raster_width, 3U);
+
+    assert_int_equal(sulfur_ui_control_set_icon(icon, vector, 0, 0), SULFUR_STATUS_SUCCESS);
+    render(ui, target, 2.0, pixels);
+    const uint8_t *svg_icon = pixel(pixels, icon, 16, 16);
+    assert_true(svg_icon[0] < 20 && svg_icon[1] > 230 && svg_icon[2] > 230);
+    assert_ptr_equal(panel_entry->skin.texture, cached_panel);
+    assert_int_equal(sulfur_ui_control_set_icon(icon, NULL, 0, 0), SULFUR_STATUS_SUCCESS);
+    sulfur_ui_label_destroy(icon);
     sulfur_ui_context_destroy(ui);
+    sulfur_visual_destroy(bitmap);
+    sulfur_visual_destroy(vector);
     sulfur_svg_destroy(document);
     sulfur_pane_destroy(row);
     sulfur_pane_destroy(root);

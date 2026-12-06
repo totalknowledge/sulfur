@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -470,14 +471,19 @@ sulfur_status sulfur_fbx_load_memory(const void *data, size_t size, const char *
     }
     *out = NULL;
     fbx_import import = fbx_init(config, diagnostic, name);
-    if (import.config.asset_root != NULL && import.config.resolve == NULL && import.config.load_textures) {
+    if (import.config.asset_root != NULL && import.config.resolve == NULL && import.config.resolve_relative == NULL &&
+        import.config.load_textures &&
+        !asset_location_is_remote(name)) {
         import.root = open(import.config.asset_root, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
         if (import.root < 0) {
             return fbx_fail(&import, SULFUR_STATUS_TRANSFER_FAILED, SULFUR_FBX_DIAGNOSTIC_RESOURCE, "cannot open asset root");
         }
     }
     if (import.root >= 0 || import.config.resolve != NULL) import.resource_prefix = resource_prefix(name);
+    asset_load_scope scope = {0};
+    const bool owner = asset_scope_begin(&scope);
     const sulfur_status status = fbx_load(&import, data, size, out);
+    asset_scope_end(&scope, owner);
     free(import.resource_prefix);
     if (import.root >= 0) {
         close(import.root);
@@ -496,6 +502,31 @@ sulfur_status sulfur_fbx_load_file(const char *path, const sulfur_fbx_config *co
     if (path == NULL || *path == '\0') {
         return fbx_fail(&import, SULFUR_STATUS_INVALID_ARGUMENT, SULFUR_FBX_DIAGNOSTIC_RESOURCE, "missing FBX path");
     }
+    if (strncasecmp(path, "file:", 5) == 0) {
+        char *local;
+        sulfur_status status = asset_file_uri_path(path, &local);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_fbx_load_file(local, config, diagnostic, out);
+        }
+        free(local);
+        return status;
+    }
+    if (asset_location_is_uri(path)) {
+        asset_load_scope scope = {0};
+        const bool owner = asset_scope_begin(&scope);
+        sulfur_asset_resource resource;
+        sulfur_asset_location identity;
+        sulfur_status status = asset_load_location(path, import.config.max_source_bytes, NULL, &resource, &identity);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_fbx_load_memory(resource.data, resource.size, identity.effective, config, diagnostic, out);
+        } else {
+            status = fbx_fail(&import, status, SULFUR_FBX_DIAGNOSTIC_RESOURCE,
+                identity.failure_reason[0] != '\0' ? identity.failure_reason : sulfur_status_string(status));
+        }
+        sulfur_asset_resource_release(&resource);
+        asset_scope_end(&scope, owner);
+        return status;
+    }
     sulfur_asset_resource resource = {0};
     const double read_start = import.config.profile != NULL ? fbx_time() : 0.;
     sulfur_status status = fbx_read(open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK), import.config.max_source_bytes, &resource);
@@ -504,8 +535,9 @@ sulfur_status sulfur_fbx_load_file(const char *path, const sulfur_fbx_config *co
         return fbx_fail(&import, status, status == SULFUR_STATUS_INVALID_RANGE ? SULFUR_FBX_DIAGNOSTIC_LIMIT :
             SULFUR_FBX_DIAGNOSTIC_RESOURCE, "cannot read FBX source");
     }
-    if (import.config.resolve != NULL && import.config.load_textures) import.resource_prefix = resource_prefix(path);
-    if (import.config.resolve == NULL && import.config.load_textures) {
+    if (import.config.resolve_relative == NULL && import.config.resolve != NULL && import.config.load_textures)
+        import.resource_prefix = resource_prefix(path);
+    if (import.config.resolve == NULL && import.config.resolve_relative == NULL && import.config.load_textures) {
         char *parent = asset_parent_directory(path);
         if (parent == NULL) {
             status = fbx_fail(&import, SULFUR_STATUS_ALLOCATION_FAILED, SULFUR_FBX_DIAGNOSTIC_RESOURCE, "cannot allocate source directory");

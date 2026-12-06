@@ -4,6 +4,14 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef __linux__
+#include <dlfcn.h>
+
+#define SULFUR_AUDIO_STRINGIFY_VALUE(n) #n
+#define SULFUR_AUDIO_STRINGIFY(n) SULFUR_AUDIO_STRINGIFY_VALUE(n)
+extern const sulfur_audio_backend *sulfur_audio_pipewire_backend(void) __attribute__((weak));
+#endif
+
 #define AUDIO_DIRECTIONS (SULFUR_AUDIO_DEVICE_PLAYBACK | SULFUR_AUDIO_DEVICE_CAPTURE)
 
 typedef struct audio_device {
@@ -30,6 +38,7 @@ typedef struct audio_event_queue {
 struct sulfur_audio_context {
     const sulfur_audio_backend *backend;
     void *backend_state;
+    void *backend_module;
     audio_device_list devices;
     audio_event_queue device_events;
     atomic_bool devices_changed;
@@ -197,6 +206,35 @@ sulfur_status sulfur_audio_backend_initialize(sulfur_audio_context *context,
     return SULFUR_STATUS_SUCCESS;
 }
 
+static sulfur_status initialize_default_backend(sulfur_audio_context *context)
+{
+#ifdef __linux__
+    if (sulfur_audio_pipewire_backend != NULL) {
+        return sulfur_audio_backend_initialize(context, sulfur_audio_pipewire_backend());
+    }
+
+    void *module = dlopen("libsulfur-audio-pipewire.so." SULFUR_AUDIO_STRINGIFY(SULFUR_AUDIO_BACKEND_ABI),
+        RTLD_NOW | RTLD_LOCAL);
+    if (module != NULL) {
+        const sulfur_audio_backend *(*backend)(void);
+        void *symbol = dlsym(module, "sulfur_audio_pipewire_backend");
+        static_assert(sizeof(backend) == sizeof(symbol));
+        memcpy(&backend, &symbol, sizeof(backend));
+        const sulfur_status status = symbol != NULL ? sulfur_audio_backend_initialize(context, backend()) :
+            SULFUR_STATUS_UNSUPPORTED;
+        if (status == SULFUR_STATUS_SUCCESS) {
+            context->backend_module = module;
+        } else {
+            (void)dlclose(module);
+        }
+        return status;
+    }
+#else
+    (void)context;
+#endif
+    return SULFUR_STATUS_UNSUPPORTED;
+}
+
 sulfur_status sulfur_audio_backend_shutdown(sulfur_audio_context *context)
 {
     if (context == NULL) {
@@ -214,6 +252,12 @@ sulfur_status sulfur_audio_backend_shutdown(sulfur_audio_context *context)
     context->backend->shutdown(context->backend_state);
     context->backend = NULL;
     context->backend_state = NULL;
+#ifdef __linux__
+    if (context->backend_module != NULL) {
+        (void)dlclose(context->backend_module);
+        context->backend_module = NULL;
+    }
+#endif
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -526,13 +570,23 @@ static sulfur_status open_stream(sulfur_audio_context *context, uint32_t directi
         *stream = NULL;
     }
     if (context == NULL || stream == NULL || queue_frames == 0U ||
-        sulfur_audio_format_validate(format) != SULFUR_STATUS_SUCCESS ||
-        !device_available(context, device, direction)) {
+        sulfur_audio_format_validate(format) != SULFUR_STATUS_SUCCESS) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    bool capture = direction == SULFUR_AUDIO_DEVICE_CAPTURE;
-    if (context->backend == NULL ||
-        (capture ? context->backend->open_capture == NULL : context->backend->open_playback == NULL)) {
+    if (context->backend == NULL) {
+        sulfur_status status = initialize_default_backend(context);
+        if (status == SULFUR_STATUS_SUCCESS && device != SULFUR_AUDIO_DEFAULT_DEVICE) {
+            status = sulfur_audio_device_refresh(context);
+        }
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+    }
+    if (!device_available(context, device, direction)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const bool capture = direction == SULFUR_AUDIO_DEVICE_CAPTURE;
+    if (capture ? context->backend->open_capture == NULL : context->backend->open_playback == NULL) {
         return SULFUR_STATUS_UNSUPPORTED;
     }
     sulfur_audio_stream *created = calloc(1, sizeof(*created));

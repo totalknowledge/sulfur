@@ -2,8 +2,10 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <threads.h>
 #include <string.h>
 
+#include <sulfur/graphics.h>
 #include <sulfur/scheduler.h>
 #include "scheduler/scheduler_internal.h"
 
@@ -93,6 +95,128 @@ static sulfur_status partition(void *user, uint64_t first, uint32_t count, void 
     return SULFUR_STATUS_SUCCESS;
 }
 
+static int verify_transfers(void *user)
+{
+    sulfur_device *device = user;
+    sulfur_buffer *upload = NULL, *readback = NULL;
+    const uint32_t value = UINT32_C(0x12765483);
+    uint32_t read = 0U;
+    const sulfur_buffer_desc up = {.size = sizeof(value), .usage = SULFUR_BUFFER_TRANSFER_SOURCE,
+        .preference = SULFUR_MEMORY_UPLOAD};
+    const sulfur_buffer_desc down = {.size = sizeof(read), .usage = SULFUR_BUFFER_TRANSFER_DESTINATION,
+        .preference = SULFUR_MEMORY_READBACK};
+    bool passed = sulfur_buffer_create_on_device(device, &up, &upload) == SULFUR_STATUS_SUCCESS &&
+        sulfur_buffer_create_on_device(device, &down, &readback) == SULFUR_STATUS_SUCCESS;
+    for (unsigned i = 0U; passed && i < 8U; ++i) {
+        passed = sulfur_buffer_write(upload, 0U, &value, sizeof(value)) == SULFUR_STATUS_SUCCESS &&
+            sulfur_buffer_copy(upload, 0U, readback, 0U, sizeof(value)) == SULFUR_STATUS_SUCCESS &&
+            sulfur_buffer_read(readback, 0U, &read, sizeof(read)) == SULFUR_STATUS_SUCCESS && read == value;
+    }
+    sulfur_buffer_destroy(readback);
+    sulfur_buffer_destroy(upload);
+    return passed ? 0 : 1;
+}
+
+static bool test_shared_device(bool scheduler_first)
+{
+    sulfur_scheduler *scheduler = NULL;
+    sulfur_graphics_context *graphics = NULL;
+    sulfur_graphics_target *target = NULL;
+    bool passed = false;
+    if (scheduler_first && sulfur_scheduler_create(&scheduler) != SULFUR_STATUS_SUCCESS) {
+        return false;
+    }
+    const sulfur_status graphics_status = sulfur_graphics_context_create(&graphics);
+    if (graphics_status == SULFUR_STATUS_UNSUPPORTED) {
+        puts("SKIP: Vulkan presentation instance extensions are unavailable");
+        passed = true;
+        goto cleanup;
+    }
+    if (graphics_status != SULFUR_STATUS_SUCCESS ||
+        (!scheduler_first && sulfur_scheduler_create(&scheduler) != SULFUR_STATUS_SUCCESS)) {
+        goto cleanup;
+    }
+    if (scheduler_first) {
+        for (size_t i = 0U; i < scheduler->count; ++i) {
+            const sulfur_compute_capabilities required = {0};
+            (void)sulfur_scheduler_open_device(scheduler, i, required);
+        }
+    }
+    const sulfur_status target_status = sulfur_graphics_offscreen_target_create(graphics, 8U, 8U, &target);
+    if (target_status == SULFUR_STATUS_UNSUPPORTED) {
+        puts("SKIP: no usable Vulkan Graphics device");
+        passed = true;
+        goto cleanup;
+    }
+    if (target_status != SULFUR_STATUS_SUCCESS) {
+        goto cleanup;
+    }
+    sulfur_graphics_native native;
+    sulfur_device *graphics_device = NULL;
+    if (sulfur_graphics_get_native(graphics, &native) != SULFUR_STATUS_SUCCESS ||
+        sulfur_graphics_get_device(graphics, &graphics_device) != SULFUR_STATUS_SUCCESS ||
+        native.instance != scheduler->context->instance) {
+        goto cleanup;
+    }
+    size_t index = 0U;
+    while (index < scheduler->count && scheduler->context->physical_devices[index] != native.physical_device) {
+        ++index;
+    }
+    if (index == scheduler->count) {
+        goto cleanup;
+    }
+    const sulfur_compute_capabilities required = {0};
+    if (sulfur_scheduler_open_device(scheduler, index, required) != SULFUR_STATUS_SUCCESS) {
+        goto cleanup;
+    }
+    sulfur_device *scheduled = scheduler->devices[index].device;
+    if (!scheduled->info->queue_families[scheduled->queue_family].graphics ||
+        !graphics_device->info->queue_families[native.queue_family].compute) {
+        puts("SKIP: Graphics and Scheduler require different queue capabilities");
+        passed = scheduled->logical != native.device;
+        goto cleanup;
+    }
+    if (scheduled == graphics_device || scheduled->logical != native.device ||
+        scheduled->queue != native.queue || scheduled->command_pool == graphics_device->command_pool ||
+        scheduled->transfer_fence == graphics_device->transfer_fence) {
+        goto cleanup;
+    }
+
+    thrd_t worker;
+    if (thrd_create(&worker, verify_transfers, scheduled) != thrd_success) {
+        goto cleanup;
+    }
+    const int graphics_result = verify_transfers(graphics_device);
+    int scheduler_result = 1;
+    if (thrd_join(worker, &scheduler_result) != thrd_success || graphics_result != 0 || scheduler_result != 0) {
+        goto cleanup;
+    }
+
+    if (scheduler_first) {
+        sulfur_scheduler_destroy(scheduler);
+        scheduler = NULL;
+    } else {
+        sulfur_graphics_target_destroy(target);
+        target = NULL;
+        if (sulfur_graphics_context_destroy(graphics) != SULFUR_STATUS_SUCCESS) {
+            goto cleanup;
+        }
+        graphics = NULL;
+    }
+
+    passed = verify_transfers(scheduler_first ? graphics_device : scheduled) == 0;
+
+cleanup:
+    if (target != NULL) {
+        sulfur_graphics_target_destroy(target);
+    }
+    if (graphics != NULL) {
+        passed &= sulfur_graphics_context_destroy(graphics) == SULFUR_STATUS_SUCCESS;
+    }
+    sulfur_scheduler_destroy(scheduler);
+    return passed;
+}
+
 int main(void)
 {
     if (!test_execution_policy()) {
@@ -107,6 +231,11 @@ int main(void)
         return 0;
     }
     if (status != SULFUR_STATUS_SUCCESS) {
+        return 1;
+    }
+    if (!test_shared_device(false) || !test_shared_device(true)) {
+        fputs("Graphics and Scheduler logical device reuse verification failed\n", stderr);
+        sulfur_scheduler_destroy(scheduler);
         return 1;
     }
     const sulfur_compute_binding_desc descriptors[3] = {

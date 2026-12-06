@@ -397,7 +397,7 @@ sulfur_status sulfur_graphics_geometry_destroy(sulfur_graphics_geometry *geometr
         return SULFUR_STATUS_RESOURCE_BUSY;
     }
     sulfur_graphics_context *context = geometry->context;
-    VkResult result = vkQueueWaitIdle(context->device->queue);
+    VkResult result = sulfur_device_queue_wait_idle(context->device);
     if (result != VK_SUCCESS) {
         return sulfur_vk_status(result);
     }
@@ -1537,7 +1537,7 @@ static void graphics_texture_cleanup(sulfur_graphics_texture *texture)
         vkDestroyImage(device, texture->image, NULL);
     }
     if (texture->memory != VK_NULL_HANDLE) {
-        vkFreeMemory(device, texture->memory, NULL);
+        sulfur_device_free_memory(texture->context->device, texture->memory);
     }
     sulfur_memory_budget_release(texture->budget, texture->allocated_size);
     free(texture);
@@ -1614,6 +1614,60 @@ static VkComponentMapping graphics_texture_components(const sulfur_image_layout 
         layout->swizzle[3] == SULFUR_IMAGE_SWIZZLE_A ? VK_COMPONENT_SWIZZLE_IDENTITY : components[layout->swizzle[3]]};
 }
 
+static sulfur_status graphics_texture_upload_buffer(sulfur_graphics_texture *texture, VkBuffer buffer,
+    sulfur_graphics_image_region region, size_t layer_bytes, const VkBufferImageCopy *mip_regions)
+{
+    sulfur_device *sulfur = texture->context->device;
+    VkDevice device = sulfur->logical;
+    sulfur_graphics_texture *numeric = texture->numeric_mips;
+    VkResult result = vkResetCommandPool(device, texture->upload_pool, 0U);
+    sulfur_status status = sulfur_vk_status(result);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        const VkCommandBufferBeginInfo begin = {
+            .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+            .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+        };
+        result = vkBeginCommandBuffer(texture->upload_command, &begin);
+        status = sulfur_vk_status(result);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        graphics_texture_record_upload(texture, texture->upload_command, buffer, region, 0, layer_bytes,
+            mip_regions);
+        if (numeric != NULL) {
+            graphics_texture_record_upload(numeric, texture->upload_command, buffer, region, layer_bytes, layer_bytes, NULL);
+        }
+        result = vkEndCommandBuffer(texture->upload_command);
+        status = sulfur_vk_status(result);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        result = vkResetFences(device, 1U, &texture->upload_fence);
+        status = sulfur_vk_status(result);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        const VkSubmitInfo submit = {
+            .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+            .commandBufferCount = 1U,
+            .pCommandBuffers = &texture->upload_command,
+        };
+        result = sulfur_device_queue_submit(sulfur, 1U, &submit, texture->upload_fence);
+        status = sulfur_vk_status(result);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        result = sulfur_device_wait_fences(sulfur, 1U, &texture->upload_fence, VK_TRUE, UINT64_MAX);
+        status = sulfur_vk_status(result);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            texture->initialized = true;
+            if (numeric != NULL) {
+                numeric->initialized = true;
+                numeric->revision = texture->context->resource_revision + 1U;
+            }
+            texture->revision = ++texture->context->resource_revision;
+            graphics_texture_invalidate(texture);
+        }
+    }
+    return status;
+}
+
 static sulfur_status graphics_texture_upload(sulfur_graphics_texture *texture,
     sulfur_graphics_image_region region, const uint8_t *rgba, const uint8_t *data, const sulfur_image *mip_source)
 {
@@ -1669,8 +1723,6 @@ static sulfur_status graphics_texture_upload(sulfur_graphics_texture *texture,
         }
     }
     sulfur_device *sulfur = texture->context->device;
-    VkDevice device = sulfur->logical;
-    VkResult result;
     sulfur_buffer *staging = NULL;
     uint8_t *converted = NULL;
     const uint8_t *upload_bytes = rgba;
@@ -1716,51 +1768,8 @@ static sulfur_status graphics_texture_upload(sulfur_graphics_texture *texture,
     }
     free(converted);
     if (status == SULFUR_STATUS_SUCCESS) {
-        result = vkResetCommandPool(device, texture->upload_pool, 0U);
-        status = sulfur_vk_status(result);
-    }
-    if (status == SULFUR_STATUS_SUCCESS) {
-        const VkCommandBufferBeginInfo begin = {
-            .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-            .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
-        };
-        result = vkBeginCommandBuffer(texture->upload_command, &begin);
-        status = sulfur_vk_status(result);
-    }
-    if (status == SULFUR_STATUS_SUCCESS) {
-        graphics_texture_record_upload(texture, texture->upload_command, staging->handle, region, 0, layer_bytes,
+        status = graphics_texture_upload_buffer(texture, staging->handle, region, layer_bytes,
             mip_source != NULL ? mip_regions : NULL);
-        if (numeric != NULL) {
-            graphics_texture_record_upload(numeric, texture->upload_command, staging->handle, region, layer_bytes, layer_bytes, NULL);
-        }
-        result = vkEndCommandBuffer(texture->upload_command);
-        status = sulfur_vk_status(result);
-    }
-    if (status == SULFUR_STATUS_SUCCESS) {
-        result = vkResetFences(device, 1U, &texture->upload_fence);
-        status = sulfur_vk_status(result);
-    }
-    if (status == SULFUR_STATUS_SUCCESS) {
-        const VkSubmitInfo submit = {
-            .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
-            .commandBufferCount = 1U,
-            .pCommandBuffers = &texture->upload_command,
-        };
-        result = vkQueueSubmit(sulfur->queue, 1U, &submit, texture->upload_fence);
-        status = sulfur_vk_status(result);
-    }
-    if (status == SULFUR_STATUS_SUCCESS) {
-        result = vkWaitForFences(device, 1U, &texture->upload_fence, VK_TRUE, UINT64_MAX);
-        status = sulfur_vk_status(result);
-        if (status == SULFUR_STATUS_SUCCESS) {
-            texture->initialized = true;
-            if (numeric != NULL) {
-                numeric->initialized = true;
-                numeric->revision = texture->context->resource_revision + 1U;
-            }
-            texture->revision = ++texture->context->resource_revision;
-            graphics_texture_invalidate(texture);
-        }
     }
     sulfur_buffer_destroy(staging);
     return status;
@@ -1808,7 +1817,7 @@ static sulfur_status graphics_texture_create_pixels(sulfur_graphics_context *con
         view_type = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
     }
     if (context->device == NULL || context->texture_descriptor_layout == VK_NULL_HANDLE ||
-        rgba == NULL || width == 0U || height == 0U ||
+        width == 0U || height == 0U ||
         width > INT32_MAX || height > INT32_MAX ||
         (mip_source == NULL && (uint64_t)width * height > SIZE_MAX / (pixel_bytes * layers)) ||
         context->texture_count == UINT32_MAX) {
@@ -1938,7 +1947,7 @@ static sulfur_status graphics_texture_create_pixels(sulfur_graphics_context *con
         }
         created->budget = budget;
         created->allocated_size = requirements.size;
-        result = vkAllocateMemory(device, &allocation, NULL, &created->memory);
+        result = sulfur_device_allocate_memory(context->device, &allocation, &created->memory);
     }
     if (result == VK_SUCCESS) {
         result = vkBindImageMemory(device, created->image, created->memory, 0U);
@@ -2045,7 +2054,8 @@ static sulfur_status graphics_texture_create_pixels(sulfur_graphics_context *con
     sulfur_status status = orientation_source != NULL ?
         graphics_texture_reorient(created, orientation_source, &layout, data_format,
             graphics_texture_data_format(orientation_source->upload_format)) :
-        graphics_texture_upload(created, (sulfur_graphics_image_region){0U, 0U, width, height}, rgba, data, mip_source);
+        rgba != NULL ? graphics_texture_upload(created, (sulfur_graphics_image_region){0U, 0U, width, height},
+            rgba, data, mip_source) : SULFUR_STATUS_SUCCESS;
     if (status != SULFUR_STATUS_SUCCESS) {
         graphics_texture_cleanup(created);
         return status;
@@ -2058,10 +2068,44 @@ static sulfur_status graphics_texture_create_pixels(sulfur_graphics_context *con
     return SULFUR_STATUS_SUCCESS;
 }
 
+sulfur_status graphics_texture_upload_rgba_buffer(sulfur_graphics_context *context,
+    uint32_t width, uint32_t height, const sulfur_buffer *buffer, sulfur_graphics_texture **texture)
+{
+    if (!context || !texture || !buffer || buffer->device != context->device ||
+        (uint64_t)width * height > buffer->size / 4U) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_graphics_texture *image = *texture;
+    if (image && image->frame_references != 0U) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    if (!image) {
+        status = graphics_texture_create_pixels(context, width, height, NULL, NULL, false, VK_FORMAT_R8G8B8A8_SRGB,
+            false, NULL, NULL, NULL, &image);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = graphics_texture_upload_buffer(image, buffer->handle,
+            (sulfur_graphics_image_region){.width = width, .height = height}, (size_t)width * height * 4U, NULL);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        *texture = image;
+    } else if (!*texture && image) {
+        sulfur_graphics_texture_release(image);
+    }
+    return status;
+}
+
 sulfur_status sulfur_graphics_texture_create_budgeted(sulfur_graphics_context *context,
     uint32_t width, uint32_t height, const uint8_t *rgba, bool premultiplied,
     struct sulfur_memory_budget *budget, sulfur_graphics_texture **texture)
 {
+    if (!rgba) {
+        if (texture) {
+            *texture = NULL;
+        }
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
     return graphics_texture_create_pixels(context, width, height, rgba, NULL, premultiplied, VK_FORMAT_R8G8B8A8_SRGB,
         false, NULL, NULL, budget, texture);
 }
@@ -2247,7 +2291,7 @@ sulfur_status sulfur_graphics_texture_destroy(sulfur_graphics_texture *texture)
     if (texture->frame_references != 0U) {
         return SULFUR_STATUS_RESOURCE_BUSY;
     }
-    VkResult result = vkQueueWaitIdle(texture->context->device->queue);
+    VkResult result = sulfur_device_queue_wait_idle(texture->context->device);
     if (result != VK_SUCCESS) {
         return sulfur_vk_status(result);
     }
@@ -2283,22 +2327,19 @@ sulfur_status graphics_select_device(sulfur_graphics_context *context,
         if (surface == VK_NULL_HANDLE) {
             return SULFUR_STATUS_SUCCESS;
         }
-        VkBool32 supported = VK_FALSE;
-        VkResult result = vkGetPhysicalDeviceSurfaceSupportKHR(
-            context->device->physical, context->device->queue_family, surface, &supported);
-        return result == VK_SUCCESS && supported ? SULFUR_STATUS_SUCCESS
-                                                 : SULFUR_STATUS_UNSUPPORTED;
+        return sulfur_device_can_present(context->device, surface) ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_UNSUPPORTED;
     }
     sulfur_status last = SULFUR_STATUS_UNSUPPORTED;
-    for (uint32_t preference = 0U; preference < 2U; ++preference) {
+    for (uint32_t preference = 0U; preference < 4U; ++preference) {
         for (uint32_t i = 0U; i < context->device_context->device_count; ++i) {
             bool cpu = context->device_context->devices[i].type == SULFUR_DEVICE_TYPE_CPU;
-            if (cpu != (preference == 1U)) {
+            if (cpu != (preference >= 2U)) {
                 continue;
             }
             sulfur_device *device = NULL;
-            sulfur_status status = sulfur_device_open_graphics(context->device_context, i,
-                                                               surface, &device);
+            sulfur_status status = (preference % 2U == 0U) ?
+                sulfur_device_reuse_graphics(context->device_context, i, surface, &device) :
+                sulfur_device_open_graphics(context->device_context, i, surface, &device);
             if (status == SULFUR_STATUS_SUCCESS) {
                 context->device = device;
                 VkPhysicalDeviceProperties properties;
@@ -2395,7 +2436,7 @@ static sulfur_status graphics_make_depth(sulfur_graphics_target *target,
     if (target->budget != NULL && !sulfur_memory_budget_acquire(target->budget, requirements.size)) {
         return SULFUR_STATUS_INVALID_RANGE;
     }
-    result = vkAllocateMemory(device, &allocation, NULL, &target->depth_memory);
+    result = sulfur_device_allocate_memory(sulfur, &allocation, &target->depth_memory);
     if (result == VK_SUCCESS) {
         target->depth_allocated_size = requirements.size;
     } else {
@@ -2449,13 +2490,13 @@ static void graphics_destroy_present_sync(VkDevice device, uint32_t count,
     free(presented);
 }
 
-static VkResult graphics_finish_presentations(VkDevice device, uint32_t count,
+static VkResult graphics_finish_presentations(sulfur_device *device, uint32_t count,
     const VkFence *fences, const bool *presented, bool wait)
 {
     for (uint32_t i = 0U; fences != NULL && presented != NULL && i < count; ++i) {
         if (presented[i]) {
-            VkResult result = wait ? vkWaitForFences(device, 1U, &fences[i], VK_TRUE, UINT64_MAX) :
-                vkGetFenceStatus(device, fences[i]);
+            VkResult result = wait ? sulfur_device_wait_fences(device, 1U, &fences[i], VK_TRUE, UINT64_MAX) :
+                vkGetFenceStatus(device->logical, fences[i]);
             if (result != VK_SUCCESS) {
                 return result;
             }
@@ -2490,7 +2531,7 @@ static void graphics_destroy_swapchain(sulfur_graphics_target *target)
         target->depth_image = VK_NULL_HANDLE;
     }
     if (target->depth_memory != VK_NULL_HANDLE) {
-        vkFreeMemory(device, target->depth_memory, NULL);
+        sulfur_device_free_memory(target->context->device, target->depth_memory);
         target->depth_memory = VK_NULL_HANDLE;
         sulfur_memory_budget_release(target->budget, target->depth_allocated_size);
         target->depth_allocated_size = 0U;
@@ -2570,7 +2611,7 @@ static VkResult graphics_reclaim_retired(sulfur_graphics_target *target, bool wa
     struct sulfur_graphics_retired_swapchain **link = &target->retired;
     while (*link != NULL) {
         struct sulfur_graphics_retired_swapchain *retired = *link;
-        VkResult result = device_lost ? VK_SUCCESS : graphics_finish_presentations(device,
+        VkResult result = device_lost ? VK_SUCCESS : graphics_finish_presentations(target->context->device,
             retired->image_count, retired->present_fences, retired->presented, wait);
         if (result == VK_NOT_READY) {
             link = &retired->next;
@@ -3339,7 +3380,7 @@ sulfur_status sulfur_graphics_shader_destroy(sulfur_graphics_shader *shader)
     if (shader->references != 0U) {
         return SULFUR_STATUS_RESOURCE_BUSY;
     }
-    VkResult result = shader->pipelines == NULL ? VK_SUCCESS : vkQueueWaitIdle(shader->context->device->queue);
+    VkResult result = shader->pipelines == NULL ? VK_SUCCESS : sulfur_device_queue_wait_idle(shader->context->device);
     if (result != VK_SUCCESS && result != VK_ERROR_DEVICE_LOST) {
         return sulfur_vk_status(result);
     }
@@ -3773,7 +3814,7 @@ static sulfur_status graphics_make_color_image(sulfur_graphics_texture *tex,
         }
         tex->budget = budget;
         tex->allocated_size = requirements.size;
-        result = vkAllocateMemory(device, &allocation, NULL, &tex->memory);
+        result = sulfur_device_allocate_memory(sulfur, &allocation, &tex->memory);
     }
     if (result == VK_SUCCESS) {
         result = vkBindImageMemory(device, tex->image, tex->memory, 0U);
@@ -3826,6 +3867,7 @@ static sulfur_status graphics_make_offscreen_resources(sulfur_graphics_target *t
     tex->owner_target = target;
     tex->width = width;
     tex->height = height;
+    tex->mip_levels = 1U;
     tex->depth = tex->array_layers = 1U;
     tex->view_type = VK_IMAGE_VIEW_TYPE_2D;
     tex->premultiplied = true;
@@ -3979,7 +4021,7 @@ static sulfur_status graphics_make_offscreen_resources(sulfur_graphics_target *t
     }
 
     /* Transition the offscreen image to SHADER_READ_ONLY_OPTIMAL with transparent pixels. */
-    result = vkWaitForFences(device, 1U, &target->fence, VK_TRUE, UINT64_MAX);
+    result = sulfur_device_wait_fences(target->context->device, 1U, &target->fence, VK_TRUE, UINT64_MAX);
     if (result == VK_SUCCESS) {
         result = vkResetCommandBuffer(target->command_buffer, 0U);
     }
@@ -4032,10 +4074,10 @@ static sulfur_status graphics_make_offscreen_resources(sulfur_graphics_target *t
             .commandBufferCount = 1U,
             .pCommandBuffers = &target->command_buffer,
         };
-        result = vkQueueSubmit(sulfur->queue, 1U, &submit, target->fence);
+        result = sulfur_device_queue_submit(sulfur, 1U, &submit, target->fence);
     }
     if (result == VK_SUCCESS) {
-        result = vkWaitForFences(device, 1U, &target->fence, VK_TRUE, UINT64_MAX);
+        result = sulfur_device_wait_fences(target->context->device, 1U, &target->fence, VK_TRUE, UINT64_MAX);
     }
     if (result != VK_SUCCESS) {
         return sulfur_vk_status(result);
@@ -4347,35 +4389,25 @@ sulfur_status sulfur_graphics_target_take_texture(sulfur_graphics_target *target
     return SULFUR_STATUS_SUCCESS;
 }
 
-static sulfur_status graphics_target_read(sulfur_graphics_target *target,
-    void *pixels, size_t byte_count, bool hdr)
+sulfur_status graphics_target_copy_pixels(sulfur_graphics_target *target, sulfur_buffer *buffer, bool hdr)
 {
-    if (target == NULL || pixels == NULL || !target->offscreen || target->shadow_atlas ||
-        target->offscreen_texture == NULL || target->offscreen_texture->hdr != hdr) {
+    if (!target || !buffer || !target->offscreen || target->shadow_atlas || !target->offscreen_texture ||
+        target->offscreen_texture->hdr != hdr || target->context->device != buffer->device) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     if (target->frame_active) {
         return SULFUR_STATUS_RESOURCE_BUSY;
     }
     const uint64_t pixel_count = (uint64_t)target->extent.width * target->extent.height;
-    const size_t pixel_size = hdr ? 4U * sizeof(float) : 4U;
-    if (pixel_count > SIZE_MAX / pixel_size || byte_count < (size_t)pixel_count * pixel_size) {
+    if (pixel_count > buffer->size / (hdr ? 4U * sizeof(float) : 4U) ||
+        !target->offscreen_texture->initialized) {
         return SULFUR_STATUS_INVALID_RANGE;
     }
-    const size_t required = (size_t)pixel_count * pixel_size;
     sulfur_status status = sulfur_graphics_target_wait(target);
-    if (status != SULFUR_STATUS_SUCCESS) return status;
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
     sulfur_device *sulfur = target->context->device;
-    sulfur_buffer *staging = NULL;
-    sulfur_buffer_desc desc = {
-        .size = required,
-        .usage = SULFUR_BUFFER_TRANSFER_DESTINATION,
-        .preference = SULFUR_MEMORY_HOST,
-        .required = {.host_visible = true},
-        .preferred = {.host_coherent = true},
-    };
-    status = sulfur_buffer_create(sulfur, &desc, &staging);
-    if (status != SULFUR_STATUS_SUCCESS) return status;
     VkDevice device = sulfur->logical;
     VkResult result = vkResetCommandPool(device, target->command_pool, 0U);
     if (result == VK_SUCCESS) {
@@ -4388,7 +4420,7 @@ static sulfur_status graphics_target_read(sulfur_graphics_target *target,
     if (result == VK_SUCCESS) {
         VkImageMemoryBarrier barrier = {
             .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
-            .srcAccessMask = VK_ACCESS_SHADER_READ_BIT,
+            .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT,
             .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
             .oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
             .newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
@@ -4398,7 +4430,7 @@ static sulfur_status graphics_target_read(sulfur_graphics_target *target,
             .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0U, 1U, 0U, 1U},
         };
         vkCmdPipelineBarrier(target->command_buffer,
-            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
             VK_PIPELINE_STAGE_TRANSFER_BIT, 0U, 0U, NULL, 0U, NULL, 1U, &barrier);
         VkBufferImageCopy copy = {
             .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0U, 0U, 1U},
@@ -4406,7 +4438,7 @@ static sulfur_status graphics_target_read(sulfur_graphics_target *target,
         };
         vkCmdCopyImageToBuffer(target->command_buffer,
             target->offscreen_texture->image,
-            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, staging->handle, 1U, &copy);
+            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer->handle, 1U, &copy);
         barrier.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
         barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
         barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
@@ -4426,15 +4458,46 @@ static sulfur_status graphics_target_read(sulfur_graphics_target *target,
             .commandBufferCount = 1U,
             .pCommandBuffers = &target->command_buffer,
         };
-        result = vkQueueSubmit(sulfur->queue, 1U, &submit, target->fence);
+        result = sulfur_device_queue_submit(sulfur, 1U, &submit, target->fence);
         if (result == VK_SUCCESS) {
-            result = vkWaitForFences(device, 1U, &target->fence, VK_TRUE, UINT64_MAX);
+            result = sulfur_device_wait_fences(target->context->device, 1U, &target->fence, VK_TRUE, UINT64_MAX);
         }
     }
     status = sulfur_vk_status(result);
-    if (status != SULFUR_STATUS_SUCCESS && result != VK_SUCCESS) {
+    if (status != SULFUR_STATUS_SUCCESS) {
         target->failure_status = status;
     }
+    return status;
+}
+
+static sulfur_status graphics_target_read(sulfur_graphics_target *target,
+    void *pixels, size_t byte_count, bool hdr)
+{
+    if (target == NULL || pixels == NULL || !target->offscreen || target->shadow_atlas ||
+        target->offscreen_texture == NULL || target->offscreen_texture->hdr != hdr) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (target->frame_active) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    const uint64_t pixel_count = (uint64_t)target->extent.width * target->extent.height;
+    const size_t pixel_size = hdr ? 4U * sizeof(float) : 4U;
+    if (pixel_count > SIZE_MAX / pixel_size || byte_count < (size_t)pixel_count * pixel_size) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    const size_t required = (size_t)pixel_count * pixel_size;
+    sulfur_device *sulfur = target->context->device;
+    sulfur_buffer *staging = NULL;
+    sulfur_buffer_desc desc = {
+        .size = required,
+        .usage = SULFUR_BUFFER_TRANSFER_DESTINATION,
+        .preference = SULFUR_MEMORY_HOST,
+        .required = {.host_visible = true},
+        .preferred = {.host_coherent = true},
+    };
+    sulfur_status status = sulfur_buffer_create_on_device(sulfur, &desc, &staging);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    status = graphics_target_copy_pixels(target, staging, hdr);
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_buffer_read(staging, 0U, pixels, required);
     }
@@ -4623,9 +4686,9 @@ sulfur_status sulfur_graphics_texture_copy_from_target(
             .commandBufferCount = 1U,
             .pCommandBuffers = &texture->upload_command,
         };
-        result = vkQueueSubmit(sulfur->queue, 1U, &submit, texture->upload_fence);
+        result = sulfur_device_queue_submit(sulfur, 1U, &submit, texture->upload_fence);
         if (result == VK_SUCCESS) {
-            result = vkWaitForFences(device, 1U, &texture->upload_fence, VK_TRUE, UINT64_MAX);
+            result = sulfur_device_wait_fences(sulfur, 1U, &texture->upload_fence, VK_TRUE, UINT64_MAX);
         }
     }
     status = sulfur_vk_status(result);
@@ -4663,7 +4726,7 @@ sulfur_status sulfur_graphics_target_resize(sulfur_graphics_target *target,
             return wait_status;
         }
     } else {
-        VkResult result = vkQueueWaitIdle(target->context->device->queue);
+        VkResult result = sulfur_device_queue_wait_idle(target->context->device);
         if (result != VK_SUCCESS) {
             return sulfur_vk_status(result);
         }
@@ -4784,6 +4847,7 @@ void sulfur_graphics_target_cancel_frame(sulfur_graphics_target *target)
         return;
     }
     target->frame_active = false;
+    target->state_count = 0U;
     target->active_pane = NULL;
     sulfur_graphics_release_draws_from(target, 0U);
     sulfur_graphics_target_reclaim_deferred(target, NULL);
@@ -4803,16 +4867,16 @@ sulfur_status sulfur_graphics_target_destroy_checked(sulfur_graphics_target **ow
     graphics_trace_wsi(target, "destroy-wait", UINT32_MAX, VK_SUCCESS);
     VkResult result = VK_SUCCESS;
     if (target->acquire_pending) {
-        result = vkWaitForFences(device, 1U, &target->acquire_fence, VK_TRUE, UINT64_MAX);
+        result = sulfur_device_wait_fences(target->context->device, 1U, &target->acquire_fence, VK_TRUE, UINT64_MAX);
     }
     if (result == VK_SUCCESS &&
         (target->offscreen_texture != NULL || (!target->offscreen && !context->device->present_fences))) {
-        result = vkQueueWaitIdle(context->device->queue);
+        result = sulfur_device_queue_wait_idle(context->device);
     } else if (result == VK_SUCCESS && target->fence_submitted) {
-        result = vkWaitForFences(device, 1U, &target->fence, VK_TRUE, UINT64_MAX);
+        result = sulfur_device_wait_fences(target->context->device, 1U, &target->fence, VK_TRUE, UINT64_MAX);
     }
     if (result == VK_SUCCESS) {
-        result = graphics_finish_presentations(device, target->image_count,
+        result = graphics_finish_presentations(target->context->device, target->image_count,
             target->present_fences, target->presented, true);
     }
     if (result == VK_SUCCESS || result == VK_ERROR_DEVICE_LOST) {
@@ -4866,6 +4930,7 @@ sulfur_status sulfur_graphics_target_destroy_checked(sulfur_graphics_target **ow
     free(target->aux_tags);
     free(target->draws);
     free(target->pane_segments);
+    free(target->states);
     free(target->shadow_regions);
     free(target->shadow_updates);
     free(target->text_cache.text);
@@ -4899,7 +4964,7 @@ sulfur_status sulfur_graphics_target_wait(sulfur_graphics_target *target)
     if (target->failure_status != SULFUR_STATUS_SUCCESS) {
         return target->failure_status;
     }
-    VkResult result = vkWaitForFences(target->context->device->logical,
+    VkResult result = sulfur_device_wait_fences(target->context->device,
                                       1U, &target->fence, VK_TRUE, UINT64_MAX);
     if (result == VK_SUCCESS) {
         graphics_reclaim_in_flight(target);
@@ -5343,7 +5408,7 @@ sulfur_status sulfur_graphics_pane_begin(sulfur_graphics_target *target,
         target->pane_segment_count == SIZE_MAX) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    if (target->active_pane != NULL) {
+    if (target->active_pane != NULL || target->state_count != 0U) {
         return SULFUR_STATUS_RESOURCE_BUSY;
     }
     sulfur_status status = graphics_reserve((void **)&target->pane_segments,
@@ -5407,6 +5472,9 @@ sulfur_status sulfur_graphics_pane_end(sulfur_graphics_target *target,
     if (target == NULL || !target->frame_active || target->active_pane != pane ||
         pane == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (target->state_count != 0U) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
     }
     struct sulfur_graphics_pane_segment *segment =
         &target->pane_segments[target->pane_segment_count - 1U];
@@ -5866,6 +5934,35 @@ sulfur_status sulfur_graphics_draw_textured(sulfur_graphics_target *target,
     return SULFUR_STATUS_SUCCESS;
 }
 
+sulfur_status sulfur_graphics_draw_image(sulfur_graphics_target *target, const sulfur_image *image,
+    float x, float y, float width, float height)
+{
+    if (target == NULL || !target->frame_active || image == NULL || !isfinite(x) || !isfinite(y) ||
+        !isfinite(width) || !isfinite(height) || width <= 0.f || height <= 0.f) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const float positions[] = {x, y, x + width, y, x + width, y + height, x, y + height};
+    const float texcoords[] = {0.f, 0.f, 1.f, 0.f, 1.f, 1.f, 0.f, 1.f};
+    const uint32_t indices[] = {0U, 1U, 2U, 0U, 2U, 3U};
+    const sulfur_graphics_geometry_desc desc = {
+        .positions = positions, .position_components = 2U, .vertex_count = 4U, .texcoords = texcoords,
+        .indices = indices, .index_count = 6U, .topology = SULFUR_GRAPHICS_TRIANGLES,
+    };
+    sulfur_graphics_geometry *geometry = NULL;
+    sulfur_graphics_texture *texture = NULL;
+    sulfur_status status = sulfur_graphics_geometry_create(target->context, &desc, &geometry);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_texture_create_from_image(target->context, image, &texture);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_draw_textured(target, geometry, texture, NULL, SULFUR_GRAPHICS_FILTER_LINEAR,
+            (sulfur_graphics_color){1.f, 1.f, 1.f, 1.f});
+    }
+    sulfur_graphics_texture_release(texture);
+    sulfur_graphics_geometry_release(geometry);
+    return status;
+}
+
 sulfur_status sulfur_graphics_draw_spatial_textured(
     sulfur_graphics_target *target, sulfur_graphics_geometry *geometry,
     sulfur_graphics_texture *texture, const sulfur_graphics_image_region *region,
@@ -5889,6 +5986,91 @@ sulfur_status sulfur_graphics_draw_spatial_textured(
     draw->transform = transform;
     draw->pipeline_state = pipeline_state;
     return SULFUR_STATUS_SUCCESS;
+}
+
+struct sulfur_graphics_recording_info sulfur_graphics_target_recording(const sulfur_graphics_target *target)
+{
+    return target != NULL ? (struct sulfur_graphics_recording_info){
+        target->context, target->width, target->height, target->scale,
+        target->pane_origin[0], target->pane_origin[1], target->frame_active,
+    } : (struct sulfur_graphics_recording_info){0};
+}
+
+sulfur_graphics_context *sulfur_graphics_texture_update_context(const sulfur_graphics_texture *texture)
+{
+    return texture != NULL && texture->owner_target == NULL ? texture->context : NULL;
+}
+
+sulfur_graphics_context *sulfur_graphics_sprite_context(const sulfur_graphics_sprite_geometry *sprite)
+{
+    return sprite != NULL ? sprite->context : NULL;
+}
+
+sulfur_status sulfur_graphics_push_state(sulfur_graphics_target *target)
+{
+    if (target == NULL || !target->frame_active) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (target->state_count == 256U) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    const sulfur_status status = graphics_reserve((void **)&target->states, &target->state_capacity,
+        target->state_count + 1U, sizeof(*target->states));
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    struct sulfur_graphics_state *state = &target->states[target->state_count++];
+    *state = (struct sulfur_graphics_state){
+        .mapping = target->mapping, .clip_path_head = target->clip_path_head,
+        .clip_path_depth = target->clip_path_depth, .primitive_count = target->primitive_count,
+        .edge_count = target->edge_count, .aux_count = target->aux_count, .draw_count = target->draw_count,
+        .deferred_textures = target->deferred_textures,
+    };
+    memcpy(state->clip, target->clip, sizeof(state->clip));
+    memcpy(state->clip_path_stack, target->clip_path_stack, sizeof(state->clip_path_stack));
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status graphics_pop_state(sulfur_graphics_target *target, bool discard)
+{
+    if (target == NULL || !target->frame_active || target->state_count == 0U) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const struct sulfur_graphics_state *state = &target->states[--target->state_count];
+    if (discard) {
+        sulfur_graphics_release_draws_from(target, state->draw_count);
+        target->primitive_count = state->primitive_count;
+        target->edge_count = state->edge_count;
+        target->aux_count = state->aux_count;
+        sulfur_graphics_target_reclaim_deferred(target, state->deferred_textures);
+    }
+    target->mapping = state->mapping;
+    memcpy(target->clip, state->clip, sizeof(target->clip));
+    target->clip_path_head = state->clip_path_head;
+    target->clip_path_depth = state->clip_path_depth;
+    memcpy(target->clip_path_stack, state->clip_path_stack, sizeof(target->clip_path_stack));
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_graphics_pop_state(sulfur_graphics_target *target)
+{
+    return graphics_pop_state(target, false);
+}
+
+sulfur_status sulfur_graphics_discard_state(sulfur_graphics_target *target)
+{
+    return graphics_pop_state(target, true);
+}
+
+void sulfur_graphics_reset_path_clip(sulfur_graphics_target *target)
+{
+    target->clip_path_head = 0U;
+    target->clip_path_depth = 0U;
+}
+
+uint32_t sulfur_graphics_current_path_clip(const sulfur_graphics_target *target)
+{
+    return target->clip_path_head;
 }
 
 sulfur_status sulfur_graphics_set_mapping(sulfur_graphics_target *target,
@@ -6061,6 +6243,9 @@ sulfur_status sulfur_graphics_clear(sulfur_graphics_target *target,
             target->pane_size[0], target->pane_size[1], color);
         memcpy(target->clip, previous_clip, sizeof(target->clip));
         return status;
+    }
+    if (target->state_count != 0U) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
     }
     float previous_clip[4];
     memcpy(previous_clip, target->clip, sizeof(previous_clip));
@@ -9399,7 +9584,7 @@ static sulfur_status graphics_present_frame(sulfur_graphics_target *target, bool
     if (target == NULL || !target->frame_active) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    if (target->active_pane != NULL) {
+    if (target->active_pane != NULL || target->state_count != 0U) {
         return SULFUR_STATUS_RESOURCE_BUSY;
     }
     target->frame_active = false;
@@ -9415,7 +9600,7 @@ static sulfur_status graphics_present_frame(sulfur_graphics_target *target, bool
     }
     sulfur_device *sulfur = target->context->device;
     VkDevice device = sulfur->logical;
-    VkResult result = vkWaitForFences(device, 1U, &target->fence, VK_TRUE, UINT64_MAX);
+    VkResult result = sulfur_device_wait_fences(target->context->device, 1U, &target->fence, VK_TRUE, UINT64_MAX);
     if (result != VK_SUCCESS) {
         target->failure_status = sulfur_vk_status(result);
         return sulfur_vk_status(result);
@@ -9423,7 +9608,7 @@ static sulfur_status graphics_present_frame(sulfur_graphics_target *target, bool
     graphics_reclaim_in_flight(target);
     if (!target->offscreen) {
         if (target->acquire_pending) {
-            result = vkWaitForFences(device, 1U, &target->acquire_fence, VK_TRUE, UINT64_MAX);
+            result = sulfur_device_wait_fences(target->context->device, 1U, &target->acquire_fence, VK_TRUE, UINT64_MAX);
             if (result == VK_SUCCESS) {
                 result = vkResetFences(device, 1U, &target->acquire_fence);
             }
@@ -9550,7 +9735,7 @@ static sulfur_status graphics_present_frame(sulfur_graphics_target *target, bool
         target->recreate_swapchain = result == VK_SUBOPTIMAL_KHR;
         if (target->presented[image_index] && target->present_fences != NULL) {
             VkFence ready = target->present_fences[image_index];
-            result = vkWaitForFences(device, 1U, &ready, VK_TRUE, UINT64_MAX);
+            result = sulfur_device_wait_fences(sulfur, 1U, &ready, VK_TRUE, UINT64_MAX);
             if (result != VK_SUCCESS) {
                 target->failure_status = sulfur_vk_status(result);
                 return target->failure_status;
@@ -9562,7 +9747,7 @@ static sulfur_status graphics_present_frame(sulfur_graphics_target *target, bool
             }
             target->presented[image_index] = false;
         } else if (!sulfur->present_fences && target->retired != NULL && target->presented[image_index]) {
-            result = vkWaitForFences(device, 1U, &target->acquire_fence, VK_TRUE, UINT64_MAX);
+            result = sulfur_device_wait_fences(target->context->device, 1U, &target->acquire_fence, VK_TRUE, UINT64_MAX);
             if (result != VK_SUCCESS) {
                 return sulfur_vk_status(result);
             }
@@ -9724,7 +9909,7 @@ static sulfur_status graphics_present_frame(sulfur_graphics_target *target, bool
             .commandBufferCount = 1U,
             .pCommandBuffers = &target->command_buffer,
         };
-        result = vkQueueSubmit(sulfur->queue, 1U, &submit, target->fence);
+        result = sulfur_device_queue_submit(sulfur, 1U, &submit, target->fence);
         if (result != VK_SUCCESS) {
             target->failure_status = sulfur_vk_status(result);
             return sulfur_vk_status(result);
@@ -9747,7 +9932,7 @@ static sulfur_status graphics_present_frame(sulfur_graphics_target *target, bool
         .signalSemaphoreCount = 1U,
         .pSignalSemaphores = &target->rendered[image_index],
     };
-    result = vkQueueSubmit(sulfur->queue, 1U, &submit, target->fence);
+    result = sulfur_device_queue_submit(sulfur, 1U, &submit, target->fence);
     if (result != VK_SUCCESS) {
         target->failure_status = sulfur_vk_status(result);
         return sulfur_vk_status(result);
@@ -9769,7 +9954,7 @@ static sulfur_status graphics_present_frame(sulfur_graphics_target *target, bool
         .pSwapchains = &target->swapchain,
         .pImageIndices = &image_index,
     };
-    result = vkQueuePresentKHR(sulfur->queue, &present);
+    result = sulfur_device_queue_present(sulfur, &present);
     graphics_trace_wsi(target, "present", image_index, result);
     *presented = result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR;
     if (*presented ||

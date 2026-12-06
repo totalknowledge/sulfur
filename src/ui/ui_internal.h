@@ -2,11 +2,14 @@
 #define SULFUR_UI_INTERNAL_H
 
 #include <sulfur/ui.h>
+#include <sulfur/format.h>
 #include "window/window_internal.h"
 
 typedef struct sulfur_ui_skin {
     const sulfur_svg *document;
     sulfur_svg *owned_document;
+    const sulfur_image *image;
+    sulfur_visual *owned_visual;
     char *element_id;
     sulfur_ui_skin_sizing sizing;
     sulfur_ui_insets nine_slice;
@@ -509,6 +512,8 @@ sulfur_status sulfur_ui_hit_control(sulfur_ui_control *control,
 void sulfur_ui_skin_release(sulfur_ui_skin *skin);
 void sulfur_ui_skin_release_texture(sulfur_ui_skin *skin);
 sulfur_ui_skin *sulfur_ui_skin_active(const sulfur_ui_visual *state, sulfur_ui_skin *slots);
+sulfur_status sulfur_ui_skin_replace_artwork(sulfur_ui_context *context, sulfur_ui_skin *skin,
+    sulfur_ui_skin replacement, const char *element_id);
 sulfur_status sulfur_ui_skin_replace(sulfur_ui_context *context, sulfur_ui_skin *skin,
     const sulfur_svg *document, sulfur_svg *owned, const char *element_id,
     sulfur_ui_skin_sizing sizing, sulfur_ui_insets nine_slice);

@@ -47,6 +47,8 @@ typedef struct sulfur_webm_packet {
 } sulfur_webm_packet;
 
 void sulfur_webm_limits_default(sulfur_webm_limits *limits);
+sulfur_status sulfur_webm_reader_open(const char *location, const sulfur_webm_limits *limits,
+    sulfur_webm_reader **reader);
 sulfur_status sulfur_webm_reader_open_file(const char *path, const sulfur_webm_limits *limits,
     sulfur_webm_reader **reader);
 sulfur_status sulfur_webm_reader_open_memory(const void *data, size_t size, const sulfur_webm_limits *limits,

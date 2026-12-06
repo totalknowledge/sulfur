@@ -2,7 +2,7 @@
 
 #include <sulfur/animation.h>
 #include <sulfur/mesh.h>
-#include <sulfur/format/model.h>
+#include <sulfur/format/scene_document.h>
 #include <sulfur/format/x3d_static_scene.h>
 #include <sulfur/math/arithmetic.h>
 #include <sulfur/format/audio.h>
@@ -13,6 +13,7 @@
 
 #include "../asset_io_internal.h"
 #include "../image/image_internal.h"
+#define SULFUR_X3D_SCENE_DOCUMENT
 #include "fields_internal.h"
 #include "script_internal.h"
 #include "src/scene/scene_internal.h"
@@ -201,7 +202,7 @@ struct x3d_sound {
 struct sulfur_x3d {
     atomic_size_t references;
     sulfur_scene *scene;
-    sulfur_model *external_model;
+    sulfur_scene_document *external_model;
     const sulfur_scene_asset *asset;
     struct x3d_motion_association *motions;
     uint32_t motion_count, motion_capacity;
@@ -800,7 +801,7 @@ void sulfur_x3d_destroy(sulfur_x3d *document)
     }
     free(document->sounds);
     sulfur_scene_destroy(document->scene);
-    sulfur_model_destroy(document->external_model);
+    sulfur_scene_document_destroy(document->external_model);
     while (document->next_document != NULL) {
         sulfur_x3d *imported = document->next_document;
         document->next_document = imported->next_document;
@@ -948,18 +949,20 @@ sulfur_status sulfur_x3d_load_file(const char *path, const sulfur_x3d_limits *li
     *out = NULL;
     if (diagnostic != NULL) *diagnostic = (sulfur_x3d_diagnostic){0};
     if (path == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
-    void *bytes;
-    size_t size;
     const sulfur_x3d_limits resolved = resolve_limits(limits);
-    const asset_read_error error = asset_read_file(open(path,O_RDONLY|O_CLOEXEC|O_NONBLOCK),
-        resolved.max_bytes,false,&bytes,&size);
-    if (error != ASSET_READ_OK) {
-        if (diagnostic != NULL) snprintf(diagnostic->reason,sizeof(diagnostic->reason),"cannot read X3D document");
-        return error == ASSET_READ_LIMIT ? SULFUR_STATUS_INVALID_RANGE :
-            error == ASSET_READ_ALLOCATE ? SULFUR_STATUS_ALLOCATION_FAILED : SULFUR_STATUS_INVALID_ARGUMENT;
+    sulfur_asset_resource resource;
+    sulfur_status status = sulfur_asset_load(path, resolved.max_bytes, &resource);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_x3d_load_memory(resource.data, resource.size, &resolved, diagnostic, out);
+    } else {
+        if (diagnostic != NULL) {
+            snprintf(diagnostic->reason, sizeof(diagnostic->reason), "cannot read X3D document");
+        }
+        if (status == SULFUR_STATUS_TRANSFER_FAILED) {
+            status = SULFUR_STATUS_INVALID_ARGUMENT;
+        }
     }
-    const sulfur_status status = sulfur_x3d_load_memory(bytes,size,&resolved,diagnostic,out);
-    free(bytes);
+    sulfur_asset_resource_release(&resource);
     return status;
 }
 
@@ -5052,9 +5055,7 @@ static sulfur_status mono_audio(const struct composition *composition, size_t us
 static sulfur_status open_audio_decoder(const void *data, size_t size, sulfur_audio_decoder **decoder,
     sulfur_audio_decoder_info *info)
 {
-    size_t codec_count = 0;
-    const sulfur_audio_codec *const *codecs = sulfur_format_audio_codecs(&codec_count);
-    sulfur_status status = sulfur_audio_decoder_open(codecs,codec_count,data,size,decoder);
+    sulfur_status status = sulfur_audio_decoder_load_memory(data, size, decoder);
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_audio_decoder_get_info(*decoder,info);
     return status;
 }
@@ -6784,6 +6785,7 @@ static sulfur_status viewpoint_from_document(struct conversion *conversion, cons
     sulfur_scene_camera camera = {.forward = {0, 0, -1}, .up = {0, 1, 0}, .minimum_fov = true,
         .vertical_fov = SULFUR_MATH_PI_F32 / 4, .near_plane = .1f, .far_plane = 1000,
         .automatic_near = true, .automatic_far = true};
+    camera.frame_on_bind = node == NULL && conversion->composition->config->frame_default_viewpoint;
     const char *description = node == NULL ? "Default Viewpoint" : "Viewpoint";
     uint32_t navigation_definition = UINT32_MAX;
     occurrence.rest.translation = (sulfur_vec3f){0, 0, 10};
@@ -6896,27 +6898,12 @@ static sulfur_status viewpoint_from_document(struct conversion *conversion, cons
     return status;
 }
 
-static bool possible_xml(const sulfur_asset_resource *resource)
-{
-    const unsigned char *bytes = resource->data;
-    size_t start = 0;
-    if (resource->size >= 2 && ((bytes[0] == 0xff && bytes[1] == 0xfe) ||
-        (bytes[0] == 0xfe && bytes[1] == 0xff) || (bytes[0] == 0 && bytes[1] == '<'))) {
-        return true;
-    }
-    if (resource->size >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf) {
-        start = 3;
-    }
-    while (start < resource->size && isspace(bytes[start])) {
-        ++start;
-    }
-    return start < resource->size && bytes[start] == '<';
-}
-
 static sulfur_status load_xml_dependency(const sulfur_asset_resource *resource, const char *source,
     const sulfur_x3d_config *config, sulfur_x3d_document_diagnostic *diagnostic, sulfur_x3d_document **out)
 {
-    if (!possible_xml(resource)) {
+    sulfur_scene_document_format format;
+    if (sulfur_scene_document_identify(resource->data, resource->size, source, &format) != SULFUR_STATUS_SUCCESS ||
+        format != SULFUR_SCENE_DOCUMENT_X3D) {
         conversion_diagnostic(diagnostic, SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED, NULL, "url",
             "Unsupported dependency encoding (expected X3D XML)");
         return SULFUR_STATUS_UNSUPPORTED;
@@ -7083,7 +7070,9 @@ static sulfur_status prepare_document(const sulfur_x3d_document *document, struc
         status = sulfur_scene_set_limits(model->scene, &limits);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_scene_set_unit_meters(model->scene, conversion.length_unit);
+        status = sulfur_scene_set_axes(model->scene, (sulfur_scene_axes){
+            SULFUR_SCENE_AXIS_NEGATIVE_X, SULFUR_SCENE_AXIS_POSITIVE_Y, SULFUR_SCENE_AXIS_POSITIVE_Z},
+            conversion.length_unit);
     }
     if (status == SULFUR_STATUS_SUCCESS) status = prepare_interpolators(&conversion, info->node_count);
     if (status == SULFUR_STATUS_SUCCESS) status = nurbs_sets(&conversion, info->node_count);
@@ -7241,45 +7230,69 @@ static bool composed_model_cancelled(void *user)
     return composition_status(user) != SULFUR_STATUS_SUCCESS;
 }
 
-static sulfur_status prepare_model_inline(const sulfur_asset_resource *resource, const char *source,
-    const sulfur_x3d_config *config, size_t retained_limit, sulfur_x3d_document_diagnostic *diagnostic, sulfur_x3d **out)
+static uint32_t inline_definition_slots(const sulfur_scene_asset *asset)
 {
-    const unsigned char *bytes = resource->data;
-    size_t first = resource->size >= 3 && memcmp(bytes, "\xef\xbb\xbf", 3) == 0 ? 3 : 0;
-    while (first < resource->size && isspace(bytes[first])) {
-        ++first;
-    }
-    const bool binary = resource->size >= 4 && memcmp(bytes, "glTF", 4) == 0;
-    if (!binary && (first == resource->size || bytes[first] != '{')) {
-        conversion_diagnostic(diagnostic, SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED, NULL, "url",
-            "Unsupported Inline encoding (expected X3D XML, glTF or GLB)");
-        return SULFUR_STATUS_UNSUPPORTED;
-    }
+    return asset->native_scene != NULL ? sulfur_scene_definition_slots(asset) : asset->node_count;
+}
+
+static sulfur_status prepare_model_inline(const sulfur_asset_resource *resource, const char *source,
+    sulfur_scene_document_format format, const sulfur_x3d_config *config, size_t retained_limit,
+    sulfur_x3d_document_diagnostic *diagnostic, sulfur_x3d **out)
+{
     if (retained_limit == 0) {
         return SULFUR_STATUS_INVALID_RANGE;
     }
+    sulfur_x3d_config defaults;
+    sulfur_x3d_config_default(&defaults);
+    const size_t source_limit = config->limits.max_bytes != 0 ?
+        config->limits.max_bytes : defaults.limits.max_bytes;
+    const size_t transfer_limit = config->composition.max_transfer_bytes != 0 ?
+        config->composition.max_transfer_bytes : defaults.composition.max_transfer_bytes;
+    const size_t image_limit = config->composition.max_image_bytes != 0 ?
+        config->composition.max_image_bytes : defaults.composition.max_image_bytes;
+    const uint32_t request_limit = config->composition.max_requests != 0 ?
+        config->composition.max_requests : defaults.composition.max_requests;
     sulfur_gltf_config gltf;
     sulfur_gltf_config_default(&gltf);
     gltf.limits.max_retained_bytes = retained_limit;
-    gltf.limits.max_source_bytes = config->limits.max_bytes;
+    gltf.limits.max_source_bytes = source_limit;
     gltf.limits.max_duration_ms = config->composition.max_duration_ms;
-    gltf.limits.max_external_bytes = config->composition.max_transfer_bytes;
-    gltf.limits.max_external_requests = config->composition.max_requests;
-    gltf.max_decoded_image_bytes = config->composition.max_image_bytes;
-    gltf.resolve_relative = config->resolve_relative;
-    gltf.resolve = config->resolve;
-    gltf.resolve_user = config->resolve_user;
-    gltf.cancelled = config->cancelled;
-    gltf.cancel_user = config->cancel_user;
-    const sulfur_model_config options = {.format = binary ? SULFUR_MODEL_GLB : SULFUR_MODEL_GLTF, .gltf = &gltf};
-    sulfur_model_diagnostic details = {0};
-    sulfur_model *asset = NULL;
-    sulfur_status status = sulfur_model_load_memory(binary ? bytes : bytes + first,
-        binary ? resource->size : resource->size - first, source, &options, &details, &asset);
+    gltf.limits.max_external_bytes = transfer_limit;
+    gltf.limits.max_external_requests = request_limit;
+    gltf.max_decoded_image_bytes = image_limit;
+    sulfur_obj_config obj;
+    sulfur_obj_config_default(&obj);
+    sulfur_obj_profile obj_profile = {0};
+    obj.profile = &obj_profile;
+    obj.max_retained_bytes = retained_limit;
+    obj.max_source_bytes = source_limit;
+    obj.max_external_bytes = transfer_limit;
+    obj.max_references = request_limit;
+    obj.max_decoded_bytes = image_limit;
+    sulfur_fbx_config fbx;
+    sulfur_fbx_config_default(&fbx);
+    sulfur_fbx_profile fbx_profile = {0};
+    fbx.profile = &fbx_profile;
+    fbx.max_retained_bytes = retained_limit;
+    fbx.max_source_bytes = source_limit;
+    fbx.max_nodes = config->composition.max_nodes != 0 ? config->composition.max_nodes : defaults.composition.max_nodes;
+    fbx.max_external_bytes = transfer_limit;
+    fbx.max_external_resources = request_limit;
+    fbx.max_decoded_bytes = image_limit;
+    const sulfur_model_config adapters = {.gltf = &gltf, .obj = &obj, .fbx = &fbx};
+    const sulfur_scene_document_config options = {
+        .format = format, .model = &adapters,
+        .resolver = {.relative = config->resolve_relative, .path = config->resolve, .user = config->resolve_user},
+        .cancelled = config->cancelled, .cancel_user = config->cancel_user,
+    };
+    sulfur_scene_document_diagnostic details = {0};
+    sulfur_scene_document *asset = NULL;
+    sulfur_status status = sulfur_scene_document_load_memory(resource->data, resource->size, source, &options,
+        &details, &asset);
     if (status != SULFUR_STATUS_SUCCESS) {
         conversion_diagnostic(diagnostic, status == SULFUR_STATUS_INVALID_RANGE ? SULFUR_X3D_DIAGNOSTIC_LIMIT :
-            SULFUR_X3D_DIAGNOSTIC_CONVERSION, NULL, "url",
-            details.gltf.asset.reason[0] != '\0' ? details.gltf.asset.reason : sulfur_status_string(status));
+            status == SULFUR_STATUS_UNSUPPORTED ? SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED : SULFUR_X3D_DIAGNOSTIC_CONVERSION,
+            NULL, "url", details.reason[0] != '\0' ? details.reason : sulfur_status_string(status));
         return status;
     }
     sulfur_x3d *model = calloc(1, sizeof(*model));
@@ -7292,14 +7305,16 @@ static sulfur_status prepare_model_inline(const sulfur_asset_resource *resource,
         if (model != NULL) {
             sulfur_x3d_destroy(model);
         } else {
-            sulfur_model_destroy(asset);
+            sulfur_scene_document_destroy(asset);
         }
         return SULFUR_STATUS_ALLOCATION_FAILED;
     }
-    model->asset = sulfur_model_get_scene(asset);
+    model->asset = sulfur_scene_document_get_scene(asset);
     model->route_scope_count = 1;
     model->composed_nodes = model->asset->node_count;
-    model->geometry_bytes = sulfur_model_get_gltf_sources(asset)->accounted_bytes;
+    const sulfur_gltf_scene_sources *sources = sulfur_model_get_gltf_sources(sulfur_scene_document_get_model(asset));
+    model->geometry_bytes = sources != NULL ? sources->accounted_bytes :
+        obj_profile.retained_bytes + fbx_profile.retained_bytes;
     model->retained_bytes[0] = model->geometry_bytes;
     *out = model;
     return SULFUR_STATUS_SUCCESS;
@@ -7340,14 +7355,21 @@ static sulfur_status prepare_inline_candidate(struct conversion *conversion, con
             "Composed document, node, definition or parser memory limit exceeded");
         return SULFUR_STATUS_INVALID_RANGE;
     }
+    sulfur_scene_document_format format;
+    sulfur_status status = sulfur_scene_document_identify(resource->data, resource->size, source, &format);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        conversion_diagnostic(diagnostic, SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED, NULL, "url",
+            "Unsupported Inline encoding");
+        return status;
+    }
     sulfur_x3d_config config = *composition->config;
-    if (!possible_xml(resource)) {
+    if (format != SULFUR_SCENE_DOCUMENT_X3D) {
         config.resolve_relative = resolve_composed_model_asset;
         config.resolve_user = composition;
         config.cancelled = composed_model_cancelled;
         config.cancel_user = composition;
         sulfur_x3d *model = NULL;
-        sulfur_status status = prepare_model_inline(resource, source, &config,
+        status = prepare_model_inline(resource, source, format, &config,
             limits->max_geometry_bytes - composition->geometry_bytes, diagnostic, &model);
         if (status != SULFUR_STATUS_SUCCESS) {
             return status;
@@ -7372,7 +7394,7 @@ static sulfur_status prepare_inline_candidate(struct conversion *conversion, con
         config.limits.max_nodes = available_nodes;
     }
     sulfur_x3d_document *parsed = NULL;
-    sulfur_status status = load_xml_dependency(resource, source, &config, diagnostic, &parsed);
+    status = sulfur_x3d_document_load_memory(resource->data, resource->size, source, &config, diagnostic, &parsed);
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
@@ -7496,7 +7518,7 @@ static sulfur_status discover_inline(struct composition *composition, struct inl
                 resource.release(resource.data, resource.user);
             }
             if (status == SULFUR_STATUS_SUCCESS) {
-                const uint32_t definitions = sulfur_scene_definition_slots(imported->asset) + (imported->external_model != NULL);
+                const uint32_t definitions = inline_definition_slots(imported->asset) + (imported->external_model != NULL);
                 const double ratio = imported->asset->unit_meters / model->asset->unit_meters;
                 const double world_ratio = imported->asset->unit_meters / composition->root->asset->unit_meters;
                 if (definitions <= limits->max_definitions - composition->definitions &&
@@ -9102,11 +9124,13 @@ static sulfur_status prepare_routes(struct composition *composition, const struc
     return SULFUR_STATUS_SUCCESS;
 }
 
+static void release_inline_subscene(void *owner);
+
 static sulfur_status publish_hierarchy(struct composition *composition, sulfur_scene *scene,
     struct inline_instance *instance, uint32_t parent)
 {
     const sulfur_x3d *model = instance->model;
-    const uint32_t count = sulfur_scene_definition_slots(model->asset);
+    const uint32_t count = inline_definition_slots(model->asset);
     if (model->external_model != NULL) {
         sulfur_x3d *root = composition->root;
         const uint32_t previous = root->definition_ref_count;
@@ -9123,8 +9147,18 @@ static sulfur_status publish_hierarchy(struct composition *composition, sulfur_s
         if (instance->depth > root->inline_depth) {
             root->inline_depth = instance->depth;
         }
-        return sulfur_scene_add_subscene(scene, parent, model->asset,
-            model->asset->unit_meters / instance->parent->model->asset->unit_meters, model->document_index);
+        const double scale = model->asset->unit_meters / instance->parent->model->asset->unit_meters;
+        if (model->asset->native_scene != NULL) {
+            return sulfur_scene_add_subscene(scene, parent, model->asset, scale, model->document_index, NULL, NULL);
+        }
+        sulfur_x3d *owner = instance->model;
+        atomic_fetch_add_explicit(&owner->references, 1, memory_order_relaxed);
+        const sulfur_status status = sulfur_scene_add_subscene(scene, parent, model->asset, scale, model->document_index,
+            release_inline_subscene, owner);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            sulfur_x3d_destroy(owner);
+        }
+        return status;
     }
     if (count != 0) {
         instance->definitions = calloc(count, sizeof(*instance->definitions));
@@ -9497,7 +9531,7 @@ static sulfur_status convert_document(const sulfur_x3d_document *document,uint32
         status = sulfur_scene_set_limits(scene, &native_limits);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_scene_set_unit_meters(scene, model->asset->unit_meters);
+        status = sulfur_scene_set_axes(scene, model->asset->axes, model->asset->unit_meters);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         status = publish_interpolators(&composition);
@@ -9558,7 +9592,19 @@ static sulfur_status convert_document(const sulfur_x3d_document *document,uint32
 sulfur_status sulfur_x3d_document_convert(const sulfur_x3d_document *document,
     sulfur_x3d_document_diagnostic *diagnostic,sulfur_x3d **out)
 {
-    return convert_document(document,0,diagnostic,out);
+    const sulfur_x3d_config *config = sulfur_x3d_get_config(document);
+    const sulfur_x3d_info *info = sulfur_x3d_get_info(document);
+    const char *source = info != NULL ? info->source : NULL;
+    const asset_deadline deadline = asset_deadline_start(config != NULL ? config->composition.max_duration_ms : 0,
+        config != NULL ? config->cancelled : NULL, config != NULL ? config->cancel_user : NULL);
+    char *root = source != NULL && *source == '/' && config->resolve_relative == asset_resolve_location ?
+        asset_parent_directory(source) : NULL;
+    asset_load_scope scope = {.root = root, .deadline = &deadline};
+    const bool owner = asset_scope_begin(&scope);
+    const sulfur_status status = convert_document(document, 0, diagnostic, out);
+    asset_scope_end(&scope, owner);
+    free(root);
+    return status;
 }
 
 static const sulfur_x3d *document_model(const sulfur_x3d *model, uint32_t document_index)
@@ -16231,6 +16277,13 @@ sulfur_status sulfur_x3d_inline_job_load(sulfur_x3d_inline_job *job,const sulfur
     effective.suppress_headlight = true;
     if (effective.composition.max_inline_depth == 0 || effective.composition.max_inline_depth > job->max_dependency_depth)
         effective.composition.max_inline_depth = job->max_dependency_depth;
+    const asset_deadline deadline = asset_deadline_start(effective.composition.max_duration_ms,
+        runtime_inline_cancelled, &resolution);
+    const char *origin = job->ancestor_bytes != 0 ? job->ancestors : job->base;
+    char *root = origin != NULL && *origin == '/' && config->resolve_relative == asset_resolve_location ?
+        asset_parent_directory(origin) : NULL;
+    asset_load_scope scope = {.root = root, .deadline = &deadline};
+    const bool owner = asset_scope_begin(&scope);
     sulfur_status status = SULFUR_STATUS_TRANSFER_FAILED;
     const char *urls[X3D_URL_COUNT], *cursor = job->urls;
     for (size_t i = 0; i < job->count; ++i) {
@@ -16241,12 +16294,16 @@ sulfur_status sulfur_x3d_inline_job_load(sulfur_x3d_inline_job *job,const sulfur
         status = load_texture_urls(&resolution,urls);
         job->status = runtime_inline_cancelled(&resolution) ? SULFUR_STATUS_RESOURCE_BUSY : status;
         job->finished = true;
+        asset_scope_end(&scope, owner);
+        free(root);
         return job->status;
     }
     if (job->script) {
         status = load_script_urls(&resolution,urls);
         job->status = runtime_inline_cancelled(&resolution) ? SULFUR_STATUS_RESOURCE_BUSY : status;
         job->finished = true;
+        asset_scope_end(&scope, owner);
+        free(root);
         return job->status;
     }
     sulfur_x3d_document_diagnostic failures[8];
@@ -16261,19 +16318,22 @@ sulfur_status sulfur_x3d_inline_job_load(sulfur_x3d_inline_job *job,const sulfur
         if (status == SULFUR_STATUS_SUCCESS) {
             const char *source = location.effective != NULL ? location.effective :
                 location.resolved != NULL ? location.resolved : urls[index];
-            if (possible_xml(&resource)) {
+            sulfur_scene_document_format format;
+            status = sulfur_scene_document_identify(resource.data, resource.size, source, &format);
+            if (status == SULFUR_STATUS_SUCCESS && format == SULFUR_SCENE_DOCUMENT_X3D) {
                 sulfur_x3d_document *document = NULL;
-                status = load_xml_dependency(&resource,source,&effective,&job->diagnostic,&document);
+                status = sulfur_x3d_document_load_memory(resource.data, resource.size, source, &effective,
+                    &job->diagnostic, &document);
                 if (status == SULFUR_STATUS_SUCCESS) {
                     status = convert_document(document,job->depth,&job->diagnostic,&job->model);
                 }
                 sulfur_x3d_document_destroy(document);
-            } else {
+            } else if (status == SULFUR_STATUS_SUCCESS) {
                 sulfur_x3d_config defaults;
                 sulfur_x3d_config_default(&defaults);
                 const size_t retained = effective.composition.max_geometry_bytes != 0 ?
                     effective.composition.max_geometry_bytes : defaults.composition.max_geometry_bytes;
-                status = prepare_model_inline(&resource, source, &effective, retained, &job->diagnostic, &job->model);
+                status = prepare_model_inline(&resource, source, format, &effective, retained, &job->diagnostic, &job->model);
             }
         }
         if (status != SULFUR_STATUS_SUCCESS && job->diagnostic.kind == SULFUR_X3D_DIAGNOSTIC_NONE) {
@@ -16303,6 +16363,8 @@ sulfur_status sulfur_x3d_inline_job_load(sulfur_x3d_inline_job *job,const sulfur
     if (runtime_inline_cancelled(&resolution)) status = SULFUR_STATUS_RESOURCE_BUSY;
     job->status = status;
     job->finished = true;
+    asset_scope_end(&scope, owner);
+    free(root);
     return status;
 }
 
@@ -16392,7 +16454,7 @@ sulfur_status sulfur_x3d_runtime_complete_inline(sulfur_x3d_runtime *runtime,sul
     if (job->status == SULFUR_STATUS_SUCCESS) {
         const sulfur_scene_asset *asset = sulfur_scene_instance_get_asset(runtime->instance);
         const sulfur_scene_node *inline_node = sulfur_scene_get_definition(asset->native_scene,node->definition);
-        const uint32_t child_definitions = sulfur_scene_definition_slots(job->model->asset);
+        const uint32_t child_definitions = inline_definition_slots(job->model->asset);
         bool fits = true;
         for (unsigned i = 0; i < 3; ++i) {
             const size_t available = root->model->inline_retained_limit[i]-root->inline_retained[i];
@@ -18066,4 +18128,39 @@ sulfur_status sulfur_x3d_select_viewpoint_at(const sulfur_x3d *model, sulfur_sce
     uint32_t index, float aspect, double time)
 {
     return select_viewpoint(model,instance,index,aspect,time,true);
+}
+
+
+const sulfur_x3d_scene_document_api *sulfur_x3d_scene_document_adapter(void)
+{
+    static const sulfur_x3d_scene_document_api adapter = {
+        .config_default = sulfur_x3d_config_default,
+        .destroy = sulfur_x3d_destroy,
+        .document_convert = sulfur_x3d_document_convert,
+        .document_destroy = sulfur_x3d_document_destroy,
+        .document_load_file = sulfur_x3d_document_load_file,
+        .document_load_memory = sulfur_x3d_document_load_memory,
+        .get_config = sulfur_x3d_get_config,
+        .get_scene = sulfur_x3d_get_scene,
+        .get_scene_info = sulfur_x3d_get_scene_info,
+        .inline_job_cancel = sulfur_x3d_inline_job_cancel,
+        .inline_job_destroy = sulfur_x3d_inline_job_destroy,
+        .inline_job_load = sulfur_x3d_inline_job_load,
+        .route_count = sulfur_x3d_route_count,
+        .runtime_cancel_input = sulfur_x3d_runtime_cancel_input,
+        .runtime_complete_inline = sulfur_x3d_runtime_complete_inline,
+        .runtime_create = sulfur_x3d_runtime_create,
+        .runtime_destroy = sulfur_x3d_runtime_destroy,
+        .runtime_diagnostics = sulfur_x3d_runtime_diagnostics,
+        .runtime_enable_audio = sulfur_x3d_runtime_enable_audio,
+        .runtime_enable_scripts_with_permission = sulfur_x3d_runtime_enable_scripts_with_permission,
+        .runtime_inline_deadline = sulfur_x3d_runtime_inline_deadline,
+        .runtime_key_input = sulfur_x3d_runtime_key_input,
+        .runtime_pointer = sulfur_x3d_runtime_pointer,
+        .runtime_shutdown_scripts = sulfur_x3d_runtime_shutdown_scripts,
+        .runtime_step = sulfur_x3d_runtime_step,
+        .runtime_take_inline = sulfur_x3d_runtime_take_inline,
+        .select_viewpoint_at = sulfur_x3d_select_viewpoint_at,
+    };
+    return &adapter;
 }

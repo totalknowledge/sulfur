@@ -15,6 +15,8 @@ DIST = ROOT / "dist"
 VERSION = re.search(r'\bversion\s*=\s*"([^"]+)"', (ROOT / "MODULE.bazel").read_text()).group(1)
 MAJOR = VERSION.split(".")[0]
 LIBRARIES = ast.literal_eval(ast.parse((ROOT / "src/distribution/libraries.bzl").read_text()).body[0].value)
+FORMAT_GROUPS = ("format-image", "format-svg", "format-model", "format-opus", "format-audio",
+                 "format-video", "format-scene", "format-x3d")
 ADAPTERS = tuple(name for name in LIBRARIES if name.startswith("embed-"))
 COMPANIONS = ("audio-pipewire", *ADAPTERS)
 OPTIONAL = tuple(name for name, spec in LIBRARIES.items() if spec.get("optional"))
@@ -81,11 +83,16 @@ class Configuration:
             names.append("monocypher")
         if "window" in self.libraries:
             names.append("xdg_toplevel_icon")
-        if "format" in self.libraries:
-            names.extend(("ufbx", "cgltf", "expat", "meshoptimizer", "draco", "webp", "webp_patents", "lcms", "zstd",
-                          "libaom", "libaom_patents", "libaom_fastfeat", "libaom_vector", "libwebm", "libwebm_patents",
-                          "ogg", "vorbis", "opus", "opusfile", "opusenc",
-                          "flac", "minimp3", "vo_aacenc", "vo_aacenc_notice"))
+        for group, notices in (
+            ("format-model", ("ufbx", "cgltf", "meshoptimizer", "draco")),
+            ("format-svg", ("expat",)),
+            ("format-image", ("webp", "webp_patents", "lcms", "zstd")),
+            ("format-video", ("libaom", "libaom_patents", "libaom_fastfeat", "libaom_vector", "libwebm", "libwebm_patents")),
+            ("format-opus", ("ogg", "opus", "opusfile", "opusenc")),
+            ("format-audio", ("vorbis", "flac", "minimp3", "vo_aacenc", "vo_aacenc_notice")),
+        ):
+            if group in self.libraries:
+                names.extend(notices)
         if "network-webtransport" in self.libraries:
             names.extend(("picoquic", "picoquic_notices", "picotls_notices", "openssl_webtransport"))
         for library, notice in (("network", "curl"), ("embed-javascript", "quickjs"), ("embed-webassembly", "wamr"),
@@ -160,12 +167,15 @@ def configuration_arguments(parser: argparse.ArgumentParser):
     linkage = parser.add_mutually_exclusive_group()
     linkage.add_argument("--shared-only", action="store_true")
     linkage.add_argument("--static-only", action="store_true")
-    parser.add_argument("--subsystem", choices=LIBRARIES, action="append", help="include this subsystem and its dependencies")
+    parser.add_argument("--subsystem", choices=(*LIBRARIES, "format"), action="append", help="include this subsystem and its dependencies")
     parser.add_argument("--python-abi", choices=PYTHON_LINK, default="regular")
 
 
 def configuration(parser, args, *, monolithic=False):
     selected = set(args.subsystem or STANDARD)
+    if "format" in selected:
+        selected.remove("format")
+        selected.update(FORMAT_GROUPS)
     if (args.monolithic or monolithic) and set(args.subsystem or ()) - set(OPTIONAL):
         parser.error("--monolithic requires the full subsystem inventory")
     if args.monolithic or monolithic:
@@ -267,6 +277,10 @@ def license_paths(config):
 
 def static_linkopts(library, config):
     flags = list(library.linkopts)
+    if library.subsystem in ADAPTERS:
+        flags.append(f"-Wl,-u,{LIBRARIES[library.subsystem]['symbol']}")
+    if library.subsystem in ("format-x3d", "monolithic"):
+        flags.append("-Wl,-u,sulfur_x3d_scene_document_adapter")
     runtime = external_runtime(config, library.subsystem)
     if runtime:
         flags.append("-l:" + runtime["library"])
@@ -277,13 +291,17 @@ def pkgconfig(config):
     template = (ROOT / "tools/distribution/pkgconfig/sulfur-core.pc").read_text()
     contents = {}
     entries = inventory(config)
-    for library in entries + [None]:
-        name = "sulfur" if library is None else library.pkg_name
+    packages = [(library.pkg_name, library.requires, library) for library in entries]
+    packages.append(("sulfur", [key for key in PRIMARY if key in config.libraries], None))
+    format_groups = [key for key in FORMAT_GROUPS if key in config.libraries]
+    if len(format_groups) == len(FORMAT_GROUPS):
+        packages.append(("sulfur-format", format_groups, None))
+    for name, dependencies, library in packages:
         mono = library is not None and library.model == "monolithic"
         directory = "monolithic/lib" if mono else "lib"
         requirements = [
             f"sulfur-{'monolithic-' if mono and dep in OPTIONAL else ''}{dep} = {VERSION}"
-            for dep in (library.requires if library else [key for key in PRIMARY if key in config.libraries])
+            for dep in dependencies
         ]
         values = {
             "prefix": "../../.." if mono else "../..",

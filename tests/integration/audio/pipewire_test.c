@@ -248,14 +248,23 @@ int main(void)
         return EXIT_FAILURE;
     }
 
-    sulfur_status status = sulfur_audio_backend_initialize(first, backend);
+    sulfur_audio_playback_desc probe = {
+        .format = {.sample_rate = 48000U, .sample_type = SULFUR_AUDIO_SAMPLE_F32,
+            .layout = SULFUR_AUDIO_INTERLEAVED, .channel_count = 2U,
+            .channels = {SULFUR_AUDIO_CHANNEL_FRONT_LEFT, SULFUR_AUDIO_CHANNEL_FRONT_RIGHT}},
+        .queue_frames = 128U,
+    };
+    sulfur_audio_stream *stream = NULL;
+    sulfur_status status = sulfur_audio_playback_create(first, &probe, &stream);
     if (status == SULFUR_STATUS_INITIALIZATION_FAILED && getenv("SULFUR_TEST_REQUIRE_PIPEWIRE") == NULL) {
         puts("SKIP: no PipeWire daemon is reachable; set XDG_RUNTIME_DIR or PIPEWIRE_REMOTE");
         sulfur_audio_context_destroy(second);
         sulfur_audio_context_destroy(first);
         return EXIT_SUCCESS;
     }
-    check(status == SULFUR_STATUS_SUCCESS, "initialize PipeWire backend");
+    check(status == SULFUR_STATUS_SUCCESS, "open playback with automatic PipeWire");
+    check(sulfur_audio_context_backend(first) == backend, "automatically selected the PipeWire backend");
+    sulfur_audio_stream_destroy(stream);
     check(sulfur_audio_backend_initialize(second, backend) == SULFUR_STATUS_SUCCESS,
           "initialize PipeWire backend in a second context");
     if (failures != 0) {
@@ -308,8 +317,9 @@ int main(void)
         }
     }
 
-    check_capture(second, SULFUR_AUDIO_DEFAULT_DEVICE, SULFUR_AUDIO_INTERLEAVED,
-                  "interleaved F32 capture from the default device");
+    check_capture(first, SULFUR_AUDIO_DEFAULT_DEVICE, SULFUR_AUDIO_INTERLEAVED,
+                  "interleaved F32 capture using automatic PipeWire");
+    check(sulfur_audio_context_backend(first) == backend, "capture automatically selected PipeWire");
     for (size_t index = 0U; index < second_count; index++) {
         sulfur_audio_device_info info;
         if (sulfur_audio_device_at(second, index, &info) == SULFUR_STATUS_SUCCESS &&

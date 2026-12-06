@@ -88,6 +88,20 @@ static void test_codec_list(void **state)
     assert_ptr_equal(sulfur_format_audio_codecs(NULL), codecs);
 }
 
+static void test_audio_load_location(void **state)
+{
+    (void)state;
+    sulfur_audio_decoder *decoder = NULL;
+    assert_int_equal(sulfur_audio_load("data:audio/wav;base64,UklGRiYAAABXQVZFZm10IBAAAAABAAEAgLsAAAB3AQACABAAZGF0YQIAAAAAQA==", &decoder),
+        SULFUR_STATUS_SUCCESS);
+    sulfur_audio_decoder_info info;
+    assert_int_equal(sulfur_audio_decoder_get_info(decoder, &info), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(info.frame_count, 1U);
+    assert_int_equal(info.format.sample_rate, 48000U);
+    assert_ptr_equal(info.codec, sulfur_audio_wav_codec());
+    sulfur_audio_decoder_destroy(decoder);
+}
+
 static void test_wav_round_trip_converts(void **state)
 {
     (void)state;
@@ -130,10 +144,9 @@ static void test_wav_round_trip_converts(void **state)
     assert_ptr_equal(again, data);
     assert_int_equal(again_size, size);
 
-    size_t count = 0U;
-    const sulfur_audio_codec *const *codecs = sulfur_format_audio_codecs(&count);
     sulfur_audio_decoder *decoder = NULL;
-    assert_int_equal(sulfur_audio_decoder_open(codecs, count, data, size, &decoder), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_load_memory(data, size, &decoder), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_encoder_destroy(encoder);
     sulfur_audio_decoder_info info;
     assert_int_equal(sulfur_audio_decoder_get_info(decoder, &info), SULFUR_STATUS_SUCCESS);
     assert_ptr_equal(info.codec, sulfur_audio_wav_codec());
@@ -173,7 +186,6 @@ static void test_wav_round_trip_converts(void **state)
     assert_int_equal(sulfur_audio_decoder_read(decoder, &destination, NULL), SULFUR_STATUS_INVALID_ARGUMENT);
     assert_int_equal(sulfur_audio_decoder_get_info(NULL, &info), SULFUR_STATUS_INVALID_ARGUMENT);
     sulfur_audio_decoder_destroy(decoder);
-    sulfur_audio_encoder_destroy(encoder);
 }
 
 static void test_wav_sample_types(void **state)
@@ -2210,6 +2222,7 @@ int main(void)
 {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_codec_list),
+        cmocka_unit_test(test_audio_load_location),
         cmocka_unit_test(test_wav_round_trip_converts),
         cmocka_unit_test(test_wav_sample_types),
         cmocka_unit_test(test_wav_channel_masks),

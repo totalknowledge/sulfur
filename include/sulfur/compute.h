@@ -116,7 +116,7 @@ typedef struct sulfur_compute_resource_stats {
 sulfur_status sulfur_compute_program_create(const sulfur_compute_program_desc *desc,
                                              sulfur_compute_program **program);
 sulfur_status sulfur_compute_program_destroy(sulfur_compute_program *program);
-sulfur_status sulfur_compute_prepare(sulfur_compute_program *program, sulfur_device *device,
+sulfur_status sulfur_compute_prepare(sulfur_compute_program *program,
                                       sulfur_compute_pipeline **pipeline);
 sulfur_status sulfur_compute_pipeline_destroy(sulfur_compute_pipeline *pipeline);
 sulfur_status sulfur_compute_submit(sulfur_compute_pipeline *pipeline,

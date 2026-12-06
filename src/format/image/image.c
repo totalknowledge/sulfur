@@ -1,20 +1,10 @@
 #include "format/image/image_internal.h"
-#include "../asset_io_internal.h"
 
-#include <ctype.h>
-#include <errno.h>
-#include <lcms2_plugin.h>
-#include <limits.h>
-#include <math.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <webp/decode.h>
-#include <webp/demux.h>
-#define ZSTD_STATIC_LINKING_ONLY
-#include <zstd.h>
 
-static sulfur_status image_create_rgba8(uint32_t width, uint32_t height, uint32_t frame_count, sulfur_image **image)
+#ifndef SULFUR_IMAGE_DECODERS
+sulfur_status image_create_rgba8(uint32_t width, uint32_t height, uint32_t frame_count, sulfur_image **image)
 {
     if (image == NULL || width == 0U || height == 0U || frame_count == 0U) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -291,13 +281,7 @@ sulfur_status sulfur_image_alpha_hit_test(const sulfur_image *image, uint32_t x,
     return SULFUR_STATUS_SUCCESS;
 }
 
-static uint32_t read_be32(const uint8_t *p)
-{
-    return ((uint32_t)p[0] << 24U) | ((uint32_t)p[1] << 16U) |
-           ((uint32_t)p[2] << 8U) | (uint32_t)p[3];
-}
-
-static sulfur_image_limits image_limits(const sulfur_image_limits *limits)
+sulfur_image_limits image_limits(const sulfur_image_limits *limits)
 {
     sulfur_image_limits resolved = limits == NULL ? (sulfur_image_limits){0} : *limits;
     if (resolved.max_source_bytes == 0U) {
@@ -324,8 +308,93 @@ static sulfur_image_limits image_limits(const sulfur_image_limits *limits)
     return resolved;
 }
 
+const ktx2_format ktx2_formats[] = {
+    {9, SULFUR_IMAGE_RGBA8, 1, 1, 1, 1, 1, false, false},
+    {15, SULFUR_IMAGE_RGBA8, 1, 1, 1, 1, 1, true, false},
+    {16, SULFUR_IMAGE_RGBA8, 1, 2, 2, 1, 1, false, false},
+    {22, SULFUR_IMAGE_RGBA8, 1, 2, 2, 1, 1, true, false},
+    {23, SULFUR_IMAGE_RGBA8, 1, 3, 3, 1, 1, false, false},
+    {29, SULFUR_IMAGE_RGBA8, 1, 3, 3, 1, 1, true, false},
+    {30, SULFUR_IMAGE_RGBA8, 1, 3, 3, 1, 1, false, true},
+    {36, SULFUR_IMAGE_RGBA8, 1, 3, 3, 1, 1, true, true},
+    {37, SULFUR_IMAGE_RGBA8, 1, 4, 4, 1, 1, false, false},
+    {43, SULFUR_IMAGE_RGBA8, 1, 4, 4, 1, 1, true, false},
+    {44, SULFUR_IMAGE_RGBA8, 1, 4, 4, 1, 1, false, true},
+    {50, SULFUR_IMAGE_RGBA8, 1, 4, 4, 1, 1, true, true},
+    {131, SULFUR_IMAGE_BC1_RGB, 128, 8, 3, 4, 4, false, false},
+    {132, SULFUR_IMAGE_BC1_RGB, 128, 8, 3, 4, 4, true, false},
+    {133, SULFUR_IMAGE_BC1_RGBA, 128, 8, 4, 4, 4, false, false},
+    {134, SULFUR_IMAGE_BC1_RGBA, 128, 8, 4, 4, 4, true, false},
+    {135, SULFUR_IMAGE_BC2, 129, 16, 4, 4, 4, false, false},
+    {136, SULFUR_IMAGE_BC2, 129, 16, 4, 4, 4, true, false},
+    {137, SULFUR_IMAGE_BC3, 130, 16, 4, 4, 4, false, false},
+    {138, SULFUR_IMAGE_BC3, 130, 16, 4, 4, 4, true, false},
+    {139, SULFUR_IMAGE_BC4_UNORM, 131, 8, 3, 4, 4, false, false},
+    {140, SULFUR_IMAGE_BC4_SNORM, 131, 8, 3, 4, 4, false, false},
+    {141, SULFUR_IMAGE_BC5_UNORM, 132, 16, 3, 4, 4, false, false},
+    {142, SULFUR_IMAGE_BC5_SNORM, 132, 16, 3, 4, 4, false, false},
+    {143, SULFUR_IMAGE_BC6H_UFLOAT, 133, 16, 3, 4, 4, false, false},
+    {144, SULFUR_IMAGE_BC6H_SFLOAT, 133, 16, 3, 4, 4, false, false},
+    {145, SULFUR_IMAGE_BC7, 134, 16, 4, 4, 4, false, false},
+    {146, SULFUR_IMAGE_BC7, 134, 16, 4, 4, 4, true, false},
+    {147, SULFUR_IMAGE_ETC2_RGB, 161, 8, 3, 4, 4, false, false},
+    {148, SULFUR_IMAGE_ETC2_RGB, 161, 8, 3, 4, 4, true, false},
+    {149, SULFUR_IMAGE_ETC2_RGBA1, 161, 8, 4, 4, 4, false, false},
+    {150, SULFUR_IMAGE_ETC2_RGBA1, 161, 8, 4, 4, 4, true, false},
+    {151, SULFUR_IMAGE_ETC2_RGBA8, 161, 16, 4, 4, 4, false, false},
+    {152, SULFUR_IMAGE_ETC2_RGBA8, 161, 16, 4, 4, 4, true, false},
+    {153, SULFUR_IMAGE_EAC_R11_UNORM, 161, 8, 3, 4, 4, false, false},
+    {154, SULFUR_IMAGE_EAC_R11_SNORM, 161, 8, 3, 4, 4, false, false},
+    {155, SULFUR_IMAGE_EAC_RG11_UNORM, 161, 16, 3, 4, 4, false, false},
+    {156, SULFUR_IMAGE_EAC_RG11_SNORM, 161, 16, 3, 4, 4, false, false},
+    {157, SULFUR_IMAGE_ASTC_4X4, 162, 16, 4, 4, 4, false, false},
+    {158, SULFUR_IMAGE_ASTC_4X4, 162, 16, 4, 4, 4, true, false},
+    {159, SULFUR_IMAGE_ASTC_5X4, 162, 16, 4, 5, 4, false, false},
+    {160, SULFUR_IMAGE_ASTC_5X4, 162, 16, 4, 5, 4, true, false},
+    {161, SULFUR_IMAGE_ASTC_5X5, 162, 16, 4, 5, 5, false, false},
+    {162, SULFUR_IMAGE_ASTC_5X5, 162, 16, 4, 5, 5, true, false},
+    {163, SULFUR_IMAGE_ASTC_6X5, 162, 16, 4, 6, 5, false, false},
+    {164, SULFUR_IMAGE_ASTC_6X5, 162, 16, 4, 6, 5, true, false},
+    {165, SULFUR_IMAGE_ASTC_6X6, 162, 16, 4, 6, 6, false, false},
+    {166, SULFUR_IMAGE_ASTC_6X6, 162, 16, 4, 6, 6, true, false},
+    {167, SULFUR_IMAGE_ASTC_8X5, 162, 16, 4, 8, 5, false, false},
+    {168, SULFUR_IMAGE_ASTC_8X5, 162, 16, 4, 8, 5, true, false},
+    {169, SULFUR_IMAGE_ASTC_8X6, 162, 16, 4, 8, 6, false, false},
+    {170, SULFUR_IMAGE_ASTC_8X6, 162, 16, 4, 8, 6, true, false},
+    {171, SULFUR_IMAGE_ASTC_8X8, 162, 16, 4, 8, 8, false, false},
+    {172, SULFUR_IMAGE_ASTC_8X8, 162, 16, 4, 8, 8, true, false},
+    {173, SULFUR_IMAGE_ASTC_10X5, 162, 16, 4, 10, 5, false, false},
+    {174, SULFUR_IMAGE_ASTC_10X5, 162, 16, 4, 10, 5, true, false},
+    {175, SULFUR_IMAGE_ASTC_10X6, 162, 16, 4, 10, 6, false, false},
+    {176, SULFUR_IMAGE_ASTC_10X6, 162, 16, 4, 10, 6, true, false},
+    {177, SULFUR_IMAGE_ASTC_10X8, 162, 16, 4, 10, 8, false, false},
+    {178, SULFUR_IMAGE_ASTC_10X8, 162, 16, 4, 10, 8, true, false},
+    {179, SULFUR_IMAGE_ASTC_10X10, 162, 16, 4, 10, 10, false, false},
+    {180, SULFUR_IMAGE_ASTC_10X10, 162, 16, 4, 10, 10, true, false},
+    {181, SULFUR_IMAGE_ASTC_12X10, 162, 16, 4, 12, 10, false, false},
+    {182, SULFUR_IMAGE_ASTC_12X10, 162, 16, 4, 12, 10, true, false},
+    {183, SULFUR_IMAGE_ASTC_12X12, 162, 16, 4, 12, 12, false, false},
+    {184, SULFUR_IMAGE_ASTC_12X12, 162, 16, 4, 12, 12, true, false},
+};
+
+const size_t ktx2_format_count = sizeof(ktx2_formats) / sizeof(*ktx2_formats);
+
 static bool image_block_layout(const sulfur_image_info *info, unsigned *width, unsigned *height,
-    unsigned *bytes, unsigned *components);
+    unsigned *bytes, unsigned *components)
+{
+    const bool srgb = info->color_encoding == SULFUR_IMAGE_COLOR_SRGB;
+    for (size_t i = 0; i < sizeof(ktx2_formats) / sizeof(*ktx2_formats); ++i) {
+        const ktx2_format *format = &ktx2_formats[i];
+        if (format->pixel_format == info->pixel_format && format->srgb == srgb) {
+            *width = format->block_width;
+            *height = format->block_height;
+            *bytes = format->block_bytes;
+            *components = format->components;
+            return true;
+        }
+    }
+    return false;
+}
 
 sulfur_status sulfur_image_create(const sulfur_image_info *info, const void *pixels,
     const sulfur_image_limits *limits, sulfur_image **image)
@@ -378,6 +447,190 @@ sulfur_status sulfur_image_create(const sulfur_image_info *info, const void *pix
     }
     *image = created;
     return SULFUR_STATUS_SUCCESS;
+}
+
+unsigned asset_image_source_components(const sulfur_image *image)
+{
+    sulfur_image_png_info png;
+    sulfur_image_jpeg_info jpeg;
+    if (sulfur_image_get_png_info(image, &png) == SULFUR_STATUS_SUCCESS) {
+        const bool gray = png.color_type == 0 || png.color_type == 4;
+        const bool alpha = png.alpha_channel || png.transparency_chunk;
+        return (gray ? 1U : 3U) + alpha;
+    }
+    if (sulfur_image_get_jpeg_info(image, &jpeg) == SULFUR_STATUS_SUCCESS) {
+        return jpeg.color == SULFUR_IMAGE_JPEG_GRAYSCALE ? 1U : 3U;
+    }
+    if (image == NULL) {
+        return 0;
+    }
+    return image->ktx_components != 0 ? image->ktx_components : image->webp_components;
+}
+
+sulfur_status asset_image_info(const sulfur_image *image, sulfur_image_info *info, bool *has_alpha)
+{
+    sulfur_status status = sulfur_image_get_info(image,info);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    if (!image_is_2d(image)) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    if (info->pixel_format >= SULFUR_IMAGE_BC1_RGB) {
+        *has_alpha = image->ktx_components == 4;
+        return SULFUR_STATUS_SUCCESS;
+    }
+    const uint8_t *pixels;
+    status = sulfur_image_get_pixels(image,&pixels);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    *has_alpha = false;
+    const size_t rows = image->animation != NULL ? (size_t)info->height * image->animation->info.frame_count : info->height;
+    for (size_t y = 0U; y < rows && !*has_alpha; ++y) {
+        const uint8_t *row = pixels + y * info->stride;
+        for (size_t i = 3U; i < (size_t)info->width * 4U; i += 4U) {
+            if (row[i] != 255U) {
+                *has_alpha = true;
+                break;
+            }
+        }
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static bool png_metadata_equal(const sulfur_image_png_info *a, const sulfur_image_png_info *b)
+{
+    return a->color_type == b->color_type && a->bit_depth == b->bit_depth && a->interlaced == b->interlaced &&
+        a->alpha_channel == b->alpha_channel && a->transparency_chunk == b->transparency_chunk &&
+        a->srgb == b->srgb && a->chromaticities == b->chromaticities && a->gamma == b->gamma;
+}
+
+static bool jpeg_metadata_equal(const sulfur_image_jpeg_info *a, const sulfur_image_jpeg_info *b)
+{
+    if (a->source_width != b->source_width || a->source_height != b->source_height || a->scans != b->scans ||
+        a->precision != b->precision || a->component_count != b->component_count ||
+        a->orientation != b->orientation || a->adobe_transform != b->adobe_transform ||
+        a->progressive != b->progressive || a->jfif != b->jfif || a->exif != b->exif || a->adobe != b->adobe ||
+        a->color != b->color || a->density_unit != b->density_unit ||
+        a->horizontal_density != b->horizontal_density || a->vertical_density != b->vertical_density) {
+        return false;
+    }
+    for (unsigned i = 0; i < a->component_count; ++i) {
+        const sulfur_image_jpeg_component *first = &a->components[i], *second = &b->components[i];
+        if (first->id != second->id || first->horizontal_sampling != second->horizontal_sampling ||
+            first->vertical_sampling != second->vertical_sampling) return false;
+    }
+    return true;
+}
+
+static bool asset_image_equal(const sulfur_image *a, const sulfur_image *b)
+{
+    sulfur_image_layout first, second;
+    sulfur_image_get_layout(a, &first);
+    sulfur_image_get_layout(b, &second);
+    return (a->texture_hash == 0 || b->texture_hash == 0 || a->texture_hash == b->texture_hash) &&
+        a->info.width == b->info.width && a->info.height == b->info.height &&
+        a->info.stride == b->info.stride && a->info.byte_count == b->info.byte_count &&
+        a->info.pixel_format == b->info.pixel_format && a->info.alpha_mode == b->info.alpha_mode &&
+        a->info.color_encoding == b->info.color_encoding && a->info.has_separate_data == b->info.has_separate_data &&
+        png_metadata_equal(&a->png, &b->png) &&
+        jpeg_metadata_equal(&a->jpeg, &b->jpeg) &&
+        a->webp_components == b->webp_components && a->ktx_components == b->ktx_components &&
+        first.dimensions == second.dimensions && first.depth == second.depth &&
+        first.layers == second.layers && first.faces == second.faces && first.array == second.array &&
+        first.flip_x == second.flip_x && first.flip_y == second.flip_y && first.flip_z == second.flip_z &&
+        memcmp(first.swizzle, second.swizzle, sizeof(first.swizzle)) == 0 &&
+        a->mip_count == b->mip_count &&
+        ((a->mip_offsets == NULL && b->mip_offsets == NULL) ||
+         (a->mip_offsets != NULL && b->mip_offsets != NULL &&
+          memcmp(a->mip_offsets, b->mip_offsets, ((size_t)a->mip_count + 1U) * sizeof(*a->mip_offsets)) == 0)) &&
+        ((a->gpu_variant == NULL && b->gpu_variant == NULL) ||
+         (a->gpu_variant != NULL && b->gpu_variant != NULL &&
+          asset_image_equal(a->gpu_variant, b->gpu_variant))) &&
+        ((a->animation == NULL && b->animation == NULL) ||
+         (a->animation != NULL && b->animation != NULL &&
+          a->animation->info.frame_count == b->animation->info.frame_count &&
+          a->animation->info.loop_count == b->animation->info.loop_count &&
+          memcmp(a->animation->ends_ms, b->animation->ends_ms,
+              (size_t)a->animation->info.frame_count * sizeof(uint64_t)) == 0)) &&
+        memcmp(a->pixels, b->pixels, asset_image_pixel_bytes(a)) == 0 &&
+        (!a->info.has_separate_data || memcmp(a->data_pixels, b->data_pixels, a->info.byte_count) == 0);
+}
+
+uint32_t sulfur_image_find_equivalent(const sulfur_image *image, uint32_t count,
+    sulfur_image_lookup_fn lookup, const void *user)
+{
+    if (image == NULL || lookup == NULL) {
+        return UINT32_MAX;
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        const sulfur_image *entry = lookup(i, user);
+        if (entry == image || (entry != NULL && asset_image_equal(entry, image))) {
+            return i;
+        }
+    }
+    return UINT32_MAX;
+}
+
+sulfur_status sulfur_image_create_packed_u32(uint32_t width, uint32_t height, unsigned components,
+    const uint32_t *pixels, size_t count, bool bottom_up, const sulfur_image_limits *limits, sulfur_image **image)
+{
+    if (image == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *image = NULL;
+    if (components < 1U || components > 4U || pixels == NULL || (uint64_t)width * height != count) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_image_limits resolved = image_limits(limits);
+    sulfur_status status = check_image_limits(width, height, &resolved);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    status = sulfur_image_internal_create(width, height, image);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    (*image)->block_width = (*image)->block_height = 1;
+    const size_t row = (*image)->info.stride;
+    uint8_t *rgba = (*image)->pixels;
+    for (uint32_t y = 0; y < height; ++y) {
+        const uint32_t *source = pixels + (size_t)(bottom_up ? height - 1U - y : y) * width;
+        uint8_t *destination = rgba + y * row;
+        for (uint32_t x = 0; x < width; ++x, destination += 4) {
+            const uint32_t packed = source[x];
+            if (components <= 2U) {
+                const uint8_t intensity = (uint8_t)(packed >> (8U * (components - 1U)));
+                destination[0] = destination[1] = destination[2] = intensity;
+            } else {
+                const unsigned alpha_shift = components == 4U ? 8U : 0U;
+                destination[0] = (uint8_t)(packed >> (16U + alpha_shift));
+                destination[1] = (uint8_t)(packed >> (8U + alpha_shift));
+                destination[2] = (uint8_t)(packed >> alpha_shift);
+            }
+            destination[3] = components == 2U || components == 4U ? (uint8_t)packed : 255U;
+        }
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+#else
+#include "../asset_io_internal.h"
+
+#include <ctype.h>
+#include <errno.h>
+#include <lcms2_plugin.h>
+#include <limits.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <webp/decode.h>
+#include <webp/demux.h>
+#define ZSTD_STATIC_LINKING_ONLY
+#include <zstd.h>
+
+static uint32_t read_be32(const uint8_t *p)
+{
+    return ((uint32_t)p[0] << 24U) | ((uint32_t)p[1] << 16U) |
+           ((uint32_t)p[2] << 8U) | (uint32_t)p[3];
 }
 
 typedef struct deflate_bits {
@@ -1484,99 +1737,6 @@ static sulfur_status decode_hdr(const uint8_t *bytes, size_t size, const sulfur_
 
 static const uint8_t png_signature[] = {137, 80, 78, 71, 13, 10, 26, 10};
 static const uint8_t ktx2_signature[] = {171, 75, 84, 88, 32, 50, 48, 187, 13, 10, 26, 10};
-
-typedef struct ktx2_format {
-    uint32_t vk_format;
-    sulfur_image_pixel_format pixel_format;
-    uint8_t model, block_bytes, components, block_width, block_height;
-    bool srgb, bgr;
-} ktx2_format;
-
-static const ktx2_format ktx2_formats[] = {
-    {9, SULFUR_IMAGE_RGBA8, 1, 1, 1, 1, 1, false, false},
-    {15, SULFUR_IMAGE_RGBA8, 1, 1, 1, 1, 1, true, false},
-    {16, SULFUR_IMAGE_RGBA8, 1, 2, 2, 1, 1, false, false},
-    {22, SULFUR_IMAGE_RGBA8, 1, 2, 2, 1, 1, true, false},
-    {23, SULFUR_IMAGE_RGBA8, 1, 3, 3, 1, 1, false, false},
-    {29, SULFUR_IMAGE_RGBA8, 1, 3, 3, 1, 1, true, false},
-    {30, SULFUR_IMAGE_RGBA8, 1, 3, 3, 1, 1, false, true},
-    {36, SULFUR_IMAGE_RGBA8, 1, 3, 3, 1, 1, true, true},
-    {37, SULFUR_IMAGE_RGBA8, 1, 4, 4, 1, 1, false, false},
-    {43, SULFUR_IMAGE_RGBA8, 1, 4, 4, 1, 1, true, false},
-    {44, SULFUR_IMAGE_RGBA8, 1, 4, 4, 1, 1, false, true},
-    {50, SULFUR_IMAGE_RGBA8, 1, 4, 4, 1, 1, true, true},
-    {131, SULFUR_IMAGE_BC1_RGB, 128, 8, 3, 4, 4, false, false},
-    {132, SULFUR_IMAGE_BC1_RGB, 128, 8, 3, 4, 4, true, false},
-    {133, SULFUR_IMAGE_BC1_RGBA, 128, 8, 4, 4, 4, false, false},
-    {134, SULFUR_IMAGE_BC1_RGBA, 128, 8, 4, 4, 4, true, false},
-    {135, SULFUR_IMAGE_BC2, 129, 16, 4, 4, 4, false, false},
-    {136, SULFUR_IMAGE_BC2, 129, 16, 4, 4, 4, true, false},
-    {137, SULFUR_IMAGE_BC3, 130, 16, 4, 4, 4, false, false},
-    {138, SULFUR_IMAGE_BC3, 130, 16, 4, 4, 4, true, false},
-    {139, SULFUR_IMAGE_BC4_UNORM, 131, 8, 3, 4, 4, false, false},
-    {140, SULFUR_IMAGE_BC4_SNORM, 131, 8, 3, 4, 4, false, false},
-    {141, SULFUR_IMAGE_BC5_UNORM, 132, 16, 3, 4, 4, false, false},
-    {142, SULFUR_IMAGE_BC5_SNORM, 132, 16, 3, 4, 4, false, false},
-    {143, SULFUR_IMAGE_BC6H_UFLOAT, 133, 16, 3, 4, 4, false, false},
-    {144, SULFUR_IMAGE_BC6H_SFLOAT, 133, 16, 3, 4, 4, false, false},
-    {145, SULFUR_IMAGE_BC7, 134, 16, 4, 4, 4, false, false},
-    {146, SULFUR_IMAGE_BC7, 134, 16, 4, 4, 4, true, false},
-    {147, SULFUR_IMAGE_ETC2_RGB, 161, 8, 3, 4, 4, false, false},
-    {148, SULFUR_IMAGE_ETC2_RGB, 161, 8, 3, 4, 4, true, false},
-    {149, SULFUR_IMAGE_ETC2_RGBA1, 161, 8, 4, 4, 4, false, false},
-    {150, SULFUR_IMAGE_ETC2_RGBA1, 161, 8, 4, 4, 4, true, false},
-    {151, SULFUR_IMAGE_ETC2_RGBA8, 161, 16, 4, 4, 4, false, false},
-    {152, SULFUR_IMAGE_ETC2_RGBA8, 161, 16, 4, 4, 4, true, false},
-    {153, SULFUR_IMAGE_EAC_R11_UNORM, 161, 8, 3, 4, 4, false, false},
-    {154, SULFUR_IMAGE_EAC_R11_SNORM, 161, 8, 3, 4, 4, false, false},
-    {155, SULFUR_IMAGE_EAC_RG11_UNORM, 161, 16, 3, 4, 4, false, false},
-    {156, SULFUR_IMAGE_EAC_RG11_SNORM, 161, 16, 3, 4, 4, false, false},
-    {157, SULFUR_IMAGE_ASTC_4X4, 162, 16, 4, 4, 4, false, false},
-    {158, SULFUR_IMAGE_ASTC_4X4, 162, 16, 4, 4, 4, true, false},
-    {159, SULFUR_IMAGE_ASTC_5X4, 162, 16, 4, 5, 4, false, false},
-    {160, SULFUR_IMAGE_ASTC_5X4, 162, 16, 4, 5, 4, true, false},
-    {161, SULFUR_IMAGE_ASTC_5X5, 162, 16, 4, 5, 5, false, false},
-    {162, SULFUR_IMAGE_ASTC_5X5, 162, 16, 4, 5, 5, true, false},
-    {163, SULFUR_IMAGE_ASTC_6X5, 162, 16, 4, 6, 5, false, false},
-    {164, SULFUR_IMAGE_ASTC_6X5, 162, 16, 4, 6, 5, true, false},
-    {165, SULFUR_IMAGE_ASTC_6X6, 162, 16, 4, 6, 6, false, false},
-    {166, SULFUR_IMAGE_ASTC_6X6, 162, 16, 4, 6, 6, true, false},
-    {167, SULFUR_IMAGE_ASTC_8X5, 162, 16, 4, 8, 5, false, false},
-    {168, SULFUR_IMAGE_ASTC_8X5, 162, 16, 4, 8, 5, true, false},
-    {169, SULFUR_IMAGE_ASTC_8X6, 162, 16, 4, 8, 6, false, false},
-    {170, SULFUR_IMAGE_ASTC_8X6, 162, 16, 4, 8, 6, true, false},
-    {171, SULFUR_IMAGE_ASTC_8X8, 162, 16, 4, 8, 8, false, false},
-    {172, SULFUR_IMAGE_ASTC_8X8, 162, 16, 4, 8, 8, true, false},
-    {173, SULFUR_IMAGE_ASTC_10X5, 162, 16, 4, 10, 5, false, false},
-    {174, SULFUR_IMAGE_ASTC_10X5, 162, 16, 4, 10, 5, true, false},
-    {175, SULFUR_IMAGE_ASTC_10X6, 162, 16, 4, 10, 6, false, false},
-    {176, SULFUR_IMAGE_ASTC_10X6, 162, 16, 4, 10, 6, true, false},
-    {177, SULFUR_IMAGE_ASTC_10X8, 162, 16, 4, 10, 8, false, false},
-    {178, SULFUR_IMAGE_ASTC_10X8, 162, 16, 4, 10, 8, true, false},
-    {179, SULFUR_IMAGE_ASTC_10X10, 162, 16, 4, 10, 10, false, false},
-    {180, SULFUR_IMAGE_ASTC_10X10, 162, 16, 4, 10, 10, true, false},
-    {181, SULFUR_IMAGE_ASTC_12X10, 162, 16, 4, 12, 10, false, false},
-    {182, SULFUR_IMAGE_ASTC_12X10, 162, 16, 4, 12, 10, true, false},
-    {183, SULFUR_IMAGE_ASTC_12X12, 162, 16, 4, 12, 12, false, false},
-    {184, SULFUR_IMAGE_ASTC_12X12, 162, 16, 4, 12, 12, true, false},
-};
-
-static bool image_block_layout(const sulfur_image_info *info, unsigned *width, unsigned *height,
-    unsigned *bytes, unsigned *components)
-{
-    const bool srgb = info->color_encoding == SULFUR_IMAGE_COLOR_SRGB;
-    for (size_t i = 0; i < sizeof(ktx2_formats) / sizeof(*ktx2_formats); ++i) {
-        const ktx2_format *format = &ktx2_formats[i];
-        if (format->pixel_format == info->pixel_format && format->srgb == srgb) {
-            *width = format->block_width;
-            *height = format->block_height;
-            *bytes = format->block_bytes;
-            *components = format->components;
-            return true;
-        }
-    }
-    return false;
-}
 
 typedef struct ktx2_level {
     const uint8_t *bytes;
@@ -3073,7 +3233,7 @@ static sulfur_status decode_ktx2(const uint8_t *bytes, size_t size, const sulfur
         universal.model = 163;
         universal.block_bytes = 8;
     }
-    for (size_t i = 0; i < sizeof(ktx2_formats) / sizeof(*ktx2_formats); ++i) {
+    for (size_t i = 0; i < ktx2_format_count; ++i) {
         if (ktx2_formats[i].vk_format == vk_format) {
             format = &ktx2_formats[i];
             break;
@@ -3792,45 +3952,28 @@ sulfur_status sulfur_image_decode_memory(const void *data, size_t byte_count, ui
     return sulfur_image_decode_memory_with_limits(data, byte_count, &limits, image);
 }
 
-sulfur_status sulfur_image_load_file(const char *path, const sulfur_image_limits *limits, sulfur_image **image)
+sulfur_status sulfur_image_load(const char *location, const sulfur_image_limits *limits, sulfur_image **image)
 {
-    if (path == NULL || path[0] == '\0' || image == NULL) {
+    if (image == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     *image = NULL;
-    FILE *file = fopen(path, "rb");
-    if (file == NULL) {
-        return SULFUR_STATUS_TRANSFER_FAILED;
-    }
     sulfur_image_limits resolved = image_limits(limits);
-    sulfur_status status = SULFUR_STATUS_TRANSFER_FAILED;
-    uint8_t *bytes = NULL;
-    size_t length = 0U;
-    if (fseek(file, 0L, SEEK_END) == 0) {
-        const long end = ftell(file);
-        if (end == 0L) {
-            status = SULFUR_STATUS_INVALID_ARGUMENT;
-        } else if (end > 0L && ((uintmax_t)end > resolved.max_source_bytes || (uintmax_t)end > resolved.max_temporary_bytes)) {
-            status = SULFUR_STATUS_INVALID_RANGE;
-        } else if (end > 0L && fseek(file, 0L, SEEK_SET) == 0) {
-            length = (size_t)end;
-            bytes = malloc(length);
-            if (bytes == NULL) {
-                status = SULFUR_STATUS_ALLOCATION_FAILED;
-            } else if (fread(bytes, 1U, length, file) == length && fgetc(file) == EOF && !ferror(file)) {
-                status = SULFUR_STATUS_SUCCESS;
-            }
-        }
-    }
-    if (fclose(file) != 0 && status == SULFUR_STATUS_SUCCESS) {
-        status = SULFUR_STATUS_TRANSFER_FAILED;
-    }
+    const size_t limit = resolved.max_source_bytes < resolved.max_temporary_bytes ?
+        resolved.max_source_bytes : resolved.max_temporary_bytes;
+    sulfur_asset_resource resource;
+    sulfur_status status = sulfur_asset_load(location, limit, &resource);
     if (status == SULFUR_STATUS_SUCCESS) {
-        resolved.max_temporary_bytes -= length;
-        status = image_decode(bytes, length, &resolved, image);
+        resolved.max_temporary_bytes -= resource.size;
+        status = image_decode(resource.data, resource.size, &resolved, image);
     }
-    free(bytes);
+    sulfur_asset_resource_release(&resource);
     return status;
+}
+
+sulfur_status sulfur_image_load_file(const char *path, const sulfur_image_limits *limits, sulfur_image **image)
+{
+    return sulfur_image_load(path, limits, image);
 }
 
 static sulfur_status decode_texture(const void *data, size_t size, const char *media,
@@ -3869,52 +4012,6 @@ sulfur_status asset_image_decode_texture(const void *data, size_t size, const ch
     const sulfur_image_limits *limits, const asset_deadline *deadline, sulfur_image **out)
 {
     return decode_texture(data, size, media, true, limits, deadline, out);
-}
-
-unsigned asset_image_source_components(const sulfur_image *image)
-{
-    sulfur_image_png_info png;
-    sulfur_image_jpeg_info jpeg;
-    if (sulfur_image_get_png_info(image, &png) == SULFUR_STATUS_SUCCESS) {
-        const bool gray = png.color_type == 0 || png.color_type == 4;
-        const bool alpha = png.alpha_channel || png.transparency_chunk;
-        return (gray ? 1U : 3U) + alpha;
-    }
-    if (sulfur_image_get_jpeg_info(image, &jpeg) == SULFUR_STATUS_SUCCESS) {
-        return jpeg.color == SULFUR_IMAGE_JPEG_GRAYSCALE ? 1U : 3U;
-    }
-    if (image == NULL) {
-        return 0;
-    }
-    return image->ktx_components != 0 ? image->ktx_components : image->webp_components;
-}
-
-sulfur_status asset_image_info(const sulfur_image *image, sulfur_image_info *info, bool *has_alpha)
-{
-    sulfur_status status = sulfur_image_get_info(image,info);
-    if (status != SULFUR_STATUS_SUCCESS) return status;
-    if (!image_is_2d(image)) {
-        return SULFUR_STATUS_UNSUPPORTED;
-    }
-    if (info->pixel_format >= SULFUR_IMAGE_BC1_RGB) {
-        *has_alpha = image->ktx_components == 4;
-        return SULFUR_STATUS_SUCCESS;
-    }
-    const uint8_t *pixels;
-    status = sulfur_image_get_pixels(image,&pixels);
-    if (status != SULFUR_STATUS_SUCCESS) return status;
-    *has_alpha = false;
-    const size_t rows = image->animation != NULL ? (size_t)info->height * image->animation->info.frame_count : info->height;
-    for (size_t y = 0U; y < rows && !*has_alpha; ++y) {
-        const uint8_t *row = pixels + y * info->stride;
-        for (size_t i = 3U; i < (size_t)info->width * 4U; i += 4U) {
-            if (row[i] != 255U) {
-                *has_alpha = true;
-                break;
-            }
-        }
-    }
-    return SULFUR_STATUS_SUCCESS;
 }
 
 sulfur_status asset_image_decode_resource(const sulfur_asset_resource *resource, const char *data_uri,
@@ -3979,137 +4076,6 @@ sulfur_status asset_image_decode_resource(const sulfur_asset_resource *resource,
     return status;
 }
 
-static bool png_metadata_equal(const sulfur_image_png_info *a, const sulfur_image_png_info *b)
-{
-    return a->color_type == b->color_type && a->bit_depth == b->bit_depth && a->interlaced == b->interlaced &&
-        a->alpha_channel == b->alpha_channel && a->transparency_chunk == b->transparency_chunk &&
-        a->srgb == b->srgb && a->chromaticities == b->chromaticities && a->gamma == b->gamma;
-}
-
-static bool jpeg_metadata_equal(const sulfur_image_jpeg_info *a, const sulfur_image_jpeg_info *b)
-{
-    if (a->source_width != b->source_width || a->source_height != b->source_height || a->scans != b->scans ||
-        a->precision != b->precision || a->component_count != b->component_count ||
-        a->orientation != b->orientation || a->adobe_transform != b->adobe_transform ||
-        a->progressive != b->progressive || a->jfif != b->jfif || a->exif != b->exif || a->adobe != b->adobe ||
-        a->color != b->color || a->density_unit != b->density_unit ||
-        a->horizontal_density != b->horizontal_density || a->vertical_density != b->vertical_density) {
-        return false;
-    }
-    for (unsigned i = 0; i < a->component_count; ++i) {
-        const sulfur_image_jpeg_component *first = &a->components[i], *second = &b->components[i];
-        if (first->id != second->id || first->horizontal_sampling != second->horizontal_sampling ||
-            first->vertical_sampling != second->vertical_sampling) return false;
-    }
-    return true;
-}
-
-static bool asset_image_equal(const sulfur_image *a, const sulfur_image *b)
-{
-    sulfur_image_layout first, second;
-    sulfur_image_get_layout(a, &first);
-    sulfur_image_get_layout(b, &second);
-    return (a->texture_hash == 0 || b->texture_hash == 0 || a->texture_hash == b->texture_hash) &&
-        a->info.width == b->info.width && a->info.height == b->info.height &&
-        a->info.stride == b->info.stride && a->info.byte_count == b->info.byte_count &&
-        a->info.pixel_format == b->info.pixel_format && a->info.alpha_mode == b->info.alpha_mode &&
-        a->info.color_encoding == b->info.color_encoding && a->info.has_separate_data == b->info.has_separate_data &&
-        png_metadata_equal(&a->png, &b->png) &&
-        jpeg_metadata_equal(&a->jpeg, &b->jpeg) &&
-        a->webp_components == b->webp_components && a->ktx_components == b->ktx_components &&
-        first.dimensions == second.dimensions && first.depth == second.depth &&
-        first.layers == second.layers && first.faces == second.faces && first.array == second.array &&
-        first.flip_x == second.flip_x && first.flip_y == second.flip_y && first.flip_z == second.flip_z &&
-        memcmp(first.swizzle, second.swizzle, sizeof(first.swizzle)) == 0 &&
-        a->mip_count == b->mip_count &&
-        ((a->mip_offsets == NULL && b->mip_offsets == NULL) ||
-         (a->mip_offsets != NULL && b->mip_offsets != NULL &&
-          memcmp(a->mip_offsets, b->mip_offsets, ((size_t)a->mip_count + 1U) * sizeof(*a->mip_offsets)) == 0)) &&
-        ((a->gpu_variant == NULL && b->gpu_variant == NULL) ||
-         (a->gpu_variant != NULL && b->gpu_variant != NULL &&
-          asset_image_equal(a->gpu_variant, b->gpu_variant))) &&
-        ((a->animation == NULL && b->animation == NULL) ||
-         (a->animation != NULL && b->animation != NULL &&
-          a->animation->info.frame_count == b->animation->info.frame_count &&
-          a->animation->info.loop_count == b->animation->info.loop_count &&
-          memcmp(a->animation->ends_ms, b->animation->ends_ms,
-              (size_t)a->animation->info.frame_count * sizeof(uint64_t)) == 0)) &&
-        memcmp(a->pixels, b->pixels, asset_image_pixel_bytes(a)) == 0 &&
-        (!a->info.has_separate_data || memcmp(a->data_pixels, b->data_pixels, a->info.byte_count) == 0);
-}
-
-uint32_t sulfur_image_find_equivalent(const sulfur_image *image, uint32_t count,
-    sulfur_image_lookup_fn lookup, const void *user)
-{
-    if (image == NULL || lookup == NULL) {
-        return UINT32_MAX;
-    }
-    for (uint32_t i = 0; i < count; ++i) {
-        const sulfur_image *entry = lookup(i, user);
-        if (entry == image || (entry != NULL && asset_image_equal(entry, image))) {
-            return i;
-        }
-    }
-    return UINT32_MAX;
-}
-
-bool sulfur_image_charge_retention(const sulfur_image *image, size_t overhead, size_t limit, size_t *used)
-{
-    if (image == NULL || used == NULL) {
-        return false;
-    }
-    size_t next = *used;
-    if (!asset_charge(&next, sizeof(*image), limit) ||
-        !asset_charge(&next, asset_image_retained_bytes(image), limit) ||
-        !asset_charge(&next, overhead, limit)) {
-        return false;
-    }
-    *used = next;
-    return true;
-}
-
-sulfur_status sulfur_image_create_packed_u32(uint32_t width, uint32_t height, unsigned components,
-    const uint32_t *pixels, size_t count, bool bottom_up, const sulfur_image_limits *limits, sulfur_image **image)
-{
-    if (image == NULL) {
-        return SULFUR_STATUS_INVALID_ARGUMENT;
-    }
-    *image = NULL;
-    if (components < 1U || components > 4U || pixels == NULL || (uint64_t)width * height != count) {
-        return SULFUR_STATUS_INVALID_ARGUMENT;
-    }
-    sulfur_image_limits resolved = image_limits(limits);
-    sulfur_status status = check_image_limits(width, height, &resolved);
-    if (status != SULFUR_STATUS_SUCCESS) {
-        return status;
-    }
-    status = sulfur_image_internal_create(width, height, image);
-    if (status != SULFUR_STATUS_SUCCESS) {
-        return status;
-    }
-    (*image)->block_width = (*image)->block_height = 1;
-    const size_t row = (*image)->info.stride;
-    uint8_t *rgba = (*image)->pixels;
-    for (uint32_t y = 0; y < height; ++y) {
-        const uint32_t *source = pixels + (size_t)(bottom_up ? height - 1U - y : y) * width;
-        uint8_t *destination = rgba + y * row;
-        for (uint32_t x = 0; x < width; ++x, destination += 4) {
-            const uint32_t packed = source[x];
-            if (components <= 2U) {
-                const uint8_t intensity = (uint8_t)(packed >> (8U * (components - 1U)));
-                destination[0] = destination[1] = destination[2] = intensity;
-            } else {
-                const unsigned alpha_shift = components == 4U ? 8U : 0U;
-                destination[0] = (uint8_t)(packed >> (16U + alpha_shift));
-                destination[1] = (uint8_t)(packed >> (8U + alpha_shift));
-                destination[2] = (uint8_t)(packed >> alpha_shift);
-            }
-            destination[3] = components == 2U || components == 4U ? (uint8_t)packed : 255U;
-        }
-    }
-    return SULFUR_STATUS_SUCCESS;
-}
-
 sulfur_status sulfur_image_decode_data_uri_with_limits(const char *uri, const sulfur_image_limits *limits,
     sulfur_image **image)
 {
@@ -4139,3 +4105,19 @@ sulfur_status sulfur_image_decode_data_uri(const char *uri, uint32_t max_dimensi
     const sulfur_image_limits limits = {.max_dimension = max_dimension, .max_pixels = max_pixels};
     return sulfur_image_decode_data_uri_with_limits(uri, &limits, image);
 }
+bool sulfur_image_charge_retention(const sulfur_image *image, size_t overhead, size_t limit, size_t *used)
+{
+    if (image == NULL || used == NULL) {
+        return false;
+    }
+    size_t next = *used;
+    if (!asset_charge(&next, sizeof(*image), limit) ||
+        !asset_charge(&next, asset_image_retained_bytes(image), limit) ||
+        !asset_charge(&next, overhead, limit)) {
+        return false;
+    }
+    *used = next;
+    return true;
+}
+
+#endif

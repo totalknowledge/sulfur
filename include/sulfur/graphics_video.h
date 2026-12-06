@@ -17,6 +17,8 @@ sulfur_status sulfur_graphics_video_update(sulfur_graphics_video *video, const s
 sulfur_graphics_texture *sulfur_graphics_video_texture(sulfur_graphics_video *video);
 sulfur_status sulfur_graphics_video_capture(sulfur_graphics_video *video,
     sulfur_graphics_target *target, sulfur_video_frame *destination);
+sulfur_video_capture_source sulfur_graphics_video_capture_source(sulfur_graphics_video *video,
+    sulfur_graphics_target *target);
 
 #ifdef __cplusplus
 }

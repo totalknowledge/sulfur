@@ -18,7 +18,7 @@ const char *sulfur_status_string(sulfur_status status)
     case SULFUR_STATUS_ENUMERATION_FAILED:
         return "Vulkan device enumeration failed";
     case SULFUR_STATUS_INITIALIZATION_FAILED:
-        return "Vulkan initialization failed";
+        return "Initialization failed";
     case SULFUR_STATUS_ALLOCATION_FAILED:
         return "Memory allocation failed";
     case SULFUR_STATUS_UNSUPPORTED:

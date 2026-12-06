@@ -96,7 +96,26 @@ sulfur_status sulfur_compute_pipeline_acquire_set(sulfur_compute_pipeline *pipel
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_compute_prepare(sulfur_compute_program *program, sulfur_device *device,
+sulfur_status sulfur_compute_prepare(sulfur_compute_program *program, sulfur_compute_pipeline **pipeline)
+{
+    if (pipeline == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *pipeline = NULL;
+    if (program == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_compute_pipeline *created = calloc(1U, sizeof(*created));
+    if (created == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    created->program = program;
+    ++program->pipelines;
+    *pipeline = created;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_compute_prepare_on_device(sulfur_compute_program *program, sulfur_device *device,
                                       sulfur_compute_pipeline **pipeline)
 {
     if (program == NULL || device == NULL || pipeline == NULL) {
@@ -251,6 +270,16 @@ sulfur_status sulfur_compute_pipeline_destroy(sulfur_compute_pipeline *pipeline)
     }
     if (pipeline->executions != 0U) {
         return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    if (pipeline->device == NULL) {
+        if (pipeline->prepared != NULL) {
+            sulfur_device *owned = pipeline->prepared->device;
+            (void)sulfur_compute_pipeline_destroy(pipeline->prepared);
+            (void)sulfur_device_close(owned);
+        }
+        --pipeline->program->pipelines;
+        free(pipeline);
+        return SULFUR_STATUS_SUCCESS;
     }
     sulfur_device *device = pipeline->device;
     for (uint32_t i = 0U; i < pipeline->descriptor_pool_count; ++i) {

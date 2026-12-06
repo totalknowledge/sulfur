@@ -155,7 +155,7 @@ def webtransport_consumers(sdk, temporary):
     require(seen, "SDK contains no WebTransport libraries to exercise")
 
 
-def consumer(source, cwd, sdk, packages, runtimes, *, static, mono):
+def consumer(source, cwd, sdk, packages, runtimes, *, static, mono, forbidden=None, args=None):
     libdir = sdk / ("monolithic/lib" if mono else "lib")
     env = loader_environment()
     env.update(PKG_CONFIG_PATH="", PKG_CONFIG_LIBDIR=str(libdir / "pkgconfig"))
@@ -180,6 +180,8 @@ def consumer(source, cwd, sdk, packages, runtimes, *, static, mono):
 
     loaded = run(["ldd", executable], cwd=cwd, env=env)
     require("not found" not in loaded, loaded)
+    if forbidden:
+        require(not re.search(forbidden, loaded), f"{packages} loaded unrelated dependencies:\n{loaded}")
     sulfur = set(re.findall(r"^\s*(libsulfur\S+)", loaded, re.MULTILINE))
     if static:
         require(not sulfur, f"static application loaded shared Sulfur libraries: {sulfur}")
@@ -199,8 +201,113 @@ def consumer(source, cwd, sdk, packages, runtimes, *, static, mono):
     if source.stem == "round_trip_test":
         arguments = [str(cwd / "external-video.webm")]
         if not mono:
-            require(not re.search(r"lib(?:vulkan|pipewire|wayland)", loaded), loaded)
-    subprocess.run([executable, *arguments], cwd=cwd, env=env, check=True)
+            require(not re.search(r"lib(?:vulkan|pipewire|wayland)|libsulfur-format-(?:audio|model|image|x3d)", loaded),
+                    f"video loading links unrelated format or platform libraries:\n{loaded}")
+    subprocess.run([executable, *(arguments if args is None else args)], cwd=cwd, env=env, check=True)
+
+
+def modular_capabilities(cwd, sdk, config):
+    scene = cwd / "load_scene.c"
+    pane = cwd / "virtual_pane.c"
+    video = cwd / "round_trip_test.c"
+    shutil.copy2(ROOT / "tests/integration/video" / video.name, video)
+    scene.write_text(r"""
+#include <assert.h>
+#include <string.h>
+#include <sulfur/format/scene_document.h>
+
+int main(int argc, char **argv)
+{
+    (void)argv;
+    const char json[] = "{\"asset\":{\"version\":\"2.0\"},\"nodes\":[{}],\"scenes\":[{\"nodes\":[0]}],\"scene\":0}";
+    const size_t size = (sizeof(json) + 2U) & ~3U;
+    unsigned char glb[20 + size];
+    memset(glb, ' ', sizeof(glb));
+    const unsigned char header[20] = {
+        'g','l','T','F', 2,0,0,0, sizeof(glb),0,0,0, size,0,0,0, 'J','S','O','N'
+    };
+    memcpy(glb, header, sizeof(header));
+    memcpy(glb + sizeof(header), json, sizeof(json) - 1U);
+    sulfur_scene_document *document = NULL;
+    assert(sulfur_scene_document_load_memory(glb, sizeof(glb), "scene.glb", NULL, NULL, &document) ==
+        SULFUR_STATUS_SUCCESS);
+    sulfur_scene_instance *instance = NULL;
+    assert(sulfur_scene_document_instance_create(document, &instance) == SULFUR_STATUS_SUCCESS);
+    sulfur_scene_document_runtime *runtime = NULL;
+    assert(sulfur_scene_document_runtime_create(document, instance, NULL, &runtime) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_scene_document_runtime_step(runtime, 0, 1) == SULFUR_STATUS_SUCCESS);
+    sulfur_scene_document_runtime_destroy(runtime);
+    sulfur_scene_instance_destroy(instance);
+    sulfur_scene_document_destroy(document);
+    const char x3d[] = "<X3D profile='Immersive' version='4.0'><Scene><Shape><Box/></Shape></Scene></X3D>";
+    sulfur_scene_document_diagnostic diagnostic = {0};
+    const sulfur_status status = sulfur_scene_document_load_memory(x3d, sizeof(x3d) - 1, "scene.x3d",
+        NULL, &diagnostic, &document);
+    if (argc > 1) {
+        assert(status == SULFUR_STATUS_SUCCESS && sulfur_scene_document_get_x3d(document) != NULL);
+        sulfur_scene_document_destroy(document);
+    } else {
+        assert(status == SULFUR_STATUS_UNSUPPORTED && document == NULL);
+        assert(diagnostic.kind == SULFUR_SCENE_DOCUMENT_DIAGNOSTIC_UNSUPPORTED);
+    }
+    return 0;
+}
+""")
+    pane.write_text(r"""
+#include <assert.h>
+#include <sulfur/format/image.h>
+#include <sulfur/graphics.h>
+#include <sulfur/window.h>
+
+int main(void)
+{
+    sulfur_graphics_context *graphics = NULL;
+    assert(sulfur_graphics_context_create(&graphics) == SULFUR_STATUS_SUCCESS);
+    sulfur_pane *pane = NULL;
+    assert(sulfur_pane_create_virtual(graphics, 16, 16, &pane) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_pane_set_layout(pane, &(sulfur_pane_layout){.mode = SULFUR_PANE_LAYOUT_ROW}) ==
+        SULFUR_STATUS_SUCCESS);
+    unsigned char red[] = {255, 0, 0, 255};
+    const sulfur_image_info info = {.width = 1, .height = 1, .stride = 4, .byte_count = 4,
+        .pixel_format = SULFUR_IMAGE_RGBA8, .alpha_mode = SULFUR_IMAGE_ALPHA_STRAIGHT,
+        .color_encoding = SULFUR_IMAGE_COLOR_SRGB};
+    sulfur_image *image = NULL;
+    assert(sulfur_image_create(&info, red, NULL, &image) == SULFUR_STATUS_SUCCESS);
+    sulfur_graphics_texture *texture = NULL;
+    assert(sulfur_graphics_texture_create_from_image(graphics, image, &texture) == SULFUR_STATUS_SUCCESS);
+    sulfur_graphics_target *target = NULL;
+    assert(sulfur_pane_frame_begin(pane, &target) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_graphics_clear(target, (sulfur_graphics_color){1, 0, 0, 1}) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_pane_frame_end(pane) == SULFUR_STATUS_SUCCESS);
+    unsigned char pixels[16 * 16 * 4];
+    assert(sulfur_graphics_target_read_rgba8(target, pixels, sizeof(pixels)) == SULFUR_STATUS_SUCCESS);
+    assert(pixels[0] == 255 && pixels[1] == 0 && pixels[2] == 0 && pixels[3] == 255);
+    sulfur_graphics_texture_release(texture);
+    sulfur_image_destroy(image);
+    sulfur_pane_destroy(pane);
+    assert(sulfur_graphics_context_destroy(graphics) == SULFUR_STATUS_SUCCESS);
+    return 0;
+}
+""")
+    for static in (False, True):
+        linkage = "static" if static else "shared"
+        installed = {library["subsystem"] for library in config["libraries"]
+                     if library["model"] == "modular" and linkage in library}
+        if "format-scene" in installed:
+            x3d_shared = not static and "format-x3d" in installed
+            consumer(scene, cwd, sdk, ["sulfur-format-scene"], {}, static=static, mono=False,
+                     forbidden=r"libsulfur-(?:format-x3d|format-audio|format-video|scene-audio|audio|embed)|libvulkan",
+                     args=["x3d"] if x3d_shared else [])
+            if static and "format-x3d" in installed:
+                consumer(scene, cwd, sdk, ["sulfur-format-x3d"], {}, static=True, mono=False, args=["x3d"])
+            print(f"PASS: {linkage} GLB scene loading with independent X3D availability")
+        if "pane" in installed:
+            consumer(pane, cwd, sdk, ["sulfur-pane"], {}, static=static, mono=False,
+                     forbidden=r"libsulfur-(?:window|format-|video|audio|embed)|libwayland|libxkbcommon")
+            print(f"PASS: {linkage} virtual pane rendering with native image storage")
+        if "format-video" in installed:
+            consumer(video, cwd, sdk, ["sulfur-format-video"], {}, static=static, mono=False)
+            print(f"PASS: {linkage} video round trip with the scoped format package")
 
 
 def main():
@@ -228,14 +335,17 @@ def main():
         if args.webtransport_only:
             webtransport_consumers(sdk, temporary)
             return
-        abi = json.loads((sdk / "manifest.json").read_text())["python_abi"]
-        removed_artifact_checks(sdk, abi or "regular")
-        runtimes = provision(sdk, args.python_home, args.java_home)
+        config = json.loads((sdk / "manifest.json").read_text())
         cwd = temporary / "application"
         cwd.mkdir()
+        modular_capabilities(cwd, sdk, config)
+        if not set(PRIMARY) <= set(config["included_subsystems"]):
+            return
+        abi = config["python_abi"]
+        removed_artifact_checks(sdk, abi or "regular")
+        runtimes = provision(sdk, args.python_home, args.java_home)
         sources = [ROOT / "tests/integration/distribution/consumer.c",
-                   ROOT / "tests/integration/format/gltf_distribution_test.c",
-                   ROOT / "tests/integration/video/round_trip_test.c"]
+                   ROOT / "tests/integration/format/gltf_distribution_test.c"]
         for source in sources:
             shutil.copy2(source, cwd / source.name)
         for mono in (False, True) if (sdk / "monolithic").is_dir() else (False,):
@@ -243,8 +353,9 @@ def main():
             adapters = [f"{aggregate}-{name}" for name in COMPANIONS]
             for static in (False, True):
                 consumer(sources[0], cwd, sdk, [aggregate, *adapters], runtimes, static=static, mono=mono)
-                consumer(sources[1], cwd, sdk, [aggregate] if mono else ["sulfur-format", "sulfur-graphics"], runtimes, static=static, mono=mono)
-                consumer(sources[2], cwd, sdk, [aggregate] if mono else ["sulfur-format"], runtimes, static=static, mono=mono)
+                consumer(sources[1], cwd, sdk, [aggregate] if mono else ["sulfur-format-model", "sulfur-graphics"], runtimes, static=static, mono=mono)
+                if mono:
+                    consumer(cwd / "round_trip_test.c", cwd, sdk, [aggregate], runtimes, static=static, mono=True)
                 print(f"PASS: {'monolithic' if mono else 'modular'} {'static' if static else 'shared'} external consumers")
 
 

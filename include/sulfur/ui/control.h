@@ -189,6 +189,8 @@ sulfur_status sulfur_ui_control_set_text(sulfur_ui_control *control, const char 
 sulfur_status sulfur_ui_control_set_image(sulfur_ui_control *control, sulfur_graphics_texture *texture,
     sulfur_graphics_image_region region, double width, double height);
 sulfur_status sulfur_ui_control_set_image_data(sulfur_ui_control *control, const sulfur_image *image);
+sulfur_status sulfur_ui_control_set_icon(sulfur_ui_control *control,
+    const sulfur_visual *visual, double width, double height);
 sulfur_status sulfur_ui_control_set_svg_icon(sulfur_ui_control *control,
     const sulfur_svg *document, double width, double height);
 sulfur_status sulfur_ui_control_set_content_layout(sulfur_ui_control *control, sulfur_ui_content_layout layout);
@@ -197,6 +199,8 @@ sulfur_status sulfur_ui_control_set_alignment(sulfur_ui_control *control,
 sulfur_status sulfur_ui_control_set_style(sulfur_ui_control *control, const sulfur_ui_style *style);
 sulfur_status sulfur_ui_control_set_indicator_placement(sulfur_ui_control *control,
     sulfur_ui_indicator_placement placement);
+sulfur_status sulfur_ui_control_set_skin(sulfur_ui_control *control,
+    const sulfur_ui_artwork *artwork, const sulfur_visual *visual);
 sulfur_status sulfur_ui_control_set_skin_svg(sulfur_ui_control *control,
     const sulfur_ui_artwork *artwork, const sulfur_svg *document);
 sulfur_status sulfur_ui_control_set_skin_memory(sulfur_ui_control *control,

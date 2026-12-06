@@ -833,9 +833,8 @@ static void test_typed_wasm_contexts(void **unused)
     sulfur_embed_value flag = {.kind = SULFUR_EMBED_I64, .as.i64 = 1};
     struct scheduled_context jobs[2] = {0};
     for (size_t i = 0; i < 2; ++i) {
-        assert_int_equal(sulfur_embed_context_create(sulfur_embed_webassembly_adapter(), &options, &jobs[i].context,
-            NULL), SULFUR_STATUS_SUCCESS);
-        assert_int_equal(sulfur_embed_context_initialize(jobs[i].context), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_embed_context_open("webassembly", &options, &jobs[i].context, NULL),
+            SULFUR_STATUS_SUCCESS);
         assert_null(sulfur_embed_native(jobs[i].context));
         binding.as.function.user = (void *)&contents[i];
         assert_int_equal(sulfur_embed_register_typed_binding(jobs[i].context, &binding, &signature), SULFUR_STATUS_SUCCESS);
@@ -879,13 +878,6 @@ static int start_java_context(void *user)
 static void test_java_contexts(void **unused)
 {
     (void)unused;
-    FILE *file = fopen(java_class_path, "rb");
-    assert_non_null(file);
-    uint8_t program[8192];
-    const size_t size = fread(program, 1, sizeof(program), file);
-    assert_true(size > 4 && size < sizeof(program));
-    assert_int_equal(fclose(file), 0);
-    const sulfur_embed_request load = {.operation = SULFUR_EMBED_LOAD_ARTIFACT, .as.artifact = {program, size}};
     const sulfur_embed_config config = {.require_concurrent_contexts = true};
     struct scheduled_context jobs[2] = {0};
     thrd_t starter;
@@ -894,11 +886,17 @@ static void test_java_contexts(void **unused)
     assert_int_equal(thrd_join(starter, &started), thrd_success);
     assert_int_equal(started, SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_embed_context_acquire_thread(jobs[0].context), SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_embed_context_create(sulfur_embed_java_adapter(), &config, &jobs[1].context, NULL),
+    FILE *file = fopen(java_class_path, "rb");
+    assert_non_null(file);
+    uint8_t program[8192];
+    const size_t size = fread(program, 1, sizeof(program), file);
+    assert_true(size > 4 && size < sizeof(program));
+    assert_int_equal(fclose(file), 0);
+    const sulfur_embed_request load = {.operation = SULFUR_EMBED_LOAD_ARTIFACT, .as.artifact = {program, size}};
+    assert_int_equal(sulfur_embed_execute(jobs[0].context, &load, NULL), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_embed_load(java_class_path, &config, &jobs[1].context, NULL),
         SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_embed_context_initialize(jobs[1].context), SULFUR_STATUS_SUCCESS);
     for (size_t i = 0; i < 2; ++i) {
-        assert_int_equal(sulfur_embed_execute(jobs[i].context, &load, NULL), SULFUR_STATUS_SUCCESS);
         jobs[i].request = (sulfur_embed_request){.operation = SULFUR_EMBED_CALL, .as.call.name = "nextCall"};
         assert_int_equal(sulfur_embed_context_release_thread(jobs[i].context), SULFUR_STATUS_SUCCESS);
     }

@@ -2,9 +2,15 @@
 #define SULFUR_FORMAT_SVG_INTERNAL_H
 
 #include <sulfur/format/svg.h>
+
 #include <sulfur/math/geometry.h>
 #include <sulfur/math/matrix.h>
 #include <sulfur/math/transform.h>
+
+struct sulfur_visual {
+    sulfur_svg *svg;
+    sulfur_image *image;
+};
 
 typedef enum sulfur_svg_paint_kind {
     SULFUR_SVG_PAINT_NONE = 0,
@@ -119,6 +125,9 @@ size_t sulfur_svg_node_text_length(const sulfur_svg_node *node);
 const char *sulfur_svg_node_href(const sulfur_svg_node *node);
 const sulfur_svg_config *sulfur_svg_get_config(const sulfur_svg *svg);
 size_t sulfur_svg_retained_xml_bytes(const sulfur_svg *svg);
+const char *svg_source_location(const sulfur_svg *svg);
+sulfur_status svg_load_memory_from(const void *data, size_t size, const char *source,
+    const sulfur_svg_config *config, sulfur_svg **svg);
 const char *svg_grad_attr(const sulfur_svg_node *const *chain, size_t chain_len,
                           const char *name);
 double svg_grad_coord(const sulfur_svg_node *const *chain, size_t chain_len,

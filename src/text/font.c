@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 
+#include <sulfur/format/asset.h>
 #include "font_internal.h"
 
 #include <dirent.h>
@@ -137,32 +138,26 @@ sulfur_status sulfur_font_create(const void *data, size_t size, sulfur_font **ou
     return SULFUR_STATUS_SUCCESS;
 }
 
+sulfur_status sulfur_font_load(const char *location, sulfur_font **out)
+{
+    if (out == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *out = NULL;
+    sulfur_asset_resource resource;
+    sulfur_status status = sulfur_asset_load(location, 16U << 20, &resource);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_font_create(resource.data, resource.size, out);
+    }
+    sulfur_asset_resource_release(&resource);
+    return status;
+}
+
 static sulfur_status font_open(const char *path, sulfur_font **out)
 {
-    FILE *file = fopen(path, "rb");
-    if (file == NULL) return SULFUR_STATUS_UNSUPPORTED;
-    long size = 0;
-    if (fseek(file, 0, SEEK_END) == 0) size = ftell(file);
-    if (size <= 0 || size > 16L * 1024L * 1024L || fseek(file, 0, SEEK_SET) != 0) {
-        fclose(file);
-        return SULFUR_STATUS_UNSUPPORTED;
-    }
-    sulfur_font *font = calloc(1, sizeof(*font));
-    if (font == NULL) {
-        fclose(file);
-        return SULFUR_STATUS_ALLOCATION_FAILED;
-    }
-    font->data = malloc((size_t)size);
-    font->size = (size_t)size;
-    const bool read = font->data != NULL && fread(font->data, 1, font->size, file) == font->size;
-    fclose(file);
-    if (!read || !font_parse(font)) {
-        const sulfur_status status = font->data == NULL ? SULFUR_STATUS_ALLOCATION_FAILED : SULFUR_STATUS_UNSUPPORTED;
-        sulfur_font_destroy(font);
-        return status;
-    }
-    *out = font;
-    return SULFUR_STATUS_SUCCESS;
+    const sulfur_status status = sulfur_font_load(path, out);
+    return status == SULFUR_STATUS_ALLOCATION_FAILED || status == SULFUR_STATUS_SUCCESS ?
+        status : SULFUR_STATUS_UNSUPPORTED;
 }
 
 sulfur_status sulfur_font_load_default(sulfur_font **font)

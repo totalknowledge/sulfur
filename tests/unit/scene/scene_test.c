@@ -1002,6 +1002,48 @@ static void count_subscene_release(void *owner)
     ++*releases;
 }
 
+static void test_scoped_visibility(void **state)
+{
+    (void)state;
+    sulfur_scene *scene;
+    assert_int_equal(sulfur_scene_create(NULL, &scene), SULFUR_STATUS_SUCCESS);
+    sulfur_scene_node node = sulfur_scene_node_default();
+    uint32_t root_definition, leaf_definition, left, right, edge;
+    assert_int_equal(sulfur_scene_add_definition(scene, &node, &root_definition), SULFUR_STATUS_SUCCESS);
+    node.name = "Leaf";
+    assert_int_equal(sulfur_scene_add_definition(scene, &node, &leaf_definition), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_add_definition_child(scene, root_definition, leaf_definition, &edge), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instantiate(scene, root_definition, UINT32_MAX, &left), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instantiate(scene, root_definition, UINT32_MAX, &right), SULFUR_STATUS_SUCCESS);
+    sulfur_scene_instance *instance;
+    assert_int_equal(sulfur_scene_instance_create(sulfur_scene_get_asset(scene), &instance), SULFUR_STATUS_SUCCESS);
+    uint32_t left_leaf, right_leaf, found;
+    assert_int_equal(sulfur_scene_instance_find_occurrence(instance, left, "Leaf", &left_leaf), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_find_occurrence(instance, right, "Leaf", &right_leaf), SULFUR_STATUS_SUCCESS);
+    assert_int_not_equal(left_leaf, right_leaf);
+    assert_int_equal(sulfur_scene_instance_find_occurrence(instance, left_leaf, "Missing", &found), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(found, UINT32_MAX);
+
+    assert_int_equal(sulfur_scene_instance_set_hidden(instance, left, true), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_update(instance), SULFUR_STATUS_SUCCESS);
+    bool visible;
+    assert_int_equal(sulfur_scene_instance_get_visible(instance, left_leaf, &visible), SULFUR_STATUS_SUCCESS);
+    assert_false(visible);
+    assert_int_equal(sulfur_scene_instance_get_visible(instance, right_leaf, &visible), SULFUR_STATUS_SUCCESS);
+    assert_true(visible);
+    assert_int_equal(sulfur_scene_instance_set_definition_visible(instance, leaf_definition, false), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_set_hidden(instance, left, false), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_update(instance), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_get_visible(instance, left_leaf, &visible), SULFUR_STATUS_SUCCESS);
+    assert_false(visible);
+    assert_int_equal(sulfur_scene_instance_set_definition_visible(instance, leaf_definition, true), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_update(instance), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_get_visible(instance, left_leaf, &visible), SULFUR_STATUS_SUCCESS);
+    assert_true(visible);
+    sulfur_scene_instance_destroy(instance);
+    sulfur_scene_destroy(scene);
+}
+
 static void test_subscene_publication(void **state)
 {
     (void)state;
@@ -1010,6 +1052,9 @@ static void test_subscene_publication(void **state)
     uint32_t parent, root;
     const sulfur_scene_node node = sulfur_scene_node_default();
     assert_int_equal(sulfur_scene_create(NULL, &scene), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_set_axes(scene, (sulfur_scene_axes){
+        SULFUR_SCENE_AXIS_POSITIVE_X, SULFUR_SCENE_AXIS_POSITIVE_Y, SULFUR_SCENE_AXIS_POSITIVE_Z}, 1.),
+        SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_scene_add_definition(scene, &node, &parent), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_scene_instantiate(scene, parent, UINT32_MAX, &root), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_scene_instance_create(sulfur_scene_get_asset(scene), &instance), SULFUR_STATUS_SUCCESS);
@@ -1020,10 +1065,12 @@ static void test_subscene_publication(void **state)
     sulfur_scene_node nodes[] = {node, node};
     nodes[1].parent = 0;
     nodes[1].local = sulfur_transform_translation_f32((sulfur_vec3f){2,0,0});
-    const sulfur_scene_asset child = {.nodes = nodes, .node_count = 2, .unit_meters = 1};
+    nodes[1].name = "Tip";
+    const sulfur_scene_asset child = {.nodes = nodes, .node_count = 2, .unit_meters = 3.,
+        .axes = {SULFUR_SCENE_AXIS_POSITIVE_Z, SULFUR_SCENE_AXIS_POSITIVE_Y, SULFUR_SCENE_AXIS_POSITIVE_X}};
     sulfur_scene_subscene_mapping mapping;
     unsigned releases = 0;
-    assert_int_equal(sulfur_scene_instance_replace_subscene(instance, parent, &child, 3,
+    assert_int_equal(sulfur_scene_instance_replace_subscene(instance, parent, &child, 0.,
         count_subscene_release, &releases, &mapping), SULFUR_STATUS_SUCCESS);
     const sulfur_scene_asset *published = sulfur_scene_instance_get_asset(instance), *source;
     assert_int_equal(sulfur_scene_get_subscene(published, parent, &source, &mapping), SULFUR_STATUS_SUCCESS);
@@ -1031,7 +1078,11 @@ static void test_subscene_publication(void **state)
     const uint32_t occurrence = sulfur_scene_next_occurrence(published, mapping.definition + 1, UINT32_MAX);
     sulfur_mat4d world;
     assert_int_equal(sulfur_scene_instance_get_world_f64(instance, occurrence, &world, NULL), SULFUR_STATUS_SUCCESS);
-    assert_true(world.m[3] == 6);
+    assert_true(world.m[3] == 0. && world.m[11] == 6.);
+    assert_true(world.m[2] == 3. && world.m[8] == 3.);
+    uint32_t found;
+    assert_int_equal(sulfur_scene_instance_find_occurrence(instance, root, "Tip", &found), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(found, occurrence);
     assert_ptr_equal(sulfur_scene_instance_get_asset(independent), original);
     assert_int_equal(sulfur_scene_get_subscene(original, parent, &source, &mapping), SULFUR_STATUS_SUCCESS);
     assert_null(source);
@@ -1099,7 +1150,7 @@ int main(void)
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_camera_bindings),
         cmocka_unit_test(test_navigation), cmocka_unit_test(test_runtime_hierarchy),
-        cmocka_unit_test(test_subscene_publication), cmocka_unit_test(test_append_resources),
+        cmocka_unit_test(test_subscene_publication), cmocka_unit_test(test_scoped_visibility), cmocka_unit_test(test_append_resources),
         cmocka_unit_test(test_region_crossings), cmocka_unit_test(test_constrained_scene_drag),
         cmocka_unit_test(test_camera_picking), cmocka_unit_test(test_spatial_drag_and_regions),
         cmocka_unit_test(test_shared_appearance), cmocka_unit_test(test_native_scene), cmocka_unit_test(test_definition_ownership),

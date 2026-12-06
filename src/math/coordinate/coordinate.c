@@ -490,6 +490,31 @@ sulfur_status sulfur_coordinate_convert_bulk_f64(const sulfur_coordinate_system 
     return status;
 }
 
+sulfur_status sulfur_coordinate_axes_transform_f64(const int from[3], const int to[3],
+    double scale, sulfur_mat4d *transform)
+{
+    if (from == NULL || to == NULL || transform == NULL || !isfinite(scale) || scale <= 0.) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_mat4d result = {.m[15] = 1.};
+    unsigned used_from = 0, used_to = 0;
+    for (unsigned i = 0; i < 3; ++i) {
+        if (from[i] < -3 || from[i] > 3 || from[i] == 0 || to[i] < -3 || to[i] > 3 || to[i] == 0) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        const unsigned column = (unsigned)(from[i] < 0 ? -from[i] : from[i]) - 1U;
+        const unsigned row = (unsigned)(to[i] < 0 ? -to[i] : to[i]) - 1U;
+        if ((used_from & (1U << column)) || (used_to & (1U << row))) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        used_from |= 1U << column;
+        used_to |= 1U << row;
+        result.m[4U * row + column] = (from[i] < 0) == (to[i] < 0) ? scale : -scale;
+    }
+    *transform = result;
+    return SULFUR_STATUS_SUCCESS;
+}
+
 sulfur_status sulfur_coordinate_convert_f64(const sulfur_coordinate_system *from, const sulfur_coordinate_system *to,
     const double *input, double *output)
 {

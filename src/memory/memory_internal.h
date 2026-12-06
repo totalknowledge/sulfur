@@ -10,6 +10,7 @@ struct sulfur_memory_budget {
     size_t references;
 };
 
+struct sulfur_memory_budget *sulfur_memory_budget_create(uint64_t limit);
 bool sulfur_memory_budget_acquire(struct sulfur_memory_budget *budget, uint64_t bytes);
 void sulfur_memory_budget_release(struct sulfur_memory_budget *budget, uint64_t bytes);
 
@@ -28,9 +29,11 @@ struct sulfur_buffer {
     uint64_t mapping_size;
     sulfur_map_access mapping_access;
     uint32_t compute_references;
-    bool destroy_pending;
+    bool destroy_pending, owns_device;
 };
 
+sulfur_status sulfur_buffer_create_on_device(sulfur_device *device, const sulfur_buffer_desc *desc,
+    sulfur_buffer **buffer);
 sulfur_status sulfur_buffer_create_budgeted(sulfur_device *device,
     const sulfur_buffer_desc *desc, struct sulfur_memory_budget *budget,
     sulfur_buffer **buffer);

@@ -66,7 +66,7 @@ typedef struct sulfur_memory_stats {
     sulfur_memory_heap heaps[SULFUR_DEVICE_MAX_MEMORY_HEAPS];
 } sulfur_memory_stats;
 
-sulfur_status sulfur_buffer_create(sulfur_device *device, const sulfur_buffer_desc *desc,
+sulfur_status sulfur_buffer_create(const sulfur_buffer_desc *desc,
                                    sulfur_buffer **buffer);
 void sulfur_buffer_destroy(sulfur_buffer *buffer);
 sulfur_status sulfur_buffer_get_info(const sulfur_buffer *buffer, sulfur_buffer_info *info);

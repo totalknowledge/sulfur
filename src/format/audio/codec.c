@@ -8,6 +8,9 @@ enum { ENCODE_CHUNK_FRAMES = 1024 };
 struct sulfur_audio_decoder {
     sulfur_audio_decoder_info info;
     void *state;
+    const void *source;
+    void (*release_source)(const void *, void *);
+    void *source_user;
 };
 
 struct sulfur_audio_encoder {
@@ -182,12 +185,23 @@ sulfur_status sulfur_audio_decoder_open(const sulfur_audio_codec *const *codecs,
     return SULFUR_STATUS_UNSUPPORTED;
 }
 
+void audio_decoder_own_source(sulfur_audio_decoder *decoder, const void *data,
+    void (*release)(const void *, void *), void *user)
+{
+    decoder->source = data;
+    decoder->release_source = release;
+    decoder->source_user = user;
+}
+
 void sulfur_audio_decoder_destroy(sulfur_audio_decoder *decoder)
 {
     if (decoder == NULL) {
         return;
     }
     decoder->info.codec->close(decoder->state);
+    if (decoder->release_source != NULL) {
+        decoder->release_source(decoder->source, decoder->source_user);
+    }
     free(decoder);
 }
 

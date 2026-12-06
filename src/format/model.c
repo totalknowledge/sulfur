@@ -59,24 +59,11 @@ static sulfur_model_format identify(const void *data, size_t size, const char *p
     return SULFUR_MODEL_OBJ;
 }
 
-struct model_provider {
-    const char *source;
-    const sulfur_model_config *config;
-};
-
-static sulfur_status resolve_model_asset(const char *path, size_t max_bytes, void *user, sulfur_asset_resource *out)
-{
-    const struct model_provider *provider = user;
-    const sulfur_model_config *config = provider->config;
-    sulfur_asset_location location;
-    return asset_resolve(provider->source, path, max_bytes, true, config->resolve_relative,
-        config->resolve, config->resolve_user, out, &location, NULL);
-}
-
 static sulfur_status resolve_obj(const char *path, size_t max_bytes, void *user, sulfur_obj_resource *out)
 {
     sulfur_asset_resource resource = {0};
-    const sulfur_status status = resolve_model_asset(path, max_bytes, user, &resource);
+    const sulfur_model_config *config = user;
+    const sulfur_status status = config->resolve(path, max_bytes, config->resolve_user, &resource);
     *out = (sulfur_obj_resource){resource.data, resource.size, resource.release, resource.user};
     return status;
 }
@@ -173,15 +160,15 @@ static sulfur_status load(const void *data, size_t size, const char *name, bool 
     sulfur_model *model = calloc(1, sizeof(*model));
     if (model == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
     sulfur_status status;
-    struct model_provider provider = {.source = name, .config = config};
     const bool has_provider = config != NULL && (config->resolve != NULL || config->resolve_relative != NULL);
     if (format == SULFUR_MODEL_FBX) {
         sulfur_fbx_config opts;
         if (config == NULL || config->fbx == NULL) sulfur_fbx_config_default(&opts);
         else opts = *config->fbx;
         if (has_provider) {
-            opts.resolve = resolve_model_asset;
-            opts.resolve_user = &provider;
+            opts.resolve = config->resolve;
+            opts.resolve_relative = config->resolve_relative;
+            opts.resolve_user = config->resolve_user;
         }
         sulfur_fbx_diagnostic *details = diagnostic != NULL ? &diagnostic->fbx : NULL;
         status = file ? sulfur_fbx_load_file(name, &opts, details, &model->fbx) :
@@ -191,8 +178,9 @@ static sulfur_status load(const void *data, size_t size, const char *name, bool 
         if (config == NULL || config->obj == NULL) sulfur_obj_config_default(&opts);
         else opts = *config->obj;
         if (has_provider) {
-            opts.resolve = resolve_obj;
-            opts.resolve_user = &provider;
+            opts.resolve = config->resolve != NULL && config->resolve_relative == NULL ? resolve_obj : NULL;
+            opts.resolve_relative = config->resolve_relative;
+            opts.resolve_user = opts.resolve != NULL ? (void *)config : config->resolve_user;
         }
         sulfur_obj_diagnostic *details = diagnostic != NULL ? &diagnostic->obj : NULL;
         sulfur_obj *obj = NULL;
@@ -216,6 +204,9 @@ sulfur_status sulfur_model_load_file(const char *path, const sulfur_model_config
     if (out == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
     *out = NULL;
     if (path == NULL || *path == '\0') return SULFUR_STATUS_INVALID_ARGUMENT;
+    if (asset_location_is_uri(path)) {
+        return sulfur_model_load(path, config, diagnostic, out);
+    }
     sulfur_model_format format = config != NULL ? config->format : SULFUR_MODEL_AUTO;
     if (format == SULFUR_MODEL_AUTO) {
         const int fd = open(path,O_RDONLY | O_CLOEXEC | O_NONBLOCK);
@@ -249,6 +240,66 @@ sulfur_status sulfur_model_load_file(const char *path, const sulfur_model_config
         }
     }
     return load(NULL, 0U, path, true, format, config, diagnostic, out);
+}
+
+sulfur_status sulfur_model_load(const char *location, const sulfur_model_config *config,
+    sulfur_model_diagnostic *diagnostic, sulfur_model **out)
+{
+    if (!asset_location_is_uri(location)) {
+        asset_load_scope scope = {.network_references = true};
+        const bool owner = asset_scope_begin(&scope);
+        const sulfur_status status = sulfur_model_load_file(location, config, diagnostic, out);
+        asset_scope_end(&scope, owner);
+        return status;
+    }
+    if (diagnostic != NULL) {
+        *diagnostic = (sulfur_model_diagnostic){0};
+    }
+    if (out == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *out = NULL;
+    if (strncasecmp(location, "file:", 5) == 0) {
+        char *path;
+        sulfur_status status = asset_file_uri_path(location, &path);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_model_load(path, config, diagnostic, out);
+        }
+        free(path);
+        return status;
+    }
+    size_t limit = 128U << 20;
+    if (config != NULL) {
+        switch (config->format) {
+        case SULFUR_MODEL_OBJ:
+            limit = config->obj != NULL ? config->obj->max_source_bytes : 64U << 20;
+            break;
+        case SULFUR_MODEL_FBX:
+            if (config->fbx != NULL) {
+                limit = config->fbx->max_source_bytes;
+            }
+            break;
+        case SULFUR_MODEL_GLB:
+        case SULFUR_MODEL_GLTF:
+            if (config->gltf != NULL && config->gltf->limits.max_source_bytes != 0) {
+                limit = config->gltf->limits.max_source_bytes;
+            }
+            break;
+        case SULFUR_MODEL_AUTO:
+            break;
+        }
+    }
+    asset_load_scope scope = {0};
+    const bool owner = asset_scope_begin(&scope);
+    sulfur_asset_resource resource;
+    sulfur_asset_location identity;
+    sulfur_status status = asset_load_location(location, limit, NULL, &resource, &identity);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_model_load_memory(resource.data, resource.size, identity.effective, config, diagnostic, out);
+    }
+    sulfur_asset_resource_release(&resource);
+    asset_scope_end(&scope, owner);
+    return status;
 }
 
 sulfur_status sulfur_model_load_memory(const void *data, size_t size, const char *name, const sulfur_model_config *config,
