@@ -22,6 +22,12 @@ typedef struct showcase_entry {
 
 static const showcase_entry entries[] = {
     {"graphics_demo", "Graphics in one frame", "Mix spatial, planar, sprite, buffered, and offscreen drawing in one window.", &showcase_graphics_demo, 0, true},
+    {"mixed_coordinates", "Mixed coordinates", "Place one shared definition in four coordinate systems and edit each placement independently.", &showcase_coordinates, 0, false},
+    {"planetary_frames", "Planetary frames", "An N-body orbit, geodetic placement and rotating reference frames.", &showcase_coordinates, 1, true},
+    {"custom_coordinates", "Custom coordinates", "Transform geometry through an application-defined nonlinear chart.", &showcase_coordinates, 2, false},
+    {"procedural_forest", "Procedural forest", "Reuse a tree definition across the forest and vary its density and individual placements.", &showcase_occurrences, 0, false},
+    {"shared_buildings", "Shared buildings", "Compare shared authored edits and occurrence overrides across repeated building components.", &showcase_occurrences, 1, false},
+    {"shared_animation", "Shared animation", "Compare a shared morph pose with independently phased animation of the same mesh.", &showcase_occurrences, 2, true},
     {"dimensions", "Planar and spatial layers", "Compare five ways to layer 2D and depth-tested 3D in a pane.", &showcase_dimensions, 0, true},
     {"panes", "Pane stacking", "Moving, overlapping panes change order and visibility while clipping their contents.", &showcase_panes, 0, true},
     {"buffered_panes", "Buffered panes", "Reuse an independently buffered foreground as other layers animate behind it.", &showcase_buffered_panes, 0, true},
@@ -35,17 +41,11 @@ static const showcase_entry entries[] = {
     {"spatial", "Spatial drawing", "Orbit a group of 3D objects in perspective and orthographic views.", &showcase_spatial, 0, true},
     {"polygons", "Polygon tessellation", "Concave contours, triangulated holes and generated texture coordinates.", &showcase_polygons, 0, false},
     {"balls", "Bouncing balls", "Math circle contacts and fixed-step simulation in a Graphics pane.", &showcase_balls, 0, true},
-    {"mixed_coordinates", "Mixed coordinates", "Edit one shared definition across coordinate systems. Tab and arrows select and move.", &showcase_coordinates, 0, true},
-    {"planetary_frames", "Planetary frames", "An N-body orbit, geodetic placement and rotating reference frames.", &showcase_coordinates, 1, true},
-    {"custom_coordinates", "Custom coordinates", "Transform geometry through an application-defined nonlinear chart.", &showcase_coordinates, 2, true},
-    {"procedural_forest", "Procedural forest", "Reuse a tree definition across the forest. Tab, I, S and +/- edit occurrences.", &showcase_occurrences, 0, false},
-    {"shared_buildings", "Shared buildings", "Compare shared authored edits and occurrence overrides. Tab, I, S and R edit.", &showcase_occurrences, 1, false},
-    {"shared_animation", "Shared animation", "Independently paced animation of shared mesh data. Space pauses playback.", &showcase_occurrences, 2, true},
     {"window", "Native window", "Inspect decorations and scaling. F toggles fullscreen, M maximizes and N minimizes.", &showcase_window, 0, false},
     {"vulkan_interop", "Native Vulkan interoperability", "Record a custom Vulkan pipeline against Sulfur-managed geometry.", &showcase_native, 0, true},
 };
 
-enum { DEMO_COUNT = sizeof(entries) / sizeof(*entries) };
+enum { GRAPHICS_DEMO_COUNT = 7, DEMO_COUNT = sizeof(entries) / sizeof(*entries) };
 
 typedef struct showcase {
     showcase_frame frame;
@@ -91,7 +91,10 @@ sulfur_status showcase_position_pane(const showcase_frame *frame, sulfur_pane *p
 
 static void turn_page(showcase *app, bool previous)
 {
-    app->selected = (app->selected + (previous ? DEMO_COUNT - 1 : 1)) % DEMO_COUNT;
+    const size_t first = app->selected < GRAPHICS_DEMO_COUNT ? 0 : GRAPHICS_DEMO_COUNT;
+    const size_t count = first == 0 ? GRAPHICS_DEMO_COUNT : DEMO_COUNT - first;
+    const size_t step = previous ? count - 1 : 1;
+    app->selected = first + (app->selected - first + step) % count;
     app->dirty = true;
 }
 
@@ -196,7 +199,9 @@ static sulfur_status render(showcase *app, bool *presented)
         status = entry->demo->draw_panes(app->demo_state, frame);
     if (status == SULFUR_STATUS_SUCCESS) {
         char title[160];
-        snprintf(title, sizeof(title), "%zu / %d   %s", app->current + 1, DEMO_COUNT, entry->title);
+        const size_t first = app->current < GRAPHICS_DEMO_COUNT ? 0 : GRAPHICS_DEMO_COUNT;
+        const size_t count = first == 0 ? GRAPHICS_DEMO_COUNT : DEMO_COUNT - first;
+        snprintf(title, sizeof(title), "%zu / %zu   %s", app->current - first + 1, count, entry->title);
         status = sulfur_graphics_draw_text(target, title, 114, 27, 19,
             (float)frame->width - 124, (sulfur_graphics_color){.91f, .94f, 1, 1});
     }
@@ -254,8 +259,11 @@ int main(int argc, char **argv)
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--list") == 0 || strcmp(argv[i], "--help") == 0) {
             puts("showcase [--demo NAME|PAGE] [--frames N] [--headless] [--retention 0..1] [--decoration MODE] [--font FONT]");
-            for (size_t page = 0; page < DEMO_COUNT; ++page)
+            puts("\nGraphics pages");
+            for (size_t page = 0; page < DEMO_COUNT; ++page) {
+                if (page == GRAPHICS_DEMO_COUNT) puts("\nWindow demonstrations");
                 printf("%2zu  %-20s %s\n", page + 1, entries[page].name, entries[page].title);
+            }
             return 0;
         }
         if (strcmp(argv[i], "--headless") == 0 || strcmp(argv[i], "--window") == 0) {

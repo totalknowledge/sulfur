@@ -5,7 +5,7 @@ Start with the [SDK quick start](getting-started.html) for compiling an external
 | Learn | Command | Source and notes |
 | --- | --- | --- |
 | Native Math | `bazel run //examples/math:vector` | [Vectors](https://github.com/totalknowledge/sulfur/blob/main/examples/math/vector.c) |
-| Graphics and windowing | `bazel run //examples/graphics:showcase` | Browse every demonstration in one window |
+| Graphics showcase | `bazel run //examples/graphics:showcase` | Browse seven demonstrations in one window |
 | Scientific visualization | `bazel run //examples/graphics:showcase -- --demo planetary_frames` | [Coordinate frames](https://github.com/totalknowledge/sulfur/blob/main/examples/graphics/coordinate_scene.c) |
 | Adaptive Compute | `bazel run //examples/scheduler:rotation` | [Adaptive rotation](https://github.com/totalknowledge/sulfur/blob/main/examples/scheduler/rotation.c) |
 | Mixed-format scene behavior | `bazel run //examples/graphics:x3d -- --frames 120` | [X3D gallery](https://github.com/totalknowledge/sulfur/blob/main/examples/graphics/x3d.c) and [generic scene runtime guide](technical-reference.html#format-independent-scene-documents) |
@@ -18,7 +18,9 @@ Start with the [SDK quick start](getting-started.html) for compiling an external
 | Audio and video playback | `bazel run //examples/video:play -- clip.webm` | [Integrated player](https://github.com/totalknowledge/sulfur/blob/main/examples/video/play.c) |
 | Scripting and native bindings | `bazel run //examples/embed:languages` | [Script host](https://github.com/totalknowledge/sulfur/blob/main/examples/embed/languages.c) |
 
-Use the arrow buttons or Page Up and Page Down to change showcase pages. Pass `--list` for page numbers and names, or `--demo NAME` or `--demo PAGE` to start on a particular page. Use `--frames N` to stop after N frames or add `--headless` for an offscreen run. The text page accepts `--font PATH`. The pane pages accept `--retention 0..1`, and the window page shows the active policy selected with `--decoration auto|libdecor|sulfur|none`.
+Use the arrow buttons or Page Up and Page Down to browse Graphics in one frame, Mixed coordinates, Planetary frames, Custom coordinates, Procedural forest, Shared buildings and Shared animation. Pass `--list` for page numbers and names, or `--demo NAME` or `--demo PAGE` to start on a particular page. Use `--frames N` to stop after N frames or add `--headless` for an offscreen run.
+
+Open a Window demonstration by name to browse its pages. The text page accepts `--font PATH`. The pane pages accept `--retention 0..1`, and the window page shows the active policy selected with `--decoration auto|libdecor|sulfur|none`.
 
 <figure class="demo">
   <img src="assets/visual-demo.webp" alt="A vector landscape and a raster rocket drawn on the same dark Vulkan target" width="704" height="296">

@@ -13,7 +13,6 @@
 
 enum { FOREST, BUILDINGS, ANIMATION };
 enum { WIDTH = 960, HEIGHT = 640, MAX_PLACEMENTS = 64, MAX_MESHES = 4 };
-static const char *const titles[] = {"Procedural forest", "Shared building components", "Shared and independent animation"};
 
 struct mesh_resource {
     sulfur_primitive_mesh *primitive;
@@ -35,7 +34,7 @@ struct demo {
     uint32_t placements[MAX_PLACEMENTS], objects[MAX_PLACEMENTS];
     sulfur_mat4f original;
     bool moved[MAX_PLACEMENTS];
-    bool changed, shared, reset, quit;
+    bool changed, shared, reset;
     sulfur_animation_playback playback;
 };
 
@@ -247,26 +246,31 @@ static sulfur_event_flow key(const void *payload, void *data)
     if (event->kind != SULFUR_INPUT_KEY_PRESSED) {
         return SULFUR_EVENT_CONTINUE;
     }
-    switch (event->control_index) {
-        case KEY_ESC: demo->quit = true; break;
-        case KEY_R: demo->reset = true; break;
-        case KEY_S: demo->shared = !demo->shared; break;
-        case KEY_I: demo->moved[demo->selected] = !demo->moved[demo->selected]; break;
-        case KEY_TAB: demo->selected = (demo->selected + 1U) % demo->count; break;
-        case KEY_EQUAL: if (demo->count < demo->ceiling) ++demo->count; break;
-        case KEY_MINUS:
-            if (demo->mode == FOREST && demo->count > 1U) {
+    const unsigned key = event->control_index;
+    if (key == KEY_R) {
+        demo->reset = true;
+    } else if (demo->mode == ANIMATION) {
+        if (key != KEY_SPACE) return SULFUR_EVENT_CONTINUE;
+        demo->playback.paused = !demo->playback.paused;
+    } else {
+        switch (key) {
+            case KEY_S: demo->shared = !demo->shared; break;
+            case KEY_I: demo->moved[demo->selected] = !demo->moved[demo->selected]; break;
+            case KEY_TAB: demo->selected = (demo->selected + 1U) % demo->count; break;
+            case KEY_EQUAL:
+                if (demo->mode != FOREST || demo->count == demo->ceiling) return SULFUR_EVENT_CONTINUE;
+                ++demo->count;
+                break;
+            case KEY_MINUS:
+                if (demo->mode != FOREST || demo->count == 1U) return SULFUR_EVENT_CONTINUE;
                 --demo->count;
                 demo->selected %= demo->count;
-            }
-            break;
-        case KEY_SPACE:
-            if (demo->mode == ANIMATION) demo->playback.paused = !demo->playback.paused;
-            break;
-        default: return SULFUR_EVENT_CONTINUE;
+                break;
+            default: return SULFUR_EVENT_CONTINUE;
+        }
     }
     demo->changed = true;
-    return SULFUR_EVENT_CONTINUE;
+    return SULFUR_EVENT_STOP;
 }
 
 static sulfur_status advance_animation(struct demo *demo, double elapsed)
@@ -306,7 +310,7 @@ static sulfur_status apply_edits(struct demo *demo)
     }
     sulfur_status status = sulfur_scene_instance_set_definition_local(instance, demo->shared_definition, shared);
     for (uint32_t i = 0U; i < demo->ceiling && status == SULFUR_STATUS_SUCCESS; ++i) {
-        status = sulfur_scene_instance_set_visible(instance, demo->placements[i], i < demo->count);
+        status = sulfur_scene_instance_set_hidden(instance, demo->placements[i], i >= demo->count);
         if (status == SULFUR_STATUS_SUCCESS) {
             sulfur_mat4f local = demo->moved[i] ? placement(0,.45f,.24f,1.22f,1.22f,1.22f) : sulfur_mat4f_identity();
             if (i == demo->selected) local = sulfur_mat4f_mul(local, sulfur_transform_rotate_y_f32(.22f));
@@ -337,24 +341,23 @@ static sulfur_status draw(struct demo *demo, sulfur_graphics_target *target, uin
         }
     }
     const sulfur_graphics_color white = {.9f,.95f,1,1};
-    if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_graphics_draw_text(target, titles[demo->mode], 24, 38, 22, (float)width - 48.f, white);
-    }
     sulfur_scene_stats stats;
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_instance_get_stats(demo->instances[0], &stats);
     if (status == SULFUR_STATUS_SUCCESS) {
         char label[180];
         snprintf(label, sizeof(label), "%u definitions   %u occurrences   %u unique meshes   %u updated",
             stats.definitions, stats.occurrences, stats.mesh_resources, sulfur_scene_instance_updated_nodes(demo->instances[0]));
-        status = sulfur_graphics_draw_text(target, label, 24, 64, 15, (float)width - 48.f, white);
+        status = sulfur_graphics_draw_text(target, label, 24, 32, 15, (float)width - 48.f, white);
     }
     const char *const controls[] = {
         "S change all crowns   I lift selected tree   Tab select   +/- tree count   R reset",
         "S resize every window   I lift selected building   Tab select   R reset",
-        "Left: one shared pose                   Right: independent phases       Space pause   R reset",
+        "Left: one shared pose   Right: independent phases   Space pause   R reset",
     };
+    const char *hint = animated && demo->playback.paused ?
+        "Left: one shared pose   Right: independent phases   Space resume   R reset" : controls[demo->mode];
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_graphics_draw_text(target, controls[demo->mode], 24, (float)height - 26, 14,
+        status = sulfur_graphics_draw_text(target, hint, 24, (float)height - 26, 14,
             (float)width - 48.f, white);
     }
     return status;

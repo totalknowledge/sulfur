@@ -328,16 +328,16 @@ The native checks requested two frames per executable on an isolated Wayland com
 | Example target | Previous behavior | Changes made | Visible window | Verification result |
 | --- | --- | --- | --- | --- |
 | `graphics:geometry` | Separate `mesh`, `normals`, `materials`, and `shadows` executables | Consolidated Geometry, Normals, Materials, Lighting, and Shadows gallery with UI category/demo controls and shared resource reuse | Yes | Two-frame native run and offscreen readback across all nine demonstrations |
-| `graphics:graphics_demo` | Pane gallery with automatic offscreen fallback | Native default and explicit offscreen selection | Yes | Two-frame native run and offscreen retention test |
+| `graphics:showcase -- --demo graphics_demo` | Pane gallery with automatic offscreen fallback | Spatial, planar, sprite, buffered and offscreen drawing | Yes | Two-frame native run and offscreen retention test |
 | `graphics:images` | Separate `svg`, `png`, and `jpeg` executables | Consolidated PNG, JPEG, SVG, and WebP gallery with UI navigation, sampling/scale controls, and external image loading | Yes | Two-frame native run and offscreen readback per format (`png`, `jpeg`, `svg`, `webp`) |
 | `graphics:obj` | Interactive imported OBJ viewer | Existing native path retained | Yes | Two-frame native run |
 | `graphics:fbx` | Imported meshes, skin and morph animation | Uses resolved visibility, bounds and shared material variants | Yes | Two-frame native run and offscreen deformation readback |
-| `graphics:mixed_coordinates` | Four independent marker definitions and meshes | One shared definition and mesh in three frames | Yes | Two-frame native run and offscreen readback |
-| `graphics:planetary_frames` | Moving and geodetic frames | Uses the resolved occurrence draw API | Yes | Two-frame native run |
-| `graphics:custom_coordinates` | Nonlinear mapping and warped geometry | Uses the resolved occurrence draw API | Yes | Two-frame native run |
-| `graphics:procedural_forest` | New executable | Shared trees with independent placement and density controls | Yes | Two-frame native run and offscreen readback |
-| `graphics:shared_buildings` | New executable | Repeated windows and doors with shared and per-building edits | Yes | Two-frame native run and offscreen readback |
-| `graphics:shared_animation` | New executable | Shared morph animation and independent playback phases | Yes | Two-frame native run and offscreen readback |
+| `graphics:showcase -- --demo mixed_coordinates` | Four independent marker definitions and meshes | One shared definition and mesh in three frames | Yes | Two-frame native run and offscreen readback |
+| `graphics:showcase -- --demo planetary_frames` | Moving and geodetic frames | FP64 N-body simulation with automatic execution strategy | Yes | Two-frame native run and offscreen readback |
+| `graphics:showcase -- --demo custom_coordinates` | Nonlinear mapping and warped geometry | Uses the Graphics Scene renderer | Yes | Two-frame native run and offscreen readback |
+| `graphics:showcase -- --demo procedural_forest` | Standalone example | Shared trees with independent placement and density controls | Yes | Two-frame native run and offscreen readback |
+| `graphics:showcase -- --demo shared_buildings` | Standalone example | Repeated windows and doors with shared and per-building edits | Yes | Two-frame native run and offscreen readback |
+| `graphics:showcase -- --demo shared_animation` | Standalone example | Shared morph animation and independent playback phases | Yes | Two-frame native run and offscreen readback |
 | `ui:buttons` | Styled interactive gallery with `--once` | Added finite multi-frame execution | Yes | Two-frame native run |
 | `ui:checkboxes` | Styled checkboxes with `--once` | Added finite multi-frame execution | Yes | Two-frame native run |
 | `ui:sliders` | Continuous and stepped sliders with `--once` | Added finite multi-frame execution | Yes | Two-frame native run |

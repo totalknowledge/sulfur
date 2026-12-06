@@ -23,6 +23,7 @@ SITE = Path(__file__).resolve().parent
 ROOT = SITE.parent
 REPO = "totalknowledge/sulfur"
 GITHUB = f"https://github.com/{REPO}"
+SDK_ARCHIVE = "sulfur-linux-x86_64.tar.gz"
 PAGES = {
     "about": "About",
     "capabilities": "Capabilities",
@@ -82,7 +83,10 @@ def latest_assets(discover):
     tag = release["tag_name"]
     if not re.fullmatch(r"v[0-9]+\.[0-9]{2}\.[0-9]{4}", tag):
         raise ValueError(f"Unexpected SDK release tag {tag}")
-    archive = f"sulfur-{tag[1:]}-linux-x86_64.tar.gz"
+    asset_names = {asset["name"] for asset in release["assets"]}
+    archive = SDK_ARCHIVE
+    if not asset_names.intersection((archive, f"{archive}.sha256")):
+        archive = f"sulfur-{tag[1:]}-linux-x86_64.tar.gz"
     expected = (archive, f"{archive}.sha256")
     matches = {asset["name"]: asset for asset in release["assets"] if asset["name"] in expected}
     if not matches:
@@ -267,11 +271,14 @@ def main():
         styles.write(HtmlFormatter(style="github-dark").get_style_defs(".codehilite"))
     symbols = api_reference(output)
     assets = latest_assets(args.discover_release)
+    sdk_version = assets[0][1:] if assets else version()
+    sdk_archive = assets[1][0] if assets else SDK_ARCHIVE
     home = (SITE / "home.html").read_text().replace("{{version}}", version())
     (output / "index.html").write_text(shell("home", "Compute-first development", home))
     for key, title in (PAGES | {guide: guide.replace("-", " ").capitalize() for guide in sorted(GUIDES)}).items():
         source = SITE / (f"guides/{key}.md" if key in GUIDES else f"{key}.md")
         text = source.read_text().replace("{{version}}", version())
+        text = text.replace("{{sdk_version}}", sdk_version).replace("{{sdk_archive}}", sdk_archive)
         text = re.sub(r"\{\{api:(\w+)\}\}", lambda match: symbols[match[1]], text)
         body, toc = render_markdown(text)
         body = body.replace("<p>{{downloads}}</p>", downloads(assets))

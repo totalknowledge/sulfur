@@ -4,17 +4,14 @@
 #include <sulfur/graphics_scene.h>
 #include <sulfur/input.h>
 #include <sulfur/scene.h>
-#include <sulfur/window.h>
 
-#include <errno.h>
 #include <linux/input-event-codes.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 
-enum { WIDTH = 870, HEIGHT = 650, MIXED = 0, PLANETARY = 1, CUSTOM = 2, OBJECTS = 4 };
+enum { MIXED = 0, PLANETARY = 1, CUSTOM = 2, OBJECTS = 4 };
 static const char *const coordinate_names[] = {"Cartesian", "Spherical", "Cylindrical", "Custom shear"};
 static const char *const planet_names[] = {"Planet-centered", "Satellite (N-body)", "City (geodetic)", "Object (local frame)"};
 
@@ -23,6 +20,7 @@ struct demonstration {
     sulfur_scene *scene;
     sulfur_scene_instance *instance;
     sulfur_graphics_scene_renderer *renderer;
+    sulfur_math_context *math;
     sulfur_primitive_mesh *primitives[OBJECTS];
     sulfur_mesh_section sections[OBJECTS];
     sulfur_mesh_material materials[OBJECTS];
@@ -32,8 +30,7 @@ struct demonstration {
     double curvature;
     sulfur_vec3d orbit[2], velocity[2];
     uint32_t selected, axis;
-    double change;
-    uint64_t window_id;
+    double edits[OBJECTS][3];
 };
 
 static sulfur_status shear(const double *input, double *output, void *user)
@@ -72,18 +69,18 @@ static sulfur_event_flow key(const void *payload, void *user)
 {
     const sulfur_input_event *event = payload;
     struct demonstration *demo = user;
-    if (event->window_id == demo->window_id && (event->kind == SULFUR_INPUT_KEY_PRESSED ||
-                                               event->kind == SULFUR_INPUT_KEY_REPEATED)) {
-        switch (event->control_index) {
-            case KEY_TAB: demo->selected = (demo->selected + 1U) % OBJECTS; break;
-            case KEY_UP: demo->axis = (demo->axis + 1U) % 3U; break;
-            case KEY_DOWN: demo->axis = (demo->axis + 2U) % 3U; break;
-            case KEY_LEFT: demo->change -= .08; break;
-            case KEY_RIGHT: demo->change += .08; break;
-            default: break;
-        }
+    if (event->kind != SULFUR_INPUT_KEY_PRESSED && event->kind != SULFUR_INPUT_KEY_REPEATED) {
+        return SULFUR_EVENT_CONTINUE;
     }
-    return SULFUR_EVENT_CONTINUE;
+    switch (event->control_index) {
+        case KEY_TAB: demo->selected = (demo->selected + 1U) % OBJECTS; break;
+        case KEY_UP: demo->axis = (demo->axis + 1U) % 3U; break;
+        case KEY_DOWN: demo->axis = (demo->axis + 2U) % 3U; break;
+        case KEY_LEFT: demo->edits[demo->selected][demo->axis] -= .08; break;
+        case KEY_RIGHT: demo->edits[demo->selected][demo->axis] += .08; break;
+        default: return SULFUR_EVENT_CONTINUE;
+    }
+    return SULFUR_EVENT_STOP;
 }
 
 static sulfur_status add_mesh(struct demonstration *demo, unsigned object, uint32_t *mesh_id)
@@ -231,7 +228,7 @@ static sulfur_status evaluate(struct demonstration *demo, double time)
     sulfur_status status = SULFUR_STATUS_SUCCESS;
     if (demo->mode == PLANETARY) {
         const double masses[] = {26.5, .01};
-        status = sulfur_nbody_step_f64(NULL, 2U, demo->orbit, demo->velocity, masses, 1.0, .001, .016, 1U);
+        status = sulfur_nbody_step_f64(demo->math, 2U, demo->orbit, demo->velocity, masses, 1.0, .001, .016, 1U);
         sulfur_scene_placement satellite;
         if (status == SULFUR_STATUS_SUCCESS) {
             status = sulfur_scene_instance_get_placement(demo->instance, 1U, &satellite);
@@ -241,30 +238,36 @@ static sulfur_status evaluate(struct demonstration *demo, double time)
             status = sulfur_scene_instance_set_placement(demo->instance, 1U, &satellite);
         }
     }
-    if (status == SULFUR_STATUS_SUCCESS && demo->change != 0.0) {
+    for (uint32_t object = 0; object < OBJECTS && status == SULFUR_STATUS_SUCCESS; ++object) {
+        const double *edit = demo->edits[object];
+        if (edit[0] == 0 && edit[1] == 0 && edit[2] == 0) continue;
         sulfur_scene_placement placement;
-        status = sulfur_scene_instance_get_placement(demo->instance, demo->selected, &placement);
+        status = sulfur_scene_instance_get_placement(demo->instance, object, &placement);
         if (status == SULFUR_STATUS_SUCCESS) {
-            double values[] = {placement.position.x, placement.position.y, placement.position.z};
-            values[demo->axis] += demo->change;
+            double values[] = {placement.position.x + edit[0], placement.position.y + edit[1],
+                placement.position.z + edit[2]};
+            const bool city = demo->mode == PLANETARY && placement.frame == &demo->surface;
             if (placement.coordinates == &demo->sphere) {
                 values[0] = fmax(.05, values[0]);
                 values[1] = fmax(0, fmin(SULFUR_MATH_PI_F64, values[1]));
             } else if (placement.coordinates == &demo->cylinder) {
                 values[0] = fmax(.05, values[0]);
-            } else if (placement.frame == &demo->surface) {
+            } else if (city) {
                 values[0] = fmax(-1.55, fmin(1.55, values[0]));
                 values[2] = fmax(-1, values[2]);
             }
             placement.position = (sulfur_vec3d){values[0], values[1], values[2]};
-            status = sulfur_scene_instance_set_placement(demo->instance, demo->selected, &placement);
-            if (placement.frame == &demo->surface && status == SULFUR_STATUS_SUCCESS) {
-                demo->city.origin = placement.position;
-                ++demo->city.revision;
+            status = sulfur_scene_instance_set_placement(demo->instance, object, &placement);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                if (city) {
+                    demo->city.origin = placement.position;
+                    ++demo->city.revision;
+                }
+                if (demo->mode == PLANETARY && object == 1U) demo->orbit[1] = placement.position;
             }
         }
-        demo->change = 0.0;
     }
+    memset(demo->edits, 0, sizeof(demo->edits));
     return status == SULFUR_STATUS_SUCCESS ? sulfur_scene_instance_update_at(demo->instance, time) : status;
 }
 
@@ -293,11 +296,6 @@ static sulfur_status draw(struct demonstration *demo, sulfur_graphics_target *ta
         status = sulfur_graphics_set_orthographic(target, 0, (float)width, 0, (float)height);
     }
     const sulfur_graphics_color ink = {.88f, .93f, 1, 1}, accent = {.95f, .75f, .43f, 1};
-    const char *title = demo->mode == PLANETARY ? "Planetary reference frames" :
-        demo->mode == CUSTOM ? "Application-defined coordinates" : "One definition, four coordinate placements";
-    if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_graphics_draw_text(target, title, 26, 35, 24, (float)width - 52, ink);
-    }
     for (uint32_t i = 0U; i < OBJECTS && status == SULFUR_STATUS_SUCCESS; ++i) {
         sulfur_scene_placement placement;
         sulfur_mat4d world;
@@ -331,8 +329,8 @@ static sulfur_status open_demo(const showcase_frame *frame, unsigned mode, void 
     *state = demo;
     if (demo == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
     demo->mode = mode;
-    demo->window_id = frame->window_info.id;
-    return prepare(demo, frame->graphics);
+    const sulfur_status status = mode == PLANETARY ? sulfur_math_context_create(&demo->math) : SULFUR_STATUS_SUCCESS;
+    return status == SULFUR_STATUS_SUCCESS ? prepare(demo, frame->graphics) : status;
 }
 
 static sulfur_status prepare_demo(void *state, const showcase_frame *frame)
@@ -352,6 +350,7 @@ static sulfur_status close_demo(void *state)
     if (demo->renderer != NULL) status = sulfur_graphics_scene_renderer_destroy(demo->renderer);
     sulfur_scene_instance_destroy(demo->instance);
     sulfur_scene_destroy(demo->scene);
+    sulfur_math_context_destroy(demo->math);
     for (unsigned i = 0; i < OBJECTS; ++i) sulfur_primitive_mesh_destroy(demo->primitives[i]);
     free(demo);
     return status;

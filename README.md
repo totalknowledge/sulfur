@@ -7,6 +7,8 @@
 [![MIT license](https://img.shields.io/badge/license-MIT-yellow)](LICENSE)
 [![Documentation](https://img.shields.io/badge/docs-Sulfur-f4cf32)](https://totalknowledge.github.io/sulfur/)
 
+[**Download Sulfur SDK**](https://github.com/totalknowledge/sulfur/releases/latest/download/sulfur-linux-x86_64.tar.gz) · [SHA-256 checksum](https://github.com/totalknowledge/sulfur/releases/latest/download/sulfur-linux-x86_64.tar.gz.sha256)
+
 Sulfur is a compute-first C23 foundation for native applications. It brings together scientific computing, simulation, Vulkan rendering, desktop UI, multimedia and embedded scripting. Use it to build a numerical tool, a visualization, a desktop application or a game.
 
 - Run native Math without Vulkan or use adaptive execution for supported bulk workloads.
@@ -70,12 +72,12 @@ bazel test //...
 
 ## Explore the graphics showcase
 
-Run `bazel run //examples/graphics:showcase` on a Wayland desktop. Use the arrow buttons or Page Up and Page Down to browse Graphics, coordinate frames, shared scenes, panes, and native Vulkan interoperability.
+Run `bazel run //examples/graphics:showcase` on a Wayland desktop. Use the arrow buttons or Page Up and Page Down to browse the seven Graphics pages in one window. Start a Window demonstration with `--demo NAME`, for example `--demo virtual_pane`.
 
 ```bash
 bazel run //examples:showcase -- --list
 bazel run //examples:showcase -- --demo planetary_frames --frames 120
-bazel run //examples:showcase -- --demo virtual_pane --headless --frames 3
+bazel run //examples:showcase -- --demo shared_animation --headless --frames 3
 ```
 
 [Showcase and separate model, geometry and image galleries](website/examples.md)
@@ -84,10 +86,14 @@ bazel run //examples:showcase -- --demo virtual_pane --headless --frames 3
 
 Applications choose capabilities and supply intent and constraints. Sulfur resolves adapters, devices, execution strategies and synchronization. The [full architectural contract](website/guides/technical-reference.md#architectural-contract) governs subsystem ownership and dependency boundaries.
 
-## Contribute and support
+## Support Sulfur
+
+If you find Sulfur useful, please consider making a donation to support its continued development. Your support helps fund new features, testing, documentation and ongoing maintenance.
+
+Sulfur is free and open-source software. Donations, code contributions, bug reports and GitHub stars are all greatly appreciated.
+
+[**Donate to Sulfur on GitHub Sponsors**](https://github.com/sponsors/totalknowledge)
 
 [Report an issue](https://github.com/totalknowledge/sulfur/issues) with a small reproduction and your platform details, or see the [contributor guide](https://totalknowledge.github.io/sulfur/contributing.html).
-
-If you find Sulfur useful, please consider supporting its development. Contributions help fund continued development, documentation, testing and new capabilities. Starring the repository, reporting issues, contributing code and sharing the project are also greatly appreciated.
 
 Sulfur is available under the [MIT license](LICENSE).

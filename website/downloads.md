@@ -8,10 +8,10 @@ The Release asset is the SDK tarball itself. [All releases and release notes](ht
 
 ## Verify and extract
 
-Download the `.tar.gz` and its matching `.tar.gz.sha256` to one directory. Substitute the downloaded version if it differs from the current source version.
+Download the `.tar.gz` and its matching `.tar.gz.sha256` to one directory.
 
 ```bash
-archive=sulfur-{{version}}-linux-x86_64.tar.gz
+archive={{sdk_archive}}
 sha256sum -c "$archive.sha256"
 tar -xzf "$archive"
 ```

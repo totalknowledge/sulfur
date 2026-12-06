@@ -3,10 +3,10 @@
 [Download the Linux SDK](downloads.html), extract it and set the pkg-config search path. The archive contains both linkage models. Choose one per executable.
 
 ```bash
-archive=sulfur-{{version}}-linux-x86_64.tar.gz
+archive={{sdk_archive}}
 sha256sum -c "$archive.sha256"
 tar -xzf "$archive"
-sdk="$PWD/${archive%.tar.gz}"
+sdk="$PWD/sulfur-{{sdk_version}}-linux-x86_64"
 export PKG_CONFIG_PATH="$sdk/lib/pkgconfig"
 export LD_LIBRARY_PATH="$sdk/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 ```

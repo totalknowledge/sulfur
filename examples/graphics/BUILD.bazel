@@ -135,7 +135,7 @@ cc_binary(
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     linkopts = ["-lm"],
     deps = [
-        ":showcase_headers", "//examples/window:showcase_demos", "//:sulfur_animation",
+        ":showcase_headers", "//examples/window:showcase_demos", "//:sulfur", "//:sulfur_animation",
         "//:sulfur_event", "//:sulfur_format_visual", "//:sulfur_graphics_scene",
         "//:sulfur_input", "//:sulfur_math_native", "//:sulfur_scene", "//:sulfur_ui",
         "//tests/integration:visual_options",

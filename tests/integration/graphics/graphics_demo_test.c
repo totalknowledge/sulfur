@@ -9,14 +9,14 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-static int case_exit_status(const char *demo, char *const args[], FILE *trace)
+static int case_exit_status(const char *demo, char *const args[], FILE *trace, int trace_fd)
 {
     pid_t child = fork();
     if (child < 0) {
         return -1;
     }
     if (child == 0) {
-        if (trace != NULL && dup2(fileno(trace), STDERR_FILENO) < 0) {
+        if (trace != NULL && dup2(fileno(trace), trace_fd) < 0) {
             _exit(126);
         }
         execv(demo, args);
@@ -33,7 +33,37 @@ static int case_exit_status(const char *demo, char *const args[], FILE *trace)
 
 static bool run_case(const char *demo, char *const args[], int expected, FILE *trace)
 {
-    return case_exit_status(demo, args, trace) == expected;
+    return case_exit_status(demo, args, trace, STDERR_FILENO) == expected;
+}
+
+static const char *const graphics_demos[] = {
+    "graphics_demo", "mixed_coordinates", "planetary_frames", "custom_coordinates",
+    "procedural_forest", "shared_buildings", "shared_animation",
+};
+
+static bool showcase_page_cases(char *demo)
+{
+    for (size_t i = 0; i < sizeof(graphics_demos) / sizeof(*graphics_demos); ++i) {
+        char page[16];
+        snprintf(page, sizeof(page), "%zu", i + 1);
+        char *args[] = {demo, "--headless", "--frames", "2", "--demo", page, NULL};
+        FILE *trace = tmpfile();
+        if (trace == NULL) return false;
+        const int result = case_exit_status(demo, args, trace, STDOUT_FILENO);
+        char expected[128], line[256];
+        snprintf(expected, sizeof(expected), "Rendered 2 %s frames offscreen\n", graphics_demos[i]);
+        rewind(trace);
+        bool matched = false;
+        while (fgets(line, sizeof(line), trace) != NULL) {
+            if (strcmp(line, expected) == 0) matched = true;
+        }
+        fclose(trace);
+        if (result != 0 || !matched) {
+            fprintf(stderr, "Showcase page %s failed to render %s.\n", page, graphics_demos[i]);
+            return false;
+        }
+    }
+    return true;
 }
 
 static bool submitted_buffers(FILE *trace)
@@ -84,7 +114,7 @@ static bool window_decoration_cases(char *demo)
         if (trace == NULL) {
             return false;
         }
-        int result = case_exit_status(demo, args, trace);
+        int result = case_exit_status(demo, args, trace, STDERR_FILENO);
         const bool passed = result == 0 && submitted_buffers(trace);
         if (!passed) {
             print_diagnostics(trace);
@@ -162,10 +192,11 @@ static int visual_suite(int argc, char **argv, const char *runfiles)
         const bool showcase = strcmp(argv[i], "examples/graphics/showcase") == 0;
         if (!offscreen && showcase && !window_decoration_cases(demo)) return 1;
         static const char *const showcase_demos[] = {
-            "graphics_demo", "dimensions", "panes", "buffered_panes", "hybrid", "virtual_pane",
+            "graphics_demo", "mixed_coordinates", "planetary_frames", "custom_coordinates",
+            "procedural_forest", "shared_buildings", "shared_animation",
+            "dimensions", "panes", "buffered_panes", "hybrid", "virtual_pane",
             "text", "sprite_geometry", "textures", "coordinates", "geometry", "spatial", "polygons",
-            "balls", "mixed_coordinates", "planetary_frames", "custom_coordinates",
-            "procedural_forest", "shared_buildings", "shared_animation", "window", "vulkan_interop",
+            "balls", "window", "vulkan_interop",
         };
         const bool images = strcmp(argv[i], "examples/graphics/images") == 0;
         const bool geometry = strcmp(argv[i], "examples/graphics/geometry") == 0;
@@ -235,7 +266,7 @@ int main(int argc, char **argv)
     char *invalid[] = {demo, "--headless", "--retention", "1.1", NULL};
     char *unknown[] = {demo, "--demo", "999", NULL};
     if (!run_case(demo, unknown, 2, NULL) || !run_case(demo, direct, 0, NULL) || !run_case(demo, buffered, 0, NULL) ||
-        !run_case(demo, invalid, 2, NULL)) {
+        !run_case(demo, invalid, 2, NULL) || !showcase_page_cases(demo)) {
         fprintf(stderr, "Graphics showcase integration cases failed: %s\n",
                 strerror(errno));
         return 1;

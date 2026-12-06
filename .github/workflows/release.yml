@@ -64,6 +64,10 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           cd assets
-          sha256sum -c ./*.sha256
-          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes ./*.tar.gz ./*.sha256
+          versioned="sulfur-${GITHUB_REF_NAME#v}-linux-x86_64.tar.gz"
+          archive=sulfur-linux-x86_64.tar.gz
+          sha256sum -c "$versioned.sha256"
+          mv -- "$versioned" "$archive"
+          sha256sum "$archive" > "$archive.sha256"
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --latest "$archive" "$archive.sha256"
           gh workflow run pages.yml --ref main
