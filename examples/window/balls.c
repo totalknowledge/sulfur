@@ -1,11 +1,12 @@
 #include "examples/graphics/showcase.h"
-#include <sulfur/math/physics.h>
+#include <sulfur/physics.h>
 #include <stdlib.h>
 
 enum { BALL_COUNT = 18 };
 typedef struct ball_state {
-    sulfur_vec2f positions[BALL_COUNT], velocities[BALL_COUNT];
-    float radii[BALL_COUNT], inverse_masses[BALL_COUNT];
+    sulfur_physics_world *world;
+    sulfur_physics_body bodies[BALL_COUNT];
+    float radii[BALL_COUNT];
 } ball_state;
 
 static sulfur_status open_demo(const showcase_frame *frame, unsigned mode, void **state)
@@ -14,42 +15,54 @@ static sulfur_status open_demo(const showcase_frame *frame, unsigned mode, void 
     (void)mode;
     ball_state *demo = calloc(1, sizeof(*demo));
     *state = demo;
-    if (demo == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
-    for (uint32_t i = 0U; i < BALL_COUNT; ++i) {
-        demo->positions[i] = (sulfur_vec2f){
-            70.0f + (float)(i % 6U) * 120.0f,
-            65.0f + (float)(i / 6U) * 125.0f,
-        };
-        demo->velocities[i] = (sulfur_vec2f){
-            (i % 2U == 0U ? 1.0f : -1.0f) * (80.0f + (float)i * 4.0f),
-            -120.0f + (float)(i % 5U) * 45.0f,
-        };
-        demo->radii[i] = 16.0f + (float)(i % 4U) * 3.0f;
-        demo->inverse_masses[i] = 0.002f + (float)(i % 4U) * 0.0008f;
+    if (demo == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
     }
-    return SULFUR_STATUS_SUCCESS;
+    sulfur_physics_context *context;
+    sulfur_status status = sulfur_physics_context_create(&context);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    sulfur_physics_world_config config = sulfur_physics_world_defaults(SULFUR_PHYSICS_2D);
+    config.gravity = (sulfur_vec3d){0, 180, 0};
+    config.meters_per_unit = 0.01;
+    status = sulfur_physics_world_create(context, &config, &demo->world);
+    sulfur_physics_context_destroy(context);
+    const sulfur_physics_shape walls[] = {
+        {.kind = SULFUR_PHYSICS_PLANE, .plane = {{1, 0, 0}, 0}},
+        {.kind = SULFUR_PHYSICS_PLANE, .plane = {{-1, 0, 0}, -780}},
+        {.kind = SULFUR_PHYSICS_PLANE, .plane = {{0, 1, 0}, 0}},
+        {.kind = SULFUR_PHYSICS_PLANE, .plane = {{0, -1, 0}, -510}},
+    };
+    sulfur_physics_body_desc boundary = sulfur_physics_body_defaults(SULFUR_PHYSICS_STATIC);
+    boundary.shapes = walls;
+    boundary.shape_count = sizeof(walls) / sizeof(*walls);
+    boundary.material.friction = 0;
+    sulfur_physics_body wall;
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_physics_body_add(demo->world, &boundary, &wall);
+    }
+    for (uint32_t i = 0; i < BALL_COUNT && status == SULFUR_STATUS_SUCCESS; ++i) {
+        demo->radii[i] = 16.0f + (float)(i % 4U) * 3.0f;
+        const sulfur_physics_shape circle = {.kind = SULFUR_PHYSICS_CIRCLE, .radius = demo->radii[i]};
+        sulfur_physics_body_desc ball = sulfur_physics_body_defaults(SULFUR_PHYSICS_DYNAMIC);
+        ball.pose.position = (sulfur_vec3d){70.0 + (i % 6U) * 120.0, 65.0 + (i / 6U) * 125.0, 0};
+        ball.linear_velocity = (sulfur_vec3d){
+            (i % 2U == 0U ? 1.0 : -1.0) * (80.0 + i * 4.0), -120.0 + (i % 5U) * 45.0, 0};
+        ball.mass = 1 / (0.002 + (i % 4U) * 0.0008);
+        ball.material = (sulfur_physics_material){.restitution = 0.88};
+        ball.shapes = &circle;
+        ball.shape_count = 1;
+        status = sulfur_physics_body_add(demo->world, &ball, &demo->bodies[i]);
+    }
+    return status;
 }
 
 static sulfur_status prepare_demo(void *state, const showcase_frame *frame)
 {
     (void)frame;
     ball_state *demo = state;
-    const sulfur_circle_step_config_f32 simulation = {
-        .min = {0.0f, 0.0f},
-        .max = {780.0f, 510.0f},
-        .acceleration = {0.0f, 180.0f},
-        .dt = 1.0f / 120.0f,
-        .restitution = 0.88f,
-        .restitution_velocity_threshold = 8.0f,
-        .substeps = 2U,
-        .solver_iterations = 4U,
-    };
-    sulfur_status status = sulfur_circles_step_f32(demo->positions, demo->velocities, demo->radii,
-        demo->inverse_masses, BALL_COUNT, &simulation);
-    if (status == SULFUR_STATUS_SUCCESS)
-        status = sulfur_circles_step_f32(demo->positions, demo->velocities, demo->radii,
-            demo->inverse_masses, BALL_COUNT, &simulation);
-    return status;
+    return sulfur_physics_world_step(demo->world, 1.0 / 60, NULL);
 }
 
 static sulfur_status draw_demo(void *state, const showcase_frame *frame)
@@ -67,10 +80,14 @@ static sulfur_status draw_demo(void *state, const showcase_frame *frame)
     sulfur_status status = sulfur_graphics_clear(target, (sulfur_graphics_color){.1f, .15f, .22f, 1});
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_set_orthographic(target, 0, 780, 0, 510);
     for (uint32_t i = 0U; i < BALL_COUNT && status == SULFUR_STATUS_SUCCESS; ++i) {
-        float diameter = 2.0f * demo->radii[i];
-        status = sulfur_graphics_fill_rounded_rect(target,
-            demo->positions[i].x - demo->radii[i], demo->positions[i].y - demo->radii[i],
-            diameter, diameter, demo->radii[i], colors[i % 6U]);
+        sulfur_physics_body_state body;
+        status = sulfur_physics_body_get(demo->world, demo->bodies[i], &body);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            const float diameter = 2.0f * demo->radii[i];
+            status = sulfur_graphics_fill_rounded_rect(target,
+                (float)body.pose.position.x - demo->radii[i], (float)body.pose.position.y - demo->radii[i],
+                diameter, diameter, demo->radii[i], colors[i % 6U]);
+        }
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_graphics_stroke_rect(target, 1.0f, 1.0f,
@@ -82,7 +99,9 @@ static sulfur_status draw_demo(void *state, const showcase_frame *frame)
 
 static sulfur_status close_demo(void *state)
 {
-    free(state);
+    ball_state *demo = state;
+    sulfur_physics_world_destroy(demo->world);
+    free(demo);
     return SULFUR_STATUS_SUCCESS;
 }
 

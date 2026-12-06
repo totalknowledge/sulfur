@@ -597,6 +597,17 @@ sulfur_status sulfur_primitive_extrusion_ex(const sulfur_primitive_extrusion_des
 sulfur_status sulfur_primitive_mesh_update_bounds(sulfur_primitive_mesh *mesh);
 void sulfur_primitive_mesh_destroy(sulfur_primitive_mesh *mesh);
 
+typedef sulfur_vec3d (*sulfur_convex_support_f64)(const void *shape, sulfur_vec3d direction);
+
+typedef struct sulfur_convex_proximity_f64 {
+    sulfur_vec3d point_a, point_b, normal;
+    double separation;
+} sulfur_convex_proximity_f64;
+
+sulfur_status sulfur_convex_proximity_query_f64(sulfur_convex_support_f64 support_a, const void *a,
+    sulfur_convex_support_f64 support_b, const void *b, unsigned dimensions, sulfur_vec3d initial_axis,
+    double tolerance, sulfur_convex_proximity_f64 *result);
+
 typedef struct sulfur_collision_pair {
     uint32_t a;
     uint32_t b;

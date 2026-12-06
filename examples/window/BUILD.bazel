@@ -51,7 +51,7 @@ cc_library(
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     deps = [
         "//examples/graphics:showcase_headers", "//:sulfur_graphics", "//:sulfur_input",
-        "//:sulfur_math_native", "//:sulfur_window",
+        "//:sulfur_math_native", "//:sulfur_physics", "//:sulfur_window",
     ],
     visibility = ["//examples/graphics:__pkg__"],
 )

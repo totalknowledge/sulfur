@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <sulfur/animation.h>
 #include <sulfur/format/model.h>
+#include <sulfur/physics.h>
 #include <sulfur/format/x3d_static_scene.h>
 
 #ifdef __cplusplus
@@ -73,6 +74,20 @@ typedef struct sulfur_scene_document_info {
     bool interactive;
 } sulfur_scene_document_info;
 
+typedef struct sulfur_scene_document_physics_collection {
+    const char *name;
+    sulfur_vec3d gravity;
+    int axes[3];
+    double meters_per_unit, kilograms_per_unit;
+    uint32_t solver_iterations;
+} sulfur_scene_document_physics_collection;
+
+typedef struct sulfur_scene_document_physics_visitor {
+    sulfur_status (*collection)(void *user, const sulfur_scene_document_physics_collection *collection);
+    sulfur_status (*body)(void *user, const char *name, const sulfur_physics_body_desc *body);
+    void *user;
+} sulfur_scene_document_physics_visitor;
+
 typedef enum sulfur_scene_document_pointer_phase {
     SULFUR_SCENE_DOCUMENT_POINTER_MOVE,
     SULFUR_SCENE_DOCUMENT_POINTER_PRESS,
@@ -118,6 +133,9 @@ sulfur_status sulfur_scene_document_get_info(const sulfur_scene_document *docume
 sulfur_status sulfur_scene_document_get_diagnostic(const sulfur_scene_document *document, size_t index,
     sulfur_scene_document_diagnostic *diagnostic);
 const sulfur_scene_asset *sulfur_scene_document_get_scene(const sulfur_scene_document *document);
+
+sulfur_status sulfur_scene_document_visit_physics(const sulfur_scene_document *document,
+    const sulfur_scene_document_physics_visitor *visitor, sulfur_scene_document_diagnostic *diagnostic);
 
 sulfur_status sulfur_scene_document_instance_create(const sulfur_scene_document *document,
     sulfur_scene_instance **instance);

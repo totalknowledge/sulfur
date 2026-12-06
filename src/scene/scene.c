@@ -86,7 +86,8 @@ struct definition_state {
 
 struct spatial_state {
     sulfur_scene_placement placement;
-    sulfur_mat4d local, world;
+    sulfur_mat4d local, world, external_world;
+    const void *world_authority;
     uint64_t frame_revision;
     bool precise_local;
 };
@@ -1554,7 +1555,9 @@ void sulfur_scene_instance_reset(sulfur_scene_instance *instance)
         instance->nodes[i] = (struct node_state){.parent = node->parent, .visible = node->visible,
             .exclude_from_shadows = node->exclude_from_shadows};
         if (instance->spatial != NULL) {
-            instance->spatial[i] = (struct spatial_state){.placement = node->placement};
+            const struct spatial_state previous = instance->spatial[i];
+            instance->spatial[i] = (struct spatial_state){.placement = node->placement,
+                .external_world = previous.external_world, .world_authority = previous.world_authority};
             instance->framed += node->placement.frame != NULL;
         }
         const sulfur_scene_mesh *mesh = sulfur_scene_node_mesh(instance, i);
@@ -1654,6 +1657,38 @@ sulfur_status sulfur_scene_instance_set_local_f64(sulfur_scene_instance *instanc
         }
     }
     return status;
+}
+
+sulfur_status sulfur_scene_instance_set_external_world(sulfur_scene_instance *instance, uint32_t occurrence,
+    const void *authority, const sulfur_mat4d *transform)
+{
+    if (!valid_node(instance, occurrence) || authority == NULL ||
+        (transform != NULL && !sulfur_transform_is_affine_f64(*transform))) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (transform == NULL && instance->spatial == NULL) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    const sulfur_status status = enable_spatial(instance);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    struct spatial_state *state = &instance->spatial[occurrence];
+    if (state->world_authority != NULL && state->world_authority != authority) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    if (transform != NULL) {
+        if (state->world_authority != authority ||
+            memcmp(&state->external_world, transform, sizeof(*transform)) != 0) {
+            state->external_world = *transform;
+            state->world_authority = authority;
+            dirty(instance, occurrence);
+        }
+    } else if (state->world_authority != NULL) {
+        state->world_authority = NULL;
+        dirty(instance, occurrence);
+    }
+    return SULFUR_STATUS_SUCCESS;
 }
 
 sulfur_status sulfur_scene_instance_get_local_f64(const sulfur_scene_instance *instance, uint32_t node, sulfur_mat4d *local)
@@ -2000,6 +2035,10 @@ static sulfur_mat4d billboard_world(sulfur_mat4d world, sulfur_vec3f axis,
 static sulfur_status update_spatial(sulfur_scene_instance *instance, uint32_t index, uint32_t parent, double time)
 {
     struct spatial_state *state = &instance->spatial[index];
+    if (state->world_authority != NULL) {
+        state->world = state->external_world;
+        return SULFUR_STATUS_SUCCESS;
+    }
     const sulfur_scene_placement *placement = effective_placement(instance, index);
     const sulfur_mat4d *precise = effective_precise_local(instance, index);
     sulfur_mat4d local = precise != NULL ? *precise : sulfur_transform_widen_f32(*effective_local(instance, index));
@@ -2051,7 +2090,7 @@ sulfur_status sulfur_scene_instance_update_at(sulfur_scene_instance *instance, d
             }
             struct spatial_state *state = &instance->spatial[i];
             const sulfur_reference_frame *frame = effective_placement(instance, i)->frame;
-            if (frame == NULL) {
+            if (frame == NULL || state->world_authority != NULL) {
                 continue;
             }
             uint64_t revision;
@@ -2106,7 +2145,8 @@ sulfur_status sulfur_scene_instance_update_at(sulfur_scene_instance *instance, d
         if (instance->has_evaluated_camera && (source->billboard || source->lod)) {
             sulfur_mat4d world = instance->spatial != NULL ? instance->spatial[i].world :
                 sulfur_transform_widen_f32(instance->world[i]);
-            if (source->billboard) {
+            if (source->billboard &&
+                (instance->spatial == NULL || instance->spatial[i].world_authority == NULL)) {
                 const struct definition_state *edit = definition_state(instance,i);
                 const sulfur_vec3f axis = edit != NULL && edit->has_billboard_axis ? edit->billboard_axis : source->billboard_axis;
                 world = billboard_world(world,axis,&instance->evaluated_camera);

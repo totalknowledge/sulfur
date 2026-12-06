@@ -26,6 +26,12 @@ SDK_LIBRARIES = {
         "linkopts": ["-lm"],
         "symbol": "sulfur_mat4f_mul",
     },
+    "physics": {
+        "owners": [":sulfur_physics"],
+        "requires": ["compute", "math", "core"],
+        "linkopts": ["-lm"],
+        "symbol": "sulfur_physics_world_create",
+    },
     "scene": {
         "owners": [":sulfur_scene", ":sulfur_animation", ":sulfur_appearance", ":sulfur_mesh", ":sulfur_text"],
         "requires": ["math", "network", "core"],
@@ -174,6 +180,12 @@ SDK_LIBRARIES = {
         "requires": ["audio", "math", "core"],
         "linkopts": ["-l:libpipewire-0.3.so.0"],
         "symbol": "sulfur_audio_pipewire_backend",
+    },
+    "scene-physics": {
+        "owners": [":sulfur_scene_physics"],
+        "requires": ["physics", "scene", "math", "core"],
+        "linkopts": ["-lm"],
+        "symbol": "sulfur_scene_physics_create",
     },
     "scene-audio": {
         "owners": [":sulfur_scene_audio"],

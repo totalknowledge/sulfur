@@ -40,9 +40,10 @@ static const showcase_entry entries[] = {
     {"geometry", "Planar geometry", "Vertex colors, indexed shapes and translucent overlays.", &showcase_geometry, 0, false},
     {"spatial", "Spatial drawing", "Orbit a group of 3D objects in perspective and orthographic views.", &showcase_spatial, 0, true},
     {"polygons", "Polygon tessellation", "Concave contours, triangulated holes and generated texture coordinates.", &showcase_polygons, 0, false},
-    {"balls", "Bouncing balls", "Math circle contacts and fixed-step simulation in a Graphics pane.", &showcase_balls, 0, true},
+    {"balls", "Bouncing balls", "2D rigid bodies with restitution and compound walls in a native window.", &showcase_balls, 0, true},
     {"window", "Native window", "Inspect decorations and scaling. F toggles fullscreen, M maximizes and N minimizes.", &showcase_window, 0, false},
     {"vulkan_interop", "Native Vulkan interoperability", "Record a custom Vulkan pipeline against Sulfur-managed geometry.", &showcase_native, 0, true},
+    {"physics_3d", "Rigid bodies in 3D", "Watch angular motion and contact resolution as crates land.", &showcase_spatial, 1, true},
 };
 
 enum { GRAPHICS_DEMO_COUNT = 7, DEMO_COUNT = sizeof(entries) / sizeof(*entries) };

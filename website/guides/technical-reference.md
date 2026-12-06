@@ -85,7 +85,7 @@ src/memory/        Vulkan buffer allocation, mapping and transfers
 src/compute/       Vulkan computational programs and execution
 src/scheduler/     Adaptive partitioning across computational devices
 src/math/          Mathematical and numerical computation
-src/physics/       Physics and scientific simulation
+src/math/physics/  Rigid-body and scientific simulation
 src/graphics/      Vulkan graphics and visualization
 src/window/        Native window and presentation support
 src/input/         Input discovery and event handling
@@ -333,6 +333,8 @@ The native checks requested two frames per executable on an isolated Wayland com
 | `graphics:obj` | Interactive imported OBJ viewer | Existing native path retained | Yes | Two-frame native run |
 | `graphics:fbx` | Imported meshes, skin and morph animation | Uses resolved visibility, bounds and shared material variants | Yes | Two-frame native run and offscreen deformation readback |
 | `graphics:showcase -- --demo mixed_coordinates` | Four independent marker definitions and meshes | One shared definition and mesh in three frames | Yes | Two-frame native run and offscreen readback |
+| `graphics:showcase -- --demo balls` | 2D rigid bodies | Circle contacts with compound plane boundaries | Yes | Two-frame native run and offscreen readback |
+| `graphics:showcase -- --demo physics_3d` | 3D rigid bodies | Angular integration and crate contacts | Yes | Two-frame native run and offscreen readback |
 | `graphics:showcase -- --demo planetary_frames` | Moving and geodetic frames | FP64 N-body simulation with automatic execution strategy | Yes | Two-frame native run and offscreen readback |
 | `graphics:showcase -- --demo custom_coordinates` | Nonlinear mapping and warped geometry | Uses the Graphics Scene renderer | Yes | Two-frame native run and offscreen readback |
 | `graphics:showcase -- --demo procedural_forest` | Standalone example | Shared trees with independent placement and density controls | Yes | Two-frame native run and offscreen readback |
@@ -585,7 +587,8 @@ The [mathematics API](../../include/sulfur/math.h) provides hardware-independent
 - `include/sulfur/math/quaternion.h` — unit quaternion conventions (`{x, y, z, w}`), rotations, SLERP/NLERP, and batch vector rotation
 - `include/sulfur/math/transform.h` — right-handed 4×4 affine/projection transforms and batch point/direction transforms
 - `include/sulfur/math/reduction.h` — compensated sum, product, min, max, mean, dot product, and composite midpoint numerical integration
-- `include/sulfur/math/physics.h` — direct all-pairs gravitational N-body leapfrog integration
+- `include/sulfur/math/physics.h` — N-body leapfrog integration, circle stepping, electrostatics, heat diffusion and elastic vibration
+- `include/sulfur/physics.h` — independent rigid-body worlds and spatial collision queries
 - `include/sulfur/math/geometry.h` — Möller-Trumbore ray-triangle intersection, analytical ray-sphere intersection, and exact batched 3D nearest-neighbor search
 - `include/sulfur/math/statistics.h` — deterministic 2D random walk ensembles with portable counter-based PRNG
 - `include/sulfur/math/sort.h` — global sorting for `u32`, `u64`, `f32`, and `f64` with total IEEE-754 float ordering (`-Inf < negative < -0.0 < +0.0 < positive < +Inf`, `NaN` rejected without modifying input) and per-stage diagnostics via `sulfur_math_last_sort_diagnostics`
@@ -602,6 +605,107 @@ Applications pass an optional `sulfur_math_context *` (which lazily initializes 
   - **Extended Diagnostics**: `sulfur_math_diagnostics` reports queue submissions, dispatches, memory barriers, upload/readback/cross-device byte volumes, device residency, selected execution variant, and specialized-feature exclusion reasons.
 
 Remaining limitations: operation-local residency is scoped to a single public math call (transparent cross-call persistence and arbitrary user-defined computational graphs are out of scope); global radix sort executes single-device; Vulkan runtime execution under ThreadSanitizer is unsupported by external GPU drivers (unit tests run cleanly under TSan).
+
+## Rigid-body physics
+
+Include `<sulfur/physics.h>` and link `//:sulfur_physics` or the
+`sulfur-physics` SDK package. Create a context and one or more worlds.
+Each world owns its bodies, joints, event dispatcher and Math execution
+context. Serialize calls on each world. Different worlds can run
+concurrently. The specification for a body and its geometry can be
+discarded after adding it to a world. Body and joint IDs are valid only
+in their owning world and become invalid on removal.
+
+Choose 2D or 3D through `sulfur_physics_world_defaults`. In 2D use
+positions and linear vectors in XY and angular vectors along Z. The
+three signed axis indices describe the world directions for right,
+up and front. Set gravity using those world coordinates. Use coherent
+mass, length and time units for all inputs and name their physical scale
+with `kilograms_per_unit`, `meters_per_unit` and `seconds_per_unit`.
+For example, velocity is in length units per time unit and inertia is in
+mass units times squared length units. Angular values use radians.
+FP64 is the default. FP32 uses float broad-phase bounds and rounds the
+stored motion state after each substep. Contact geometry and solver
+intermediates use double precision in both modes.
+
+The world takes elapsed time in its configured time units. A positive
+`fixed_step` accumulates elapsed time and runs up to `max_steps` fixed
+steps per call. Pass zero elapsed time to drain accumulated steps. A
+zero `fixed_step` consumes the supplied duration as one step. Each step
+runs `substeps` and `solver_iterations`. Forces and torques are held
+across the fixed steps completed by the call and cleared when it commits
+a step. Impulses apply immediately. A kinematic target travels to its
+pose over the specified duration and stops on arrival. Setting its
+velocity switches it to velocity-driven motion.
+
+A body's pose is its center of mass. Each shape has a body-local pose.
+Supply several shapes for a compound. Capsules extend along their local
+Y axis. Infinite planes represent the half-space below the plane, with
+the unit normal pointing out and the offset measured along that normal.
+Triangle meshes are two-sided and supported for static and kinematic
+3D bodies. Use convex hulls or compounds for moving concave objects.
+A zero inertia component requests the estimated moment. A centered ball
+uses its analytic inertia. Other automatic estimates use the extents
+of the body's local bounds. Supply positive diagonal moments about
+the body axes when a simulation requires precise mass properties.
+
+Both bodies' layer masks must accept the other body's layers for a
+pair to interact. Trigger pairs generate events without applying
+impulses. Use `continuous` for fast objects. The world sweeps enabled
+pairs over relative linear and angular motion with a finite iteration
+budget. Increase substeps or the iteration budget for demanding motion.
+Raycasts and shape sweeps return the closest hit, with `body == 0` for
+a miss. Supply displacement over the whole cast. A hit fraction is
+between zero and one. Query normals point out of the hit shape. An
+initial overlap has fraction zero. Simulation contact normals point from
+manifold body A to body B. Overlap queries can count first by passing a
+null array and zero capacity.
+
+Subscribe to the world's Sulfur Event context using the collision,
+contact or trigger event type. Each type delivers begin, persist and end
+for a body pair. Physical pairs publish both collision and contact
+events, with manifold data in the payload. Contacts include touches
+during a fixed step, so a fast crossing can begin in one step and end
+in the next. Delivery is synchronous after commit. The world and event
+payload can be inspected during callbacks. Apply world mutations after
+delivery. A contact array returned by `sulfur_physics_world_get_contacts`
+is borrowed until the next step or body removal.
+
+### Scene and authored physics
+
+Link `//:sulfur_scene_physics` or `sulfur-scene-physics` when using a
+Scene instance. Bind a body to an occurrence with a single transform
+authority. For a scene-driven kinematic body, evaluate animation, then
+call `sulfur_scene_physics_pull` before stepping. After stepping, call
+`sulfur_scene_physics_push` and evaluate Scene before rendering.
+A physics-driven occurrence claims its evaluated world transform, so
+authored local and animation updates resume control when the binding is
+released. Scene retains its parent-child hierarchy and geometry
+transform. The bridge converts length units and signed axes using Math.
+Keep the Scene instances and the world alive until the bridge is
+destroyed. To claim an occurrence directly, use
+`sulfur_scene_instance_set_external_world` with a stable authority token.
+Pass the same token and a null transform to release the claim. Shape derivation snapshots triangle geometry or a convex hull
+from an occurrence. Explicit shapes can be attached to an occurrence
+without a mesh.
+
+`sulfur_scene_document_visit_physics` exposes authored physics through
+the generic scene document loader. The X3D adapter translates top-level
+rigid-body collections and fixed or dynamic bodies with Box and Sphere
+collidables. It provides collection units and axes, body poses, velocities
+and diagonal inertia. The visitor calls the collection callback before
+its body callbacks. A body descriptor and its shapes are valid for the
+duration of the callback. Unsupported authored fields, collidables and
+joints are reported through the scene document diagnostic.
+[Web3D rigid-body physics specification](https://www.web3d.org/specifications/X3Dv4/ISO-IEC19775-1v4-IS/Part01/components/rigidBodyPhysics.html)
+
+For native Vulkan examples, run `bazel run //examples/graphics:showcase
+-- --demo balls` or `bazel run //examples/graphics:showcase -- --demo
+physics_3d`. Both accept `--frames N` and `--headless` through the
+showcase. Run `bazel run //examples/physics:headless -- --steps 360` for
+a headless drop test with contact events. The N-body, electrostatic,
+elastic and diffusion APIs in `<sulfur/math/physics.h>` remain available
+independently of rigid-body worlds.
 
 ## Computational Benchmark Suite
 

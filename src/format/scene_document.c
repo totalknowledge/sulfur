@@ -649,6 +649,26 @@ const sulfur_scene_asset *sulfur_scene_document_get_scene(const sulfur_scene_doc
     return document->x3d != NULL ? document->x3d_api->get_scene(document->x3d) : sulfur_model_get_scene(document->model);
 }
 
+sulfur_status sulfur_scene_document_visit_physics(const sulfur_scene_document *document,
+    const sulfur_scene_document_physics_visitor *visitor, sulfur_scene_document_diagnostic *diagnostic)
+{
+    if (document == NULL || visitor == NULL || visitor->collection == NULL || visitor->body == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (diagnostic != NULL) {
+        *diagnostic = (sulfur_scene_document_diagnostic){0};
+    }
+    if (document->x3d == NULL) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    sulfur_x3d_document_diagnostic details = {0};
+    const sulfur_status status = document->x3d_api->visit_physics(document->x3d, visitor, &details);
+    if (diagnostic != NULL && status != SULFUR_STATUS_SUCCESS) {
+        from_x3d(&details, status, diagnostic);
+    }
+    return status;
+}
+
 static bool is_viewpoint(const sulfur_scene_asset *asset, uint32_t occurrence)
 {
     return asset->nodes[occurrence].camera != UINT32_MAX && sulfur_scene_occurrence_exists(asset, occurrence);

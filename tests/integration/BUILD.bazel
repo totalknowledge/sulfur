@@ -54,3 +54,10 @@ cc_test(
 )
 
 exports_files(["distribution/webtransport_consumer.c", "distribution/webtransport_credentials.sh"])
+
+cc_test(
+    name = "physics_test",
+    srcs = ["physics_test.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror", "-UNDEBUG"],
+    deps = ["//:sulfur_scene_physics", "//:sulfur_format_x3d_static_scene"],
+)

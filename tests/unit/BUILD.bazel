@@ -85,3 +85,10 @@ cc_test(
     env = {"NO_PROXY": "127.0.0.1"},
     target_compatible_with = ["@platforms//os:linux"],
 )
+
+cc_test(
+    name = "physics_test",
+    srcs = ["physics_test.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror", "-UNDEBUG"],
+    deps = ["//:sulfur_physics"],
+)

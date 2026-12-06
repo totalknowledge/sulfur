@@ -82,8 +82,16 @@ def _assert_architecture(ctx):
         if dep.name.startswith(("sulfur_format", "sulfur_graphics", "sulfur_scene", "sulfur_animation", "sulfur_window", "sulfur_ui")):
             fail("Full Math depends on a higher-level subsystem %s" % dep)
 
+    physics_deps = _dependencies(ctx.attr.physics)
+    for dependency in physics_deps:
+        if dependency.name.startswith(("sulfur_scene", "sulfur_animation", "sulfur_format", "sulfur_graphics", "sulfur_window", "sulfur_ui")):
+            fail("Physics depends on %s" % dependency)
+    for dependency in [ctx.attr.physics, ctx.attr.scene]:
+        if dependency.label not in _dependencies(ctx.attr.scene_physics):
+            fail("Scene Physics must reuse %s" % dependency.label)
+
     owners = {}
-    for path, owner in ctx.attr.full[_MathGraph].owners.to_list():
+    for path, owner in ctx.attr.physics[_MathGraph].owners.to_list():
         if path.startswith("src/mesh/"):
             fail("Math builds Mesh source %s in %s" % (path, owner))
         if path in owners:
@@ -118,7 +126,7 @@ def _arguments(files):
 
 def _test(ctx):
     _assert_architecture(ctx)
-    archives = [_archive(target) for target in [ctx.attr.core, ctx.attr.geometry, ctx.attr.full, ctx.attr.runtime, ctx.attr.scheduler_native, ctx.attr.status]]
+    archives = [_archive(target) for target in [ctx.attr.core, ctx.attr.geometry, ctx.attr.full, ctx.attr.physics, ctx.attr.runtime, ctx.attr.scheduler_native, ctx.attr.status]]
     native = ctx.executable.native_example
     scene = ctx.executable.scene_example
     full = ctx.executable.full_example
@@ -190,6 +198,8 @@ math_architecture_test = rule(
         "geometry": attr.label(aspects = [_graph]),
         "native": attr.label(aspects = [_graph]),
         "full": attr.label(aspects = [_graph]),
+        "physics": attr.label(aspects = [_graph]),
+        "scene_physics": attr.label(aspects = [_graph]),
         "scene": attr.label(aspects = [_graph]),
         "audio": attr.label(aspects = [_graph]),
         "scheduler_native": attr.label(aspects = [_graph]),

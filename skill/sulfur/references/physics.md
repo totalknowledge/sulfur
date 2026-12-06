@@ -4,9 +4,15 @@
 **Supporting Headers**: `<sulfur/math/ode.h>`, `<sulfur/math/geometry.h>`, `<sulfur/math/coordinate.h>`
 **Bazel Targets**: `//:sulfur` (required for all `<sulfur/math/physics.h>` and `<sulfur/math/ode.h>` functions); `//:sulfur_math_native` (sufficient for reference-frame kinematics and scalar ray/SDF queries)
 
-> **Important Scope Distinction**: Sulfur **does not** provide a monolithic rigid-body physics engine, constraint/joint graph, 3D narrow-phase contact manifold solver, or scene-coupled physics world. Instead, Sulfur provides verified numerical simulation kernels and geometric/kinematic building blocks over **caller-owned arrays**, leaving simulation state ownership, broad/narrow orchestration, and scene transform application under explicit application control.
+## Rigid-body worlds
 
-*(Note: `src/physics/` in the repository is an empty directory; all implemented physics kernels reside in `src/math/physics/` and are linked via `//:sulfur`.)*
+Use `<sulfur/physics.h>` with `//:sulfur_physics` or SDK
+`sulfur-physics` for 2D and 3D worlds, bodies, compound shapes, contact
+events, continuous collision detection, spatial queries and joints.
+Use `<sulfur/scene_physics.h>` with `//:sulfur_scene_physics` or
+`sulfur-scene-physics` for explicit Scene transform authority and mesh
+colliders. The [technical reference](../../../website/guides/technical-reference.md#rigid-body-physics)
+describes the simulation and its example entry points.
 
 ## 1. Higher-Level Simulation Operations (`<sulfur/math/physics.h>`)
 
@@ -68,7 +74,7 @@ Combine `<sulfur/math/physics.h>` with these existing Math APIs instead of reimp
 | **Exact 3D nearest-neighbor search** | `sulfur_nearest_neighbors_{f32,f64}` | `math/geometry.h` (`//:sulfur`) |
 | **3D Signed Distance Fields (sphere/box/capsule CSG union)** | `sulfur_sdf_eval_point_{f32,f64}` (`//:sulfur_math_native`), `sulfur_sdf_grid_{f32,f64}` (`//:sulfur`) | `math/geometry.h` |
 | **Ensemble ODE integration (RK4)** | `sulfur_ode_rk4_{f32,f64}` (`HARMONIC`, `DAMPED_HARMONIC`, `LORENZ`, `LOTKA_VOLTERRA`) | `math/ode.h` (`//:sulfur`) |
-| **3D Rigid-Body Dynamics** | **Not implemented as a turnkey solver.** Build custom rigid-body state using `sulfur_vec3d`, `sulfur_quatd`, `sulfur_mat3d_inverse` (inertia tensor inversion), `sulfur_aabb_detect_collisions_*`, and `sulfur_sdf_*` / ray queries, or report the gap if general convex contact manifolds are required. | — |
+| **2D and 3D Rigid-Body Dynamics** | `sulfur_physics_world_step` owns body integration, contacts, constraints and event delivery. | `physics.h` (`//:sulfur_physics`) |
 
 ## 3. Workflows: Headless Simulation and Optional Vulkan Visualization
 
@@ -80,5 +86,5 @@ Combine `<sulfur/math/physics.h>` with these existing Math APIs instead of reimp
 
 ### Coupled Simulation + Vulkan Visualization
 Keep simulation state authoritative on its own arrays or `sulfur_scene_instance` placements, never coupling physics math to frame rate:
-- **2D Planar Example (`examples/window/balls.c`)**: Accumulates elapsed wall time into fixed `dt` steps calling `sulfur_circles_step_f32`, then draws circles into a `sulfur_window` target via `sulfur_graphics_fill_ellipse`.
+- **2D Planar Example (`examples/window/balls.c`)**: Steps a planar rigid-body world and draws the circle bodies in the native Vulkan showcase.
 - **3D Orbital + Reference Frame Example (`examples/graphics/coordinate_scene.c`, `bazel run //examples/graphics:showcase -- --demo planetary_frames`)**: Steps FP64 bodies with `sulfur_nbody_step_f64`, updates `sulfur_scene_instance` placements in planet-centered and rotating geodetic frames (`sulfur_scene_instance_update_at`), and renders occurrences camera-relatively via `sulfur_graphics_scene_renderer_draw` (`//:sulfur_graphics_scene`).

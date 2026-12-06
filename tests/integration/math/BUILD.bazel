@@ -35,6 +35,8 @@ math_architecture_test(
     graphics_scene = "//:sulfur_graphics_scene",
     native = "//:sulfur_math_native",
     native_example = "//examples/math:primitives",
+    physics = "//:sulfur_physics",
+    scene_physics = "//:sulfur_scene_physics",
     runtime = "//:sulfur_execution_runtime",
     scene = "//:sulfur_scene",
     scene_example = "//examples/scene:shared_hierarchy",

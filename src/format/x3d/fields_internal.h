@@ -75,6 +75,8 @@ typedef struct sulfur_x3d_scene_document_api {
     typeof(sulfur_x3d_runtime_step) *runtime_step;
     typeof(sulfur_x3d_runtime_take_inline) *runtime_take_inline;
     typeof(sulfur_x3d_select_viewpoint_at) *select_viewpoint_at;
+    sulfur_status (*visit_physics)(const sulfur_x3d *model,
+        const sulfur_scene_document_physics_visitor *visitor, sulfur_x3d_document_diagnostic *diagnostic);
 } sulfur_x3d_scene_document_api;
 
 const sulfur_x3d_scene_document_api *sulfur_x3d_scene_document_adapter(void);

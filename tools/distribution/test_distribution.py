@@ -210,6 +210,8 @@ def modular_capabilities(cwd, sdk, config):
     scene = cwd / "load_scene.c"
     pane = cwd / "virtual_pane.c"
     video = cwd / "round_trip_test.c"
+    physics = cwd / "physics_test.c"
+    shutil.copy2(ROOT / "tests/unit" / physics.name, physics)
     shutil.copy2(ROOT / "tests/integration/video" / video.name, video)
     scene.write_text(r"""
 #include <assert.h>
@@ -301,6 +303,15 @@ int main(void)
             if static and "format-x3d" in installed:
                 consumer(scene, cwd, sdk, ["sulfur-format-x3d"], {}, static=True, mono=False, args=["x3d"])
             print(f"PASS: {linkage} GLB scene loading with independent X3D availability")
+        if "physics" in installed:
+            math = sdk / "include/sulfur/physics.h"
+            physics_package = sdk / "lib/pkgconfig/sulfur-physics.pc"
+            physics_library = sdk / ("lib/libsulfur-physics.a" if static else f"lib/libsulfur-physics.so.{VERSION}")
+            require(math.is_file() and physics_package.is_file() and physics_library.is_file(),
+                    f"missing {linkage} Physics SDK artifacts")
+            consumer(physics, cwd, sdk, ["sulfur-physics"], {}, static=static, mono=False,
+                     forbidden=r"libsulfur-(?:scene|graphics|window|pane|ui|format-|network|embed)")
+            print(f"PASS: {linkage} headless rigid-body simulation with the scoped Physics package")
         if "pane" in installed:
             consumer(pane, cwd, sdk, ["sulfur-pane"], {}, static=static, mono=False,
                      forbidden=r"libsulfur-(?:window|format-|video|audio|embed)|libwayland|libxkbcommon")
@@ -355,6 +366,7 @@ def main():
                 consumer(sources[0], cwd, sdk, [aggregate, *adapters], runtimes, static=static, mono=mono)
                 consumer(sources[1], cwd, sdk, [aggregate] if mono else ["sulfur-format-model", "sulfur-graphics"], runtimes, static=static, mono=mono)
                 if mono:
+                    consumer(cwd / "physics_test.c", cwd, sdk, [aggregate], {}, static=static, mono=True)
                     consumer(cwd / "round_trip_test.c", cwd, sdk, [aggregate], runtimes, static=static, mono=True)
                 print(f"PASS: {'monolithic' if mono else 'modular'} {'static' if static else 'shared'} external consumers")
 
