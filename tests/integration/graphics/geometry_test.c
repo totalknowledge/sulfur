@@ -48,7 +48,7 @@ static int run_binary(char *const argv[], bool clear_wayland)
     assert_true(pid >= 0);
     if (pid == 0) {
         if (clear_wayland) {
-            (void)unsetenv("WAYLAND_DISPLAY");
+            (void)setenv("WAYLAND_DISPLAY", "/nonexistent/sulfur-wayland.sock", 1);
             (void)unsetenv("WAYLAND_SOCKET");
             (void)unsetenv("DISPLAY");
         }

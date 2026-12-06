@@ -12,11 +12,12 @@ cc_library(
         "geometry_shadows.c",
         "geometry_shared.c",
     ],
-    hdrs = ["geometry_gallery.h"],
+    hdrs = ["geometry_gallery.h", "gallery_arrows.h"],
     visibility = ["//tests/integration/graphics:__pkg__"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     linkopts = ["-lm"],
     deps = [
+        "//:sulfur_format_visual",
         "//:sulfur_event",
         "//:sulfur_format_image",
         "//:sulfur_mesh",
@@ -37,15 +38,6 @@ cc_binary(
     srcs = ["geometry.c"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     deps = [":geometry_lib"],
-    visibility = ["//examples:__pkg__", "//tests/integration/graphics:__pkg__"],
-)
-
-cc_binary(
-    name = "graphics_demo",
-    srcs = ["graphics_demo.c"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    linkopts = ["-lm"],
-    deps = ["//:sulfur_graphics", "//:sulfur_window"],
     visibility = ["//examples:__pkg__", "//tests/integration/graphics:__pkg__"],
 )
 
@@ -70,11 +62,12 @@ cc_library(
         "images_png.c",
         "images_svg.c",
     ],
-    hdrs = ["images.h"],
+    hdrs = ["images.h", "gallery_arrows.h"],
     visibility = ["//tests/integration/graphics:__pkg__"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     linkopts = ["-lm"],
     deps = [
+        "//:sulfur_format_visual",
         "//:sulfur_animation",
         "//:sulfur_event",
         "//:sulfur_format_image",
@@ -99,11 +92,12 @@ cc_binary(
 
 cc_binary(
     name = "obj",
-    srcs = ["obj.c"],
+    srcs = ["obj.c", "gallery_arrows.h"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     data = [":obj_assets"],
     linkopts = ["-lm"],
-    deps = ["//:sulfur_graphics_obj", "//:sulfur_window", "//:sulfur_input"],
+    deps = ["//:sulfur_format_model", "//:sulfur_format_scene_document", "//:sulfur_format_visual",
+            "//:sulfur_graphics_scene", "//:sulfur_window", "//:sulfur_input", "//:sulfur_ui"],
     visibility = ["//examples:__pkg__", "//tests/integration/graphics:__pkg__"],
 )
 
@@ -121,39 +115,33 @@ filegroup(
 
 cc_binary(
     name = "fbx",
-    srcs = ["fbx.c"],
+    srcs = ["fbx.c", "gallery_arrows.h"],
     data = [":fbx_assets"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    deps = ["//:sulfur_event", "//:sulfur_format_fbx", "//:sulfur_graphics_scene", "//:sulfur_input", "//:sulfur_window"],
+    deps = ["//:sulfur_event", "//:sulfur_format_fbx", "//:sulfur_format_model", "//:sulfur_format_scene_document", "//:sulfur_format_visual", "//:sulfur_graphics_scene", "//:sulfur_input", "//:sulfur_ui", "//:sulfur_window"],
     visibility = ["//examples:__pkg__", "//tests/integration/graphics:__pkg__"],
 )
 
-[
-    cc_binary(
-        name = name,
-        srcs = ["coordinate_scene.c"],
-        copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-        local_defines = ["COORDINATE_EXAMPLE=" + str(mode)],
-        deps = ["//:sulfur", "//:sulfur_event", "//:sulfur_graphics_scene", "//:sulfur_input", "//:sulfur_scene", "//:sulfur_window"],
-        visibility = ["//examples:__pkg__", "//tests/integration/graphics:__pkg__"],
-    )
-    for name, mode in [("mixed_coordinates", 0), ("planetary_frames", 1), ("custom_coordinates", 2)]
-]
+cc_library(
+    name = "showcase_headers",
+    hdrs = ["showcase.h"],
+    deps = ["//:sulfur_graphics", "//:sulfur_window"],
+    visibility = ["//examples/window:__pkg__"],
+)
 
-[
-    cc_binary(
-        name = name,
-        srcs = ["shared_occurrences.c"],
-        copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-        local_defines = ["SHARED_SCENE_EXAMPLE=" + str(mode)],
-        deps = [
-            "//:sulfur_animation", "//:sulfur_event", "//:sulfur_graphics_scene",
-            "//:sulfur_input", "//:sulfur_scene", "//:sulfur_window", "//tests/integration:visual_options",
-        ],
-        visibility = ["//examples:__pkg__", "//tests/integration/graphics:__pkg__"],
-    )
-    for name, mode in [("procedural_forest", 0), ("shared_buildings", 1), ("shared_animation", 2)]
-]
+cc_binary(
+    name = "showcase",
+    srcs = ["showcase.c", "gallery_arrows.h", "coordinate_scene.c", "graphics_demo.c", "shared_occurrences.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    linkopts = ["-lm"],
+    deps = [
+        ":showcase_headers", "//examples/window:showcase_demos", "//:sulfur_animation",
+        "//:sulfur_event", "//:sulfur_format_visual", "//:sulfur_graphics_scene",
+        "//:sulfur_input", "//:sulfur_math_native", "//:sulfur_scene", "//:sulfur_ui",
+        "//tests/integration:visual_options",
+    ],
+    visibility = ["//examples:__pkg__", "//tests/integration/graphics:__pkg__"],
+)
 
 cc_library(
     name = "x3d_remote",
@@ -161,12 +149,12 @@ cc_library(
     hdrs = ["x3d_remote.h"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     visibility = ["//tests/unit:__pkg__"],
-    deps = ["//:sulfur_format_x3d_static_scene", "//:sulfur_network"],
+    deps = ["//:sulfur_format_scene_document", "//:sulfur_format_x3d", "//:sulfur_network"],
 )
 
 cc_binary(
     name = "x3d",
-    srcs = ["x3d.c"],
+    srcs = ["x3d.c", "gallery_arrows.h"],
     data = [
         "//:sulfur_embed_javascript_worker",
         "cameras/SulfurTimeSensors.x3d",
@@ -176,7 +164,7 @@ cc_binary(
         "nurbs/SulfurNurbs.x3d",
     ],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    deps = ["//:sulfur_animation", "//:sulfur_audio", "//:sulfur_audio_pipewire", "//:sulfur_event", "//:sulfur_network", "//:sulfur_format_svg", "//:sulfur_format_x3d_static_scene", "//:sulfur_graphics", "//:sulfur_graphics_scene",
+    deps = ["//:sulfur_animation", "//:sulfur_audio", "//:sulfur_audio_pipewire", "//:sulfur_event", "//:sulfur_network", "//:sulfur_format_visual", "//:sulfur_format_scene_document", "//:sulfur_format_x3d_static_scene", "//:sulfur_graphics", "//:sulfur_graphics_scene",
             ":x3d_remote", "//:sulfur_input", "//:sulfur_math_native", "//:sulfur_ui", "//:sulfur_window", "//tests/integration:visual_options"],
     linkopts = ["-lpthread"],
     visibility = ["//examples:__pkg__", "//tests/integration/graphics:__pkg__"],

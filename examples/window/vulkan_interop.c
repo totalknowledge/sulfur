@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
-#include "tests/integration/visual_example.h"
+#include "examples/graphics/showcase.h"
+#include <stdlib.h>
 
 #include <sulfur/graphics.h>
 #include <sulfur/window.h>
@@ -268,144 +269,38 @@ static void destroy_state(interop_state *state)
     }
 }
 
-static sulfur_status run_headless(void)
+
+struct interop_demo {
+    interop_state interop;
+    sulfur_graphics_geometry *geometry;
+};
+
+static sulfur_status open_demo(const showcase_frame *frame, unsigned mode, void **state)
 {
-    sulfur_graphics_context *graphics = NULL;
-    sulfur_pane *pane = NULL;
-    sulfur_graphics_geometry *geometry = NULL;
-    sulfur_graphics_target *target = NULL;
-    interop_state state = {0};
-    bool frame_complete = false;
-    sulfur_status status = sulfur_graphics_context_create(&graphics);
-    if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_pane_create_virtual(graphics, 256U, 256U, &pane);
-    }
-    if (status == SULFUR_STATUS_SUCCESS) {
-        status = make_geometry(graphics, &geometry);
-    }
-    if (status == SULFUR_STATUS_SUCCESS) {
-        status = prepare_state(graphics, geometry, &state);
-    }
-    if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_pane_frame_begin(pane, &target);
-    }
-    if (status == SULFUR_STATUS_SUCCESS) {
-        status = draw_frame(target, geometry, &state);
-    }
-    if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_pane_frame_end(pane);
-        frame_complete = status == SULFUR_STATUS_SUCCESS;
-    }
-    if (status == SULFUR_STATUS_SUCCESS) {
-        status = state.status;
-    }
-    if (frame_complete) {
-        sulfur_status end = sulfur_graphics_target_wait(target);
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = end;
-        }
-    }
-    destroy_state(&state);
-    if (geometry != NULL) {
-        sulfur_status end = sulfur_graphics_geometry_destroy(geometry);
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = end;
-        }
-    }
-    sulfur_pane_destroy(pane);
-    if (graphics != NULL) {
-        sulfur_status end = sulfur_graphics_context_destroy(graphics);
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = end;
-        }
-    }
+    (void)mode;
+    struct interop_demo *demo = calloc(1, sizeof(*demo));
+    *state = demo;
+    if (demo == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    sulfur_status status = make_geometry(frame->graphics, &demo->geometry);
+    if (status == SULFUR_STATUS_SUCCESS)
+        status = prepare_state(frame->graphics, demo->geometry, &demo->interop);
     return status;
 }
 
-int main(int argc, char **argv)
+static sulfur_status draw_demo(void *state, const showcase_frame *frame)
 {
-    const bool headless = argc == 2 && strcmp(argv[1], "--headless") == 0;
-    uint32_t frames = 0U;
-    if (!headless && !sulfur_example_frame_options(argc, argv, &frames)) {
-        fputs("Usage: vulkan_interop [--frames N | --headless]\n", stderr);
-        return 2;
-    }
-    if (headless) {
-        const sulfur_status status = run_headless();
-        if (status != SULFUR_STATUS_SUCCESS) {
-            fprintf(stderr, "Offscreen frame failed: %s\n", sulfur_status_string(status));
-            return 1;
-        }
-        puts("Offscreen Vulkan frame completed.");
-        return 0;
-    }
-    sulfur_window_context *context = NULL;
-    sulfur_window *window = NULL;
-    sulfur_graphics_context *graphics = NULL;
-    sulfur_graphics_geometry *geometry = NULL;
-    sulfur_graphics_target *target = NULL;
-    sulfur_graphics_target *last_target = NULL;
-    interop_state state = {0};
-    sulfur_status status = sulfur_window_context_create(&context);
-    sulfur_window_config config;
-    sulfur_window_config_default(&config);
-    config.title = "Sulfur Vulkan Interop";
-    config.width = 800U;
-    config.height = 600U;
-    if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_window_create(context, &config, &window);
-    }
-    if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_window_context_get_graphics(context, &graphics);
-    }
-    if (status == SULFUR_STATUS_SUCCESS) {
-        status = make_geometry(graphics, &geometry);
-    }
-    if (status == SULFUR_STATUS_SUCCESS) {
-        status = prepare_state(graphics, geometry, &state);
-    }
-    const struct timespec delay = {.tv_nsec = 16000000L};
-    uint32_t presented = 0U;
-    while (status == SULFUR_STATUS_SUCCESS && !sulfur_window_should_close(window) && (frames == 0U || presented < frames)) {
-        status = sulfur_window_poll_events(context);
-        target = NULL;
-        if (status == SULFUR_STATUS_SUCCESS && !sulfur_window_should_close(window)) {
-            status = sulfur_window_frame_begin(window, &target);
-        }
-        if (status == SULFUR_STATUS_SUCCESS && target != NULL) {
-            status = draw_frame(target, geometry, &state);
-        }
-        if (status == SULFUR_STATUS_SUCCESS && target != NULL) {
-            status = sulfur_window_frame_end(window);
-            presented += status == SULFUR_STATUS_SUCCESS;
-            if (status == SULFUR_STATUS_SUCCESS) {
-                last_target = target;
-            }
-        }
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = state.status;
-        }
-        (void)nanosleep(&delay, NULL);
-    }
-    if (last_target != NULL) {
-        sulfur_status end = sulfur_graphics_target_wait(last_target);
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = end;
-        }
-    }
-    destroy_state(&state);
-    sulfur_window_destroy(window);
-    if (geometry != NULL) {
-        sulfur_status end = sulfur_graphics_geometry_destroy(geometry);
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = end;
-        }
-    }
-    sulfur_window_context_destroy(context);
-    if (status != SULFUR_STATUS_SUCCESS) {
-        fprintf(stderr, "Vulkan interop example failed: %s\n",
-                sulfur_status_string(status));
-        return 1;
-    }
-    return 0;
+    struct interop_demo *demo = state;
+    return draw_frame(frame->target, demo->geometry, &demo->interop);
 }
+
+static sulfur_status close_demo(void *state)
+{
+    struct interop_demo *demo = state;
+    destroy_state(&demo->interop);
+    const sulfur_status status = demo->geometry != NULL ? sulfur_graphics_geometry_destroy(demo->geometry) :
+        SULFUR_STATUS_SUCCESS;
+    free(demo);
+    return status;
+}
+
+const showcase_demo showcase_native = {.open = open_demo, .draw = draw_demo, .close = close_demo};

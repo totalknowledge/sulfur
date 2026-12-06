@@ -1,5 +1,7 @@
 # glTF and GLB API inventory
 
+This guide records a glTF implementation phase. See the [current generic Scene API workflow](technical-reference.md#format-independent-scene-documents) for application loading and SDK dependencies.
+
 The native glTF adapter is available through `//:sulfur_format_gltf`.
 The same adapter parses glTF JSON and GLB and uses the shared Mesh and Scene
 targets to build static models. Both common model loaders publish a native
@@ -211,5 +213,5 @@ is destroyed. The scene records glTF's right-handed axes and meters.
 To build and verify the Linux SDK, run `./scripts/distribute`. Use
 `--subsystem format` to stage Format and its dependencies. The SDK includes
 the complete public header tree and the cgltf license. See the
-[distribution instructions](../README.md#linux-sdk-distribution) for
+[distribution instructions](technical-reference.md#linux-sdk-distribution) for
 external application linking and verification.

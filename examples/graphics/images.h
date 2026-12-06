@@ -62,8 +62,9 @@ typedef struct images_external_asset {
     char display_name[128];
     char format_name[32];
     images_demo_kind preferred_demo;
-    sulfur_image *image;
-    sulfur_svg *svg;
+    sulfur_visual *visual;
+    const sulfur_image *image;
+    const sulfur_svg *svg;
     bool loaded;
 } images_external_asset;
 
@@ -117,7 +118,8 @@ typedef struct images_jpeg_demo {
 } images_jpeg_demo;
 
 typedef struct images_svg_demo {
-    sulfur_svg *owned_artwork;
+    sulfur_visual *owned_artwork;
+    const sulfur_visual *visual;
     const sulfur_svg *artwork;
     sulfur_svg *icon;
     sulfur_svg_info artwork_info;
@@ -151,7 +153,6 @@ typedef struct images_gallery {
     sulfur_input_context *input;
     sulfur_window_context *windows;
     sulfur_window *window;
-    sulfur_pane *pane;
     sulfur_pane *layout_root;
     sulfur_pane *toolbar;
     sulfur_pane *scale_caption;
@@ -159,8 +160,9 @@ typedef struct images_gallery {
     sulfur_pane *rows[IMAGES_CARDS_PER_ROW];
     sulfur_pane *cards[IMAGES_CARD_COUNT];
     sulfur_graphics_context *graphics;
-    sulfur_graphics_target *offscreen;
+    sulfur_graphics_target *offscreen, *last_target;
     sulfur_ui_context *ui;
+    sulfur_visual *arrows[2];
     sulfur_ui_button *prev_button;
     sulfur_ui_button *next_button;
     sulfur_ui_button *filter_button;
@@ -170,7 +172,7 @@ typedef struct images_gallery {
     uint64_t window_id;
     uint32_t switch_count;
     bool headless;
-    bool redraw;
+    bool redraw, presented;
     sulfur_status pending_status;
 } images_gallery;
 
@@ -214,7 +216,7 @@ sulfur_status images_jpeg_draw(sulfur_graphics_target *target, const images_jpeg
 
 sulfur_status images_svg_prepare(sulfur_graphics_context *graphics,
     const images_external_asset *external, const images_view_state *view, images_svg_demo *demo);
-sulfur_status images_svg_sync(sulfur_graphics_context *graphics, sulfur_pane *pane,
+sulfur_status images_svg_sync(sulfur_graphics_context *graphics,
     images_svg_demo *demo, const images_view_state *view);
 sulfur_status images_svg_destroy(images_svg_demo *demo);
 sulfur_status images_svg_draw(sulfur_graphics_target *target, const images_svg_demo *demo,

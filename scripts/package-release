@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# != 1 ]]; then
+    printf 'Usage: %s OUTPUT_DIRECTORY\n' "$0" >&2
+    exit 2
+fi
+
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+version=$(PYTHONPATH="$root/tools/distribution" python3 -B -c 'from distribution import VERSION; print(VERSION)')
+if [[ ${GITHUB_REF_TYPE:-} == tag && ${GITHUB_REF_NAME#v} != "$version" ]]; then
+    printf 'Version tag %s does not match MODULE.bazel version %s\n' "$GITHUB_REF_NAME" "$version" >&2
+    exit 1
+fi
+
+mkdir -p -- "$1"
+output=$(cd -- "$1" && pwd)
+name="sulfur-$version-linux-x86_64"
+work=$(mktemp -d "${TMPDIR:-/tmp}/sulfur-release.XXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+
+cd -- "$root"
+./scripts/distribute --monolithic --bazel-option=--config=release --output "$work/staging/$name"
+source_date_epoch=$(git log -1 --format=%ct)
+tar --sort=name --mtime="@$source_date_epoch" --owner=0 --group=0 --numeric-owner \
+    -C "$work/staging" -czf "$work/$name.tar.gz" "$name"
+
+mkdir "$work/extracted"
+tar -xzf "$work/$name.tar.gz" -C "$work/extracted"
+sdk="$work/extracted/$name"
+python3 -B tools/distribution/validate_distribution.py --monolithic --output "$sdk"
+external=$("${BAZEL:-bazel}" info output_base)/external
+python3 -B tools/distribution/test_distribution.py --output "$sdk" \
+    --python-home "$external/+http_archive+cpython_embed" \
+    --java-home "$external/+http_archive+temurin_embed"
+
+(
+    cd -- "$work"
+    sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+    sha256sum -c "$name.tar.gz.sha256"
+)
+mv -- "$work/$name.tar.gz" "$work/$name.tar.gz.sha256" "$output/"

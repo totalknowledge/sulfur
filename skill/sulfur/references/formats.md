@@ -231,4 +231,4 @@ strings valid through `sulfur_gltf_document_destroy`.
 
 Required unsupported extensions are reported by
 `sulfur_gltf_document_validate`. Phase 1 supports inspection and core buffer
-reads. See `docs/gltf-phase1-api.md` for API and distribution boundaries.
+reads. See `website/guides/gltf-phase1-api.md` for API and distribution boundaries.

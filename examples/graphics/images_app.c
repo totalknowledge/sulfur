@@ -1,12 +1,14 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "examples/graphics/images.h"
+#include "examples/graphics/gallery_arrows.h"
 #include "tests/integration/visual_example.h"
 
 #include <ctype.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <unistd.h>
 
 static const images_demo_entry demo_manifest[IMAGES_DEMO_COUNT] = {
@@ -233,7 +235,7 @@ void images_resolve_bundled_asset(const char *relative, char *out, size_t capaci
 
 void images_resolve_external_path(const char *input, char *out, size_t capacity)
 {
-    if (input[0] == '/') {
+    if (input[0] == '/' || input[strcspn(input, ":/")] == ':') {
         snprintf(out, capacity, "%s", input);
         return;
     }
@@ -262,6 +264,9 @@ static void extract_basename(const char *path, char *out, size_t capacity)
 
 static const char *infer_raster_format(const char *path)
 {
+    if (has_suffix_ignore_case(path, ".webp") || strncasecmp(path, "data:image/webp", 15) == 0) {
+        return "WebP";
+    }
     if (has_suffix_ignore_case(path, ".bmp")) {
         return "BMP";
     }
@@ -280,53 +285,38 @@ sulfur_status images_external_load(const char *path, images_external_asset *asse
     images_resolve_external_path(path, asset->resolved_path, sizeof(asset->resolved_path));
     extract_basename(asset->resolved_path, asset->display_name, sizeof(asset->display_name));
 
-    sulfur_status status = SULFUR_STATUS_SUCCESS;
-    if (has_suffix_ignore_case(asset->resolved_path, ".svg")) {
-        status = sulfur_svg_load_file(asset->resolved_path, &asset->svg);
-        if (status == SULFUR_STATUS_SUCCESS) {
+    sulfur_status status = sulfur_visual_load(asset->resolved_path, &asset->visual);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        asset->svg = sulfur_visual_get_svg(asset->visual);
+        asset->image = sulfur_visual_get_image(asset->visual);
+        if (asset->svg != NULL) {
             snprintf(asset->format_name, sizeof(asset->format_name), "SVG");
             asset->preferred_demo = IMAGES_DEMO_SVG;
-            asset->loaded = true;
-            return SULFUR_STATUS_SUCCESS;
-        }
-    } else {
-        status = sulfur_image_load_file(asset->resolved_path, NULL, &asset->image);
-        if (status == SULFUR_STATUS_UNSUPPORTED || status == SULFUR_STATUS_INVALID_ARGUMENT) {
-            if (sulfur_svg_load_file(asset->resolved_path, &asset->svg) == SULFUR_STATUS_SUCCESS) {
-                snprintf(asset->format_name, sizeof(asset->format_name), "SVG");
-                asset->preferred_demo = IMAGES_DEMO_SVG;
-                asset->loaded = true;
-                return SULFUR_STATUS_SUCCESS;
-            }
-        }
-        if (status == SULFUR_STATUS_SUCCESS) {
+        } else {
             sulfur_image_info info;
             status = sulfur_image_get_info(asset->image, &info);
-            if (status == SULFUR_STATUS_SUCCESS && info.pixel_format != SULFUR_IMAGE_RGBA8) {
-                sulfur_image_destroy(asset->image);
-                asset->image = NULL;
+            if (status == SULFUR_STATUS_SUCCESS && info.pixel_format != SULFUR_IMAGE_RGBA8)
                 status = SULFUR_STATUS_UNSUPPORTED;
+            if (status == SULFUR_STATUS_SUCCESS) {
+                sulfur_image_jpeg_info jpeg;
+                sulfur_image_png_info png;
+                if (sulfur_image_get_jpeg_info(asset->image, &jpeg) == SULFUR_STATUS_SUCCESS) {
+                    snprintf(asset->format_name, sizeof(asset->format_name), "JPEG");
+                    asset->preferred_demo = IMAGES_DEMO_JPEG;
+                } else if (sulfur_image_get_png_info(asset->image, &png) == SULFUR_STATUS_SUCCESS) {
+                    snprintf(asset->format_name, sizeof(asset->format_name), "PNG");
+                    asset->preferred_demo = IMAGES_DEMO_PNG;
+                } else {
+                    snprintf(asset->format_name, sizeof(asset->format_name), "%s",
+                        infer_raster_format(asset->resolved_path));
+                    asset->preferred_demo = strcmp(asset->format_name, "WebP") == 0 ?
+                        IMAGES_DEMO_WEBP : IMAGES_DEMO_PNG;
+                }
             }
         }
         if (status == SULFUR_STATUS_SUCCESS) {
-            sulfur_image_jpeg_info jpeg_info;
-            sulfur_image_png_info png_info;
-            if (sulfur_image_get_jpeg_info(asset->image, &jpeg_info) == SULFUR_STATUS_SUCCESS) {
-                snprintf(asset->format_name, sizeof(asset->format_name), "JPEG");
-                asset->preferred_demo = IMAGES_DEMO_JPEG;
-            } else if (sulfur_image_get_png_info(asset->image, &png_info) == SULFUR_STATUS_SUCCESS) {
-                snprintf(asset->format_name, sizeof(asset->format_name), "PNG");
-                asset->preferred_demo = IMAGES_DEMO_PNG;
-            } else if (has_suffix_ignore_case(asset->resolved_path, ".webp")) {
-                snprintf(asset->format_name, sizeof(asset->format_name), "WebP");
-                asset->preferred_demo = IMAGES_DEMO_WEBP;
-            } else {
-                snprintf(asset->format_name, sizeof(asset->format_name), "%s",
-                    infer_raster_format(asset->resolved_path));
-                asset->preferred_demo = IMAGES_DEMO_PNG;
-            }
             asset->loaded = true;
-            return SULFUR_STATUS_SUCCESS;
+            return status;
         }
     }
 
@@ -342,8 +332,7 @@ void images_external_destroy(images_external_asset *asset)
     if (asset == NULL) {
         return;
     }
-    sulfur_image_destroy(asset->image);
-    sulfur_svg_destroy(asset->svg);
+    sulfur_visual_destroy(asset->visual);
     *asset = (images_external_asset){0};
 }
 
@@ -466,11 +455,8 @@ sulfur_status images_draw_sprite_slot(sulfur_graphics_target *target,
 
 static sulfur_status release_active_demo(images_gallery *gallery)
 {
-    if (gallery->pane != NULL) {
-        (void)sulfur_pane_invalidate(gallery->pane);
-    }
-    if (gallery->offscreen != NULL) {
-        const sulfur_status wait = sulfur_graphics_target_wait(gallery->offscreen);
+    if (gallery->last_target != NULL) {
+        const sulfur_status wait = sulfur_graphics_target_wait(gallery->last_target);
         if (wait != SULFUR_STATUS_SUCCESS) {
             return wait;
         }
@@ -507,11 +493,11 @@ static sulfur_status sync_control_states(images_gallery *gallery)
         "Filter: Nearest" : "Filter: Linear");
     if (status == SULFUR_STATUS_SUCCESS) {
         const bool has_sprites = gallery->selected != IMAGES_DEMO_JPEG;
-        status = sulfur_ui_control_set_enabled(
+        status = sulfur_ui_control_set_visible(
             sulfur_ui_checkbox_control(gallery->edges_checkbox), has_sprites);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_ui_control_set_enabled(
+        status = sulfur_ui_control_set_visible(
             sulfur_ui_checkbox_control(gallery->theme_checkbox),
             gallery->selected == IMAGES_DEMO_SVG);
     }
@@ -857,9 +843,6 @@ sulfur_status images_gallery_init(images_gallery *gallery, const images_options 
                 status = sulfur_window_context_get_graphics(gallery->windows, &gallery->graphics);
             }
             if (status == SULFUR_STATUS_SUCCESS) {
-                status = sulfur_window_get_default_pane(gallery->window, &gallery->pane);
-            }
-            if (status == SULFUR_STATUS_SUCCESS) {
                 sulfur_window_info info;
                 status = sulfur_window_get_info(gallery->window, &info);
                 if (status == SULFUR_STATUS_SUCCESS) {
@@ -893,7 +876,7 @@ sulfur_status images_gallery_init(images_gallery *gallery, const images_options 
         status = sulfur_ui_button_create(gallery->ui, &gallery->prev_button);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_ui_button_set_text(gallery->prev_button, "<-");
+        status = gallery_arrow_button(gallery->prev_button, true, &gallery->arrows[0]);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_ui_control_set_accessibility(
@@ -903,7 +886,7 @@ sulfur_status images_gallery_init(images_gallery *gallery, const images_options 
         status = sulfur_ui_button_create(gallery->ui, &gallery->next_button);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_ui_button_set_text(gallery->next_button, "->");
+        status = gallery_arrow_button(gallery->next_button, false, &gallery->arrows[1]);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_ui_control_set_accessibility(
@@ -1003,9 +986,12 @@ sulfur_status images_gallery_init(images_gallery *gallery, const images_options 
 
 sulfur_status images_gallery_render_frame(images_gallery *gallery)
 {
-    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    gallery->presented = false;
+    sulfur_status status = gallery->last_target == NULL ? SULFUR_STATUS_SUCCESS :
+        sulfur_graphics_target_wait(gallery->last_target);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
     if (gallery->selected == IMAGES_DEMO_SVG) {
-        status = images_svg_sync(gallery->graphics, gallery->pane, &gallery->svg, &gallery->view);
+        status = images_svg_sync(gallery->graphics, &gallery->svg, &gallery->view);
     } else if (gallery->selected == IMAGES_DEMO_WEBP && gallery->png.animation != NULL) {
         const uint64_t now = gallery->headless ?
             (gallery->png.animation_started ? gallery->png.last_tick_ns + 16666667U : 0U) :
@@ -1016,6 +1002,7 @@ sulfur_status images_gallery_render_frame(images_gallery *gallery)
         return status;
     }
 
+    bool presented = gallery->headless;
     if (gallery->headless) {
         status = sulfur_graphics_begin(gallery->offscreen,
             IMAGES_DEFAULT_WIDTH, IMAGES_DEFAULT_HEIGHT, 1U);
@@ -1024,6 +1011,7 @@ sulfur_status images_gallery_render_frame(images_gallery *gallery)
         }
         status = draw_gallery(gallery, gallery->offscreen);
         const sulfur_status end = sulfur_graphics_end(gallery->offscreen);
+        gallery->last_target = gallery->offscreen;
         if (status == SULFUR_STATUS_SUCCESS) {
             status = end;
         }
@@ -1033,21 +1021,16 @@ sulfur_status images_gallery_render_frame(images_gallery *gallery)
         if (status != SULFUR_STATUS_SUCCESS) {
             return status;
         }
-        status = sulfur_pane_frame_begin(gallery->pane, &target);
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = draw_gallery(gallery, target);
-            const sulfur_status pane_end = sulfur_pane_frame_end(gallery->pane);
-            if (status == SULFUR_STATUS_SUCCESS) {
-                status = pane_end;
-            }
-        }
-        const sulfur_status win_end = sulfur_window_frame_end(gallery->window);
+        status = draw_gallery(gallery, target);
+        const sulfur_status win_end = sulfur_window_frame_present(gallery->window, &presented);
+        gallery->last_target = target;
         if (status == SULFUR_STATUS_SUCCESS) {
             status = win_end;
         }
     }
 
-    if (status == SULFUR_STATUS_SUCCESS && gallery->selected == IMAGES_DEMO_JPEG) {
+    gallery->presented = status == SULFUR_STATUS_SUCCESS && presented;
+    if (gallery->presented && gallery->selected == IMAGES_DEMO_JPEG) {
         gallery->view.angle = fmodf(gallery->view.angle + .018f, 6.2831853f);
     }
     return status;
@@ -1060,6 +1043,9 @@ sulfur_status images_gallery_destroy(images_gallery *gallery)
     }
     sulfur_status status = release_active_demo(gallery);
     sulfur_ui_context_destroy(gallery->ui);
+    sulfur_visual_destroy(gallery->arrows[0]);
+    sulfur_visual_destroy(gallery->arrows[1]);
+    gallery->arrows[0] = gallery->arrows[1] = NULL;
     gallery->ui = NULL;
     for (size_t i = 0; i < IMAGES_CARD_COUNT; ++i) {
         sulfur_pane_destroy(gallery->cards[i]);
@@ -1079,7 +1065,7 @@ sulfur_status images_gallery_destroy(images_gallery *gallery)
     if (gallery->window != NULL) {
         const sulfur_status win_end = sulfur_window_destroy_checked(gallery->window);
         gallery->window = NULL;
-        gallery->pane = NULL;
+        gallery->last_target = NULL;
         if (status == SULFUR_STATUS_SUCCESS) {
             status = win_end;
         }
@@ -1193,13 +1179,14 @@ int images_run(int argc, char **argv)
                     animated || options.max_frames != 0U)) {
                 gallery.redraw = false;
                 status = images_gallery_render_frame(&gallery);
-                if (status == SULFUR_STATUS_SUCCESS && options.max_frames != 0U &&
+                gallery.redraw |= !gallery.presented;
+                if (status == SULFUR_STATUS_SUCCESS && gallery.presented && options.max_frames != 0U &&
                     ++frames >= options.max_frames) {
                     break;
                 }
             }
             if (status == SULFUR_STATUS_SUCCESS) {
-                if (options.max_frames != 0U && !info.minimized) {
+                if (options.max_frames != 0U && gallery.presented && !info.minimized) {
                     status = sulfur_event_loop_poll(gallery.loop);
                 } else if (animated || gallery.redraw) {
                     status = sulfur_event_loop_wait_timeout(gallery.loop, 16666667ULL);

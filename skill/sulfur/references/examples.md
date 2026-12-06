@@ -1,7 +1,7 @@
 # Application Recipes and Compilable Examples Index
 
 Use the examples under `examples/` to verify existing behavior. The
-[Sulfur Architectural Contract](../../../../README.md#architectural-contract)
+[Sulfur Architectural Contract](../../../website/guides/technical-reference.md#architectural-contract)
 governs new application patterns. Use specialized examples when the task requires their adapter-specific or backend-specific behavior.
 Ordinary visual examples open a native Wayland window by default. Use
 `--frames N` for finite runs where supported and check each entry point
@@ -44,21 +44,21 @@ for an explicit offscreen mode.
 | Bazel Target (and `//examples:*` alias) | Source File | Demonstrated Capabilities |
 | --- | --- | --- |
 | `//examples/video:play` | `examples/video/play.c` | Generic video loading, integrated playback, and Graphics video textures |
-| `//examples/window:window` | `examples/window/window.c` | Compare Automatic, libdecor, Sulfur Vulkan, and borderless modes with the same native window and Vulkan content |
-| `//examples/window:geometry`, `:polygons`, `:textures`, `:text` | `examples/window/{geometry,polygons,textures,text}.c` | Planar geometry, concave hole triangulation, texture atlases & partial updates, TrueType metrics & rotated UTF-8 text |
-| `//examples/window:spatial`, `:coordinates`, `:dimensions` | `examples/window/{spatial,coordinates,dimensions}.c` | Perspective/orthographic 3D + planar overlays, per-pane coordinate spaces, 5-pane mixed 2D/isometric/3D/virtual composition |
-| `//examples/window:sprite_geometry` | `examples/window/sprite_geometry.c` | Alpha-silhouette `sulfur_graphics_sprite_geometry` error/vertex trade-offs |
-| `//examples/window:balls` (`:balls`) | `examples/window/balls.c` | Fixed-timestep `sulfur_circles_step_f32` physics visualized in a Wayland pane |
-| `//examples/window:panes`, `:buffered_panes`, `:virtual_pane`, `:hybrid` | `examples/window/{panes,buffered_panes,virtual_pane,hybrid}.c` | Direct, retained, GPU-buffered, offscreen virtual, and adaptive `--retention` hybrid panes |
-| `//examples/window:vulkan_interop` (`:vulkan_interop`) | `examples/window/vulkan_interop.c` | Custom `VkPipeline` recorded inline via `sulfur_graphics_draw_native` sharing `sulfur_graphics_geometry` buffers |
-| `//examples/graphics:graphics_demo` (`:graphics_demo`) | `examples/graphics/graphics_demo.c` | Comprehensive multi-pane spatial/planar/text/sprite/buffered/virtual showcase |
+| `//examples/graphics:showcase` | `examples/window/window.c` | Compare Automatic, libdecor, Sulfur Vulkan, and borderless modes with the same native window and Vulkan content |
+| `//examples/graphics:showcase` | `examples/window/{geometry,polygons,textures,text}.c` | Planar geometry, concave hole triangulation, texture atlases & partial updates, TrueType metrics & rotated UTF-8 text |
+| `//examples/graphics:showcase` | `examples/window/{spatial,coordinates,dimensions}.c` | Perspective/orthographic 3D + planar overlays, per-pane coordinate spaces, 5-pane mixed 2D/isometric/3D/virtual composition |
+| `//examples/graphics:showcase` | `examples/window/sprite_geometry.c` | Alpha-silhouette `sulfur_graphics_sprite_geometry` error/vertex trade-offs |
+| `//examples/graphics:showcase` | `examples/window/balls.c` | Fixed-timestep `sulfur_circles_step_f32` physics visualized in a Wayland pane |
+| `//examples/graphics:showcase` | `examples/window/{panes,buffered_panes,virtual_pane,hybrid}.c` | Direct, retained, GPU-buffered, offscreen virtual, and adaptive `--retention` hybrid panes |
+| `//examples/graphics:showcase` | `examples/window/vulkan_interop.c` | Custom `VkPipeline` recorded inline via `sulfur_graphics_draw_native` sharing `sulfur_graphics_geometry` buffers |
+| `//examples/graphics:showcase` | `examples/graphics/graphics_demo.c` | Comprehensive multi-pane spatial/planar/text/sprite/buffered/virtual showcase |
 | `//examples/graphics:images` (`:images`) | `examples/graphics/images*.c` | Consolidated PNG, JPEG (baseline/progressive/grayscale), and SVG gallery with Sulfur UI navigation, sampling/scale controls, CSS stylesheets, sprite silhouettes & external file loading |
 | `//examples/graphics:geometry` | `examples/graphics/geometry*.c` | Consolidated Geometry (`primitives`, `mesh-construction`), Surface Normals (`normals`), Materials (`materials-traditional`, `materials-pbr`), Lighting (`lighting-area`, `lighting-environment`, `lighting-scene`), and Shadows (`shadows`) gallery with Sulfur UI category/demo controls and shared resource reuse |
 | `//examples/graphics:obj` (`:obj`) | `examples/graphics/obj.c` | Interactive orbit/zoom Wavefront OBJ/MTL viewer |
 | `//examples/graphics:fbx` | `examples/graphics/fbx.c` | FBX scene, external clip binding (`--animation`), skeletal skinning, morphs, CPU vs Vulkan deformers, `sulfur_graphics_scene_renderer` |
 | `//examples/graphics:x3d` | `examples/graphics/x3d.c`, `examples/graphics/x3d_remote.c` | Native XML X3D gallery with on-selection HTTP loading, Scene rendering, runtime sensors and optional Script. Supports `--scene N`, `--frames N` and `--no-scripts`. |
-| `//examples/graphics:procedural_forest`, `:shared_buildings`, `:shared_animation` | `examples/graphics/shared_occurrences.c` | Shared definitions & occurrences, live shared vs per-occurrence edits, independent morph animation phases + shadows |
-| `//examples/graphics:mixed_coordinates`, `:planetary_frames`, `:custom_coordinates` | `examples/graphics/coordinate_scene.c` | Shared markers across Cartesian/cylindrical/geodetic frames; FP64 N-body + rotating geodetic frame; nonlinear custom chart + `sulfur_geometry_map_coordinates` |
+| `//examples/graphics:showcase` | `examples/graphics/shared_occurrences.c` | Shared definitions & occurrences, live shared vs per-occurrence edits, independent morph animation phases + shadows |
+| `//examples/graphics:showcase` | `examples/graphics/coordinate_scene.c` | Shared markers across Cartesian/cylindrical/geodetic frames; FP64 N-body + rotating geodetic frame; nonlinear custom chart + `sulfur_geometry_map_coordinates` |
 | `//examples/ui:buttons`, `:checkboxes`, `:sliders`, `:panes`, `:runtime` | `examples/ui/*.c` | Standard & nine-slice SVG-skinned UI controls, direct/buffered/virtual UI panes, zero-idle event-driven `sulfur_runtime` |
 | `//examples/ui:layout` | `examples/ui/layout.c` | Resizable nested panes, fixed and weighted sizing, box model, wrapping, scrolling, pane-based modals, and direct and buffered drawing. Supports `--headless` and `--frames N`. |
 | `//examples/ui:controls`, `//examples/ui:modals` | `examples/ui/controls.c`, `examples/ui/modals.c` | Interactive control gallery and dedicated pane-based modal example |

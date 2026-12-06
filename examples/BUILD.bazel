@@ -22,27 +22,13 @@ cc_binary(
 
 alias(
     name = "geometry",
-    actual = "//examples/window:geometry",
+    actual = "//examples/graphics:geometry",
 )
 
 alias(
-    name = "spatial",
-    actual = "//examples/window:spatial",
-)
-
-alias(
-    name = "dimensions",
-    actual = "//examples/window:dimensions",
-)
-
-alias(
-    name = "vulkan_interop",
-    actual = "//examples/window:vulkan_interop",
-)
-
-alias(
-    name = "graphics_demo",
-    actual = "//examples/graphics:graphics_demo",
+    name = "showcase",
+    actual = "//examples/graphics:showcase",
+    visibility = ["//visibility:public"],
 )
 
 alias(
@@ -110,56 +96,6 @@ alias(
     actual = "//examples/runtime:headless",
 )
 
-alias(
-    name = "polygons",
-    actual = "//examples/window:polygons",
-)
-
-alias(
-    name = "sprite_geometry",
-    actual = "//examples/window:sprite_geometry",
-)
-
-alias(
-    name = "panes",
-    actual = "//examples/window:panes",
-)
-
-alias(
-    name = "coordinates",
-    actual = "//examples/window:coordinates",
-)
-
-alias(
-    name = "balls",
-    actual = "//examples/window:balls",
-)
-
-alias(
-    name = "textures",
-    actual = "//examples/window:textures",
-)
-
-alias(
-    name = "buffered_panes",
-    actual = "//examples/window:buffered_panes",
-)
-
-alias(
-    name = "hybrid",
-    actual = "//examples/window:hybrid",
-)
-
-alias(
-    name = "virtual_pane",
-    actual = "//examples/window:virtual_pane",
-)
-
-alias(
-    name = "text",
-    actual = "//examples/window:text",
-)
-
 filegroup(
     name = "all_examples",
     srcs = [
@@ -186,18 +122,11 @@ filegroup(
     ] + [
         "//examples/graphics:" + name
         for name in [
-            "procedural_forest", "shared_buildings", "shared_animation", "mixed_coordinates",
-            "planetary_frames", "images", "geometry", "graphics_demo", "obj", "fbx", "custom_coordinates", "x3d",
+            "showcase", "images", "geometry", "obj", "fbx", "x3d",
         ]
     ] + [
         "//examples/ui:" + name
         for name in ["buttons", "runtime", "panes", "checkboxes", "sliders", "controls", "modals", "layout", "selection_controls", "dropdowns", "pane_decorations", "modal_variations", "collections", "progress", "showcase"]
-    ] + [
-        "//examples/window:" + name
-        for name in [
-            "vulkan_interop", "window", "geometry", "spatial", "dimensions", "polygons", "sprite_geometry",
-            "panes", "coordinates", "balls", "textures", "buffered_panes", "hybrid", "virtual_pane", "text",
-        ]
     ],
     visibility = ["//visibility:public"],
 )
@@ -207,12 +136,3 @@ alias(
     actual = "//examples/scene:shared_hierarchy",
     visibility = ["//visibility:public"],
 )
-
-[
-    alias(
-        name = name,
-        actual = "//examples/graphics:" + name,
-        visibility = ["//visibility:public"],
-    )
-    for name in ["procedural_forest", "shared_buildings", "shared_animation"]
-]

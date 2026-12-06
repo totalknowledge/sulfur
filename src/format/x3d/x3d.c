@@ -1059,7 +1059,7 @@ static bool accumulate_diagnostic(sulfur_x3d_document_diagnostic *list, size_t c
     return false;
 }
 
-static void record_diagnostic(sulfur_x3d *model, const sulfur_x3d_document_diagnostic *diagnostic)
+static void retain_diagnostic(sulfur_x3d *model, const sulfur_x3d_document_diagnostic *diagnostic)
 {
     enum { MAX_DIAGNOSTICS = 512 };
     sulfur_x3d_scene_info *info = &model->info;
@@ -1075,6 +1075,33 @@ static void record_diagnostic(sulfur_x3d *model, const sulfur_x3d_document_diagn
     }
     if (info->diagnostic_count < model->diagnostic_capacity) list[info->diagnostic_count++] = *diagnostic;
     else info->dropped_diagnostic_count += diagnostic->occurrences;
+}
+
+static void record_diagnostic(sulfur_x3d *model, const sulfur_x3d_document_diagnostic *diagnostic)
+{
+    if (!diagnostic->recovered) {
+        switch (diagnostic->kind) {
+        case SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED:
+        case SULFUR_X3D_DIAGNOSTIC_VERSION:
+        case SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED_NODE:
+        case SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED_FIELD:
+        case SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED_VALUE:
+        case SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED_RENDERING:
+        case SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED_RUNTIME:
+        case SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED_NAVIGATION:
+        case SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED_COLLISION:
+        case SULFUR_X3D_DIAGNOSTIC_SCRIPT_LANGUAGE:
+        case SULFUR_X3D_DIAGNOSTIC_SCRIPT_BINDING:
+            if (model->info.unsupported_count == 0) {
+                model->info.first_unsupported = *diagnostic;
+            }
+            model->info.unsupported_count += diagnostic->occurrences;
+            break;
+        default:
+            break;
+        }
+    }
+    retain_diagnostic(model, diagnostic);
 }
 
 static sulfur_status composition_resource(struct conversion *conversion, const sulfur_x3d_node *node,
@@ -1098,7 +1125,7 @@ static sulfur_status composition_resource(struct conversion *conversion, const s
 }
 
 static void conversion_warning(struct conversion *conversion, const sulfur_x3d_node *node,
-    const char *field, const char *reason, sulfur_x3d_diagnostic_kind kind)
+    const char *field, const char *reason, sulfur_x3d_diagnostic_kind kind, bool recovered)
 {
     const char *prototype = node != NULL ? x3d_document_proto_failure(conversion->document,node->id) : NULL;
     if (prototype != NULL) {
@@ -1110,7 +1137,7 @@ static void conversion_warning(struct conversion *conversion, const sulfur_x3d_n
     conversion_diagnostic(&diagnostic, kind, node, field, reason);
     diagnostic_source_at(&diagnostic, conversion->document, node);
     sulfur_x3d_scene_info *info = &conversion->model->info;
-    if (info->unsupported_count++ == 0) info->first_unsupported = diagnostic;
+    diagnostic.recovered = recovered;
     size_t count = 0, omitted = 0;
     const sulfur_x3d_document_diagnostic *attempts = prototype != NULL ?
         x3d_document_proto_diagnostics(conversion->document,node->id,&count,&omitted) : NULL;
@@ -1149,14 +1176,15 @@ static void unsupported(struct conversion *conversion, const sulfur_x3d_node *no
         const sulfur_x3d_field *url = sulfur_x3d_find_field(conversion->document,node->id,"url");
         if ((url != NULL && url->count != 0) || (node->text != NULL && *node->text != '\0')) {
             conversion_warning(conversion,node,NULL,"Document Script execution is disabled",
-                SULFUR_X3D_DIAGNOSTIC_SCRIPT_PERMISSION);
+                SULFUR_X3D_DIAGNOSTIC_SCRIPT_PERMISSION, false);
             return;
         }
     }
     const bool executable = deferred_node(node);
     conversion_warning(conversion, node, field, executable ? "Document-supplied execution is deferred" : reason,
-        executable ? SULFUR_X3D_DIAGNOSTIC_DEFERRED_EXECUTION :
-        field == NULL ? SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED_NODE : SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED_FIELD);
+        executable ? (strcmp(node->type, "Script") == 0 ? SULFUR_X3D_DIAGNOSTIC_DEFERRED_EXECUTION :
+            SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED_RENDERING) :
+        field == NULL ? SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED_NODE : SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED_FIELD, false);
 }
 
 static sulfur_status invalid_field(struct conversion *conversion, const sulfur_x3d_node *node,
@@ -1183,7 +1211,7 @@ static const sulfur_x3d_node *resolved_node(struct conversion *conversion, const
     }
     if (node->use_target != SULFUR_X3D_NO_NODE && node->use_target > node->id &&
         token_in("Coordinate CoordinateDouble",node->type)) {
-        conversion_warning(conversion,node,"USE","Resolved a forward coordinate reference",SULFUR_X3D_DIAGNOSTIC_REFERENCE);
+        conversion_warning(conversion,node,"USE","Resolved a forward coordinate reference",SULFUR_X3D_DIAGNOSTIC_REFERENCE, true);
     }
     return sulfur_x3d_get_node(conversion->document, node->use_target);
 }
@@ -1561,8 +1589,6 @@ static sulfur_status resolve_texture_image(struct conversion *conversion, const 
         if (previous->type == SULFUR_X3D_MFSTRING && (strcmp(previous->name,"url") == 0 ||
             (length > 3 && strcmp(previous->name + length - 3,"Url") == 0))) url_offset += previous->count;
     }
-    char failures[144] = {0};
-    size_t written = 0;
     sulfur_x3d_document_diagnostic attempts[8];
     size_t attempt_count = 0, omitted = 0;
     uint32_t selected = UINT32_MAX;
@@ -1619,22 +1645,11 @@ static sulfur_status resolve_texture_image(struct conversion *conversion, const 
         } else {
             ++omitted;
         }
-        if (written < sizeof(failures) - 1) {
-            const int chars = snprintf(failures + written, sizeof(failures) - written, "%s%zu %.32s %s: %s",
-                written != 0 ? "; " : "", i + 1, data ? "data URI" : url, retrieval ? "retrieve" : "decode",
-                status == SULFUR_STATUS_INVALID_RANGE ? "resource limit" : sulfur_status_string(status));
-            if (chars > 0) {
-                written += (size_t)chars < sizeof(failures) - written ? (size_t)chars : sizeof(failures) - written - 1;
-            }
-        }
     }
     sulfur_x3d_scene_info *info = &conversion->model->info;
     if (selected != UINT32_MAX) {
         binding->texture_components = asset_image_source_components(composition->images[selected].image);
         bind_texture_image(composition, selected, backdrop, binding);
-    } else if (info->unsupported_count++ == 0) {
-        info->first_unsupported = attempts[0];
-        snprintf(info->first_unsupported.reason,sizeof(info->first_unsupported.reason),"%s",failures);
     }
     for (size_t i = 0; i < attempt_count; ++i) {
         attempts[i].recovered = selected != UINT32_MAX;
@@ -1951,7 +1966,8 @@ static sulfur_status resolve_acoustic_properties(struct conversion *conversion,c
     sulfur_status status = sulfur_audio_acoustic_material_from_coefficients(absorption,diffuse,refraction,specular,
         &material);
     if (status != SULFUR_STATUS_SUCCESS) {
-        unsupported(conversion,node,NULL,"Acoustic coefficients do not fit the Audio energy budget");
+        conversion_warning(conversion,node,NULL, "Acoustic coefficients do not fit the Audio energy budget",
+                SULFUR_X3D_DIAGNOSTIC_FIELD, false);
         return SULFUR_STATUS_SUCCESS;
     }
     source->acoustic_authored = true;
@@ -2403,7 +2419,8 @@ static sulfur_status pack_geometry_property(struct conversion *conversion, const
         for (uint32_t i = 0; i < topology->count; ++i) {
             if (topology->vertices[i] >= count) {
                 if (kind == X3D_TEXCOORD && conversion->composition->config->recover_malformed_assets) {
-                    unsupported(conversion,node,"texCoord","Generated texture coordinates because the authored array was too short");
+                    conversion_warning(conversion,node,"texCoord", "Generated texture coordinates because the authored array was too short",
+                        SULFUR_X3D_DIAGNOSTIC_FIELD, true);
                     property->node = NULL;
                     return SULFUR_STATUS_SUCCESS;
                 }
@@ -2809,7 +2826,7 @@ static void report_polygon(uint32_t face, const sulfur_polygon_result *result, b
         result->failure == SULFUR_POLYGON_VALID ? "recovered by removing its redundant closing corner" :
             sulfur_polygon_failure_string(result->failure));
     if (omitted) {
-        conversion_warning(report->conversion, report->node, "coordIndex", reason, SULFUR_X3D_DIAGNOSTIC_FIELD);
+        conversion_warning(report->conversion, report->node, "coordIndex", reason, SULFUR_X3D_DIAGNOSTIC_FIELD, false);
     } else if (result->failure == SULFUR_POLYGON_VALID) {
         sulfur_x3d_document_diagnostic diagnostic;
         conversion_diagnostic(&diagnostic, SULFUR_X3D_DIAGNOSTIC_FIELD, report->node, "coordIndex", reason);
@@ -2900,7 +2917,7 @@ static sulfur_status explicit_mesh_from_document(struct conversion *conversion, 
         attribute_count(&properties[X3D_COORD]) == 0 &&
         coordinate_requires_script(conversion->document,properties[X3D_COORD].node)) {
         conversion_warning(conversion,node,type->index,"Prototype geometry requires coordinate data from Script",
-            SULFUR_X3D_DIAGNOSTIC_DEFERRED_EXECUTION);
+            SULFUR_X3D_DIAGNOSTIC_DEFERRED_EXECUTION, false);
     } else if (status == SULFUR_STATUS_SUCCESS &&
         (!mesh->script_geometry || attribute_count(&properties[X3D_COORD]) != 0)) {
         status = geometry_topology(conversion, node, type, properties, &topology);
@@ -2939,7 +2956,8 @@ static sulfur_status explicit_mesh_from_document(struct conversion *conversion, 
             }
             if (collapsed) {
                 if (!mesh->script_geometry && !runtime_build)
-                    unsupported(conversion,node,type->index,"Line geometry has no nonzero segments in the authored state");
+                    conversion_warning(conversion,node,type->index, "Line geometry has no nonzero segments in the authored state",
+                        SULFUR_X3D_DIAGNOSTIC_FIELD, false);
                 topology.count = 0;
             }
         }
@@ -2981,7 +2999,8 @@ static sulfur_status explicit_mesh_from_document(struct conversion *conversion, 
                 status = composition_status(conversion->composition);
             }
             if (lines && status == SULFUR_STATUS_INVALID_ARGUMENT && conversion->composition->config->recover_malformed_assets) {
-                unsupported(conversion,node,type->index,"Skipped invalid line geometry");
+                conversion_warning(conversion,node,type->index, "Skipped invalid line geometry",
+                    SULFUR_X3D_DIAGNOSTIC_FIELD, false);
                 status = SULFUR_STATUS_SUCCESS;
             }
             if (!polygon_report.failed && (status == SULFUR_STATUS_INVALID_ARGUMENT || status == SULFUR_STATUS_INVALID_RANGE)) {
@@ -3417,7 +3436,8 @@ static sulfur_status x3d_nurbs_load(struct conversion *conversion, const sulfur_
         if (!(weights[i] > 0 && isfinite(weights[i]))) weights = NULL;
     }
     if (weight != NULL && weight->count != 0 && weights == NULL) {
-        unsupported(conversion, node, "weight", "Invalid NURBS weights replaced with unit weights");
+        conversion_warning(conversion, node, "weight", "Invalid NURBS weights replaced with unit weights",
+                SULFUR_X3D_DIAGNOSTIC_FIELD, true);
     }
     const uint32_t dimensions[] = {(uint32_t)u, (uint32_t)v};
     nurbs->authored_dimensions[0] = dimensions[0];
@@ -3443,7 +3463,8 @@ static sulfur_status x3d_nurbs_load(struct conversion *conversion, const sulfur_
         sulfur_vec2d domain;
         if (sulfur_nurbs_continuous_axis_domain(axes[a],&domain) != SULFUR_STATUS_SUCCESS) {
             if (field != NULL && field->count != 0) {
-                unsupported(conversion, node, knots[a], "Invalid NURBS knots replaced with a uniform vector");
+                conversion_warning(conversion, node, knots[a], "Invalid NURBS knots replaced with a uniform vector",
+                    SULFUR_X3D_DIAGNOSTIC_FIELD, true);
             }
             const sulfur_x3d_field *closed = texture ? NULL : sulfur_x3d_find_field(document, node->id, closures[a]);
             periodic[a] = closed != NULL && closed->value.boolean && sulfur_nurbs_grid_has_unit_weight_seam_f64(points->value.numbers,
@@ -3761,7 +3782,8 @@ static sulfur_status prepare_interpolators(struct conversion *conversion, uint32
                 struct x3d_binding *binding = &conversion->model->bindings[i];
                 x3d_interpolator_destroy(binding->interpolator);
                 binding->interpolator = NULL;
-                unsupported(conversion,node,ignored.field,"Skipped interpolator with invalid keys or values");
+                conversion_warning(conversion,node,ignored.field, "Skipped interpolator with invalid keys or values",
+                SULFUR_X3D_DIAGNOSTIC_FIELD, false);
                 continue;
             }
             if (status != SULFUR_STATUS_SUCCESS) {
@@ -4168,7 +4190,8 @@ static sulfur_status nurbs_from_document(struct conversion *conversion, const su
                 const sulfur_nurbs_axis linear = {linear_knots, 2, 2, 4};
                 tex.surface = (sulfur_nurbs_surface){.u = linear, .v = linear, .control_points = linear_points};
             } else {
-                unsupported(conversion, texture, "point", "Expected four texture corners in U-fast order");
+                conversion_warning(conversion, texture, "point", "Expected four texture corners in U-fast order",
+                    SULFUR_X3D_DIAGNOSTIC_FIELD, false);
             }
         }
     }
@@ -4334,7 +4357,8 @@ static sulfur_status text_from_document(struct conversion *conversion, const sul
         }
         if (status == SULFUR_STATUS_UNSUPPORTED) {
             if (style_binding != NULL) style_binding->font_resolved = true;
-            unsupported(conversion, style != NULL ? style : node, style != NULL ? "family" : NULL, "No compatible TrueType font");
+            conversion_warning(conversion, style != NULL ? style : node, style != NULL ? "family" : NULL, "No compatible TrueType font",
+                SULFUR_X3D_DIAGNOSTIC_DEPENDENCY, false);
             return SULFUR_STATUS_SUCCESS;
         }
         if (status != SULFUR_STATUS_SUCCESS) return status;
@@ -4351,7 +4375,8 @@ static sulfur_status text_from_document(struct conversion *conversion, const sul
         lengths != NULL ? lengths->value.numbers : NULL, lengths != NULL ? lengths->count : 0, &options, &limits, &mesh->text);
     if (status == SULFUR_STATUS_INVALID_RANGE) return geometry_limit(conversion, node, "string", "Text exceeds its layout or geometry limits");
     if (status != SULFUR_STATUS_SUCCESS) return status;
-    if (mesh->text.missing_glyphs != 0) unsupported(conversion, node, "string", "Missing glyphs use the font's fallback character");
+    if (mesh->text.missing_glyphs != 0) conversion_warning(conversion, node, "string", "Missing glyphs use the font's fallback character",
+                SULFUR_X3D_DIAGNOSTIC_DEPENDENCY, true);
     if (mesh->text.mesh != NULL) {
         mesh->explicit_mesh = mesh->text.mesh;
         mesh->asset = *sulfur_mesh_view(mesh->text.mesh);
@@ -5164,8 +5189,6 @@ static void resolve_audio_clip(struct conversion *conversion, const sulfur_x3d_n
         attempts[attempt_count++] = attempt;
     }
     sulfur_x3d_scene_info *info = &conversion->model->info;
-    if (!audio_clip_loaded(clip) && attempt_count != 0 && info->unsupported_count++ == 0)
-        info->first_unsupported = attempts[0];
     for (size_t i = 0; i < attempt_count; ++i) {
         attempts[i].recovered = audio_clip_loaded(clip);
         record_diagnostic(conversion->model,&attempts[i]);
@@ -5412,7 +5435,7 @@ static sulfur_status audio_clip_definition(struct conversion *conversion, const 
     const double speed = entry.pitch * exp2((kind == AUDIO_BUFFER ? entry.detune : 0.f) / 1200.0);
     if (!(fabs(speed) <= SULFUR_AUDIO_MAX_PITCH && (kind == AUDIO_BUFFER || speed > 0))) {
         conversion_warning(conversion,node,speed_field,
-            "Playback speed is outside the Audio sound range",SULFUR_X3D_DIAGNOSTIC_FIELD);
+            "Playback speed is outside the Audio sound range",SULFUR_X3D_DIAGNOSTIC_FIELD, true);
         entry.pitch = 1.f;
         if (kind == AUDIO_BUFFER) entry.detune = 0.f;
     }
@@ -5675,7 +5698,7 @@ static sulfur_status sound_definition(struct conversion *conversion,const sulfur
     if (!(isfinite(emitter->gain) && emitter->gain >= 0))
         return invalid_field(conversion,node,"gain","Audio gain must be finite and nonnegative");
     if (!(entry.intensity >= 0 && entry.intensity <= 1)) {
-        conversion_warning(conversion,node,"intensity","Sound intensity must be between 0 and 1",SULFUR_X3D_DIAGNOSTIC_FIELD);
+        conversion_warning(conversion,node,"intensity","Sound intensity must be between 0 and 1",SULFUR_X3D_DIAGNOSTIC_FIELD, true);
         entry.intensity = fmaxf(0,fminf(1,isfinite(entry.intensity) ? entry.intensity : 1));
     }
     if (!(entry.priority >= 0 && entry.priority <= 1))
@@ -5751,7 +5774,7 @@ static sulfur_status sound_definition(struct conversion *conversion,const sulfur
             emitter->max_back = document_number(conversion,node,"maxBack",10);
             if (!(emitter->min_front >= 0 && emitter->min_back >= 0 && emitter->max_front >= emitter->min_front &&
                 emitter->max_back >= emitter->min_back)) {
-                conversion_warning(conversion,node,"maxFront","Sound ranges need 0 <= minimum <= maximum",SULFUR_X3D_DIAGNOSTIC_FIELD);
+                conversion_warning(conversion,node,"maxFront","Sound ranges need 0 <= minimum <= maximum",SULFUR_X3D_DIAGNOSTIC_FIELD, true);
                 emitter->min_front = fmax(0,emitter->min_front);
                 emitter->min_back = fmax(0,emitter->min_back);
                 emitter->max_front = fmax(emitter->min_front,emitter->max_front);
@@ -6018,7 +6041,8 @@ static sulfur_status spatial_definition(struct conversion *conversion, const sul
                     return invalid_field(conversion, node, "direction", "Light direction must be nonzero");
                 }
                 normalized = (sulfur_vec3d){0,0,-1};
-                unsupported(conversion,node,"direction","Used the default direction for a zero-length light direction");
+                conversion_warning(conversion,node,"direction", "Used the default direction for a zero-length light direction",
+                SULFUR_X3D_DIAGNOSTIC_FIELD, true);
             }
             light.direction = (sulfur_vec3f){(float)normalized.x,(float)normalized.y,(float)normalized.z};
         }
@@ -6233,7 +6257,8 @@ static sulfur_status spatial_definition(struct conversion *conversion, const sul
                     const char *type = strcmp(field,"joints") == 0 ? "HAnimJoint" :
                         strcmp(field,"segments") == 0 ? "HAnimSegment" : "HAnimSite";
                     if (strcmp(child->type,type) != 0 || child->use == NULL) {
-                        unsupported(conversion,child,"containerField","HAnim reference collections require a USE of the matching node type");
+                        conversion_warning(conversion,child,"containerField", "HAnim reference collections require a USE of the matching node type",
+                SULFUR_X3D_DIAGNOSTIC_STRUCTURE, false);
                     }
                     continue;
                 }
@@ -6252,7 +6277,8 @@ static sulfur_status spatial_definition(struct conversion *conversion, const sul
                 continue;
             } else if (joint && !token_in("HAnimJoint HAnimSegment",child->type) &&
                 !(strcmp(child->type,"HAnimSite") == 0 && strcmp(sulfur_x3d_get_info(document)->version,"4.1") == 0)) {
-                unsupported(conversion,child,"containerField","HAnimJoint children must be joints or segments");
+                conversion_warning(conversion,child,"containerField", "HAnimJoint children must be joints or segments",
+                SULFUR_X3D_DIAGNOSTIC_STRUCTURE, false);
                 continue;
             } else if (segment && child->container_field != NULL && strcmp(child->container_field,"coord") == 0 &&
                 token_in("Coordinate CoordinateDouble",child->type)) {
@@ -6260,7 +6286,8 @@ static sulfur_status spatial_definition(struct conversion *conversion, const sul
             }
             if (viewpoint_group && strcmp(child->type,"ViewpointGroup") != 0 && strcmp(child->type,"Viewpoint") != 0 &&
                 strcmp(child->type,"OrthoViewpoint") != 0) {
-                unsupported(conversion,child,NULL,"ViewpointGroup accepts only viewpoints and viewpoint groups");
+                conversion_warning(conversion,child,NULL, "ViewpointGroup accepts only viewpoints and viewpoint groups",
+                SULFUR_X3D_DIAGNOSTIC_STRUCTURE, false);
                 continue;
             }
             uint32_t child_definition, edge;
@@ -6327,7 +6354,8 @@ static const sulfur_x3d_node *hanim_child(struct conversion *conversion,const su
         node = sulfur_x3d_get_node(document,node->next_sibling)) {
         if (!hanim_container(node,field)) continue;
         if (!token_in(types,node->type)) {
-            unsupported(conversion,node,"containerField","Unexpected HAnim property node type");
+            conversion_warning(conversion,node,"containerField", "Unexpected HAnim property node type",
+                SULFUR_X3D_DIAGNOSTIC_STRUCTURE, false);
             continue;
         }
         return resolved_node(conversion,node,field,true);
@@ -6422,7 +6450,8 @@ static sulfur_status hanim_influences(struct conversion *conversion,struct x3d_h
                 free(groups);
                 return invalid_field(conversion,joint,"skinCoordWeight","Each skin coordinate index needs a matching weight");
             }
-            unsupported(conversion,joint,"skinCoordWeight","Ignored surplus skin weights without matching coordinate indices");
+            conversion_warning(conversion,joint,"skinCoordWeight", "Ignored surplus skin weights without matching coordinate indices",
+                SULFUR_X3D_DIAGNOSTIC_FIELD, true);
         }
         groups[j] = (sulfur_skin_joint_weights){index != NULL ? index->value.integers : NULL,
             weight != NULL ? weight->value.numbers : NULL,count};
@@ -6665,7 +6694,8 @@ static sulfur_status hanim_publish_geometry(struct conversion *conversion,struct
             if (status != SULFUR_STATUS_SUCCESS) return status;
             binding->published.mesh = updated.mesh;
         } else if (source->skin != NULL && source->coordinate != NULL && binding->published.coord != source->coordinate->id) {
-            unsupported(conversion,node,"coord","Skin geometry does not reference the humanoid skinCoord array");
+            conversion_warning(conversion,node,"coord", "Skin geometry does not reference the humanoid skinCoord array",
+                SULFUR_X3D_DIAGNOSTIC_REFERENCE, false);
         }
     }
     uint32_t count;
@@ -6767,7 +6797,8 @@ static sulfur_status hanim_meshes(struct conversion *conversion)
                     source.point_count = (uint32_t)points->count;
                     status = hanim_publish_geometry(conversion,&source,definition,sulfur_mat4d_identity());
                 } else {
-                    unsupported(conversion,node,"coord","Segment displacers require a coordinate array");
+                    conversion_warning(conversion,node,"coord", "Segment displacers require a coordinate array",
+                SULFUR_X3D_DIAGNOSTIC_REFERENCE, false);
                 }
             }
             free(source.displacers);
@@ -6818,7 +6849,8 @@ static sulfur_status viewpoint_from_document(struct conversion *conversion, cons
             if (x3d_version_four(conversion) && strcmp(child->type,"NavigationInfo") == 0 &&
                 !camera.has_navigation) {
                 if (child->container_field != NULL && strcmp(child->container_field,"navigationInfo") != 0) {
-                    unsupported(conversion,child,"containerField","Expected navigationInfo on the viewpoint");
+                    conversion_warning(conversion,child,"containerField", "Expected navigationInfo on the viewpoint",
+                SULFUR_X3D_DIAGNOSTIC_STRUCTURE, false);
                     continue;
                 }
                 const sulfur_status status = spatial_definition(conversion,child,NULL,1,&navigation_definition);
@@ -7198,7 +7230,6 @@ static void inline_diagnostic(struct composition *composition, const struct inli
     conversion_diagnostic(&diagnostic, kind, node, "url", reason);
     diagnostic_source_at(&diagnostic, instance->document, node);
     if (info->inline_failure_count++ == 0) info->first_inline_failure = diagnostic;
-    if (info->unsupported_count++ == 0) info->first_unsupported = diagnostic;
     if (record) record_diagnostic(composition->root, &diagnostic);
 }
 
@@ -7320,6 +7351,15 @@ static sulfur_status prepare_model_inline(const sulfur_asset_resource *resource,
     return SULFUR_STATUS_SUCCESS;
 }
 
+static sulfur_x3d_diagnostic_kind inline_encoding_diagnostic(const sulfur_asset_resource *resource)
+{
+    if ((resource->size >= 5 && memcmp(resource->data, "#X3D ", 5) == 0) ||
+        (resource->size >= 6 && memcmp(resource->data, "#VRML ", 6) == 0) ||
+        (resource->size >= 4 && memcmp(resource->data, "\xe0\0\0\1", 4) == 0))
+        return SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED;
+    return SULFUR_X3D_DIAGNOSTIC_RESOURCE_DECODING;
+}
+
 static sulfur_status prepare_inline_candidate(struct conversion *conversion, const struct inline_instance *parent,
     const sulfur_asset_resource *resource, const sulfur_asset_location *location, const char *reference,
     uint32_t dependency_depth,sulfur_x3d_document_diagnostic *diagnostic,sulfur_x3d **out)
@@ -7358,8 +7398,9 @@ static sulfur_status prepare_inline_candidate(struct conversion *conversion, con
     sulfur_scene_document_format format;
     sulfur_status status = sulfur_scene_document_identify(resource->data, resource->size, source, &format);
     if (status != SULFUR_STATUS_SUCCESS) {
-        conversion_diagnostic(diagnostic, SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED, NULL, "url",
-            "Unsupported Inline encoding");
+        const sulfur_x3d_diagnostic_kind kind = inline_encoding_diagnostic(resource);
+        conversion_diagnostic(diagnostic, kind, NULL, "url", kind == SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED ?
+            "Unsupported Inline encoding" : "Unrecognized Inline scene data");
         return status;
     }
     sulfur_x3d_config config = *composition->config;
@@ -7438,7 +7479,7 @@ static sulfur_status prepare_inline_candidate(struct conversion *conversion, con
         composition->root->info.first_unsupported = model->info.first_unsupported;
     }
     composition->root->info.unsupported_count += model->info.unsupported_count;
-    for (size_t i = 0; i < model->info.diagnostic_count; ++i) record_diagnostic(composition->root, &model->info.diagnostics[i]);
+    for (size_t i = 0; i < model->info.diagnostic_count; ++i) retain_diagnostic(composition->root, &model->info.diagnostics[i]);
     composition->root->info.dropped_diagnostic_count += model->info.dropped_diagnostic_count;
     free((void *)model->info.diagnostics);
     model->info.diagnostics = NULL;
@@ -8167,7 +8208,8 @@ static sulfur_status prepare_sensor_config(struct conversion *conversion,const s
                 id < scope->model->binding_count && scope->model->bindings[id].published.definition != UINT32_MAX) {
                 config->target = scope->definitions[scope->model->bindings[id].published.definition];
             } else {
-                unsupported(conversion,child,"containerField","TransformSensor target must reference a placed grouping or shape node");
+                conversion_warning(conversion,child,"containerField", "TransformSensor target must reference a placed grouping or shape node",
+                SULFUR_X3D_DIAGNOSTIC_REFERENCE, false);
             }
             break;
         }
@@ -8344,10 +8386,10 @@ static sulfur_status prepare_script_source(struct conversion *conversion, const 
     if (record->script_source != NULL) return SULFUR_STATUS_SUCCESS;
     if (retrieval != SULFUR_STATUS_SUCCESS)
         conversion_warning(conversion,source,"url","Could not retrieve any ECMAScript URL alternative",
-            SULFUR_X3D_DIAGNOSTIC_IO);
+            SULFUR_X3D_DIAGNOSTIC_IO, false);
     else conversion_warning(conversion,source,"url",other_language ?
         "Script uses an unsupported language" : "Script has no available ECMAScript source",
-        other_language ? SULFUR_X3D_DIAGNOSTIC_SCRIPT_LANGUAGE : SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED_RUNTIME);
+        other_language ? SULFUR_X3D_DIAGNOSTIC_SCRIPT_LANGUAGE : SULFUR_X3D_DIAGNOSTIC_FIELD, false);
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -8747,7 +8789,7 @@ static sulfur_status prepare_names(struct conversion *conversion,const struct in
         if (reason != NULL) {
             conversion_diagnostic(&info->diagnostic,SULFUR_X3D_DIAGNOSTIC_REFERENCE,statement,field,reason);
             diagnostic_source(&info->diagnostic,document);
-            conversion_warning(conversion,statement,field,reason,SULFUR_X3D_DIAGNOSTIC_REFERENCE);
+            conversion_warning(conversion,statement,field,reason,SULFUR_X3D_DIAGNOSTIC_REFERENCE, false);
             continue;
         }
         const enum x3d_route_node_kind kind = route_node_kind(target);
@@ -8864,7 +8906,8 @@ static sulfur_status prepare_motion_associations(struct conversion *conversion,c
                     if (!conversion->composition->config->recover_malformed_assets) {
                         return invalid_field(conversion,motion,"joints","HAnimMotion joint is missing or ambiguous in its humanoid");
                     }
-                    unsupported(conversion,motion,"joints","Ignored a motion channel with a missing or ambiguous joint name");
+                    conversion_warning(conversion,motion,"joints", "Ignored a motion channel with a missing or ambiguous joint name",
+                SULFUR_X3D_DIAGNOSTIC_REFERENCE, false);
                 }
             }
         }
@@ -9021,7 +9064,7 @@ static sulfur_status prepare_routes(struct composition *composition, const struc
             if (**values[k] == '\0' && bad_field == NULL) bad_field = names[k];
         }
         const char *reason = "ROUTE requires four non-empty endpoint attributes";
-        bool deferred = false;
+        bool deferred = false, unsupported_route = false;
         const uint32_t name_scope = x3d_document_name_scope(scope->document,i);
         const sulfur_x3d_node *from = x3d_document_find_def(scope->document,i,route->info.from_node);
         const sulfur_x3d_node *to = x3d_document_find_def(scope->document,i,route->info.to_node);
@@ -9080,6 +9123,7 @@ static sulfur_status prepare_routes(struct composition *composition, const struc
             } else if ((!from->recognized && output == NULL) || (!to->recognized && input == NULL)) {
                 route->info.status = SULFUR_X3D_ROUTE_UNSUPPORTED;
                 bad_field = !from->recognized && output == NULL ? "fromField" : "toField";
+                unsupported_route = true;
                 reason = "ROUTE endpoint belongs to an unsupported node";
             } else if (output == NULL || input == NULL) {
                 bad_field = output == NULL ? "fromField" : "toField";
@@ -9087,15 +9131,19 @@ static sulfur_status prepare_routes(struct composition *composition, const struc
             } else if (output->type != input->type) {
                 reason = "ROUTE requires identical X3D field types";
                 route->info.type = output->type;
-            } else if (!route_field_supported(from_kind,output) || !route_field_supported(to_kind,input) ||
-                (from_kind == ROUTE_SENSOR && scope->model->bindings[from->id].published.definition == UINT32_MAX) ||
+            } else if (!route_field_supported(from_kind,output) || !route_field_supported(to_kind,input)) {
+                route->info.type = output->type;
+                route->info.status = SULFUR_X3D_ROUTE_UNSUPPORTED;
+                bad_field = !route_field_supported(from_kind,output) ? "fromField" : "toField";
+                unsupported_route = true;
+                reason = "ROUTE field has no runtime support";
+            } else if ((from_kind == ROUTE_SENSOR && scope->model->bindings[from->id].published.definition == UINT32_MAX) ||
                 (to_kind == ROUTE_SENSOR && scope->model->bindings[to->id].published.definition == UINT32_MAX) ||
                 (from_kind == ROUTE_INTERPOLATOR && scope->model->bindings[from->id].interpolator == NULL) ||
                 (to_kind == ROUTE_INTERPOLATOR && scope->model->bindings[to->id].interpolator == NULL)) {
                 route->info.type = output->type;
                 route->info.status = SULFUR_X3D_ROUTE_UNSUPPORTED;
-                bad_field = !route_field_supported(from_kind,output) ? "fromField" : "toField";
-                reason = "ROUTE field has no runtime support";
+                reason = "ROUTE endpoint is unavailable in the converted scene";
             } else {
                 sulfur_status status = prepare_route_field(&conversion,scope,from,from_kind,output,&route->from);
                 if (status == SULFUR_STATUS_SUCCESS) status = prepare_route_field(&conversion,scope,to,to_kind,input,&route->to);
@@ -9116,10 +9164,11 @@ static sulfur_status prepare_routes(struct composition *composition, const struc
         char description[192];
         snprintf(description,sizeof(description),"%s (%.28s.%.24s → %.28s.%.24s)",reason,
             route->info.from_node,route->info.from_field,route->info.to_node,route->info.to_field);
-        conversion_diagnostic(&route->info.diagnostic,deferred ? SULFUR_X3D_DIAGNOSTIC_DEFERRED_EXECUTION :
-            SULFUR_X3D_DIAGNOSTIC_ROUTE,source,bad_field,description);
+        conversion_diagnostic(&route->info.diagnostic, deferred ? SULFUR_X3D_DIAGNOSTIC_DEFERRED_EXECUTION :
+            unsupported_route ? SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED_RUNTIME : SULFUR_X3D_DIAGNOSTIC_ROUTE,
+            source,bad_field,description);
         diagnostic_source(&route->info.diagnostic,scope->document);
-        conversion_warning(&conversion,source,bad_field,description,route->info.diagnostic.kind);
+        conversion_warning(&conversion,source,bad_field,description,route->info.diagnostic.kind, false);
     }
     return SULFUR_STATUS_SUCCESS;
 }
@@ -10060,6 +10109,8 @@ struct sulfur_x3d_inline_job {
     uint32_t index, scope_base, depth, max_dependency_depth;
     sulfur_status status;
     sulfur_x3d_document_diagnostic diagnostic;
+    sulfur_x3d_document_diagnostic *alternatives;
+    size_t alternative_count, alternative_omitted;
     struct x3d_replacement_image *replacement;
     sulfur_scene_texture_image image;
     size_t image_work_bytes;
@@ -16035,6 +16086,7 @@ void sulfur_x3d_inline_job_destroy(sulfur_x3d_inline_job *job)
     free(job->base);
     free(job->ancestors);
     free(job->urls);
+    free(job->alternatives);
     release_script_sources(job->scripts);
     if (job->script) atomic_fetch_sub_explicit(&job->budget->script_jobs,1,memory_order_relaxed);
     release_replacement_image(job->replacement);
@@ -16160,6 +16212,37 @@ static sulfur_status resolve_runtime_inline(const char *source,const char *refer
     return status;
 }
 
+static void retain_job_diagnostic(sulfur_x3d_inline_job *job)
+{
+    enum { MAX_ALTERNATIVES = 8 };
+    if (job->alternatives == NULL)
+        job->alternatives = malloc(MAX_ALTERNATIVES * sizeof(*job->alternatives));
+    if (job->alternatives != NULL && job->alternative_count < MAX_ALTERNATIVES)
+        job->alternatives[job->alternative_count++] = job->diagnostic;
+    else
+        ++job->alternative_omitted;
+}
+
+static void report_job_diagnostics(sulfur_x3d_runtime *runtime, sulfur_x3d_inline_job *job, bool recovered)
+{
+    sulfur_x3d_runtime *root = runtime->root;
+    const struct x3d_route_node *node = &runtime->model->route_nodes[job->index];
+    for (size_t i = 0; i < job->alternative_count; ++i) {
+        const sulfur_x3d_document_diagnostic *attempt = &job->alternatives[i];
+        sulfur_x3d_document_diagnostic diagnostic = *attempt;
+        if (diagnostic.source[0] == '\0') {
+            diagnostic = runtime_diagnostic_value(runtime, job->index, attempt->kind, "url",
+                attempt->effective_url, attempt->reason);
+            const char *source = x3d_document_url_source(node->document, node->document_node, "url", &diagnostic);
+            if (source != NULL) snprintf(diagnostic.source, sizeof(diagnostic.source), "%s", source);
+        }
+        diagnostic.recovered = recovered;
+        record_runtime_diagnostic(root, &diagnostic);
+    }
+    root->runtime_diagnostic_omitted += job->alternative_omitted;
+    if (job->alternative_omitted != 0) ++root->diagnostic_revision;
+}
+
 static sulfur_status load_script_urls(struct runtime_inline_resolution *resolution,const char *const *urls)
 {
     sulfur_x3d_inline_job *job = resolution->job;
@@ -16175,11 +16258,16 @@ static sulfur_status load_script_urls(struct runtime_inline_resolution *resoluti
         sulfur_asset_resource resource = {0};
         sulfur_asset_location location = {0};
         if (body == NULL && other_script_language(urls[i])) {
-            if (kept == 0) status = SULFUR_STATUS_UNSUPPORTED;
+            status = SULFUR_STATUS_UNSUPPORTED;
+            conversion_diagnostic(&job->diagnostic, SULFUR_X3D_DIAGNOSTIC_SCRIPT_LANGUAGE, NULL, "url",
+                "Unsupported script language");
+            retain_job_diagnostic(job);
             continue;
         }
+        bool retrieval = false;
         if (body == NULL) {
             status = resolve_runtime_inline(job->base,urls[i],MAX_SCRIPT_SOURCE,resolution,&resource,&location);
+            retrieval = status != SULFUR_STATUS_SUCCESS;
             if (status == SULFUR_STATUS_SUCCESS) {
                 if (resource.size != 0 && memchr(resource.data,0,resource.size) == NULL) {
                     body = resource.data;
@@ -16192,6 +16280,13 @@ static sulfur_status load_script_urls(struct runtime_inline_resolution *resoluti
         if (body != NULL)
             status = copy_script_source(&job->script_bytes,slot,body,length,strlen(name) < 1024 ? name : "X3D Script",
                 external,location.effective != NULL ? location.effective : location.resolved);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            conversion_diagnostic(&job->diagnostic, status == SULFUR_STATUS_INVALID_RANGE ? SULFUR_X3D_DIAGNOSTIC_LIMIT :
+                retrieval ? SULFUR_X3D_DIAGNOSTIC_IO : SULFUR_X3D_DIAGNOSTIC_RESOURCE_DECODING, NULL, "url",
+                location.failure_reason[0] != '\0' ? location.failure_reason : sulfur_status_string(status));
+            resource_diagnostic_url(&job->diagnostic, &location, urls[i]);
+            retain_job_diagnostic(job);
+        }
         if (resource.release != NULL) resource.release(resource.data,resource.user);
         if (status == SULFUR_STATUS_ALLOCATION_FAILED) return status;
         if (*slot != NULL) {
@@ -16256,6 +16351,7 @@ static sulfur_status load_texture_urls(struct runtime_inline_resolution *resolut
             retrieval ? SULFUR_X3D_DIAGNOSTIC_IO : SULFUR_X3D_DIAGNOSTIC_RESOURCE_DECODING,NULL,"url",
             location.failure_reason[0] != '\0' ? location.failure_reason : sulfur_status_string(status));
         resource_diagnostic_url(&job->diagnostic,&location,data ? "data URI" : urls[i]);
+        retain_job_diagnostic(job);
         sulfur_asset_resource_release(&resource);
         if (status == SULFUR_STATUS_ALLOCATION_FAILED || status == SULFUR_STATUS_RESOURCE_BUSY) break;
     }
@@ -16306,8 +16402,6 @@ sulfur_status sulfur_x3d_inline_job_load(sulfur_x3d_inline_job *job,const sulfur
         free(root);
         return job->status;
     }
-    sulfur_x3d_document_diagnostic failures[8];
-    size_t failure_count = 0, omitted = 0;
     const size_t limit = config->limits.max_bytes != 0 ? config->limits.max_bytes : 16U << 20;
     for (size_t attempt = 0, index; !runtime_inline_cancelled(&resolution) &&
         sulfur_asset_next_alternative(urls,job->count,job->preferred,&attempt,&index);) {
@@ -16335,9 +16429,15 @@ sulfur_status sulfur_x3d_inline_job_load(sulfur_x3d_inline_job *job,const sulfur
                     effective.composition.max_geometry_bytes : defaults.composition.max_geometry_bytes;
                 status = prepare_model_inline(&resource, source, format, &effective, retained, &job->diagnostic, &job->model);
             }
+            if (status == SULFUR_STATUS_UNSUPPORTED && job->diagnostic.kind == SULFUR_X3D_DIAGNOSTIC_NONE) {
+                const sulfur_x3d_diagnostic_kind kind = inline_encoding_diagnostic(&resource);
+                conversion_diagnostic(&job->diagnostic, kind, NULL, "url", kind == SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED ?
+                    "Unsupported Inline encoding" : "Unrecognized Inline scene data");
+            }
         }
         if (status != SULFUR_STATUS_SUCCESS && job->diagnostic.kind == SULFUR_X3D_DIAGNOSTIC_NONE) {
-            conversion_diagnostic(&job->diagnostic,SULFUR_X3D_DIAGNOSTIC_IO,NULL,"url",
+            conversion_diagnostic(&job->diagnostic, status == SULFUR_STATUS_INVALID_RANGE ? SULFUR_X3D_DIAGNOSTIC_LIMIT :
+                SULFUR_X3D_DIAGNOSTIC_IO, NULL, "url",
                 location.failure_reason[0] != '\0' ? location.failure_reason : sulfur_status_string(status));
         }
         if (status != SULFUR_STATUS_SUCCESS)
@@ -16345,20 +16445,10 @@ sulfur_status sulfur_x3d_inline_job_load(sulfur_x3d_inline_job *job,const sulfur
         if (resource.release != NULL) resource.release(resource.data,resource.user);
         if (status == SULFUR_STATUS_SUCCESS) {
             job->preferred = index;
-            for (size_t i = 0; i < failure_count; ++i) {
-                failures[i].recovered = true;
-                record_diagnostic(job->model,&failures[i]);
-            }
-            job->model->info.dropped_diagnostic_count += omitted;
             break;
         }
         if (status == SULFUR_STATUS_ALLOCATION_FAILED) break;
-        if (failure_count < sizeof(failures)/sizeof(*failures)) {
-            sulfur_x3d_document_diagnostic *failure = &failures[failure_count++];
-            *failure = job->diagnostic;
-            if (failure->source[0] == '\0') snprintf(failure->source,sizeof(failure->source),"%s",job->base);
-            if (failure->node[0] == '\0') snprintf(failure->node,sizeof(failure->node),"Inline");
-        } else ++omitted;
+        retain_job_diagnostic(job);
     }
     if (runtime_inline_cancelled(&resolution)) status = SULFUR_STATUS_RESOURCE_BUSY;
     job->status = status;
@@ -16391,16 +16481,11 @@ sulfur_status sulfur_x3d_runtime_complete_inline(sulfur_x3d_runtime *runtime,sul
                 node->target_count,&node->binding->image_binding,job->image,job->replacement,release_replacement_image);
             if (status == SULFUR_STATUS_SUCCESS) job->replacement = NULL;
         }
-        if (status != SULFUR_STATUS_RESOURCE_BUSY &&
-            (status != SULFUR_STATUS_SUCCESS || job->diagnostic.kind != SULFUR_X3D_DIAGNOSTIC_NONE)) {
-            sulfur_x3d_document_diagnostic diagnostic = runtime_diagnostic_value(runtime,job->index,
-                job->diagnostic.kind != SULFUR_X3D_DIAGNOSTIC_NONE ? job->diagnostic.kind : SULFUR_X3D_DIAGNOSTIC_RUNTIME_UPDATE,
-                "url",job->diagnostic.effective_url,job->diagnostic.reason[0] != '\0' ?
-                    job->diagnostic.reason : sulfur_status_string(status));
-            const char *source = x3d_document_url_source(node->document,node->document_node,"url",&diagnostic);
-            if (source != NULL) snprintf(diagnostic.source,sizeof(diagnostic.source),"%s",source);
-            diagnostic.recovered = status == SULFUR_STATUS_SUCCESS;
-            record_runtime_diagnostic(root,&diagnostic);
+        if (status != SULFUR_STATUS_RESOURCE_BUSY) {
+            report_job_diagnostics(runtime, job, status == SULFUR_STATUS_SUCCESS);
+            if (status != SULFUR_STATUS_SUCCESS && status != job->status)
+                runtime_diagnostic(runtime, job->index, SULFUR_X3D_DIAGNOSTIC_RUNTIME_UPDATE,
+                    "url", NULL, sulfur_status_string(status));
         }
         state->texture_job = NULL;
         state->texture_job_ready = false;
@@ -16425,9 +16510,11 @@ sulfur_status sulfur_x3d_runtime_complete_inline(sulfur_x3d_runtime *runtime,sul
             root->script_replacement_bytes += job->url_bytes+job->script_bytes;
             state->script_url_bytes = job->url_bytes;
             job->urls = NULL;
-        } else if (status != SULFUR_STATUS_RESOURCE_BUSY) {
-            report_script(runtime,job->index,status == SULFUR_STATUS_UNSUPPORTED ? SULFUR_X3D_DIAGNOSTIC_SCRIPT_LANGUAGE :
-                SULFUR_X3D_DIAGNOSTIC_IO,"url",job->base,sulfur_status_string(status));
+        }
+        if (status != SULFUR_STATUS_RESOURCE_BUSY) {
+            report_job_diagnostics(runtime, job, status == SULFUR_STATUS_SUCCESS);
+            if (status != SULFUR_STATUS_SUCCESS && status != job->status)
+                report_script(runtime, job->index, SULFUR_X3D_DIAGNOSTIC_LIMIT, "url", job->base, sulfur_status_string(status));
         }
         state->script_reload_ready = true;
         state->script_job = NULL;
@@ -16499,6 +16586,8 @@ sulfur_status sulfur_x3d_runtime_complete_inline(sulfur_x3d_runtime *runtime,sul
                 mounted->account_inline = true;
                 for (size_t i = 0; i < job->model->info.diagnostic_count; ++i)
                     record_runtime_diagnostic(root,&job->model->info.diagnostics[i]);
+                root->runtime_diagnostic_omitted += job->model->info.dropped_diagnostic_count;
+                if (job->model->info.dropped_diagnostic_count != 0) ++root->diagnostic_revision;
                 job->model = NULL;
                 state->loaded = true;
                 state->preferred = job->preferred;
@@ -16506,13 +16595,12 @@ sulfur_status sulfur_x3d_runtime_complete_inline(sulfur_x3d_runtime *runtime,sul
             } else sulfur_x3d_runtime_destroy(mounted);
         }
     } else status = job->status;
-    if (status != SULFUR_STATUS_SUCCESS && status != SULFUR_STATUS_RESOURCE_BUSY) {
-        if (job->diagnostic.kind != SULFUR_X3D_DIAGNOSTIC_NONE && job->diagnostic.source[0] != '\0')
-            record_runtime_diagnostic(root,&job->diagnostic);
-        else runtime_diagnostic(runtime,job->index,
-            job->diagnostic.kind != SULFUR_X3D_DIAGNOSTIC_NONE ? job->diagnostic.kind : SULFUR_X3D_DIAGNOSTIC_CONVERSION,
-            "url",job->diagnostic.effective_url,job->diagnostic.reason[0] != '\0' ?
-                job->diagnostic.reason : sulfur_status_string(status));
+    if (status != SULFUR_STATUS_RESOURCE_BUSY) {
+        report_job_diagnostics(runtime, job, status == SULFUR_STATUS_SUCCESS);
+        if (status != SULFUR_STATUS_SUCCESS &&
+            (status != job->status || (job->alternative_count == 0 && job->alternative_omitted == 0)))
+            runtime_diagnostic(runtime, job->index, status == SULFUR_STATUS_INVALID_RANGE ? SULFUR_X3D_DIAGNOSTIC_LIMIT :
+                SULFUR_X3D_DIAGNOSTIC_CONVERSION, "url", job->diagnostic.effective_url, sulfur_status_string(status));
     }
     state->status = status;
     state->job = NULL;
@@ -16624,11 +16712,12 @@ static sulfur_status prepare_oscillator(const struct x3d_audio_clip *clip,const 
     return status;
 }
 
-static void audio_runtime_diagnostic(sulfur_x3d_runtime *runtime,uint32_t definition,const char *field,const char *reason)
+static void audio_runtime_diagnostic(sulfur_x3d_runtime *runtime,uint32_t definition,const char *field,const char *reason,
+    sulfur_x3d_diagnostic_kind kind)
 {
     for (uint32_t i = 0; i < runtime->model->node_count; ++i) {
         if (runtime->model->route_nodes[i].definition == definition + runtime->mapping.definition) {
-            runtime_diagnostic(runtime,i,SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED_FIELD,field,NULL,reason);
+            runtime_diagnostic(runtime,i,kind,field,NULL,reason);
             return;
         }
     }
@@ -16671,7 +16760,8 @@ static sulfur_status validate_audio_output(sulfur_x3d_runtime *runtime,const str
         const char *mismatch = destination_mismatch(audio,destination,layout);
         if (mismatch != NULL) {
             audio_runtime_diagnostic(runtime,destination->definition,mismatch,
-                "The host renderer does not match the authored audio destination");
+                "The host renderer does not match the authored audio destination",
+                SULFUR_X3D_DIAGNOSTIC_DEPENDENCY);
             return SULFUR_STATUS_SUCCESS;
         }
     }
@@ -16680,7 +16770,8 @@ static sulfur_status validate_audio_output(sulfur_x3d_runtime *runtime,const str
         status = sulfur_audio_renderer_is_binaural(audio->config.renderer,&binaural);
         if (status != SULFUR_STATUS_SUCCESS) return status;
         if (!binaural) audio_runtime_diagnostic(runtime,runtime->sounds[voice->source].definition,"enableHRTF",
-            "The host supplied a speaker renderer without an HRTF");
+            "The host supplied a speaker renderer without an HRTF",
+                SULFUR_X3D_DIAGNOSTIC_DEPENDENCY);
     }
     *available = true;
     return SULFUR_STATUS_SUCCESS;
@@ -16714,7 +16805,8 @@ static sulfur_status prepare_audio_input(sulfur_x3d_runtime *runtime,uint32_t cl
         } else status = SULFUR_STATUS_UNSUPPORTED;
         if (status != SULFUR_STATUS_SUCCESS || sulfur_audio_stream_readable(capture,&readable) != SULFUR_STATUS_SUCCESS) {
             audio_runtime_diagnostic(runtime,clip->definition,clip->kind == AUDIO_STREAM ? "streamIdentifier" : "mediaDeviceID",
-                "The host did not supply a readable audio stream");
+                "The host did not supply a readable audio stream",
+                SULFUR_X3D_DIAGNOSTIC_DEPENDENCY);
             return SULFUR_STATUS_SUCCESS;
         }
         status = sulfur_audio_stream_get_format(capture,&format);
@@ -17051,13 +17143,15 @@ static sulfur_status prepare_audio_graph(sulfur_x3d_runtime *runtime,uint32_t oc
             audio->config.resolve_stream(audio->config.stream_user,true,node->device,
                 (const char *const *)node->identifiers.values,node->identifiers.count,&voice->stream) != SULFUR_STATUS_SUCCESS ||
             sulfur_audio_stream_writable(voice->stream,&writable) != SULFUR_STATUS_SUCCESS) {
-            audio_runtime_diagnostic(runtime,node->definition,"streamIdentifier","The host did not supply a writable audio stream");
+            audio_runtime_diagnostic(runtime,node->definition,"streamIdentifier","The host did not supply a writable audio stream",
+                SULFUR_X3D_DIAGNOSTIC_DEPENDENCY);
             return SULFUR_STATUS_SUCCESS;
         }
         status = sulfur_audio_stream_get_format(voice->stream,&desc.format);
         if (status != SULFUR_STATUS_SUCCESS) return status;
         if (desc.format.sample_rate != audio->config.sample_rate) {
-            audio_runtime_diagnostic(runtime,node->definition,"streamIdentifier","The output stream sample rate differs from the X3D Audio graph");
+            audio_runtime_diagnostic(runtime,node->definition,"streamIdentifier","The output stream sample rate differs from the X3D Audio graph",
+                SULFUR_X3D_DIAGNOSTIC_DEPENDENCY);
             return SULFUR_STATUS_SUCCESS;
         }
         voice->stream_frame = audio_frame(audio,runtime->root->time);
@@ -17283,7 +17377,8 @@ static sulfur_status prepare_voices(sulfur_x3d_runtime *runtime,const sulfur_aud
                 if (candidate->processed && (status == SULFUR_STATUS_INVALID_RANGE ||
                     status == SULFUR_STATUS_INVALID_ARGUMENT || status == SULFUR_STATUS_UNSUPPORTED)) {
                     audio_runtime_diagnostic(runtime,candidate->definition-runtime->mapping.definition,"children",
-                        "Audio graph has an invalid, cyclic, or oversized processing branch");
+                        "Audio graph has an invalid, cyclic, or oversized processing branch",
+                SULFUR_X3D_DIAGNOSTIC_STRUCTURE);
                 } else if (status == SULFUR_STATUS_RESOURCE_BUSY) {
                     audio_capacity_diagnostic(runtime);
                 } else result = status;
@@ -18055,6 +18150,11 @@ const sulfur_x3d_material_texture *sulfur_x3d_get_material_texture(
 const sulfur_x3d_scene_info *sulfur_x3d_get_scene_info(const sulfur_x3d *model)
 {
     return model == NULL ? NULL : &model->info;
+}
+
+const sulfur_x3d_document *sulfur_x3d_get_source_document(const sulfur_x3d *model)
+{
+    return model != NULL ? model->imported_document : NULL;
 }
 
 const char *sulfur_x3d_get_document_source(const sulfur_x3d *model, uint32_t document_index)

@@ -42,11 +42,11 @@ Use `sulfur_mesh` for Mesh and `sulfur_format_mesh` when maintaining compatibili
 Match the Sulfur dependency version to `MODULE.bazel`. For the verified checkout, add these declarations and depend on a public target such as `@sulfur//:sulfur_math_native` in the application rule.
 
 ```starlark
-bazel_dep(name = "sulfur", version = "3.26.1202")
+bazel_dep(name = "sulfur", version = "0.26.1206")
 local_path_override(module_name = "sulfur", path = "/path/to/sulfur")
 ```
 
-Use the repo's pinned toolchain and the C23 release configuration. CPU-only code can use native Math and CPU parsers without invoking `glslc`. Vulkan features use the configured loader, ICD and the repo's Vulkan SDK tools. The native Window target uses Wayland client libraries, xkbcommon, the system protocol XML and `wayland-scanner`. Find current prerequisites and build flags in the [README](../../../../README.md#building) and `.bazelrc`.
+Use the repo's pinned toolchain and the C23 release configuration. CPU-only code can use native Math and CPU parsers without invoking `glslc`. Vulkan features use the configured loader, ICD and the repo's Vulkan SDK tools. The native Window target uses Wayland client libraries, xkbcommon, the system protocol XML and `wayland-scanner`. Find current prerequisites and build flags in the [README](../../../website/guides/technical-reference.md#building) and `.bazelrc`.
 
 ## Stage and consume the Linux SDK
 
@@ -60,7 +60,7 @@ Configure the runtime loader to find the staged libraries. Supply `--subsystem` 
 
 For static consumers use `pkg-config --static` and select actual archives or stage with `--static-only`. Install `sulfur-format-x3d` for shared adapter discovery or include it on the static link line. Include a language adapter package when linking it statically. The package metadata retains registration symbols. For native audio include the PipeWire companion in the installation or keep it linked when doing explicit backend work. Offline processing can use Audio alone.
 
-The SDK carries headers, versioned ELF libraries, regular static archives, checksums, license notices and workers for selected adapters. Python and Java need their external runtimes with the matching ABI. The CPython free-threaded SDK selection uses `--python-abi free_threaded`. Use the selected adapter worker for isolated scripts. See the [SDK README section](../../../../README.md#linux-sdk-distribution) for runtime search paths, workers and current external prerequisites.
+The SDK carries headers, versioned ELF libraries, regular static archives, checksums, license notices and workers for selected adapters. Python and Java need their external runtimes with the matching ABI. The CPython free-threaded SDK selection uses `--python-abi free_threaded`. Use the selected adapter worker for isolated scripts. See the [SDK README section](../../../website/guides/technical-reference.md#linux-sdk-distribution) for runtime search paths, workers and current external prerequisites.
 
 For SDK changes build the actual distribution and run `tools/distribution/validate_distribution.py` and `tools/distribution/test_distribution.py` with matching staging and runtime settings. The consumer tests verify modular and monolithic shared/static linkage, scoped GLB loading, virtual panes and video.
 

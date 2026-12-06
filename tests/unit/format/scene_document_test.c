@@ -296,9 +296,12 @@ static void test_gltf_document(void **state)
 }
 
 struct resolver_calls {
-    size_t count;
-    char reference[64];
+    size_t count, documents;
+    char reference[64], source[64];
 };
+
+static const char resolver_scene[] = "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":4,\"uri\":\"values.bin\"}],"
+    "\"nodes\":[{\"name\":\"a\"}],\"scenes\":[{\"nodes\":[0]}]}";
 
 static void release_bytes(const void *data, void *user)
 {
@@ -309,9 +312,18 @@ static void release_bytes(const void *data, void *user)
 static sulfur_status resolve_buffer(const char *source, const char *reference, size_t max_bytes, void *user,
     sulfur_asset_resource *resource, sulfur_asset_location *location)
 {
-    (void)source;
     static const uint8_t bytes[4] = {0};
     struct resolver_calls *calls = user;
+    if (source == NULL) {
+        assert_string_equal(reference, "example://requested/scene");
+        if (max_bytes < sizeof(resolver_scene) - 1) return SULFUR_STATUS_INVALID_RANGE;
+        ++calls->documents;
+        *resource = (sulfur_asset_resource){.data = resolver_scene, .size = sizeof(resolver_scene) - 1, .release = release_bytes};
+        location->resolved = reference;
+        location->effective = "example://effective/models/scene.gltf";
+        return SUCCESS;
+    }
+    snprintf(calls->source, sizeof(calls->source), "%s", source);
     ++calls->count;
     snprintf(calls->reference, sizeof(calls->reference), "%s", reference);
     if (max_bytes < sizeof(bytes)) {
@@ -325,18 +337,25 @@ static sulfur_status resolve_buffer(const char *source, const char *reference, s
 static void test_resolver(void **state)
 {
     (void)state;
-    static const char json[] = "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":4,\"uri\":\"values.bin\"}],"
-        "\"nodes\":[{\"name\":\"a\"}],\"scenes\":[{\"nodes\":[0]}]}";
     struct resolver_calls calls = {0};
     sulfur_scene_document_config config;
     sulfur_scene_document_config_default(&config);
     config.resolver = (sulfur_asset_resolver){.relative = resolve_buffer, .user = &calls};
     sulfur_scene_document *document;
     sulfur_scene_document_diagnostic diagnostic;
-    assert_int_equal(sulfur_scene_document_load_memory(json, sizeof(json) - 1U, "game://scene.gltf", &config,
+    assert_int_equal(sulfur_scene_document_load_memory(resolver_scene, sizeof(resolver_scene) - 1U, "game://scene.gltf", &config,
         &diagnostic, &document), SUCCESS);
     assert_true(calls.count >= 1U);
     assert_string_equal(calls.reference, "values.bin");
+    sulfur_scene_document_destroy(document);
+
+    calls = (struct resolver_calls){0};
+    assert_int_equal(sulfur_scene_document_load_location("example://requested/scene", &config, &diagnostic, &document),
+        SUCCESS);
+    assert_int_equal(calls.documents, 1);
+    assert_true(calls.count >= 1);
+    assert_string_equal(calls.reference, "values.bin");
+    assert_string_equal(calls.source, "example://effective/models/scene.gltf");
     sulfur_scene_document_destroy(document);
 }
 

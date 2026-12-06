@@ -1,39 +1,18 @@
-#define _POSIX_C_SOURCE 200809L
+#include "examples/graphics/showcase.h"
+#include <stdlib.h>
 
-#include "tests/integration/visual_example.h"
+typedef struct draw_state {
+    sulfur_graphics_geometry *triangle, *quadrilateral, *custom;
+} draw_state;
 
-#include <sulfur/graphics.h>
-#include <sulfur/window.h>
-
-#include <stdio.h>
-#include <time.h>
-
-int main(int argc, char **argv)
+static sulfur_status open_demo(const showcase_frame *frame, unsigned mode, void **state)
 {
-    uint32_t frames;
-    if (!sulfur_example_frame_options(argc, argv, &frames)) {
-        fputs("Usage: geometry [--frames N]\n", stderr);
-        return 2;
-    }
-    sulfur_window_context *context = NULL;
-    sulfur_window *window = NULL;
-    sulfur_graphics_context *graphics = NULL;
-    sulfur_graphics_geometry *triangle = NULL;
-    sulfur_graphics_geometry *quadrilateral = NULL;
-    sulfur_graphics_geometry *custom = NULL;
-    sulfur_status status = sulfur_window_context_create(&context);
-    sulfur_window_config config;
-    sulfur_window_config_default(&config);
-    config.title = "Sulfur Geometry";
-    config.width = 960U;
-    config.height = 600U;
-    config.decorated = false;
-    if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_window_create(context, &config, &window);
-    }
-    if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_window_context_get_graphics(context, &graphics);
-    }
+    (void)mode;
+    draw_state *demo = calloc(1, sizeof(*demo));
+    *state = demo;
+    if (demo == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    sulfur_graphics_context *graphics = frame->graphics;
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
     const float triangle_positions[][2] = {
         {-0.88f, 0.62f}, {-0.26f, 0.62f}, {-0.57f, -0.52f},
     };
@@ -50,7 +29,7 @@ int main(int argc, char **argv)
         .topology = SULFUR_GRAPHICS_TRIANGLES,
     };
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_graphics_geometry_create(graphics, &triangle_desc, &triangle);
+        status = sulfur_graphics_geometry_create(graphics, &triangle_desc, &demo->triangle);
     }
     const float quadrilateral_positions[][2] = {
         {-0.24f, -0.48f}, {0.25f, -0.48f},
@@ -67,7 +46,7 @@ int main(int argc, char **argv)
     };
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_graphics_geometry_create(graphics, &quadrilateral_desc,
-                                                 &quadrilateral);
+                                                 &demo->quadrilateral);
     }
     const float custom_positions[][3] = {
         {0.61f, 0.02f, 0.0f},
@@ -91,90 +70,67 @@ int main(int argc, char **argv)
         .topology = SULFUR_GRAPHICS_TRIANGLES,
     };
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_graphics_geometry_create(graphics, &custom_desc, &custom);
+        status = sulfur_graphics_geometry_create(graphics, &custom_desc, &demo->custom);
     }
-    if (status == SULFUR_STATUS_SUCCESS) {
-        puts("GR-002 geometry example: close the window to exit.");
-    }
-    const sulfur_graphics_color white = {1.0f, 1.0f, 1.0f, 1.0f};
-    const struct timespec delay = {.tv_nsec = 16000000L};
-    uint32_t presented = 0U;
-    sulfur_window_info previous = {0};
-    while (status == SULFUR_STATUS_SUCCESS && !sulfur_window_should_close(window) &&
-        (frames == 0U || presented < frames)) {
-        status = sulfur_window_poll_events(context);
-        sulfur_window_info info;
-        if (status == SULFUR_STATUS_SUCCESS && !sulfur_window_should_close(window)) {
-            status = sulfur_window_get_info(window, &info);
-        }
-        if (status != SULFUR_STATUS_SUCCESS || sulfur_window_should_close(window)) {
-            break;
-        }
-        if (info.minimized || (frames == 0U && presented != 0U &&
-            info.logical_width == previous.logical_width && info.logical_height == previous.logical_height &&
-            info.display_scale == previous.display_scale)) {
-            status = sulfur_window_wait_events(context);
-            continue;
-        }
-        sulfur_graphics_target *target = NULL;
-        if (status == SULFUR_STATUS_SUCCESS && !sulfur_window_should_close(window)) {
-            status = sulfur_window_frame_begin(window, &target);
-        }
-        if (status == SULFUR_STATUS_SUCCESS && target != NULL) {
-            status = sulfur_graphics_clear(target,
-                (sulfur_graphics_color){0.08f, 0.10f, 0.15f, 1.0f});
-        }
-        if (status == SULFUR_STATUS_SUCCESS && target != NULL) {
-            status = sulfur_graphics_set_orthographic(target,
-                -1.0f, 1.0f, -1.0f, 1.0f);
-        }
-        if (status == SULFUR_STATUS_SUCCESS && target != NULL) {
-            status = sulfur_graphics_draw(target, triangle, white);
-        }
-        if (status == SULFUR_STATUS_SUCCESS && target != NULL) {
-            status = sulfur_graphics_draw(target, quadrilateral,
-                (sulfur_graphics_color){0.22f, 0.49f, 0.95f, 1.0f});
-        }
-        if (status == SULFUR_STATUS_SUCCESS && target != NULL) {
-            status = sulfur_graphics_draw(target, custom,
-                (sulfur_graphics_color){0.92f, 0.42f, 0.66f, 0.85f});
-        }
-        if (status == SULFUR_STATUS_SUCCESS && target != NULL) {
-            status = sulfur_graphics_draw(target, quadrilateral,
-                (sulfur_graphics_color){0.98f, 0.76f, 0.25f, 0.30f});
-        }
-        if (status == SULFUR_STATUS_SUCCESS && target != NULL) {
-            status = sulfur_window_frame_end(window);
-            if (status == SULFUR_STATUS_SUCCESS) {
-                previous = info;
-                ++presented;
-            }
-        }
-        (void)nanosleep(&delay, NULL);
-    }
-    sulfur_window_destroy(window);
-    if (custom != NULL) {
-        sulfur_status destroy_status = sulfur_graphics_geometry_destroy(custom);
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = destroy_status;
-        }
-    }
-    if (quadrilateral != NULL) {
-        sulfur_status destroy_status = sulfur_graphics_geometry_destroy(quadrilateral);
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = destroy_status;
-        }
-    }
-    if (triangle != NULL) {
-        sulfur_status destroy_status = sulfur_graphics_geometry_destroy(triangle);
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = destroy_status;
-        }
-    }
-    sulfur_window_context_destroy(context);
-    if (status != SULFUR_STATUS_SUCCESS) {
-        fprintf(stderr, "Geometry example failed: %s\n", sulfur_status_string(status));
-        return 1;
-    }
-    return 0;
+    return status;
 }
+
+static sulfur_status draw_demo(void *state, const showcase_frame *frame)
+{
+    const draw_state *demo = state;
+    sulfur_graphics_target *target = frame->target;
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    const sulfur_graphics_color white = {1, 1, 1, 1};
+    if (status == SULFUR_STATUS_SUCCESS && target != NULL) {
+        status = sulfur_graphics_clear(target,
+            (sulfur_graphics_color){0.08f, 0.10f, 0.15f, 1.0f});
+    }
+    if (status == SULFUR_STATUS_SUCCESS && target != NULL) {
+        status = sulfur_graphics_set_orthographic(target,
+            -1.0f, 1.0f, -1.0f, 1.0f);
+    }
+    if (status == SULFUR_STATUS_SUCCESS && target != NULL) {
+        status = sulfur_graphics_draw(target, demo->triangle, white);
+    }
+    if (status == SULFUR_STATUS_SUCCESS && target != NULL) {
+        status = sulfur_graphics_draw(target, demo->quadrilateral,
+            (sulfur_graphics_color){0.22f, 0.49f, 0.95f, 1.0f});
+    }
+    if (status == SULFUR_STATUS_SUCCESS && target != NULL) {
+        status = sulfur_graphics_draw(target, demo->custom,
+            (sulfur_graphics_color){0.92f, 0.42f, 0.66f, 0.85f});
+    }
+    if (status == SULFUR_STATUS_SUCCESS && target != NULL) {
+        status = sulfur_graphics_draw(target, demo->quadrilateral,
+            (sulfur_graphics_color){0.98f, 0.76f, 0.25f, 0.30f});
+    }
+    return status;
+}
+
+static sulfur_status close_demo(void *state)
+{
+    draw_state *demo = state;
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    if (demo->custom != NULL) {
+        sulfur_status destroy_status = sulfur_graphics_geometry_destroy(demo->custom);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = destroy_status;
+        }
+    }
+    if (demo->quadrilateral != NULL) {
+        sulfur_status destroy_status = sulfur_graphics_geometry_destroy(demo->quadrilateral);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = destroy_status;
+        }
+    }
+    if (demo->triangle != NULL) {
+        sulfur_status destroy_status = sulfur_graphics_geometry_destroy(demo->triangle);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = destroy_status;
+        }
+    }
+    free(demo);
+    return status;
+}
+
+const showcase_demo showcase_geometry = {.open = open_demo, .draw = draw_demo, .close = close_demo};

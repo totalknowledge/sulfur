@@ -1,7 +1,11 @@
 #define _POSIX_C_SOURCE 200809L
-#include <sulfur/format/fbx.h>
+#include "examples/graphics/gallery_arrows.h"
+
+#include <sulfur/format/model.h>
+#include <sulfur/format/scene_document.h>
 #include <sulfur/graphics_scene.h>
 #include <sulfur/input.h>
+#include <sulfur/ui.h>
 #include <sulfur/window.h>
 
 #include <linux/input-event-codes.h>
@@ -17,19 +21,50 @@
 enum { WIDTH = 1040, HEIGHT = 720 };
 
 typedef struct viewer {
+    sulfur_scene_document *document;
+    sulfur_scene_document_runtime *runtime;
+    double now;
     const sulfur_scene_asset *scene;
     const sulfur_scene_asset *motion;
     sulfur_scene_instance *pose;
     sulfur_graphics_scene_renderer *renderer;
     uint32_t *binding;
     sulfur_animation_playback playback;
-    sulfur_deformation_policy policy;
     uint64_t window_id;
     uint32_t clip, selected;
     float yaw, pitch, zoom, extent, morph;
     sulfur_vec3d center;
-    bool rest, bones, camera, use_morph, reset_clip, animated;
+    bool rest, bones, camera, use_morph, reset_clip, animated, playback_changed;
+    sulfur_ui_button *arrows[2];
 } viewer;
+
+static uint32_t clip_count(const viewer *view)
+{
+    return view->scene->clip_count + (view->motion != NULL ? view->motion->clip_count : 0U);
+}
+
+static void select_clip(viewer *view, bool previous)
+{
+    const uint32_t count = clip_count(view);
+    if (count == 0) return;
+    view->clip = (view->clip + count + (previous ? -1 : 1)) % count;
+    view->reset_clip = true;
+    view->rest = false;
+}
+
+static sulfur_event_flow on_arrow(const void *payload, void *context)
+{
+    const sulfur_ui_event *event = payload;
+    viewer *view = context;
+    if (event->kind != SULFUR_UI_ACTIVATED) return SULFUR_EVENT_CONTINUE;
+    for (unsigned i = 0; i < 2; ++i) {
+        if (event->control_id == sulfur_ui_control_id(sulfur_ui_button_control(view->arrows[i]))) {
+            select_clip(view, i == 0);
+            return SULFUR_EVENT_STOP;
+        }
+    }
+    return SULFUR_EVENT_CONTINUE;
+}
 
 static sulfur_event_flow on_key(const void *payload, void *context)
 {
@@ -46,21 +81,22 @@ static sulfur_event_flow on_key(const void *payload, void *context)
     case KEY_DOWN: view->pitch = fmaxf(-1.5f, view->pitch - .08f); break;
     case KEY_MINUS: view->zoom = fminf(5.f, view->zoom * 1.12f); break;
     case KEY_EQUAL: view->zoom = fmaxf(.3f, view->zoom / 1.12f); break;
-    case KEY_COMMA: view->playback.time -= .07; break;
-    case KEY_DOT: view->playback.time += .07; break;
-    case KEY_LEFTBRACE: view->playback.speed = fmax(-4., view->playback.speed - .25); break;
-    case KEY_RIGHTBRACE: view->playback.speed = fmin(4., view->playback.speed + .25); break;
+    case KEY_COMMA: view->playback.time -= .07; view->playback_changed = true; break;
+    case KEY_DOT: view->playback.time += .07; view->playback_changed = true; break;
+    case KEY_LEFTBRACE: view->playback.speed = fmax(-4., view->playback.speed - .25); view->playback_changed = true; break;
+    case KEY_RIGHTBRACE: view->playback.speed = fmin(4., view->playback.speed + .25); view->playback_changed = true; break;
     case KEY_J: view->use_morph = true; view->morph = fmaxf(0.f, view->morph - .1f); break;
     case KEY_K: view->use_morph = true; view->morph = fminf(1.f, view->morph + .1f); break;
     default:
         if (event->kind != SULFUR_INPUT_KEY_PRESSED) break;
         switch (event->control_index) {
-        case KEY_SPACE: view->rest = false; view->playback.paused = !view->playback.paused; break;
+        case KEY_SPACE: view->rest = false; view->playback.paused = !view->playback.paused; view->playback_changed = true; break;
         case KEY_R: view->rest = true; view->playback.paused = true; view->use_morph = false; break;
         case KEY_B: view->bones = !view->bones; break;
         case KEY_C: view->camera = !view->camera; break;
-        case KEY_G: view->policy = (sulfur_deformation_policy)((view->policy + 1U) % 3U); break;
-        case KEY_TAB: ++view->clip; view->reset_clip = true; view->rest = false; break;
+        case KEY_PAGEUP: select_clip(view, true); break;
+        case KEY_PAGEDOWN:
+        case KEY_TAB: select_clip(view, false); break;
         case KEY_M: ++view->selected; break;
         default: break;
         }
@@ -71,20 +107,22 @@ static sulfur_event_flow on_key(const void *payload, void *context)
 
 static sulfur_status prepare(viewer *view, sulfur_graphics_context *graphics)
 {
-    sulfur_status status = sulfur_scene_instance_create(view->scene,&view->pose);
+    sulfur_status status = sulfur_scene_document_instance_create(view->document, &view->pose);
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_graphics_scene_renderer_create(graphics,view->pose,&view->renderer);
     }
-    if (status == SULFUR_STATUS_SUCCESS && view->motion != NULL) {
-        view->binding = calloc(view->motion->node_count,sizeof(*view->binding));
-        if (view->binding == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
-    }
+    if (status == SULFUR_STATUS_SUCCESS)
+        status = sulfur_scene_document_runtime_create(view->document, view->pose, NULL, &view->runtime);
     sulfur_aabbd bounds;
     bool found;
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_instance_visible_bounds(view->pose,&bounds,&found);
     if (status == SULFUR_STATUS_SUCCESS && found) {
-        view->center = sulfur_vec3d_scale(sulfur_vec3d_add(bounds.min,bounds.max),.5);
-        view->extent = (float)fmax(.01,.5*sulfur_vec3d_length(sulfur_vec3d_sub(bounds.max,bounds.min)));
+        sulfur_scene_camera_pose frame = {.orientation = {.w = 1}, .vertical_fov = .72f};
+        status = sulfur_scene_camera_frame(&frame, bounds, (float)WIDTH / HEIGHT);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            view->center = frame.pivot;
+            view->extent = (float)fmax(.01, sulfur_vec3d_length(sulfur_vec3d_sub(frame.origin, frame.pivot)) / 3.3);
+        }
     }
     return status;
 }
@@ -92,28 +130,50 @@ static sulfur_status prepare(viewer *view, sulfur_graphics_context *graphics)
 static const sulfur_animation_clip *sample_pose(viewer *view, double delta, sulfur_status *status)
 {
     const uint32_t local_count = view->scene->clip_count;
-    const uint32_t clip_count = local_count + (view->motion != NULL ? view->motion->clip_count : 0U);
-    if (clip_count == 0U || view->rest) {
+    const uint32_t count = clip_count(view);
+    if (count == 0U || view->rest) {
         if (view->animated) {
             sulfur_scene_instance_reset(view->pose);
             view->animated = false;
         }
-        *status = sulfur_scene_instance_update(view->pose);
+        *status = sulfur_scene_document_runtime_play_animation(view->runtime, SULFUR_SCENE_DOCUMENT_NONE, NULL);
+        if (*status == SULFUR_STATUS_SUCCESS)
+            *status = sulfur_scene_document_runtime_step(view->runtime, view->now, 1.f);
         return NULL;
     }
     view->animated = true;
-    view->clip %= clip_count;
+    view->clip %= count;
     const bool external = view->clip >= local_count;
     const sulfur_animation_clip *clip = external ? &view->motion->clips[view->clip - local_count] : &view->scene->clips[view->clip];
     if (view->reset_clip) {
         view->playback.time = clip->start;
         view->reset_clip = false;
+        view->playback_changed = true;
         if (external) {
             *status = sulfur_animation_bind(view->motion, clip, view->scene, NULL, view->binding, view->motion->node_count);
             if (*status != SULFUR_STATUS_SUCCESS) return clip;
         }
     }
     view->playback.time = fmax(clip->start, fmin(clip->end, view->playback.time));
+    if (!external) {
+        if (view->playback_changed) {
+            *status = sulfur_scene_document_runtime_play_animation(view->runtime, view->clip, &view->playback);
+            view->playback_changed = false;
+        }
+        if (*status == SULFUR_STATUS_SUCCESS)
+            *status = sulfur_scene_document_runtime_step(view->runtime, view->now + delta, 1.f);
+        if (*status == SULFUR_STATUS_SUCCESS) {
+            float weight;
+            *status = sulfur_scene_document_runtime_get_animation(view->runtime, view->clip, &view->playback, &weight);
+        }
+        view->now += delta;
+        return clip;
+    }
+    *status = sulfur_scene_document_runtime_play_animation(view->runtime, SULFUR_SCENE_DOCUMENT_NONE, NULL);
+    if (*status != SULFUR_STATUS_SUCCESS) return clip;
+    view->now += delta;
+    *status = sulfur_scene_document_runtime_step(view->runtime, view->now, 1.f);
+    if (*status != SULFUR_STATUS_SUCCESS) return clip;
     *status = sulfur_animation_playback_advance(clip, delta, &view->playback);
     const sulfur_animation_sample sample = {.clip = clip, .time = view->playback.time,
         .node_mapping = external ? view->binding : NULL, .mapping_count = external ? view->motion->node_count : 0U};
@@ -191,21 +251,25 @@ static sulfur_status draw(sulfur_graphics_target *target, viewer *view, float wi
         .mesh_filter=view->selected%(view->scene->mesh_count+1U),
         .depth={.test=true,.write=true,.cull=SULFUR_GRAPHICS_CULL_BACK}};
     if (status == SULFUR_STATUS_SUCCESS) status = camera_matrices(view,width/height,&params.camera);
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_scene_renderer_prepare(view->renderer,view->policy);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_scene_renderer_prepare(view->renderer, SULFUR_DEFORMATION_AUTO);
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_clear(target,(sulfur_graphics_color){.035f,.048f,.077f,1.f});
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_scene_renderer_draw(view->renderer,target,&params);
     if (status == SULFUR_STATUS_SUCCESS && view->bones) status = draw_bones(target,view,&params.camera,width,height);
     const sulfur_graphics_color label = {.84f,.90f,.97f,1.f};
     if (status == SULFUR_STATUS_SUCCESS) {
         char text[224];
-        const char *const modes[] = {"Auto", "CPU", "Vulkan Compute"};
-        snprintf(text,sizeof(text),"%s  ·  %.2fs  ·  %+.2f×  ·  %s", clip != NULL ? clip->name : "Rest pose",
-            clip != NULL ? view->playback.time - clip->start : 0., view->playback.speed, modes[view->policy]);
-        status = sulfur_graphics_draw_text(target,text,20.f,30.f,20.f,width-40.f,label);
+        if (clip != NULL) {
+            snprintf(text, sizeof(text), "%u / %u   %s  ·  %.2fs  ·  %+.2f×",
+                view->clip + 1, clip_count(view), clip->name, view->playback.time - clip->start, view->playback.speed);
+        } else {
+            snprintf(text, sizeof(text), "Rest pose");
+        }
+        const float x = view->arrows[0] != NULL ? 112.f : 20.f;
+        status = sulfur_graphics_draw_text(target, text, x, 35.f, 19.f, width - x - 20.f, label);
     }
     if (status == SULFUR_STATUS_SUCCESS && width >= 660.f) {
         status = sulfur_graphics_draw_text(target,
-            "Arrows orbit · +/- zoom · Tab clip · M mesh · Space play · [,] speed · <,> seek · R rest · B bones · J/K morph · G compute · C camera",
+            "Arrows orbit · +/- zoom · Tab clip · M mesh · Space play · [,] speed · <,> seek · R rest · B bones · J/K morph · C camera",
             20.f,height-18.f,12.f,width-40.f,label);
     }
     return status;
@@ -218,6 +282,7 @@ static sulfur_status release(viewer *view, sulfur_status status)
         if (status == SULFUR_STATUS_SUCCESS) status = released;
     }
     free(view->binding);
+    sulfur_scene_document_runtime_destroy(view->runtime);
     sulfur_scene_instance_destroy(view->pose);
     return status;
 }
@@ -231,8 +296,8 @@ int main(int argc, char **argv)
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i],"--headless") == 0) headless = true;
         else if (strcmp(argv[i],"--inspect") == 0) inspect = true;
-        else if (strcmp(argv[i],"--gpu") == 0) view.policy = SULFUR_DEFORMATION_VULKAN;
-        else if (strcmp(argv[i],"--cpu") == 0) view.policy = SULFUR_DEFORMATION_CPU;
+        else if (strcmp(argv[i],"--gpu") == 0 || strcmp(argv[i],"--cpu") == 0)
+            fputs("Using automatic deformation placement.\n", stderr);
         else if (strcmp(argv[i],"--animation") == 0 && i + 1 < argc) animation = argv[++i];
         else if (strcmp(argv[i],"--frames") == 0 && i + 1 < argc && argv[i + 1][0] != '-') {
             errno = 0;
@@ -242,7 +307,7 @@ int main(int argc, char **argv)
             limit = (size_t)parsed;
         } else if (path == NULL && argv[i][0] != '-') path = argv[i];
         else {
-            fputs("Usage: fbx [FILE] [--animation FILE] [--inspect] [--headless] [--cpu | --gpu] [--frames N]\n",stderr);
+            fputs("Usage: fbx [FILE] [--animation FILE] [--inspect] [--headless] [--frames N]\n",stderr);
             return 2;
         }
     }
@@ -253,22 +318,28 @@ int main(int argc, char **argv)
         if (animation == NULL) animation = "examples/graphics/fbx_motion.fbx";
     }
     if (headless && limit == 0U) limit = 1U;
-    sulfur_fbx *file = NULL, *motion = NULL;
-    sulfur_fbx_diagnostic diagnostic;
-    sulfur_status status = sulfur_fbx_load_file(path,NULL,&diagnostic,&file);
+    sulfur_scene_document *motion = NULL;
+    sulfur_status status = sulfur_scene_load(path, &view.document);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        fprintf(stderr, "%s: %s\n", path, sulfur_status_string(status));
+        return 1;
+    }
+    sulfur_scene_document_diagnostic diagnostic = {0};
     if (status == SULFUR_STATUS_SUCCESS && animation != NULL) {
         sulfur_fbx_config options;
         sulfur_fbx_config_default(&options);
         options.load_geometry = false;
-        status = sulfur_fbx_load_file(animation,&options,&diagnostic,&motion);
+        const sulfur_model_config adapters = {.fbx = &options};
+        const sulfur_scene_document_config settings = {.model = &adapters};
+        status = sulfur_scene_document_load_location(animation, &settings, &diagnostic, &motion);
     }
     if (status != SULFUR_STATUS_SUCCESS) {
-        fprintf(stderr,"%s: %s (%s)\n",diagnostic.file,diagnostic.reason,sulfur_status_string(status));
-        sulfur_fbx_destroy(file);
+        fprintf(stderr,"%s: %s (%s)\n",diagnostic.source,diagnostic.reason,sulfur_status_string(status));
+        sulfur_scene_document_destroy(view.document);
         return 1;
     }
-    view.scene = sulfur_fbx_get_scene(file);
-    view.motion = sulfur_fbx_get_scene(motion);
+    view.scene = sulfur_scene_document_get_scene(view.document);
+    view.motion = sulfur_scene_document_get_scene(motion);
     if (inspect) {
         printf("%s\n%u nodes, %u meshes, %u cameras, %u lights\n",path,view.scene->node_count,view.scene->mesh_count,
             view.scene->camera_count,view.scene->light_count);
@@ -276,8 +347,8 @@ int main(int argc, char **argv)
             const sulfur_animation_clip *clip = &view.scene->clips[i];
             printf("%s  %.3f seconds  %u tracks\n",clip->name,clip->end-clip->start,clip->track_count);
         }
-        sulfur_fbx_destroy(motion);
-        sulfur_fbx_destroy(file);
+        sulfur_scene_document_destroy(motion);
+        sulfur_scene_document_destroy(view.document);
         return 0;
     }
     if (view.motion != NULL) {
@@ -291,6 +362,8 @@ int main(int argc, char **argv)
     sulfur_event_context *events = NULL;
     sulfur_event_loop *loop = NULL;
     sulfur_input_context *input = NULL;
+    sulfur_ui_context *ui = NULL;
+    sulfur_visual *arrows[2] = {0};
     if (status == SULFUR_STATUS_SUCCESS && headless) {
         status = sulfur_graphics_context_create(&graphics);
         if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_offscreen_target_create(graphics,WIDTH,HEIGHT,&offscreen);
@@ -317,6 +390,24 @@ int main(int argc, char **argv)
         sulfur_event_subscription subscription;
         if (status == SULFUR_STATUS_SUCCESS) status = sulfur_event_on(events,&sulfur_input_event_type,0,on_key,&view,&subscription);
         if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_attach_input(windows,input);
+        if (status == SULFUR_STATUS_SUCCESS && clip_count(&view) > 1) {
+            const sulfur_ui_config settings = {.events = events, .loop = loop, .input = input,
+                .graphics = graphics, .context_id = 1, .window_id = view.window_id,
+                .width = WIDTH, .height = HEIGHT};
+            status = sulfur_ui_context_create(&settings, &ui);
+            if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_set_theme(ui, SULFUR_UI_THEME_DARK);
+            for (unsigned i = 0; i < 2 && status == SULFUR_STATUS_SUCCESS; ++i) {
+                status = sulfur_ui_button_create(ui, &view.arrows[i]);
+                if (status == SULFUR_STATUS_SUCCESS) status = gallery_arrow_button(view.arrows[i], i == 0, &arrows[i]);
+                if (status == SULFUR_STATUS_SUCCESS)
+                    status = sulfur_ui_button_set_bounds(view.arrows[i], (sulfur_ui_rect){12 + 45 * i, 12, 40, 38});
+                if (status == SULFUR_STATUS_SUCCESS)
+                    status = sulfur_ui_control_set_accessibility(sulfur_ui_button_control(view.arrows[i]),
+                        i == 0 ? "Previous clip" : "Next clip", NULL);
+            }
+            if (status == SULFUR_STATUS_SUCCESS)
+                status = sulfur_event_on(events, &sulfur_ui_event_type, 0, on_arrow, &view, &subscription);
+        }
     }
     if (status == SULFUR_STATUS_SUCCESS) status = prepare(&view,graphics);
     const struct timespec delay = {.tv_nsec = 16666667L};
@@ -339,9 +430,15 @@ int main(int argc, char **argv)
         }
         if (status == SULFUR_STATUS_SUCCESS) {
             status = draw(target,&view,(float)info.logical_width,(float)info.logical_height,1./60.);
-            const sulfur_status done = window != NULL ? sulfur_window_frame_end(window) : sulfur_graphics_end(target);
+            if (status == SULFUR_STATUS_SUCCESS && ui != NULL)
+                status = sulfur_ui_set_region(ui, view.window_id, 0, 0, info.logical_width, info.logical_height);
+            if (status == SULFUR_STATUS_SUCCESS && ui != NULL)
+                status = sulfur_ui_render(ui, target, info.display_scale);
+            bool presented = window == NULL;
+            const sulfur_status done = window != NULL ? sulfur_window_frame_present(window, &presented) :
+                sulfur_graphics_end(target);
             if (status == SULFUR_STATUS_SUCCESS) status = done;
-            ++frames;
+            frames += presented;
         }
         if (window != NULL) nanosleep(&delay,NULL);
     }
@@ -349,14 +446,16 @@ int main(int argc, char **argv)
     if (status == SULFUR_STATUS_SUCCESS) status = close_status;
     sulfur_graphics_target_destroy(offscreen);
     status = release(&view,status);
+    sulfur_ui_context_destroy(ui);
+    for (unsigned i = 0; i < 2; ++i) sulfur_visual_destroy(arrows[i]);
     const sulfur_status end = windows != NULL ? sulfur_window_context_destroy_checked(windows) :
         graphics != NULL ? sulfur_graphics_context_destroy(graphics) : SULFUR_STATUS_SUCCESS;
     if (status == SULFUR_STATUS_SUCCESS) status = end;
     sulfur_input_context_destroy(input);
     sulfur_event_loop_destroy(loop);
     sulfur_event_context_destroy(events);
-    sulfur_fbx_destroy(motion);
-    sulfur_fbx_destroy(file);
+    sulfur_scene_document_destroy(motion);
+    sulfur_scene_document_destroy(view.document);
     if (status != SULFUR_STATUS_SUCCESS) {
         fprintf(stderr,"FBX rendering failed: %s\n",sulfur_status_string(status));
         return 1;

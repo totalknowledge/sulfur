@@ -1,36 +1,18 @@
-#define _POSIX_C_SOURCE 200809L
+#include "examples/graphics/showcase.h"
+#include <stdlib.h>
 
-#include "tests/integration/visual_example.h"
+typedef struct draw_state {
+    sulfur_graphics_geometry *cube;
+} draw_state;
 
-#include <sulfur/graphics.h>
-#include <sulfur/window.h>
-
-#include <stdio.h>
-#include <time.h>
-
-int main(int argc, char **argv)
+static sulfur_status open_demo(const showcase_frame *frame, unsigned mode, void **state)
 {
-    uint32_t frames;
-    if (!sulfur_example_frame_options(argc, argv, &frames)) {
-        fputs("Usage: spatial [--frames N]\n", stderr);
-        return 2;
-    }
-    sulfur_window_context *context = NULL;
-    sulfur_window *window = NULL;
-    sulfur_graphics_context *graphics = NULL;
-    sulfur_graphics_geometry *cube = NULL;
-    sulfur_status status = sulfur_window_context_create(&context);
-    sulfur_window_config config;
-    sulfur_window_config_default(&config);
-    config.title = "Sulfur Spatial";
-    config.width = 960U;
-    config.height = 600U;
-    if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_window_create(context, &config, &window);
-    }
-    if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_window_context_get_graphics(context, &graphics);
-    }
+    (void)mode;
+    draw_state *demo = calloc(1, sizeof(*demo));
+    *state = demo;
+    if (demo == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    sulfur_graphics_context *graphics = frame->graphics;
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
     const float positions[8][3] = {
         {-1.0f, -1.0f, -1.0f}, {1.0f, -1.0f, -1.0f},
         {1.0f, 1.0f, -1.0f}, {-1.0f, 1.0f, -1.0f},
@@ -61,93 +43,82 @@ int main(int argc, char **argv)
         .topology = SULFUR_GRAPHICS_TRIANGLES,
     };
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_graphics_geometry_create(graphics, &desc, &cube);
+        status = sulfur_graphics_geometry_create(graphics, &desc, &demo->cube);
     }
+    return status;
+}
+
+static sulfur_status draw_demo(void *state, const showcase_frame *frame)
+{
+    const draw_state *demo = state;
+    sulfur_graphics_target *target = frame->target;
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
     const sulfur_graphics_color white = {1.0f, 1.0f, 1.0f, 1.0f};
     const sulfur_graphics_depth_state depth = {
         .test = true, .write = true,
         .cull = SULFUR_GRAPHICS_CULL_BACK,
         .clockwise_front = true,
     };
-    const struct timespec delay = {.tv_nsec = 16000000L};
-    float phase = 0.0f;
-    if (status == SULFUR_STATUS_SUCCESS) {
-        puts("Spatial example: perspective and orthographic views alternate. Close the window to exit.");
+    const float phase = (float)frame->elapsed;
+    if (status == SULFUR_STATUS_SUCCESS && target != NULL) {
+        status = sulfur_graphics_clear(target,
+            (sulfur_graphics_color){0.07f, 0.09f, 0.14f, 1.0f});
     }
-    uint32_t presented = 0U;
-    while (status == SULFUR_STATUS_SUCCESS && !sulfur_window_should_close(window) &&
-        (frames == 0U || presented < frames)) {
-        status = sulfur_window_poll_events(context);
-        sulfur_window_info info;
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_window_get_info(window, &info);
+    sulfur_mat4f projection;
+    if (status == SULFUR_STATUS_SUCCESS && target != NULL &&
+        frame->height != 0U) {
+        float aspect = (float)frame->width / (float)frame->height;
+        if (((uint32_t)(phase * 0.4f) & 1U) == 0U) {
+            status = sulfur_transform_perspective_f32(1.05f, aspect,
+                0.1f, 50.0f, &projection);
+        } else {
+            status = sulfur_transform_orthographic_f32(-3.2f * aspect,
+                3.2f * aspect, -3.2f, 3.2f, 0.1f, 50.0f, &projection);
         }
-        sulfur_graphics_target *target = NULL;
-        if (status == SULFUR_STATUS_SUCCESS && !sulfur_window_should_close(window)) {
-            status = sulfur_window_frame_begin(window, &target);
-        }
-        if (status == SULFUR_STATUS_SUCCESS && target != NULL) {
-            status = sulfur_graphics_clear(target,
-                (sulfur_graphics_color){0.07f, 0.09f, 0.14f, 1.0f});
-        }
-        sulfur_mat4f projection;
-        if (status == SULFUR_STATUS_SUCCESS && target != NULL &&
-            info.logical_height != 0U) {
-            float aspect = (float)info.logical_width / (float)info.logical_height;
-            if (((uint32_t)(phase * 0.4f) & 1U) == 0U) {
-                status = sulfur_transform_perspective_f32(1.05f, aspect,
-                    0.1f, 50.0f, &projection);
-            } else {
-                status = sulfur_transform_orthographic_f32(-3.2f * aspect,
-                    3.2f * aspect, -3.2f, 3.2f, 0.1f, 50.0f, &projection);
-            }
-        }
-        if (status == SULFUR_STATUS_SUCCESS && target != NULL &&
-            info.logical_height != 0U) {
-            sulfur_mat4f camera = sulfur_transform_compose_f32(
-                sulfur_transform_rotate_y_f32(phase * 0.22f),
-                sulfur_transform_translation_f32((sulfur_vec3f){0.0f, 0.0f, 8.0f}));
-            sulfur_mat4f view;
-            status = sulfur_transform_inverse_f32(camera, &view);
-            const sulfur_vec3f offsets[3] = {
-                {-1.0f, 0.0f, 0.0f}, {0.8f, 0.2f, -0.6f},
-                {0.0f, -0.75f, 0.7f},
-            };
-            const float scales[3] = {1.3f, 1.1f, 0.85f};
-            for (size_t i = 0U; i < 3U && status == SULFUR_STATUS_SUCCESS; ++i) {
-                sulfur_mat4f model = sulfur_transform_compose_f32(
-                    sulfur_transform_translation_f32(offsets[i]),
+    }
+    if (status == SULFUR_STATUS_SUCCESS && target != NULL &&
+        frame->height != 0U) {
+        sulfur_mat4f camera = sulfur_transform_compose_f32(
+            sulfur_transform_rotate_y_f32(phase * 0.22f),
+            sulfur_transform_translation_f32((sulfur_vec3f){0.0f, 0.0f, 8.0f}));
+        sulfur_mat4f view;
+        status = sulfur_transform_inverse_f32(camera, &view);
+        const sulfur_vec3f offsets[3] = {
+            {-1.0f, 0.0f, 0.0f}, {0.8f, 0.2f, -0.6f},
+            {0.0f, -0.75f, 0.7f},
+        };
+        const float scales[3] = {1.3f, 1.1f, 0.85f};
+        for (size_t i = 0U; i < 3U && status == SULFUR_STATUS_SUCCESS; ++i) {
+            sulfur_mat4f model = sulfur_transform_compose_f32(
+                sulfur_transform_translation_f32(offsets[i]),
+                sulfur_transform_compose_f32(
+                    sulfur_transform_rotate_y_f32(phase * (0.7f + 0.3f * (float)i)),
                     sulfur_transform_compose_f32(
-                        sulfur_transform_rotate_y_f32(phase * (0.7f + 0.3f * (float)i)),
-                        sulfur_transform_compose_f32(
-                            sulfur_transform_rotate_x_f32(phase * (0.4f + 0.2f * (float)i)),
-                            sulfur_transform_scale_uniform_f32(scales[i]))));
-                status = sulfur_graphics_draw_spatial(target, cube, white,
-                    model, view, projection, depth);
-            }
+                        sulfur_transform_rotate_x_f32(phase * (0.4f + 0.2f * (float)i)),
+                        sulfur_transform_scale_uniform_f32(scales[i]))));
+            status = sulfur_graphics_draw_spatial(target, demo->cube, white,
+                model, view, projection, depth);
         }
-        if (status == SULFUR_STATUS_SUCCESS && target != NULL) {
-            status = sulfur_graphics_fill_rect(target, 20.0f, 20.0f, 170.0f,
-                5.0f, (sulfur_graphics_color){0.95f, 0.75f, 0.30f, 1.0f});
-        }
-        if (status == SULFUR_STATUS_SUCCESS && target != NULL) {
-            status = sulfur_window_frame_end(window);
-            presented += status == SULFUR_STATUS_SUCCESS;
-        }
-        phase += 0.016f;
-        (void)nanosleep(&delay, NULL);
     }
-    sulfur_window_destroy(window);
-    if (cube != NULL) {
-        sulfur_status destroy_status = sulfur_graphics_geometry_destroy(cube);
+    if (status == SULFUR_STATUS_SUCCESS && target != NULL) {
+        status = sulfur_graphics_fill_rect(target, 20.0f, 20.0f, 170.0f,
+            5.0f, (sulfur_graphics_color){0.95f, 0.75f, 0.30f, 1.0f});
+    }
+    return status;
+}
+
+static sulfur_status close_demo(void *state)
+{
+    draw_state *demo = state;
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    if (demo->cube != NULL) {
+        sulfur_status destroy_status = sulfur_graphics_geometry_destroy(demo->cube);
         if (status == SULFUR_STATUS_SUCCESS) {
             status = destroy_status;
         }
     }
-    sulfur_window_context_destroy(context);
-    if (status != SULFUR_STATUS_SUCCESS) {
-        fprintf(stderr, "Spatial example failed: %s\n", sulfur_status_string(status));
-        return 1;
-    }
-    return 0;
+    free(demo);
+    return status;
 }
+
+const showcase_demo showcase_spatial = {.open = open_demo, .draw = draw_demo, .close = close_demo};

@@ -1,0 +1,53 @@
+<section class="hero">
+  <div class="wrap hero-grid">
+    <div>
+      <p class="eyebrow"><span class="signal"></span> Open-source C23 development foundation</p>
+      <h1>Compute first.<br><em>Build what’s next.</em></h1>
+      <p class="intro">Sulfur brings native mathematics, adaptive GPU execution, Vulkan graphics, and media into one modular SDK for scientific workloads and interactive applications.</p>
+      <div class="actions">
+        <a class="button primary" href="downloads.html">Download the SDK <span aria-hidden="true">↓</span></a>
+        <a class="button" href="getting-started.html">Get started <span aria-hidden="true">↗</span></a>
+      </div>
+      <p class="meta">Linux x86-64 <span>·</span> v{{version}} <span>·</span> Static and shared libraries</p>
+    </div>
+    <div class="hero-mark">
+      <img src="assets/sulfur.png" alt="Sulfur emblem, a volcanic peak above an eye formed from yellow fire" width="1254" height="1254">
+    </div>
+  </div>
+</section>
+<section class="wrap foundation">
+  <div class="section-heading">
+    <p class="eyebrow">The foundation</p>
+    <h2>One toolkit, independent capabilities.</h2>
+  </div>
+  <div class="cap-grid">
+    <article><span class="cap-icon" aria-hidden="true">∑</span><h3>Compute &amp; simulate</h3><p>Run native Math without Vulkan, or let adaptive execution choose a compatible device for supported bulk operations.</p><a href="capabilities.html#scientific-computing-and-mathematics">Explore compute <span aria-hidden="true">↗</span></a></article>
+    <article><span class="cap-icon" aria-hidden="true">◇</span><h3>Render &amp; interact</h3><p>Draw into Vulkan targets, compose scenes from multiple formats, and bring the same Graphics API to Wayland windows and virtual panes.</p><a href="capabilities.html#2d-and-3d-graphics">Explore graphics <span aria-hidden="true">↗</span></a></article>
+    <article><span class="cap-icon" aria-hidden="true">≋</span><h3>Load, play &amp; script</h3><p>Pass a resource location to a generic loader. Add audio, video, networking, or embedded scripting as your application needs it.</p><a href="capabilities.html#resource-loading-and-formats">Explore resources <span aria-hidden="true">↗</span></a></article>
+  </div>
+</section>
+<section class="home-code">
+  <div class="wrap code-grid">
+    <div>
+      <p class="eyebrow">A uniform scene API</p>
+      <h2>Pass a location. Work with a scene.</h2>
+      <p>Load supported glTF, GLB, OBJ, FBX, or X3D with the same API. A location can be a file, a URL, or an application provider URI. Sulfur resolves the format and its dependencies.</p>
+      <a href="reference.html#scene">Explore the Scene API <span aria-hidden="true">↗</span></a>
+    </div>
+    <div class="code-panel"><div>inspect.c <span>C23</span></div>
+      <pre><code><span class="syntax-pre">#include</span> <span class="syntax-str">&lt;sulfur/format/scene_document.h&gt;</span>
+
+<span class="syntax-type">sulfur_scene_document</span> *document = <span class="syntax-pre">NULL</span>;
+<span class="syntax-type">sulfur_status</span> status =
+    <span class="syntax-call">sulfur_scene_load</span>(<span class="syntax-str">"model.glb"</span>, &amp;document);
+
+<span class="syntax-pre">if</span> (status == SULFUR_STATUS_SUCCESS) {
+    <span class="syntax-call">sulfur_scene_document_destroy</span>(document);
+}</code></pre>
+    </div>
+  </div>
+</section>
+<section class="wrap support">
+  <div><p class="eyebrow">Open source</p><h2>Support Sulfur’s development.</h2></div>
+  <div><p>If you find Sulfur useful, please consider supporting its development. Contributions help fund documentation, testing, and new capabilities. Starring the repository, reporting issues, contributing code, and sharing the project are also greatly appreciated.</p><a href="contributing.html">Contribute to Sulfur <span aria-hidden="true">↗</span></a></div>
+</section>

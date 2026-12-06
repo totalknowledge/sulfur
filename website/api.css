@@ -1,0 +1,8 @@
+:root {
+  --primary-color: #887017;
+  --primary-dark-color: #604b00;
+  --page-background-color: #f9f7ee;
+}
+#projectlogo img { width: 54px; height: 54px; object-fit: contain; margin: 0 .6rem; }
+#projectname { font-weight: 740; letter-spacing: -.045em; }
+#titlearea { background: #f4cf32; color: #15130a; border-bottom-color: #887017; }

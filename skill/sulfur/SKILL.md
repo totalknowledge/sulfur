@@ -5,7 +5,7 @@ description: Build applications with the Sulfur C23 framework or extend its publ
 
 # Sulfur
 
-Use the simplest Sulfur capability that fulfills the task. The [Architectural Contract](../../../README.md#architectural-contract) governs new designs. Applications supply resources, intent and constraints. Sulfur owns format and adapter dispatch, placement, transfers and synchronization. Extend shared functionality in its foundational owner and keep optional integrations and runtimes out of unrelated dependencies.
+Use the simplest Sulfur capability that fulfills the task. The [Architectural Contract](../../website/guides/technical-reference.md#architectural-contract) governs new designs. Applications supply resources, intent and constraints. Sulfur owns format and adapter dispatch, placement, transfers and synchronization. Extend shared functionality in its foundational owner and keep optional integrations and runtimes out of unrelated dependencies.
 
 ## Choose an API in this order
 

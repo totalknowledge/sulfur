@@ -89,7 +89,7 @@ sulfur_status images_jpeg_prepare(sulfur_graphics_context *graphics,
             char resolved[4096];
             images_resolve_bundled_asset(bundled_files[i], resolved, sizeof(resolved));
             sulfur_image *image = NULL;
-            status = sulfur_image_load_file(resolved, NULL, &image);
+            status = sulfur_image_load(resolved, NULL, &image);
             if (status == SULFUR_STATUS_SUCCESS) {
                 status = sulfur_image_get_jpeg_info(image, &demo->samples[i].jpeg);
                 demo->samples[i].has_jpeg_info = status == SULFUR_STATUS_SUCCESS;

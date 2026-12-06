@@ -82,7 +82,7 @@ static int run_binary(char *const argv[], bool clear_wayland)
     assert_true(pid >= 0);
     if (pid == 0) {
         if (clear_wayland) {
-            (void)unsetenv("WAYLAND_DISPLAY");
+            (void)setenv("WAYLAND_DISPLAY", "/nonexistent/sulfur-wayland.sock", 1);
             (void)unsetenv("WAYLAND_SOCKET");
             (void)unsetenv("DISPLAY");
         }
@@ -263,6 +263,19 @@ static void test_jpeg_variants_and_grayscale(void **state)
     }
     assert_true(pure_gray > 40U);
     assert_true(tinted_green > 40U);
+
+    assert_int_equal(images_gallery_render_frame(&gallery), SULFUR_STATUS_SUCCESS);
+    uint8_t *next = read_offscreen(&gallery);
+    for (size_t card = 0; card < 9; ++card) {
+        uint32_t x0, y0, x1, y1;
+        card_inner_bounds(card, 12.f, 10.f, &x0, &y0, &x1, &y1);
+        assert_true(count_distinct_from_card_bg(next, x0, y0, x1, y1) > 80);
+        if (card != 7) {
+            for (uint32_t y = y0; y < y1; ++y)
+                assert_memory_equal(pixel_at(pixels, x0, y), pixel_at(next, x0, y), (x1 - x0) * 4);
+        }
+    }
+    free(next);
 
     free(pixels);
     assert_int_equal(images_gallery_destroy(&gallery), SULFUR_STATUS_SUCCESS);
@@ -518,8 +531,10 @@ static void test_animated_webp_texture(void **state)
         .preferred_demo = IMAGES_DEMO_WEBP, .format_name = "WebP",
         .display_name = "Animated WebP", .loaded = true,
     };
-    assert_int_equal(sulfur_image_decode_data_uri_with_limits(uri, NULL, &gallery.external.image),
+    sulfur_image *image = NULL;
+    assert_int_equal(sulfur_image_decode_data_uri_with_limits(uri, NULL, &image),
         SULFUR_STATUS_SUCCESS);
+    gallery.external.image = image;
     assert_int_equal(images_gallery_select(&gallery, IMAGES_DEMO_WEBP), SULFUR_STATUS_SUCCESS);
     assert_non_null(gallery.png.animation);
     const sulfur_graphics_texture *texture = gallery.png.texture;
@@ -555,6 +570,7 @@ static void test_animated_webp_texture(void **state)
     assert_int_equal(sulfur_graphics_texture_get_native(texture, &view_type, &after), SULFUR_STATUS_SUCCESS);
     assert_true(before.imageView == after.imageView);
     assert_int_equal(images_gallery_destroy(&gallery), SULFUR_STATUS_SUCCESS);
+    sulfur_image_destroy(image);
 }
 
 int main(void)

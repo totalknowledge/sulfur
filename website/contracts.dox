@@ -1,0 +1,123 @@
+/** @fn sulfur_status sulfur_scene_load(const char *location, sulfur_scene_document **document)
+ * @brief Load a scene using the available format adapters.
+ * @param[in] location Local path, supported URL, or registered provider URI.
+ * @param[out] document Owned document on success. Destroy it after dependent
+ * instances and runtimes with sulfur_scene_document_destroy().
+ * @return SULFUR_STATUS_SUCCESS on load, or a status describing retrieval,
+ * format identification or conversion failure.
+ * @see sulfur_scene_document_load_location() for diagnostic and adapter settings.
+ * @see sulfur_scene_document_load_memory() for already available bytes.
+ */
+
+/** @fn sulfur_status sulfur_visual_load(const char *location, sulfur_visual **visual)
+ * @brief Load raster artwork or an SVG document for the same drawing API.
+ * @param[in] location Resource location used for retrieval and SVG references.
+ * @param[out] visual Owned visual on success. Release it with sulfur_visual_destroy().
+ * @return SULFUR_STATUS_SUCCESS when a supported resource is loaded.
+ * @see sulfur_graphics_draw_visual()
+ */
+
+/** @fn sulfur_status sulfur_visual_load_memory(const void *data, size_t size, const char *source, sulfur_visual **visual)
+ * @brief Load raster or vector artwork from encoded bytes.
+ * @param[in] data Encoded artwork bytes.
+ * @param[in] size Byte length of data.
+ * @param[in] source Optional source location for resolving SVG references.
+ * @param[out] visual Owned visual on success.
+ * @return SULFUR_STATUS_SUCCESS when a supported resource is loaded.
+ */
+
+/** @fn sulfur_status sulfur_graphics_draw_visual(sulfur_graphics_target *target, const sulfur_visual *visual, float x, float y, float width, float height)
+ * @brief Draw an SVG or raster visual in the active target's coordinate space.
+ * @param[in,out] target Target with an active Graphics frame.
+ * @param[in] visual Visual returned by the generic artwork loader.
+ * @param[in] x Left edge of the destination rectangle.
+ * @param[in] y Top edge of the destination rectangle.
+ * @param[in] width Destination width.
+ * @param[in] height Destination height.
+ * @return SULFUR_STATUS_SUCCESS when the drawing operations were recorded.
+ * @see sulfur_visual_load()
+ */
+
+/** @fn sulfur_status sulfur_audio_load(const char *location, sulfur_audio_decoder **decoder)
+ * @brief Open an encoded audio resource with the default bounded input size.
+ * @param[in] location Location of the encoded resource.
+ * @param[out] decoder Owned decoder on success. Release it with sulfur_audio_decoder_destroy().
+ * @return SULFUR_STATUS_SUCCESS when an available codec accepts the resource.
+ * @see sulfur_audio_decoder_get_info()
+ * @see sulfur_audio_decoder_load() for a caller-specified encoded byte limit.
+ */
+
+/** @fn sulfur_status sulfur_audio_load_memory(const void *data, size_t size, sulfur_audio_decoder **decoder)
+ * @brief Open a decoder from an in-memory encoded resource.
+ * @param[in] data Encoded bytes. The loader copies source storage.
+ * @param[in] size Byte length of data.
+ * @param[out] decoder Owned decoder on success.
+ * @return SULFUR_STATUS_SUCCESS when an available codec accepts the resource.
+ */
+
+/** @fn sulfur_status sulfur_video_load(const char *location, sulfur_video_playback **playback)
+ * @brief Open integrated playback for WebM with AV1 and optional Opus.
+ * @param[in] location Video resource location.
+ * @param[out] playback Owned playback instance on success.
+ * @return SULFUR_STATUS_SUCCESS when playback is ready to start.
+ * @see sulfur_video_playback_play()
+ * @see sulfur_video_playback_update()
+ * @see sulfur_video_playback_destroy()
+ */
+
+/** @fn sulfur_status sulfur_video_load_memory(const void *data, size_t size, sulfur_video_playback **playback)
+ * @brief Open integrated video playback from encoded bytes.
+ * @param[in] data Encoded WebM stream.
+ * @param[in] size Byte length of data.
+ * @param[out] playback Owned playback instance on success.
+ * @return SULFUR_STATUS_SUCCESS when playback is ready to start.
+ */
+
+/** @fn sulfur_status sulfur_embed_load(const char *location, const sulfur_embed_config *config, sulfur_embed_context **context, sulfur_embed_diagnostic *diagnostic)
+ * @brief Open a language context and load a trusted script or artifact by location.
+ * @param[in] location Location whose suffix identifies the script language.
+ * @param[in] config Optional execution settings.
+ * @param[out] context Context owned by the caller when nonnull. An execution
+ * error can leave a context available for diagnostics and cleanup.
+ * @param[out] diagnostic Optional diagnostic for the attempted load.
+ * @return SULFUR_STATUS_SUCCESS after the script or artifact is loaded.
+ * @see sulfur_embed_context_destroy()
+ * @see sulfur_embed_context_open() for registering bindings before execution.
+ */
+
+/** @fn sulfur_status sulfur_embed_load_memory(const char *language, const void *data, size_t size, const sulfur_embed_config *config, sulfur_embed_context **context, sulfur_embed_diagnostic *diagnostic)
+ * @brief Open a language context and load explicit source bytes or a compatible artifact.
+ * @param[in] language Adapter language identifier, such as javascript or webassembly.
+ * @param[in] data Source or artifact bytes.
+ * @param[in] size Byte length of data.
+ * @param[in] config Optional execution settings.
+ * @param[out] context Caller-owned context when nonnull. Destroy it on its owner thread.
+ * @param[out] diagnostic Optional diagnostic for the attempted load.
+ * @return SULFUR_STATUS_SUCCESS after evaluation or artifact loading succeeds.
+ */
+
+/** @fn sulfur_status sulfur_font_load(const char *location, sulfur_font **font)
+ * @brief Load font data through the common resource resolver.
+ * @param[in] location Location of the font resource.
+ * @param[out] font Owned font on success. Destroy it with sulfur_font_destroy().
+ * @return SULFUR_STATUS_SUCCESS if the native font parser accepts the data.
+ * @see sulfur_font_create() for loading from bytes.
+ */
+
+/** @fn sulfur_status sulfur_compute_prepare(sulfur_compute_program *program, sulfur_compute_pipeline **pipeline)
+ * @brief Prepare a logical pipeline for a custom compute program.
+ * @param[in] program Validated program. Keep it alive while the pipeline exists.
+ * @param[out] pipeline Owned pipeline on success.
+ * @return SULFUR_STATUS_SUCCESS when the logical pipeline is created.
+ * @details Sulfur selects a device and checks device limits during execution.
+ * Preparation success does not guarantee the availability of a compatible device.
+ * @see sulfur_compute_pipeline_destroy()
+ */
+
+/** @fn sulfur_status sulfur_buffer_create(const sulfur_buffer_desc *desc, sulfur_buffer **buffer)
+ * @brief Allocate a buffer using the requested byte size, usage, and memory properties.
+ * @param[in] desc Buffer description and placement constraints.
+ * @param[out] buffer Owned buffer on success. Release it with sulfur_buffer_destroy().
+ * @return SULFUR_STATUS_SUCCESS when a compatible allocation is available.
+ * @see sulfur_buffer_get_info()
+ */

@@ -1,6 +1,8 @@
 #define _POSIX_C_SOURCE 200809L
 
-#include "tests/integration/visual_example.h"
+#include "examples/graphics/showcase.h"
+
+#include <stdlib.h>
 
 #include <sulfur/graphics.h>
 #include <sulfur/window.h>
@@ -132,14 +134,20 @@ static sulfur_status draw_panel(sulfur_graphics_target *target,
     return status;
 }
 
-int main(int argc, char **argv)
+typedef struct sprite_demo {
+    sulfur_graphics_sprite_geometry *sprites[2][3];
+    sulfur_graphics_texture *textures[2];
+    sulfur_graphics_geometry *rectangles[2];
+} sprite_demo;
+
+static sulfur_status open_demo(const showcase_frame *frame, unsigned mode, void **state)
 {
-    const bool headless = argc == 2 && strcmp(argv[1], "--headless") == 0;
-    uint32_t frames = 0U;
-    if (!headless && !sulfur_example_frame_options(argc, argv, &frames)) {
-        fputs("Usage: sprite_geometry [--frames N | --headless]\n", stderr);
-        return 2;
-    }
+    (void)mode;
+    sprite_demo *demo = calloc(1, sizeof(*demo));
+    if (demo == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    *state = demo;
+    sulfur_graphics_context *graphics = frame->graphics;
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
     uint8_t star_pixels[64U * 64U * 4U];
     uint8_t complex_pixels[96U * 96U * 4U];
     make_star(star_pixels);
@@ -147,34 +155,6 @@ int main(int argc, char **argv)
     const uint8_t *images[] = {star_pixels, complex_pixels};
     const uint32_t sizes[] = {64U, 96U};
     const float errors[] = {5.0f, 2.0f, 0.5f};
-    sulfur_window_context *window_context = NULL;
-    sulfur_window *window = NULL;
-    sulfur_graphics_context *graphics = NULL;
-    sulfur_graphics_target *offscreen = NULL;
-    sulfur_graphics_sprite_geometry *sprites[2][3] = {{0}};
-    sulfur_graphics_texture *textures[2] = {0};
-    sulfur_graphics_geometry *rectangles[2] = {0};
-    sulfur_status status = SULFUR_STATUS_SUCCESS;
-    if (headless) {
-        status = sulfur_graphics_context_create(&graphics);
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_graphics_offscreen_target_create(graphics, 1U, 1U,
-                                                              &offscreen);
-        }
-    } else {
-        status = sulfur_window_context_create(&window_context);
-        sulfur_window_config config;
-        sulfur_window_config_default(&config);
-        config.title = "Sulfur Sprite Geometry";
-        config.width = 1280U;
-        config.height = 760U;
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_window_create(window_context, &config, &window);
-        }
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_window_context_get_graphics(window_context, &graphics);
-        }
-    }
     for (uint32_t row = 0U; row < 2U && status == SULFUR_STATUS_SUCCESS; ++row) {
         for (uint32_t level = 0U; level < 3U && status == SULFUR_STATUS_SUCCESS;
              ++level) {
@@ -190,12 +170,12 @@ int main(int argc, char **argv)
             uint32_t required = 0U;
             status = sulfur_graphics_sprite_geometry_create(graphics,
                 sizes[row], sizes[row], images[row], &settings, &required,
-                &sprites[row][level]);
+                &demo->sprites[row][level]);
             (void)clock_gettime(CLOCK_MONOTONIC, &end);
             if (status == SULFUR_STATUS_SUCCESS) {
                 sulfur_graphics_sprite_mesh_view view = {0};
                 status = sulfur_graphics_sprite_geometry_get_mesh(
-                    sprites[row][level], &view);
+                    demo->sprites[row][level], &view);
                 if (status == SULFUR_STATUS_SUCCESS) {
                     printf("%s error=%.1f vertices=%u triangles=%u generation_ms=%.3f\n",
                         row == 0U ? "star" : "complex", errors[level],
@@ -215,128 +195,85 @@ int main(int argc, char **argv)
             .alpha_threshold = 96U, .max_error = errors[0],
             .max_vertices = 2048U, .edge_padding = 1.0f,
         };
-        status = sulfur_graphics_sprite_geometry_update(sprites[0][0],
+        status = sulfur_graphics_sprite_geometry_update(demo->sprites[0][0],
             sizes[0], sizes[0], images[0], &settings, &required, &regenerated);
         if (status == SULFUR_STATUS_SUCCESS) {
             printf("unchanged sprite regenerated=%s\n", regenerated ? "yes" : "no");
         }
     }
-    if (!headless) {
-        for (uint32_t row = 0U; row < 2U && status == SULFUR_STATUS_SUCCESS; ++row) {
-            status = sulfur_graphics_texture_create(graphics, sizes[row],
-                sizes[row], images[row], &textures[row]);
-            const float positions[] = {0.0f, 0.0f, (float)sizes[row], 0.0f,
-                (float)sizes[row], (float)sizes[row], 0.0f, (float)sizes[row]};
-            const float uv[] = {0.0f, 0.0f, 1.0f, 0.0f,
-                                1.0f, 1.0f, 0.0f, 1.0f};
-            const uint32_t indices[] = {0U, 1U, 2U, 0U, 2U, 3U};
-            const sulfur_graphics_geometry_desc desc = {
-                .positions = positions, .position_components = 2U,
-                .vertex_count = 4U, .texcoords = uv,
-                .indices = indices, .index_count = 6U,
-                .topology = SULFUR_GRAPHICS_TRIANGLES,
-            };
-            if (status == SULFUR_STATUS_SUCCESS) {
-                status = sulfur_graphics_geometry_create(graphics, &desc,
-                                                          &rectangles[row]);
-            }
+    for (uint32_t row = 0U; row < 2U && status == SULFUR_STATUS_SUCCESS; ++row) {
+        status = sulfur_graphics_texture_create(graphics, sizes[row],
+            sizes[row], images[row], &demo->textures[row]);
+        const float positions[] = {0.0f, 0.0f, (float)sizes[row], 0.0f,
+            (float)sizes[row], (float)sizes[row], 0.0f, (float)sizes[row]};
+        const float uv[] = {0.0f, 0.0f, 1.0f, 0.0f,
+                            1.0f, 1.0f, 0.0f, 1.0f};
+        const uint32_t indices[] = {0U, 1U, 2U, 0U, 2U, 3U};
+        const sulfur_graphics_geometry_desc desc = {
+            .positions = positions, .position_components = 2U,
+            .vertex_count = 4U, .texcoords = uv,
+            .indices = indices, .index_count = 6U,
+            .topology = SULFUR_GRAPHICS_TRIANGLES,
+        };
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_graphics_geometry_create(graphics, &desc,
+                                                      &demo->rectangles[row]);
         }
     }
-    sulfur_pane *pane = NULL;
-    if (!headless && status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_window_get_default_pane(window, &pane);
+    return status;
+}
+
+static sulfur_status draw_demo(void *state, const showcase_frame *frame)
+{
+    sprite_demo *demo = state;
+    sulfur_graphics_target *target = frame->target;
+    const uint32_t sizes[] = {64U, 96U};
+    sulfur_status status = sulfur_graphics_clear(target, (sulfur_graphics_color){.07f, .09f, .14f, 1});
+    if (status == SULFUR_STATUS_SUCCESS)
+        status = sulfur_graphics_set_orthographic(target, 0, 1280, 0, 700);
+    for (uint32_t row = 0U; row < 2U && status == SULFUR_STATUS_SUCCESS;
+         ++row) {
+        for (uint32_t column = 0U; column < 4U &&
+             status == SULFUR_STATUS_SUCCESS; ++column) {
+            status = draw_panel(target, demo->rectangles[row], demo->textures[row],
+                column == 0U ? NULL : demo->sprites[row][column - 1U],
+                sizes[row], column, row);
+        }
     }
-    const struct timespec delay = {.tv_nsec = 16000000L};
-    uint32_t presented = 0U;
-    sulfur_window_info previous = {0};
-    while (!headless && status == SULFUR_STATUS_SUCCESS &&
-           !sulfur_window_should_close(window) && (frames == 0U || presented < frames)) {
-        status = sulfur_window_poll_events(window_context);
-        sulfur_window_info info;
-        if (status == SULFUR_STATUS_SUCCESS && !sulfur_window_should_close(window)) {
-            status = sulfur_window_get_info(window, &info);
-        }
-        if (status != SULFUR_STATUS_SUCCESS || sulfur_window_should_close(window)) {
-            break;
-        }
-        if (info.minimized || (frames == 0U && presented != 0U &&
-            info.logical_width == previous.logical_width && info.logical_height == previous.logical_height &&
-            info.display_scale == previous.display_scale)) {
-            status = sulfur_window_wait_events(window_context);
-            continue;
-        }
-        sulfur_graphics_target *target = NULL;
-        if (status == SULFUR_STATUS_SUCCESS && !sulfur_window_should_close(window)) {
-            status = sulfur_window_frame_begin(window, &target);
-        }
-        if (status == SULFUR_STATUS_SUCCESS && target != NULL) {
-            status = sulfur_pane_frame_reuse(pane);
-            if (status == SULFUR_STATUS_RESOURCE_BUSY) {
-                status = sulfur_pane_frame_begin(pane, &target);
-                if (status == SULFUR_STATUS_SUCCESS) {
-                    status = sulfur_graphics_clear(target,
-                        (sulfur_graphics_color){0.07f, 0.09f, 0.14f, 1.0f});
-                }
-                for (uint32_t row = 0U; row < 2U && status == SULFUR_STATUS_SUCCESS;
-                     ++row) {
-                    for (uint32_t column = 0U; column < 4U &&
-                         status == SULFUR_STATUS_SUCCESS; ++column) {
-                        status = draw_panel(target, rectangles[row], textures[row],
-                            column == 0U ? NULL : sprites[row][column - 1U],
-                            sizes[row], column, row);
-                    }
-                }
-                sulfur_status ended = sulfur_pane_frame_end(pane);
-                if (status == SULFUR_STATUS_SUCCESS) {
-                    status = ended;
-                }
-            }
-        }
-        if (status == SULFUR_STATUS_SUCCESS && target != NULL) {
-            status = sulfur_window_frame_end(window);
-            if (status == SULFUR_STATUS_SUCCESS) {
-                previous = info;
-                ++presented;
-            }
-        }
-        (void)nanosleep(&delay, NULL);
-    }
-    sulfur_window_destroy(window);
+    return status;
+}
+
+static sulfur_status close_demo(void *state)
+{
+    sprite_demo *demo = state;
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
     for (uint32_t row = 0U; row < 2U; ++row) {
         for (uint32_t level = 0U; level < 3U; ++level) {
-            if (sprites[row][level] != NULL) {
+            if (demo->sprites[row][level] != NULL) {
                 sulfur_status destroyed = sulfur_graphics_sprite_geometry_destroy(
-                    sprites[row][level]);
+                    demo->sprites[row][level]);
                 if (status == SULFUR_STATUS_SUCCESS) {
                     status = destroyed;
                 }
             }
         }
-        if (rectangles[row] != NULL) {
-            sulfur_status destroyed = sulfur_graphics_geometry_destroy(rectangles[row]);
+        if (demo->rectangles[row] != NULL) {
+            sulfur_status destroyed = sulfur_graphics_geometry_destroy(demo->rectangles[row]);
             if (status == SULFUR_STATUS_SUCCESS) {
                 status = destroyed;
             }
         }
-        if (textures[row] != NULL) {
-            sulfur_status destroyed = sulfur_graphics_texture_destroy(textures[row]);
+        if (demo->textures[row] != NULL) {
+            sulfur_status destroyed = sulfur_graphics_texture_destroy(demo->textures[row]);
             if (status == SULFUR_STATUS_SUCCESS) {
                 status = destroyed;
             }
         }
     }
-    sulfur_graphics_target_destroy(offscreen);
-    if (headless && graphics != NULL) {
-        sulfur_status destroyed = sulfur_graphics_context_destroy(graphics);
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = destroyed;
-        }
-    }
-    sulfur_window_context_destroy(window_context);
-    if (status != SULFUR_STATUS_SUCCESS) {
-        fprintf(stderr, "Sprite geometry example failed: %s\n",
-                sulfur_status_string(status));
-        return 1;
-    }
-    return 0;
+    free(demo);
+    return status;
 }
+
+const showcase_demo showcase_sprite_geometry = {
+    .open = open_demo, .draw = draw_demo, .close = close_demo,
+};

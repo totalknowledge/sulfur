@@ -1,5 +1,7 @@
 # glTF and GLB materials
 
+This guide records a glTF implementation phase. See the [current generic Scene API workflow](technical-reference.md#format-independent-scene-documents) for application loading and SDK dependencies.
+
 Use `sulfur_model_load_file` or `sulfur_model_load_memory` to load the selected
 scene. Create a `sulfur_scene_instance` from `sulfur_model_get_scene` and draw it
 with `sulfur_graphics_scene_renderer`. Meshes preserve source material indices

@@ -252,10 +252,10 @@ static sulfur_scene_document_diagnostic_kind x3d_kind(sulfur_x3d_diagnostic_kind
     case SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED_RUNTIME:
     case SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED_NAVIGATION:
     case SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED_COLLISION:
-    case SULFUR_X3D_DIAGNOSTIC_RENDERING: return SULFUR_SCENE_DOCUMENT_DIAGNOSTIC_UNSUPPORTED;
-    case SULFUR_X3D_DIAGNOSTIC_CONVERSION: return SULFUR_SCENE_DOCUMENT_DIAGNOSTIC_CONVERSION;
     case SULFUR_X3D_DIAGNOSTIC_SCRIPT_LANGUAGE:
-    case SULFUR_X3D_DIAGNOSTIC_SCRIPT_BINDING:
+    case SULFUR_X3D_DIAGNOSTIC_SCRIPT_BINDING: return SULFUR_SCENE_DOCUMENT_DIAGNOSTIC_UNSUPPORTED;
+    case SULFUR_X3D_DIAGNOSTIC_CONVERSION:
+    case SULFUR_X3D_DIAGNOSTIC_RENDERING: return SULFUR_SCENE_DOCUMENT_DIAGNOSTIC_CONVERSION;
     case SULFUR_X3D_DIAGNOSTIC_SCRIPT_COMPILATION:
     case SULFUR_X3D_DIAGNOSTIC_SCRIPT_EXECUTION:
     case SULFUR_X3D_DIAGNOSTIC_SCRIPT_PERMISSION: return SULFUR_SCENE_DOCUMENT_DIAGNOSTIC_SCRIPT;
@@ -619,9 +619,16 @@ sulfur_status sulfur_scene_document_load_location(const char *location, const su
     const bool owner = asset_scope_begin(&scope);
     sulfur_asset_resource resource;
     sulfur_asset_location identity;
-    sulfur_status status = asset_load_location(location, limit, &deadline, &resource, &identity);
+    const bool explicit_resolver = config != NULL &&
+        (config->resolver.relative != NULL || config->resolver.path != NULL);
+    sulfur_status status = explicit_resolver ?
+        asset_resolve(NULL, location, limit, false, config->resolver.relative, config->resolver.path,
+            config->resolver.user, &resource, &identity, NULL) :
+        asset_load_location(location, limit, &deadline, &resource, &identity);
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_scene_document_load_memory(resource.data, resource.size, identity.effective, config,
+        const char *source = identity.effective != NULL ? identity.effective :
+            identity.resolved != NULL ? identity.resolved : location;
+        status = sulfur_scene_document_load_memory(resource.data, resource.size, source, config,
             diagnostic, document);
     } else if (diagnostic != NULL) {
         diagnostic->kind = SULFUR_SCENE_DOCUMENT_DIAGNOSTIC_RESOURCE;

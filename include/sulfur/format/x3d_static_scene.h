@@ -323,6 +323,7 @@ const sulfur_x3d_material_texture *sulfur_x3d_get_material_texture(
 sulfur_status sulfur_x3d_document_convert(const sulfur_x3d_document *document,
     sulfur_x3d_document_diagnostic *diagnostic, sulfur_x3d **model);
 const sulfur_x3d_scene_info *sulfur_x3d_get_scene_info(const sulfur_x3d *model);
+const sulfur_x3d_document *sulfur_x3d_get_source_document(const sulfur_x3d *model);
 const char *sulfur_x3d_get_document_source(const sulfur_x3d *model, uint32_t document_index);
 sulfur_status sulfur_x3d_get_viewpoint(const sulfur_x3d *model, uint32_t index, uint32_t *occurrence);
 sulfur_status sulfur_x3d_select_viewpoint(const sulfur_x3d *model, sulfur_scene_instance *instance, uint32_t index);

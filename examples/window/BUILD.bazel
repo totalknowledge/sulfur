@@ -1,4 +1,4 @@
-load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
 
 [
     [
@@ -40,133 +40,18 @@ load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
     for stage, define in [("vert", "SULFUR_MANAGED_GEOMETRY"), ("frag", "SULFUR_MANAGED_POST")]
 ]
 
-cc_binary(
-    name = "vulkan_interop",
-    srcs = ["vulkan_interop.c", ":vulkan_interop_vert_embed", ":vulkan_interop_frag_embed"],
+cc_library(
+    name = "showcase_demos",
+    srcs = [
+        "balls.c", "buffered_panes.c", "coordinates.c", "dimensions.c", "geometry.c",
+        "hybrid.c", "panes.c", "polygons.c", "spatial.c", "text.c", "virtual_pane.c",
+        "sprite_geometry.c", "textures.c", "vulkan_interop.c", "window.c",
+        ":vulkan_interop_vert_embed", ":vulkan_interop_frag_embed",
+    ],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    deps = ["//:sulfur_graphics", "//:sulfur_window", "//tests/integration:visual_options"],
-    visibility = ["//examples:__pkg__", "//tests/integration/graphics:__pkg__"],
-)
-
-cc_binary(
-    name = "window",
-    srcs = ["window.c"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    deps = ["//:sulfur_graphics", "//:sulfur_input", "//:sulfur_window", "//tests/integration:visual_options"],
-    visibility = ["//examples:__pkg__", "//tests/integration/graphics:__pkg__"],
-)
-
-cc_binary(
-    name = "geometry",
-    srcs = ["geometry.c"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    deps = ["//:sulfur_graphics", "//:sulfur_window", "//tests/integration:visual_options"],
-    visibility = ["//examples:__pkg__", "//tests/integration/graphics:__pkg__"],
-)
-
-cc_binary(
-    name = "spatial",
-    srcs = ["spatial.c"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    linkopts = ["-lm"],
-    deps = ["//:sulfur_graphics", "//:sulfur_window", "//tests/integration:visual_options"],
-    visibility = ["//examples:__pkg__", "//tests/integration/graphics:__pkg__"],
-)
-
-cc_binary(
-    name = "dimensions",
-    srcs = ["dimensions.c"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    linkopts = ["-lm"],
-    deps = ["//:sulfur_graphics", "//:sulfur_window", "//tests/integration:visual_options"],
-    visibility = ["//examples:__pkg__", "//tests/integration/graphics:__pkg__"],
-)
-
-cc_binary(
-    name = "polygons",
-    srcs = ["polygons.c"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    deps = ["//:sulfur_graphics", "//:sulfur_window", "//tests/integration:visual_options"],
-    visibility = ["//examples:__pkg__", "//tests/integration/graphics:__pkg__"],
-)
-
-cc_binary(
-    name = "sprite_geometry",
-    srcs = ["sprite_geometry.c"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    linkopts = ["-lm"],
-    deps = ["//:sulfur_graphics", "//:sulfur_window", "//tests/integration:visual_options"],
-    visibility = ["//examples:__pkg__", "//tests/integration/graphics:__pkg__"],
-)
-
-cc_binary(
-    name = "panes",
-    srcs = ["panes.c"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    linkopts = ["-lm"],
-    deps = ["//:sulfur_graphics", "//:sulfur_window", "//tests/integration:visual_options"],
-    visibility = ["//examples:__pkg__", "//tests/integration/graphics:__pkg__"],
-)
-
-cc_binary(
-    name = "coordinates",
-    srcs = ["coordinates.c"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    linkopts = ["-lm"],
-    deps = ["//:sulfur_graphics", "//:sulfur_window", "//tests/integration:visual_options"],
-    visibility = ["//examples:__pkg__", "//tests/integration/graphics:__pkg__"],
-)
-
-cc_binary(
-    name = "balls",
-    srcs = ["balls.c"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    linkopts = ["-lm"],
-    deps = ["//:sulfur", "//:sulfur_graphics", "//:sulfur_window", "//tests/integration:visual_options"],
-    visibility = ["//examples:__pkg__", "//tests/integration/graphics:__pkg__"],
-)
-
-cc_binary(
-    name = "textures",
-    srcs = ["textures.c"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    linkopts = ["-lm"],
-    deps = ["//:sulfur_graphics", "//:sulfur_window", "//tests/integration:visual_options"],
-    visibility = ["//examples:__pkg__", "//tests/integration/graphics:__pkg__"],
-)
-
-cc_binary(
-    name = "buffered_panes",
-    srcs = ["buffered_panes.c"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    linkopts = ["-lm"],
-    deps = ["//:sulfur_graphics", "//:sulfur_window", "//tests/integration:visual_options"],
-    visibility = ["//examples:__pkg__", "//tests/integration/graphics:__pkg__"],
-)
-
-cc_binary(
-    name = "hybrid",
-    srcs = ["hybrid.c"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    linkopts = ["-lm"],
-    deps = ["//:sulfur_graphics", "//:sulfur_window", "//tests/integration:visual_options"],
-    visibility = ["//examples:__pkg__", "//tests/integration/graphics:__pkg__"],
-)
-
-cc_binary(
-    name = "virtual_pane",
-    srcs = ["virtual_pane.c"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    linkopts = ["-lm"],
-    deps = ["//:sulfur_graphics", "//:sulfur_window", "//tests/integration:visual_options"],
-    visibility = ["//examples:__pkg__", "//tests/integration/graphics:__pkg__"],
-)
-
-cc_binary(
-    name = "text",
-    srcs = ["text.c"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    linkopts = ["-lm"],
-    deps = ["//:sulfur", "//:sulfur_graphics", "//:sulfur_window", "//tests/integration:visual_options"],
-    visibility = ["//examples:__pkg__", "//tests/integration/graphics:__pkg__"],
+    deps = [
+        "//examples/graphics:showcase_headers", "//:sulfur_graphics", "//:sulfur_input",
+        "//:sulfur_math_native", "//:sulfur_window",
+    ],
+    visibility = ["//examples/graphics:__pkg__"],
 )

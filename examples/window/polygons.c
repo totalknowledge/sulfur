@@ -1,37 +1,19 @@
-#define _POSIX_C_SOURCE 200809L
+#include "examples/graphics/showcase.h"
+#include <stdlib.h>
 
-#include "tests/integration/visual_example.h"
+typedef struct draw_state {
+    sulfur_graphics_geometry *geometry[4];
+    sulfur_graphics_texture *texture;
+} draw_state;
 
-#include <sulfur/graphics.h>
-#include <sulfur/window.h>
-
-#include <stdio.h>
-#include <time.h>
-
-int main(int argc, char **argv)
+static sulfur_status open_demo(const showcase_frame *frame, unsigned mode, void **state)
 {
-    uint32_t frames;
-    if (!sulfur_example_frame_options(argc, argv, &frames)) {
-        fputs("Usage: polygons [--frames N]\n", stderr);
-        return 2;
-    }
-    sulfur_window_context *context = NULL;
-    sulfur_window *window = NULL;
-    sulfur_graphics_context *graphics = NULL;
-    sulfur_graphics_geometry *geometry[4] = {0};
-    sulfur_graphics_texture *texture = NULL;
-    sulfur_status status = sulfur_window_context_create(&context);
-    sulfur_window_config config;
-    sulfur_window_config_default(&config);
-    config.title = "Sulfur Polygons";
-    config.width = 960U;
-    config.height = 640U;
-    if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_window_create(context, &config, &window);
-    }
-    if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_window_context_get_graphics(context, &graphics);
-    }
+    (void)mode;
+    draw_state *demo = calloc(1, sizeof(*demo));
+    *state = demo;
+    if (demo == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    sulfur_graphics_context *graphics = frame->graphics;
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
     const float rectangle[] = {80.0f, 85.0f, 385.0f, 85.0f,
                                385.0f, 270.0f, 80.0f, 270.0f};
     const float star[] = {690.0f, 65.0f, 728.0f, 142.0f, 815.0f, 153.0f,
@@ -61,7 +43,7 @@ int main(int argc, char **argv)
          .contour_count = 2U},
     };
     for (uint32_t i = 0U; i < 4U && status == SULFUR_STATUS_SUCCESS; ++i) {
-        status = sulfur_graphics_polygon_create(graphics, &polygons[i], &geometry[i]);
+        status = sulfur_graphics_polygon_create(graphics, &polygons[i], &demo->geometry[i]);
     }
     uint8_t pixels[16U * 16U * 4U];
     for (uint32_t y = 0U; y < 16U; ++y) {
@@ -75,83 +57,63 @@ int main(int argc, char **argv)
         }
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_graphics_texture_create(graphics, 16U, 16U, pixels, &texture);
+        status = sulfur_graphics_texture_create(graphics, 16U, 16U, pixels, &demo->texture);
+    }
+    return status;
+}
+
+static sulfur_status draw_demo(void *state, const showcase_frame *frame)
+{
+    const draw_state *demo = state;
+    sulfur_graphics_target *target = frame->target;
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    if (status == SULFUR_STATUS_SUCCESS && target != NULL) {
+        status = sulfur_graphics_clear(target,
+            (sulfur_graphics_color){0.07f, 0.10f, 0.15f, 1.0f});
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        puts("Polygon geometry was generated once; close the window to exit.");
+        status = sulfur_graphics_set_orthographic(target, 0, 960, 0, 640);
     }
-    const struct timespec delay = {.tv_nsec = 16000000L};
-    uint32_t presented = 0U;
-    sulfur_window_info previous = {0};
-    while (status == SULFUR_STATUS_SUCCESS && !sulfur_window_should_close(window) &&
-        (frames == 0U || presented < frames)) {
-        status = sulfur_window_poll_events(context);
-        sulfur_window_info info;
-        if (status == SULFUR_STATUS_SUCCESS && !sulfur_window_should_close(window)) {
-            status = sulfur_window_get_info(window, &info);
-        }
-        if (status != SULFUR_STATUS_SUCCESS || sulfur_window_should_close(window)) {
-            break;
-        }
-        if (info.minimized || (frames == 0U && presented != 0U &&
-            info.logical_width == previous.logical_width && info.logical_height == previous.logical_height &&
-            info.display_scale == previous.display_scale)) {
-            status = sulfur_window_wait_events(context);
-            continue;
-        }
-        sulfur_graphics_target *target = NULL;
-        if (status == SULFUR_STATUS_SUCCESS && !sulfur_window_should_close(window)) {
-            status = sulfur_window_frame_begin(window, &target);
-        }
-        if (status == SULFUR_STATUS_SUCCESS && target != NULL) {
-            status = sulfur_graphics_clear(target,
-                (sulfur_graphics_color){0.07f, 0.10f, 0.15f, 1.0f});
-        }
-        if (status == SULFUR_STATUS_SUCCESS && target != NULL) {
-            status = sulfur_graphics_draw(target, geometry[0],
-                (sulfur_graphics_color){0.25f, 0.65f, 0.95f, 1.0f});
-        }
-        if (status == SULFUR_STATUS_SUCCESS && target != NULL) {
-            status = sulfur_graphics_draw_textured(target, geometry[1], texture, NULL,
-                SULFUR_GRAPHICS_FILTER_LINEAR,
-                (sulfur_graphics_color){1.0f, 1.0f, 1.0f, 1.0f});
-        }
-        if (status == SULFUR_STATUS_SUCCESS && target != NULL) {
-            status = sulfur_graphics_draw(target, geometry[2],
-                (sulfur_graphics_color){0.95f, 0.43f, 0.38f, 1.0f});
-        }
-        if (status == SULFUR_STATUS_SUCCESS && target != NULL) {
-            status = sulfur_graphics_draw(target, geometry[3],
-                (sulfur_graphics_color){0.40f, 0.86f, 0.57f, 1.0f});
-        }
-        if (status == SULFUR_STATUS_SUCCESS && target != NULL) {
-            status = sulfur_window_frame_end(window);
-            if (status == SULFUR_STATUS_SUCCESS) {
-                previous = info;
-                ++presented;
-            }
-        }
-        (void)nanosleep(&delay, NULL);
+    if (status == SULFUR_STATUS_SUCCESS && target != NULL) {
+        status = sulfur_graphics_draw(target, demo->geometry[0],
+            (sulfur_graphics_color){0.25f, 0.65f, 0.95f, 1.0f});
     }
-    sulfur_window_destroy(window);
+    if (status == SULFUR_STATUS_SUCCESS && target != NULL) {
+        status = sulfur_graphics_draw_textured(target, demo->geometry[1], demo->texture, NULL,
+            SULFUR_GRAPHICS_FILTER_LINEAR,
+            (sulfur_graphics_color){1.0f, 1.0f, 1.0f, 1.0f});
+    }
+    if (status == SULFUR_STATUS_SUCCESS && target != NULL) {
+        status = sulfur_graphics_draw(target, demo->geometry[2],
+            (sulfur_graphics_color){0.95f, 0.43f, 0.38f, 1.0f});
+    }
+    if (status == SULFUR_STATUS_SUCCESS && target != NULL) {
+        status = sulfur_graphics_draw(target, demo->geometry[3],
+            (sulfur_graphics_color){0.40f, 0.86f, 0.57f, 1.0f});
+    }
+    return status;
+}
+
+static sulfur_status close_demo(void *state)
+{
+    draw_state *demo = state;
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
     for (uint32_t i = 0U; i < 4U; ++i) {
-        if (geometry[i] != NULL) {
-            sulfur_status destroyed = sulfur_graphics_geometry_destroy(geometry[i]);
+        if (demo->geometry[i] != NULL) {
+            sulfur_status destroyed = sulfur_graphics_geometry_destroy(demo->geometry[i]);
             if (status == SULFUR_STATUS_SUCCESS) {
                 status = destroyed;
             }
         }
     }
-    if (texture != NULL) {
-        sulfur_status destroyed = sulfur_graphics_texture_destroy(texture);
+    if (demo->texture != NULL) {
+        sulfur_status destroyed = sulfur_graphics_texture_destroy(demo->texture);
         if (status == SULFUR_STATUS_SUCCESS) {
             status = destroyed;
         }
     }
-    sulfur_window_context_destroy(context);
-    if (status != SULFUR_STATUS_SUCCESS) {
-        fprintf(stderr, "Polygon example failed: %s\n", sulfur_status_string(status));
-        return 1;
-    }
-    return 0;
+    free(demo);
+    return status;
 }
+
+const showcase_demo showcase_polygons = {.open = open_demo, .draw = draw_demo, .close = close_demo};

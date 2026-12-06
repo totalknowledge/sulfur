@@ -274,6 +274,7 @@ typedef struct geom_gallery {
     uint64_t window_id;
 
     sulfur_ui_context *ui;
+    sulfur_visual *arrows[2];
     sulfur_ui_button *prev_button;
     sulfur_ui_button *next_button;
     sulfur_ui_button *category_buttons[GEOM_CATEGORY_COUNT];

@@ -26,7 +26,7 @@ sulfur_status images_png_prepare(sulfur_graphics_context *graphics, sulfur_windo
         char path[4096];
         images_resolve_bundled_asset(webp ? "examples/graphics/webp_sample.webp" :
             "examples/graphics/png_sample.png", path, sizeof(path));
-        sulfur_status load = sulfur_image_load_file(path, NULL, &owned);
+        sulfur_status load = sulfur_image_load(path, NULL, &owned);
         if (load != SULFUR_STATUS_SUCCESS) {
             return load;
         }

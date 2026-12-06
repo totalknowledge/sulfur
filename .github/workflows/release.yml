@@ -1,0 +1,69 @@
+name: Linux SDK
+
+on:
+  push:
+    branches: [main]
+    tags: ['v[0-9]*.[0-9][0-9].[0-9][0-9][0-9][0-9]']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            binutils build-essential ca-certificates clang curl fonts-dejavu-core git \
+            libcurl4t64 libdecor-0-dev libegl1 libfontconfig1 libgl1 libpipewire-0.3-dev \
+            libseccomp-dev libvulkan-dev libwayland-bin libwayland-dev libxkbcommon-dev \
+            libxi6 libxrender1 libxtst6 mesa-vulkan-drivers pkgconf python3 unzip \
+            wayland-protocols xxd xz-utils
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Set up pinned Bazel
+        uses: bazel-contrib/setup-bazel@0.19.1
+        with:
+          bazelisk-version: 1.x
+          bazelisk-cache: true
+          repository-cache: true
+      - name: Build, package and test the Linux SDK
+        run: ./scripts/package-release "$RUNNER_TEMP/sdk-download"
+      - name: Upload SDK archive and checksum
+        uses: actions/upload-artifact@v6
+        with:
+          name: sulfur-linux-x86_64
+          path: ${{ runner.temp }}/sdk-download/sulfur-*
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: sulfur-linux-x86_64
+          path: assets
+      - name: Publish direct GitHub Release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cd assets
+          sha256sum -c ./*.sha256
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes ./*.tar.gz ./*.sha256
+          gh workflow run pages.yml --ref main

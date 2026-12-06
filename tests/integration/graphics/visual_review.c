@@ -18,7 +18,7 @@ typedef enum review_status {
 } review_status;
 
 static const char *const reviews[] = {
-    "examples/graphics/graphics_demo",
+    "examples/graphics/showcase",
     "examples/graphics/obj",
     "examples/graphics/fbx",
     "examples/graphics/x3d",
@@ -38,17 +38,12 @@ static const char *const reviews[] = {
     "examples/ui/progress",
     "examples/ui/showcase",
     "examples/ui/modals",
-    "examples/window/window",
-    "examples/window/geometry",
-    "examples/window/spatial",
-    "examples/window/textures",
-    "examples/window/virtual_pane",
 };
 
 static void print_usage(const char *argv0)
 {
     fprintf(stderr,
-        "Usage: %s [--directory graphics|ui|window] [--example NAME] [--list]\n"
+        "Usage: %s [--directory graphics|ui] [--example NAME] [--list]\n"
         "During review: p=passed f=failed s=skip r=restart n=next b=back q=quit\n",
         argv0);
 }

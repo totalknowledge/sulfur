@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "examples/graphics/images.h"
+#include <sulfur/format.h>
 
 #include <math.h>
 #include <string.h>
@@ -73,14 +74,16 @@ sulfur_status images_svg_prepare(sulfur_graphics_context *graphics,
 
     if (status == SULFUR_STATUS_SUCCESS) {
         if (external != NULL && external->loaded && external->svg != NULL) {
+            demo->visual = external->visual;
             demo->artwork = external->svg;
             demo->external_svg = true;
             display_name = external->display_name;
         } else {
             char path[4096];
             images_resolve_bundled_asset("examples/format/sample.svg", path, sizeof(path));
-            status = sulfur_svg_load_file(path, &demo->owned_artwork);
-            demo->artwork = demo->owned_artwork;
+            status = sulfur_visual_load(path, &demo->owned_artwork);
+            demo->visual = demo->owned_artwork;
+            demo->artwork = sulfur_visual_get_svg(demo->visual);
         }
     }
     if (status == SULFUR_STATUS_SUCCESS) {
@@ -132,7 +135,7 @@ sulfur_status images_svg_prepare(sulfur_graphics_context *graphics,
     }
 
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = images_svg_sync(graphics, NULL, demo, view);
+        status = images_svg_sync(graphics, demo, view);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         update_svg_subtitle(demo, display_name, view->display_scale * view->zoom_scale);
@@ -143,7 +146,7 @@ sulfur_status images_svg_prepare(sulfur_graphics_context *graphics,
     return status;
 }
 
-sulfur_status images_svg_sync(sulfur_graphics_context *graphics, sulfur_pane *pane,
+sulfur_status images_svg_sync(sulfur_graphics_context *graphics,
     images_svg_demo *demo, const images_view_state *view)
 {
     uint32_t base_w = 160U;
@@ -173,9 +176,6 @@ sulfur_status images_svg_sync(sulfur_graphics_context *graphics, sulfur_pane *pa
         next_w != demo->artwork_width || next_h != demo->artwork_height;
     const bool theme_needed = view->svg_stylesheet != demo->applied_stylesheet;
 
-    if ((resize_needed || theme_needed) && pane != NULL) {
-        (void)sulfur_pane_invalidate(pane);
-    }
     if (resize_needed) {
         sulfur_graphics_texture *next = NULL;
         status = sulfur_graphics_texture_create_from_svg(graphics, demo->artwork,
@@ -257,7 +257,8 @@ sulfur_status images_svg_destroy(images_svg_demo *demo)
             status = end;
         }
     }
-    sulfur_svg_destroy(demo->owned_artwork);
+    sulfur_visual_destroy(demo->owned_artwork);
+    demo->visual = NULL;
     demo->owned_artwork = NULL;
     demo->artwork = NULL;
     sulfur_svg_destroy(demo->icon);
@@ -312,7 +313,7 @@ sulfur_status images_svg_draw(sulfur_graphics_target *target, const images_svg_d
         const float draw_h = fit * (float)base_h * view->zoom_scale;
 
         if (i == 0U) {
-            status = sulfur_graphics_draw_svg(target, demo->artwork, NULL,
+            status = sulfur_graphics_draw_visual(target, demo->visual,
                 cx - draw_w * .5f, cy - draw_h * .5f, draw_w, draw_h);
         } else if (i == 1U) {
             const float tex_h = inner_h - 18.f;
@@ -374,7 +375,7 @@ sulfur_status images_svg_draw(sulfur_graphics_target *target, const images_svg_d
                             inner_x + inner_w - badge - 8.f, cy - badge * .5f, badge, badge);
                     }
                 } else {
-                    status = sulfur_graphics_draw_svg(target, demo->artwork, NULL,
+                    status = sulfur_graphics_draw_visual(target, demo->visual,
                         cx - draw_w * .5f, cy - draw_h * .5f, draw_w, draw_h);
                 }
             }

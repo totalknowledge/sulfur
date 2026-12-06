@@ -35,31 +35,19 @@ cc_test(
 cc_test(
     name = "graphics_demo_test",
     srcs = ["graphics_demo_test.c"],
-    args = ["$(rootpath //examples/graphics:graphics_demo)"],
+    args = ["$(rootpath //examples/graphics:showcase)"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    data = ["//examples/graphics:graphics_demo"],
+    data = ["//examples/graphics:showcase"],
 )
 
 _READBACK_EXAMPLES = [
-    "//examples/graphics:" + name
-    for name in ["procedural_forest", "shared_buildings", "shared_animation", "mixed_coordinates", "planetary_frames", "images", "geometry"]
-] + ["//examples/ui:selection_controls", "//examples/ui:dropdowns", "//examples/ui:pane_decorations",
-    "//examples/ui:modal_variations", "//examples/ui:collections", "//examples/ui:progress", "//examples/ui:showcase"]
-_VISUAL_EXAMPLES = _READBACK_EXAMPLES + [
-    "//examples/graphics:" + name
-    for name in [
-        "graphics_demo", "obj", "fbx",
-        "custom_coordinates",
-    ]
-] + [
+    "//examples/graphics:showcase", "//examples/graphics:images", "//examples/graphics:geometry",
+    "//examples/ui:selection_controls", "//examples/ui:dropdowns", "//examples/ui:pane_decorations",
+    "//examples/ui:modal_variations", "//examples/ui:collections", "//examples/ui:progress", "//examples/ui:showcase",
+]
+_VISUAL_EXAMPLES = _READBACK_EXAMPLES + ["//examples/graphics:obj", "//examples/graphics:fbx"] + [
     "//examples/ui:" + name
     for name in ["buttons", "runtime", "panes", "checkboxes", "sliders", "controls", "modals", "layout"]
-] + [
-    "//examples/window:" + name
-    for name in [
-        "vulkan_interop", "window", "geometry", "spatial", "dimensions", "polygons",
-        "sprite_geometry", "panes", "coordinates", "balls", "textures", "buffered_panes", "hybrid", "virtual_pane", "text",
-    ]
 ]
 
 cc_test(

@@ -1,7 +1,12 @@
 #define _POSIX_C_SOURCE 200809L
+#include "examples/graphics/gallery_arrows.h"
+
 #include <sulfur/format/obj.h>
-#include <sulfur/graphics_mesh.h>
+#include <sulfur/format/model.h>
+#include <sulfur/format/scene_document.h>
+#include <sulfur/graphics_scene.h>
 #include <sulfur/input.h>
+#include <sulfur/ui.h>
 #include <sulfur/window.h>
 
 #include <errno.h>
@@ -11,10 +16,22 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
+
+typedef struct obj_page {
+    sulfur_scene_document *document;
+    sulfur_scene_instance *instance;
+    sulfur_graphics_scene_renderer *renderer;
+    sulfur_vec3d center;
+    float radius;
+} obj_page;
 
 typedef struct viewer {
     sulfur_window *window;
     sulfur_input_context *input;
+    sulfur_ui_context *ui;
+    sulfur_ui_button *arrows[2];
+    unsigned page;
     uint64_t window_id;
     bool dragging;
     bool orthographic;
@@ -23,6 +40,20 @@ typedef struct viewer {
     float yaw, pitch, zoom;
     double x, y;
 } viewer;
+
+static sulfur_event_flow change_page(const void *payload, void *user)
+{
+    const sulfur_ui_event *event = payload;
+    viewer *state = user;
+    if (event->kind != SULFUR_UI_ACTIVATED) return SULFUR_EVENT_CONTINUE;
+    for (unsigned i = 0; i < 2; ++i) {
+        if (event->control_id == sulfur_ui_control_id(sulfur_ui_button_control(state->arrows[i]))) {
+            state->page = 1 - state->page;
+            return SULFUR_EVENT_STOP;
+        }
+    }
+    return SULFUR_EVENT_CONTINUE;
+}
 
 static sulfur_event_flow input_event(const void *payload, void *user)
 {
@@ -69,6 +100,10 @@ static sulfur_event_flow input_event(const void *payload, void *user)
             state->unlit = false;
             state->textures_disabled = false;
             break;
+        case KEY_PAGEUP:
+        case KEY_PAGEDOWN:
+            state->page = 1 - state->page;
+            break;
         case KEY_P:
             state->orthographic = !state->orthographic;
             break;
@@ -91,43 +126,42 @@ static sulfur_event_flow input_event(const void *payload, void *user)
     return SULFUR_EVENT_CONTINUE;
 }
 
-static sulfur_status draw_model(sulfur_window *window, sulfur_graphics_target *offscreen, const sulfur_graphics_mesh *mesh,
-    const sulfur_mesh_bounds *bounds, const viewer *state)
+static sulfur_status draw_model(sulfur_graphics_target *offscreen, const obj_page *page,
+    const viewer *state, bool *presented)
 {
+    sulfur_window *window = state->window;
+    const float radius = page->radius;
     sulfur_window_info info = {.logical_width=900U,.logical_height=640U};
     sulfur_status status = offscreen != NULL ? SULFUR_STATUS_SUCCESS : sulfur_window_get_info(window, &info);
-    if (status != SULFUR_STATUS_SUCCESS || info.logical_width == 0 || info.logical_height == 0) {
+    if (status != SULFUR_STATUS_SUCCESS || info.minimized || info.logical_width == 0 || info.logical_height == 0) {
         return status;
     }
     const float aspect = (float)info.logical_width / (float)info.logical_height;
     const float fit = fminf(1.f, aspect);
-    const double radius = bounds->radius > 0.0 ? bounds->radius : 1.0;
-    const float extent = 1.12f * state->zoom / fit;
+    const float extent = 1.12f * radius * state->zoom / fit;
     const float distance = extent / sinf(.43f);
-    const sulfur_vec3f center = {(float)-bounds->center.x, (float)-bounds->center.y,
-                                 (float)-bounds->center.z};
-    const sulfur_mat4f centered = sulfur_transform_compose_f32(
-        sulfur_transform_scale_uniform_f32((float)(1.0 / radius)), sulfur_transform_translation_f32(center));
     const sulfur_graphics_light lights[] = {
         {.type = SULFUR_GRAPHICS_LIGHT_AMBIENT, .enabled = true, .color = {.77f, .85f, 1.f}, .intensity = .72f},
         {.type = SULFUR_GRAPHICS_LIGHT_DIRECTIONAL, .enabled = true, .color = {1.f, .95f, .86f},
          .intensity = .98f, .direction = {-.48f, -.65f, -1.f}},
         {.type = SULFUR_GRAPHICS_LIGHT_POINT, .enabled = true, .color = {.59f, .78f, 1.f},
-         .intensity = 1.6f, .position = {1.8f, .45f, 1.45f}, .minimum_distance = .8f},
+         .intensity = 1.6f, .position = {1.8f * radius, .45f * radius, 1.45f * radius}, .minimum_distance = .8f * radius},
     };
-    sulfur_graphics_mesh_draw draw = {
-        .model = sulfur_transform_compose_f32(sulfur_transform_rotate_x_f32(state->pitch),
-            sulfur_transform_compose_f32(sulfur_transform_rotate_y_f32(state->yaw), centered)),
-        .view = sulfur_transform_translation_f32((sulfur_vec3f){0, 0, -distance}),
+    const sulfur_mat4f rotation = sulfur_mat4f_mul(sulfur_transform_rotate_x_f32(state->pitch),
+        sulfur_transform_rotate_y_f32(state->yaw));
+    sulfur_graphics_scene_draw draw = {
+        .camera = {.view = sulfur_mat4f_mul(sulfur_transform_translation_f32((sulfur_vec3f){0, 0, -distance}),
+            rotation), .origin = page->center, .near_plane = .025f * radius, .far_plane = distance + 4.f * radius},
         .depth = {.test = true, .write = true, .cull = SULFUR_GRAPHICS_CULL_BACK},
-        .lights = lights, .light_count = sizeof(lights) / sizeof(lights[0]), .unlit = state->unlit,
+        .fallback_lights = lights, .fallback_light_count = sizeof(lights) / sizeof(lights[0]), .unlit = state->unlit,
         .disabled_maps = state->textures_disabled ? SULFUR_GRAPHICS_MESH_MAP_ALL : 0U,
     };
     if (state->orthographic) {
-        status = sulfur_transform_orthographic_f32(-extent * aspect, extent * aspect,
-            -extent, extent, .025f, distance + 4.0f, &draw.projection);
+        status = sulfur_transform_orthographic_f32(-extent * aspect, extent * aspect, -extent, extent,
+            draw.camera.near_plane, draw.camera.far_plane, &draw.camera.projection);
     } else {
-        status = sulfur_transform_perspective_f32(.86f, aspect, .025f, distance + 4.0f, &draw.projection);
+        status = sulfur_transform_perspective_f32(.86f, aspect, draw.camera.near_plane, draw.camera.far_plane,
+            &draw.camera.projection);
     }
     sulfur_graphics_target *target = offscreen;
     if (status == SULFUR_STATUS_SUCCESS) {
@@ -136,13 +170,75 @@ static sulfur_status draw_model(sulfur_window *window, sulfur_graphics_target *o
     if (status == SULFUR_STATUS_SUCCESS && target != NULL) {
         status = sulfur_graphics_clear(target, (sulfur_graphics_color){.055f, .075f, .11f, 1});
         if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_graphics_draw_mesh(target, mesh, &draw);
+            status = sulfur_graphics_scene_renderer_draw(page->renderer, target, &draw);
         }
-        sulfur_status end = offscreen != NULL ? sulfur_graphics_end(target) : sulfur_window_frame_end(window);
+        if (status == SULFUR_STATUS_SUCCESS && state->ui != NULL) {
+            const char *title = state->page == 0 ? "1 / 2   OBJ with materials" : "2 / 2   OBJ geometry only";
+            status = sulfur_graphics_draw_text(target, title, 112.f, 33.f, 19.f, (float)info.logical_width - 126.f,
+                (sulfur_graphics_color){.91f, .94f, 1.f, 1.f});
+            if (status == SULFUR_STATUS_SUCCESS)
+                status = sulfur_ui_set_region(state->ui, info.id, 0, 0, info.logical_width, info.logical_height);
+            if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_render(state->ui, target, info.display_scale);
+        }
+        sulfur_status end = SULFUR_STATUS_SUCCESS;
+        if (offscreen != NULL) {
+            end = sulfur_graphics_end(target);
+            *presented = end == SULFUR_STATUS_SUCCESS;
+        } else {
+            end = sulfur_window_frame_present(window, presented);
+        }
         if (status == SULFUR_STATUS_SUCCESS) {
             status = end;
         }
     }
+    return status;
+}
+
+static sulfur_status load_page(const char *path, bool geometry_only, sulfur_graphics_context *graphics, obj_page *page)
+{
+    sulfur_scene_document_diagnostic diagnostic = {0};
+    sulfur_obj_config load;
+    sulfur_obj_config_default(&load);
+    load.load_materials = !geometry_only;
+    const sulfur_model_config adapter = {.obj = &load};
+    const sulfur_scene_document_config options = {.model = &adapter};
+    sulfur_status status = sulfur_scene_document_load_location(path, geometry_only ? &options : NULL,
+        &diagnostic, &page->document);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        fprintf(stderr, "%s:%zu: %s (%s)\n", diagnostic.source, diagnostic.line, diagnostic.reason,
+            sulfur_status_string(status));
+        return status;
+    }
+    const sulfur_scene_asset *asset = sulfur_scene_document_get_scene(page->document);
+    size_t vertices = 0, indices = 0, sections = 0, materials = 0, images = 0;
+    for (uint32_t i = 0; i < asset->mesh_count; ++i) {
+        const sulfur_mesh_asset *mesh = &asset->meshes[i].geometry;
+        vertices += mesh->vertex_count;
+        indices += mesh->index_count;
+        sections += mesh->section_count;
+        materials += mesh->material_count;
+        images += mesh->image_count;
+    }
+    printf("%s: %zu vertices, %zu indices, %zu sections, %zu materials, %zu textures\n",
+        path, vertices, indices, sections, materials, images);
+    status = sulfur_scene_document_instance_create(page->document, &page->instance);
+    sulfur_aabbd bounds;
+    bool found;
+    if (status == SULFUR_STATUS_SUCCESS)
+        status = sulfur_scene_instance_visible_bounds(page->instance, &bounds, &found);
+    page->radius = 1.f;
+    if (status == SULFUR_STATUS_SUCCESS && found) {
+        sulfur_scene_camera_pose frame = {.orientation = {.w = 1}, .vertical_fov = .86f};
+        status = sulfur_scene_camera_frame(&frame, bounds, 900.f / 640.f);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            page->center = frame.pivot;
+            page->radius = (float)fmax(.001, .5 * sulfur_vec3d_length(sulfur_vec3d_sub(bounds.max, bounds.min)));
+        }
+    }
+    if (status == SULFUR_STATUS_SUCCESS)
+        status = sulfur_graphics_scene_renderer_create(graphics, page->instance, &page->renderer);
+    if (status == SULFUR_STATUS_SUCCESS)
+        status = sulfur_graphics_scene_renderer_prepare(page->renderer, SULFUR_DEFORMATION_AUTO);
     return status;
 }
 
@@ -154,18 +250,16 @@ static double seconds(void)
 
 int main(int argc, char **argv)
 {
-    sulfur_obj_config load;
-    sulfur_obj_config_default(&load);
     const char *path = NULL;
     size_t limit = 0;
-    bool headless = false, textures_disabled = false;
+    bool headless = false, textures_disabled = false, geometry_only = false;
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i],"--headless") == 0) {
             headless = true;
         } else if (strcmp(argv[i],"--without-maps") == 0) {
             textures_disabled = true;
         } else if (strcmp(argv[i], "--geometry-only") == 0) {
-            load.load_materials = false;
+            geometry_only = true;
         } else if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc && argv[i + 1][0] >= '1' &&
                    argv[i + 1][0] <= '9') {
             char *end;
@@ -182,30 +276,22 @@ int main(int argc, char **argv)
             return EXIT_FAILURE;
         }
     }
-    if (path == NULL) {
-        path = "examples/graphics/sample.obj";
-    }
-    sulfur_obj_diagnostic diagnostic;
-    sulfur_obj *obj = NULL;
-    sulfur_status status = sulfur_obj_load_file(path, &load, &diagnostic, &obj);
-    if (status != SULFUR_STATUS_SUCCESS) {
-        fprintf(stderr, "%s:%zu: %s (%s)\n", diagnostic.file, diagnostic.line, diagnostic.reason,
-            sulfur_status_string(status));
-        return EXIT_FAILURE;
-    }
-    const sulfur_mesh_asset *asset = sulfur_obj_get_mesh(obj);
-    const sulfur_mesh_bounds bounds = asset->bounds;
-    printf("%s: %u vertices, %u indices, %u sections, %u materials, %u textures\n",
-        path, asset->vertex_count, asset->index_count, asset->section_count, asset->material_count, asset->image_count);
+    const char *directory = getenv(path == NULL ? "BUILD_WORKSPACE_DIRECTORY" : "BUILD_WORKING_DIRECTORY");
+    if (directory != NULL && chdir(directory) != 0) return EXIT_FAILURE;
+    if (path == NULL) path = "examples/graphics/sample.obj";
+    obj_page pages[2] = {0};
+    sulfur_visual *arrows[2] = {0};
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
     sulfur_window_context *windows = NULL;
     sulfur_graphics_context *graphics = NULL;
-    sulfur_graphics_mesh *mesh = NULL;
     sulfur_graphics_target *offscreen = NULL;
     sulfur_event_context *events = NULL;
     sulfur_event_loop *loop = NULL;
     sulfur_event_subscription input_subscription;
-    viewer state = {.yaw = -.34f, .pitch = .26f, .zoom = 1.f,.textures_disabled=textures_disabled};
-    status = headless ? sulfur_graphics_context_create(&graphics) : sulfur_window_context_create(&windows);
+    viewer state = {.yaw = -.34f, .pitch = .26f, .zoom = 1.f, .textures_disabled = textures_disabled,
+        .page = geometry_only};
+    if (status == SULFUR_STATUS_SUCCESS)
+        status = headless ? sulfur_graphics_context_create(&graphics) : sulfur_window_context_create(&windows);
     sulfur_window_config window_config;
     sulfur_window_config_default(&window_config);
     window_config.title = "Sulfur OBJ Viewer";
@@ -220,10 +306,8 @@ int main(int argc, char **argv)
         status = sulfur_window_create(windows,&window_config,&state.window);
         if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_context_get_graphics(windows,&graphics);
     }
-    if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_graphics_mesh_create(graphics, asset, &mesh);
-    }
-    sulfur_obj_destroy(obj);
+    if (status == SULFUR_STATUS_SUCCESS)
+        status = load_page(path, geometry_only, graphics, &pages[state.page]);
     sulfur_window_info info;
     if (status == SULFUR_STATUS_SUCCESS && !headless) {
         status = sulfur_window_get_info(state.window, &info);
@@ -249,9 +333,29 @@ int main(int argc, char **argv)
             input_status = sulfur_window_attach_input(windows, state.input);
         }
         if (input_status == SULFUR_STATUS_SUCCESS) {
+            const sulfur_ui_config settings = {.events = events, .loop = loop, .input = state.input,
+                .graphics = graphics, .context_id = 1, .window_id = state.window_id,
+                .width = info.logical_width, .height = info.logical_height};
+            input_status = sulfur_ui_context_create(&settings, &state.ui);
+        }
+        if (input_status == SULFUR_STATUS_SUCCESS) input_status = sulfur_ui_set_theme(state.ui, SULFUR_UI_THEME_DARK);
+        for (unsigned i = 0; i < 2 && input_status == SULFUR_STATUS_SUCCESS; ++i) {
+            input_status = sulfur_ui_button_create(state.ui, &state.arrows[i]);
+            if (input_status == SULFUR_STATUS_SUCCESS)
+                input_status = gallery_arrow_button(state.arrows[i], i == 0, &arrows[i]);
+            if (input_status == SULFUR_STATUS_SUCCESS)
+                input_status = sulfur_ui_button_set_bounds(state.arrows[i], (sulfur_ui_rect){12 + 45 * i, 12, 40, 38});
+            if (input_status == SULFUR_STATUS_SUCCESS)
+                input_status = sulfur_ui_control_set_accessibility(sulfur_ui_button_control(state.arrows[i]),
+                    i == 0 ? "Previous demonstration" : "Next demonstration", NULL);
+        }
+        if (input_status == SULFUR_STATUS_SUCCESS)
+            input_status = sulfur_event_on(events, &sulfur_ui_event_type, 0, change_page, &state, &input_subscription);
+        if (input_status == SULFUR_STATUS_SUCCESS) {
             puts("Drag to orbit. Scroll to zoom. R resets, P switches projection, L switches lighting, T toggles maps, Esc closes.");
         } else {
             fprintf(stderr, "Viewer input unavailable: %s\n", sulfur_status_string(input_status));
+            status = input_status;
         }
     }
     size_t frames = 0;
@@ -274,8 +378,11 @@ int main(int argc, char **argv)
         }
         previous = now;
         if (status == SULFUR_STATUS_SUCCESS && (headless || !sulfur_window_should_close(state.window))) {
-            status = draw_model(state.window,offscreen,mesh,&bounds,&state);
-            ++frames;
+            obj_page *page = &pages[state.page];
+            if (page->document == NULL) status = load_page(path, state.page != 0, graphics, page);
+            bool presented = false;
+            if (status == SULFUR_STATUS_SUCCESS) status = draw_model(offscreen, page, &state, &presented);
+            frames += presented;
         }
     }
     if (attached) {
@@ -283,6 +390,8 @@ int main(int argc, char **argv)
     }
     sulfur_graphics_target_destroy(offscreen);
     sulfur_window_destroy(state.window);
+    sulfur_ui_context_destroy(state.ui);
+    for (unsigned i = 0; i < 2; ++i) sulfur_visual_destroy(arrows[i]);
     sulfur_input_context_destroy(state.input);
     if (loop != NULL) {
         sulfur_event_loop_destroy(loop);
@@ -290,11 +399,13 @@ int main(int argc, char **argv)
     if (events != NULL) {
         sulfur_event_context_destroy(events);
     }
-    if (mesh != NULL) {
-        sulfur_status destroyed = sulfur_graphics_mesh_destroy(mesh);
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = destroyed;
+    for (unsigned i = 0; i < 2; ++i) {
+        if (pages[i].renderer != NULL) {
+            const sulfur_status destroyed = sulfur_graphics_scene_renderer_destroy(pages[i].renderer);
+            if (status == SULFUR_STATUS_SUCCESS) status = destroyed;
         }
+        sulfur_scene_instance_destroy(pages[i].instance);
+        sulfur_scene_document_destroy(pages[i].document);
     }
     sulfur_window_context_destroy(windows);
     if (headless && graphics != NULL) {

@@ -1,6 +1,8 @@
 #define _POSIX_C_SOURCE 200809L
 
-#include "tests/integration/visual_example.h"
+#include "examples/graphics/showcase.h"
+
+#include <stdlib.h>
 
 #include <sulfur/graphics.h>
 #include <sulfur/window.h>
@@ -9,15 +11,10 @@
 #include <stdio.h>
 #include <time.h>
 
-static sulfur_status draw_pane(sulfur_pane *pane,
+static sulfur_status draw_mapping(sulfur_graphics_target *target,
                                sulfur_graphics_geometry *geometry,
                                uint32_t mode, float phase)
 {
-    sulfur_graphics_target *target = NULL;
-    sulfur_status status = sulfur_pane_frame_begin(pane, &target);
-    if (status != SULFUR_STATUS_SUCCESS) {
-        return status;
-    }
     const sulfur_graphics_color backgrounds[] = {
         {0.12f, 0.20f, 0.31f, 1.0f},
         {0.18f, 0.15f, 0.29f, 1.0f},
@@ -30,7 +27,7 @@ static sulfur_status draw_pane(sulfur_pane *pane,
         {0.42f, 0.94f, 0.69f, 1.0f},
         {1.0f, 0.72f, 0.43f, 1.0f},
     };
-    status = sulfur_graphics_clear(target, backgrounds[mode]);
+    sulfur_status status = sulfur_graphics_clear(target, backgrounds[mode]);
     if (status == SULFUR_STATUS_SUCCESS && mode == 1U) {
         status = sulfur_graphics_set_orthographic(target,
             -200.0f, 200.0f, 150.0f, -150.0f);
@@ -65,38 +62,29 @@ static sulfur_status draw_pane(sulfur_pane *pane,
                 (sulfur_graphics_color){1.0f, 1.0f, 1.0f, 0.30f});
         }
     }
-    sulfur_status end_status = sulfur_pane_frame_end(pane);
-    return status == SULFUR_STATUS_SUCCESS ? end_status : status;
+    return status;
 }
 
-int main(int argc, char **argv)
+typedef struct mapping_demo {
+    sulfur_graphics_geometry *geometry;
+    sulfur_pane *panes[4];
+} mapping_demo;
+
+static const sulfur_pane_config pane_configs[4] = {
+        {.bounds = {50, 60, 420U, 260U}, .stacking_order = 1, .visible = true},
+        {.bounds = {500, 65, 420U, 260U}, .stacking_order = 2, .visible = true},
+        {.bounds = {80, 300, 420U, 260U}, .stacking_order = 3, .visible = true},
+        {.bounds = {530, 310, 420U, 260U}, .stacking_order = 4, .visible = true},
+    };
+
+static sulfur_status open_demo(const showcase_frame *frame, unsigned mode, void **state)
 {
-    uint32_t frames;
-    if (!sulfur_example_frame_options(argc, argv, &frames)) {
-        fputs("Usage: coordinates [--frames N]\n", stderr);
-        return 2;
-    }
-    sulfur_window_context *context = NULL;
-    sulfur_window *window = NULL;
-    sulfur_graphics_context *graphics = NULL;
-    sulfur_graphics_geometry *geometry = NULL;
-    sulfur_pane *base = NULL;
-    sulfur_pane *panes[4] = {0};
-    sulfur_status status = sulfur_window_context_create(&context);
-    sulfur_window_config config;
-    sulfur_window_config_default(&config);
-    config.title = "Sulfur Coordinates";
-    config.width = 1000U;
-    config.height = 650U;
-    if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_window_create(context, &config, &window);
-    }
-    if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_window_context_get_graphics(context, &graphics);
-    }
-    if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_window_get_default_pane(window, &base);
-    }
+    (void)mode;
+    mapping_demo *demo = calloc(1, sizeof(*demo));
+    if (demo == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    *state = demo;
+    sulfur_graphics_context *graphics = frame->graphics;
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
     const float positions[][2] = {
         {20.0f, 25.0f}, {95.0f, 25.0f},
         {95.0f, 105.0f}, {20.0f, 105.0f},
@@ -112,63 +100,48 @@ int main(int argc, char **argv)
         .topology = SULFUR_GRAPHICS_TRIANGLES,
     };
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_graphics_geometry_create(graphics, &description, &geometry);
+        status = sulfur_graphics_geometry_create(graphics, &description, &demo->geometry);
     }
-    const sulfur_pane_config pane_configs[4] = {
-        {.bounds = {50, 60, 420U, 260U}, .stacking_order = 1, .visible = true},
-        {.bounds = {500, 65, 420U, 260U}, .stacking_order = 2, .visible = true},
-        {.bounds = {80, 300, 420U, 260U}, .stacking_order = 3, .visible = true},
-        {.bounds = {530, 310, 420U, 260U}, .stacking_order = 4, .visible = true},
-    };
-    for (size_t i = 0U; i < 4U && status == SULFUR_STATUS_SUCCESS; ++i) {
-        status = sulfur_pane_create(window, &pane_configs[i], &panes[i]);
-    }
-    if (status == SULFUR_STATUS_SUCCESS) {
-        puts("GR-004 coordinates example: close the window to exit.");
-    }
-    const struct timespec delay = {.tv_nsec = 16000000L};
-    uint32_t tick = 0U;
-    uint32_t presented = 0U;
-    while (status == SULFUR_STATUS_SUCCESS && !sulfur_window_should_close(window) &&
-        (frames == 0U || presented < frames)) {
-        status = sulfur_window_poll_events(context);
-        sulfur_graphics_target *target = NULL;
-        if (status == SULFUR_STATUS_SUCCESS && !sulfur_window_should_close(window)) {
-            status = sulfur_window_frame_begin(window, &target);
-        }
-        float phase = (float)tick * 0.012f;
-        for (size_t i = 4U; i > 0U && status == SULFUR_STATUS_SUCCESS; --i) {
-            status = draw_pane(panes[i - 1U], geometry, (uint32_t)i - 1U, phase);
-        }
-        if (status == SULFUR_STATUS_SUCCESS && target != NULL) {
-            status = sulfur_pane_frame_begin(base, &target);
-            if (status == SULFUR_STATUS_SUCCESS) {
-                status = sulfur_graphics_clear(target,
-                    (sulfur_graphics_color){0.06f, 0.08f, 0.12f, 1.0f});
-                sulfur_status end_status = sulfur_pane_frame_end(base);
-                if (status == SULFUR_STATUS_SUCCESS) {
-                    status = end_status;
-                }
-            }
-        }
-        if (status == SULFUR_STATUS_SUCCESS && target != NULL) {
-            status = sulfur_window_frame_end(window);
-            presented += status == SULFUR_STATUS_SUCCESS;
-        }
-        ++tick;
-        (void)nanosleep(&delay, NULL);
-    }
-    sulfur_window_destroy(window);
-    if (geometry != NULL) {
-        sulfur_status destroy_status = sulfur_graphics_geometry_destroy(geometry);
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = destroy_status;
-        }
-    }
-    sulfur_window_context_destroy(context);
-    if (status != SULFUR_STATUS_SUCCESS) {
-        fprintf(stderr, "Coordinates example failed: %s\n", sulfur_status_string(status));
-        return 1;
-    }
-    return 0;
+    for (unsigned i = 0; frame->window != NULL && i < 4 && status == SULFUR_STATUS_SUCCESS; ++i)
+        status = showcase_create_pane(frame, &pane_configs[i], 1000, 650, &demo->panes[i]);
+    return status;
 }
+
+static sulfur_status draw_demo(void *state, const showcase_frame *frame)
+{
+    mapping_demo *demo = state;
+    if (frame->window == NULL)
+        return draw_mapping(frame->target, demo->geometry, frame->number % 4, (float)frame->number * .012f);
+    return sulfur_graphics_clear(frame->target, (sulfur_graphics_color){.06f, .08f, .12f, 1});
+}
+
+static sulfur_status draw_panes(void *state, const showcase_frame *frame)
+{
+    mapping_demo *demo = state;
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    for (unsigned i = 0; i < 4 && status == SULFUR_STATUS_SUCCESS; ++i) {
+        status = showcase_position_pane(frame, demo->panes[i], pane_configs[i].bounds, 1000, 650);
+        if (status != SULFUR_STATUS_SUCCESS) break;
+        sulfur_graphics_target *target = NULL;
+        status = sulfur_pane_frame_begin(demo->panes[i], &target);
+        if (status != SULFUR_STATUS_SUCCESS) break;
+        status = draw_mapping(target, demo->geometry, i, (float)frame->number * .012f);
+        const sulfur_status end = sulfur_pane_frame_end(demo->panes[i]);
+        if (status == SULFUR_STATUS_SUCCESS) status = end;
+    }
+    return status;
+}
+
+static sulfur_status close_demo(void *state)
+{
+    mapping_demo *demo = state;
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    for (unsigned i = 0; i < 4; ++i) sulfur_pane_destroy(demo->panes[i]);
+    if (demo->geometry != NULL) status = sulfur_graphics_geometry_destroy(demo->geometry);
+    free(demo);
+    return status;
+}
+
+const showcase_demo showcase_pane_coordinates = {
+    .open = open_demo, .draw = draw_demo, .close = close_demo, .draw_panes = draw_panes,
+};

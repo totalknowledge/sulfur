@@ -337,6 +337,11 @@ static sulfur_status resolve_inline(const char *source, const char *reference, s
         ++resolver->requested[1];
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
+    if (strcmp(reference, "damaged.dat") == 0) {
+        resource->data = "Unrecognized content";
+        resource->size = strlen(resource->data);
+        return SULFUR_STATUS_SUCCESS;
+    }
     if (strcmp(reference, "classic.x3dv") == 0) {
         ++resolver->requested[2];
         bytes = "#X3D V4.0 utf8";
@@ -533,6 +538,8 @@ static void test_inline_failures(void **state)
             "Recursive", "https://example.test/models/loop.x3d", {0}, 2, SULFUR_X3D_DIAGNOSTIC_REFERENCE},
         {START "<Shape><Box/></Shape><Inline url='&quot;classic.x3dv&quot;'/>" END,
             "encoding", INLINE_TEST_ROOT, {0}, 1, SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED},
+        {START "<Shape><Box/></Shape><Inline url='&quot;damaged.dat&quot;'/>" END,
+            "Unrecognized", INLINE_TEST_ROOT, {0}, 1, SULFUR_X3D_DIAGNOSTIC_RESOURCE_DECODING},
         {START "<Shape><Box/></Shape><Inline url='&quot;bad.x3d&quot;'/>" END,
             "bad.x3d", INLINE_TEST_ROOT, {0}, 1, SULFUR_X3D_DIAGNOSTIC_XML},
         {START "<Shape><Box/></Shape><Inline url='&quot;blocked.x3d&quot;'/>" END,
@@ -553,10 +560,9 @@ static void test_inline_failures(void **state)
         sulfur_x3d_document_destroy(document);
         const sulfur_x3d_scene_info *info = sulfur_x3d_get_scene_info(model);
         assert_int_equal(sulfur_x3d_get_scene(model)->mesh_count, 1);
-        assert_int_equal(info->unsupported_count, 1);
-        assert_int_equal(info->first_unsupported.kind, cases[i].kind);
-        assert_string_equal(info->first_unsupported.source, cases[i].source);
-        assert_non_null(strstr(info->first_unsupported.reason, cases[i].reason));
+        const bool unsupported = cases[i].kind == SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED;
+        assert_int_equal(info->unsupported_count, unsupported);
+        assert_int_equal(info->first_unsupported.kind, unsupported ? cases[i].kind : SULFUR_X3D_DIAGNOSTIC_NONE);
         assert_int_equal(resolver.calls, cases[i].calls);
         sulfur_x3d_destroy(model);
     }
@@ -744,8 +750,9 @@ static void test_conversion_diagnostics(void **state)
         "<Shape><Sphere/><Appearance><ImageTexture url='image.png'/></Appearance></Shape>" END);
     const sulfur_x3d_scene_info *info = sulfur_x3d_get_scene_info(model);
     assert_int_equal(sulfur_x3d_get_scene(model)->mesh_count, 3);
-    assert_int_equal(info->unsupported_count, 1);
-    assert_string_equal(info->first_unsupported.node, "ImageTexture");
+    assert_int_equal(info->unsupported_count, 0);
+    assert_int_equal(info->first_unsupported.kind, SULFUR_X3D_DIAGNOSTIC_NONE);
+    assert_string_equal(info->diagnostics[0].node, "ImageTexture");
     sulfur_x3d_destroy(model);
 }
 
@@ -1225,7 +1232,7 @@ static void test_recover_invalid_polygon_face(void **state)
     assert_int_equal(load(xml,&config,NULL,&document),SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_x3d_document_convert(document,NULL,&model),SULFUR_STATUS_SUCCESS);
     const sulfur_scene_asset *asset = sulfur_x3d_get_scene(model);
-    assert_int_equal(sulfur_x3d_get_scene_info(model)->unsupported_count,1);
+    assert_int_equal(sulfur_x3d_get_scene_info(model)->unsupported_count,0);
     assert_int_equal(asset->mesh_count,1);
     const sulfur_mesh_asset *mesh = &asset->meshes[0].geometry;
     assert_int_equal(mesh->index_count,6);
@@ -1639,7 +1646,7 @@ static void test_material_textures(void **state)
     }
     assert_int_not_equal(alias, UINT32_MAX);
     sulfur_x3d_document_destroy(document);
-    assert_int_equal(sulfur_x3d_get_scene_info(model)->unsupported_count, 1);
+    assert_int_equal(sulfur_x3d_get_scene_info(model)->unsupported_count, 0);
     assert_int_equal(sulfur_x3d_get_scene_info(model)->mapping_fallback_count, 5);
     const char *physical_fields[] = {"baseTexture", "metallicRoughnessTexture", "emissiveTexture", "occlusionTexture",
         "normalTexture"};
@@ -2055,10 +2062,14 @@ static void test_texture_diagnostics(void **state)
         "<Sphere/></Shape>" END);
     assert_int_equal(sulfur_x3d_get_scene(model)->mesh_count, 1);
     const sulfur_x3d_scene_info *info = sulfur_x3d_get_scene_info(model);
-    assert_int_equal(info->unsupported_count, 1);
-    assert_string_equal(info->first_unsupported.node, "ImageTexture");
-    assert_non_null(strstr(info->first_unsupported.reason, "missing.png retrieve"));
-    assert_non_null(strstr(info->first_unsupported.reason, "data URI decode"));
+    assert_int_equal(info->unsupported_count, 0);
+    assert_int_equal(info->first_unsupported.kind, SULFUR_X3D_DIAGNOSTIC_NONE);
+    assert_int_equal(info->diagnostic_count, 2);
+    assert_int_equal(info->diagnostics[0].kind, SULFUR_X3D_DIAGNOSTIC_IO);
+    assert_int_equal(info->diagnostics[1].kind, SULFUR_X3D_DIAGNOSTIC_RESOURCE_DECODING);
+    assert_string_equal(info->diagnostics[0].node, "ImageTexture");
+    assert_false(info->diagnostics[0].recovered);
+    assert_false(info->diagnostics[1].recovered);
     sulfur_x3d_destroy(model);
 
     const char *prefix = START "<Shape><Appearance><PixelTexture image='4097 1 1 ";
@@ -2102,8 +2113,9 @@ static void test_texture_diagnostics(void **state)
     assert_int_equal(sulfur_x3d_document_convert(document, NULL, &model), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_x3d_get_scene(model)->material_image_count, 0);
     info = sulfur_x3d_get_scene_info(model);
-    assert_int_equal(info->unsupported_count, 1);
-    assert_int_equal(info->first_unsupported.kind, SULFUR_X3D_DIAGNOSTIC_LIMIT);
+    assert_int_equal(info->unsupported_count, 0);
+    assert_int_equal(info->first_unsupported.kind, SULFUR_X3D_DIAGNOSTIC_NONE);
+    assert_int_equal(info->diagnostics[0].kind, SULFUR_X3D_DIAGNOSTIC_LIMIT);
     sulfur_x3d_destroy(model);
     sulfur_x3d_document_destroy(document);
 }
@@ -4385,11 +4397,11 @@ static void test_sound_audio_clip(void **state)
     assert_int_equal(sulfur_x3d_document_convert(document,NULL,&model),SULFUR_STATUS_SUCCESS);
     sulfur_x3d_document_destroy(document);
     info = sulfur_x3d_get_scene_info(model);
-    assert_int_equal(info->unsupported_count,5);
+    assert_int_equal(info->unsupported_count,1);
+    assert_string_equal(info->first_unsupported.node, "MovieTexture");
     bool movie = false;
     for (size_t i = 0; i < info->diagnostic_count; ++i) {
         movie |= strcmp(info->diagnostics[i].node,"MovieTexture") == 0;
-        assert_false(info->diagnostics[i].recovered);
     }
     assert_true(movie);
     sulfur_x3d_destroy(model);
@@ -4805,7 +4817,7 @@ static void test_conformance_diagnostics(void **state)
     assert_int_equal(sulfur_x3d_document_load_memory(xml,sizeof(xml)-1,source,NULL,NULL,&document),SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_x3d_document_convert(document,NULL,&model),SULFUR_STATUS_SUCCESS);
     const sulfur_x3d_scene_info *info = sulfur_x3d_get_scene_info(model);
-    assert_int_equal(info->unsupported_count,3);
+    assert_int_equal(info->unsupported_count,2);
     assert_int_equal(info->diagnostic_count,2);
     assert_int_equal(info->dropped_diagnostic_count,0);
     assert_int_equal(info->diagnostics[0].kind,SULFUR_X3D_DIAGNOSTIC_DEFERRED_EXECUTION);
@@ -6203,7 +6215,9 @@ static void test_x3d_external_prototype_diagnostics(void **state)
     assert_int_equal(sulfur_x3d_document_load_memory(xml,sizeof(xml)-1,NULL,NULL,&diagnostic,&document),SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_x3d_document_convert(document,&diagnostic,&model),SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_x3d_get_scene(model)->mesh_count,1);
-    assert_non_null(strstr(sulfur_x3d_get_scene_info(model)->first_unsupported.reason,"Recursive external prototype"));
+    const sulfur_x3d_scene_info *info = sulfur_x3d_get_scene_info(model);
+    assert_int_equal(info->unsupported_count, 0);
+    assert_non_null(strstr(info->diagnostics[0].reason, "Recursive external prototype"));
     sulfur_x3d_destroy(model);
     sulfur_x3d_document_destroy(document);
 

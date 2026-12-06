@@ -1,4 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
+#include "examples/graphics/showcase.h"
 #include <sulfur/math.h>
 #include <sulfur/graphics_scene.h>
 #include <sulfur/input.h>
@@ -18,6 +19,7 @@ static const char *const coordinate_names[] = {"Cartesian", "Spherical", "Cylind
 static const char *const planet_names[] = {"Planet-centered", "Satellite (N-body)", "City (geodetic)", "Object (local frame)"};
 
 struct demonstration {
+    unsigned mode;
     sulfur_scene *scene;
     sulfur_scene_instance *instance;
     sulfur_graphics_scene_renderer *renderer;
@@ -89,7 +91,7 @@ static sulfur_status add_mesh(struct demonstration *demo, unsigned object, uint3
     sulfur_primitive_mesh *primitive = NULL;
     const sulfur_primitive_plane_desc patch = {.width = 2.4f, .height = 2.4f, .x_segments = 28U, .y_segments = 28U,
         .normal = {0, 1, 0}, .up = {0, 0, -1}};
-    const bool warp = COORDINATE_EXAMPLE == CUSTOM && object == 3U;
+    const bool warp = demo->mode == CUSTOM && object == 3U;
     sulfur_status status = warp ? sulfur_primitive_plane(&patch, NULL, &primitive) :
         sulfur_primitive_sphere(.65f, 36U, 18U, NULL, &primitive);
     sulfur_scene_mesh scene_mesh = {0};
@@ -146,7 +148,7 @@ static sulfur_status prepare(struct demonstration *demo, sulfur_graphics_context
     demo->surface = (sulfur_reference_frame){.parent = &demo->planet, .coordinates = &demo->geodetic,
         .orientation = identity, .units = 1, .motion = rotate_planet};
     demo->city = (sulfur_reference_frame){.parent = &demo->surface, .origin = {1.1, .7, .2}, .orientation = identity, .units = 1};
-    if (COORDINATE_EXAMPLE == MIXED) {
+    if (demo->mode == MIXED) {
         demo->planet = (sulfur_reference_frame){.origin = {.16, -.3, 0}, .orientation = identity, .units = 1};
         demo->surface = (sulfur_reference_frame){.parent = &demo->planet, .coordinates = &demo->cylinder,
             .origin = {-.2, 0, 0}, .orientation = identity, .units = 1};
@@ -155,8 +157,8 @@ static sulfur_status prepare(struct demonstration *demo, sulfur_graphics_context
     demo->velocity[1] = (sulfur_vec3d){0, 2.2, 0};
     const sulfur_scene_placement ordinary[] = {
         {true, {-3.6, .45, 0}, NULL, NULL, 0},
-        {true, {1.45, SULFUR_MATH_PI_F64 / 2, 2.3}, &demo->sphere, COORDINATE_EXAMPLE == MIXED ? &demo->planet : NULL, 0},
-        {true, {1.55, .42, 0}, &demo->cylinder, COORDINATE_EXAMPLE == MIXED ? &demo->surface : NULL, 0},
+        {true, {1.45, SULFUR_MATH_PI_F64 / 2, 2.3}, &demo->sphere, demo->mode == MIXED ? &demo->planet : NULL, 0},
+        {true, {1.55, .42, 0}, &demo->cylinder, demo->mode == MIXED ? &demo->surface : NULL, 0},
         {true, {3.55, -.55 * 3.55 * 3.55 - .5, 0}, &demo->custom, NULL, 0},
     };
     const sulfur_scene_placement orbital[] = {
@@ -166,7 +168,7 @@ static sulfur_status prepare(struct demonstration *demo, sulfur_graphics_context
         {true, {1.35, .1, .7}, NULL, &demo->city, 0},
     };
     sulfur_status status = sulfur_scene_create(NULL, &demo->scene);
-    if (COORDINATE_EXAMPLE == MIXED) {
+    if (demo->mode == MIXED) {
         sulfur_scene_node shared = sulfur_scene_node_default();
         shared.name = "Survey marker";
         uint32_t definition, occurrences[OBJECTS];
@@ -188,14 +190,14 @@ static sulfur_status prepare(struct demonstration *demo, sulfur_graphics_context
             sulfur_graphics_scene_renderer_create(graphics,demo->instance,&demo->renderer) : status;
     }
     for (unsigned i = 0U; i < OBJECTS && status == SULFUR_STATUS_SUCCESS; ++i) {
-        const bool planetary = COORDINATE_EXAMPLE == PLANETARY;
+        const bool planetary = demo->mode == PLANETARY;
         sulfur_scene_node node = sulfur_scene_node_default();
         node.name = planetary ? planet_names[i] : coordinate_names[i];
         node.placement = planetary ? orbital[i] : ordinary[i];
         if (planetary) {
             const float scale = i == 0U ? 3.f / .65f : i == 1U ? .62f : .38f;
             node.local = sulfur_transform_scale_f32((sulfur_vec3f){scale, scale, i == 0U ? 2.7f / .65f : scale});
-        } else if (COORDINATE_EXAMPLE == CUSTOM && i == 3U) {
+        } else if (demo->mode == CUSTOM && i == 3U) {
             node.local = sulfur_transform_rotate_x_f32(.65f);
             const sulfur_vec3d position = node.placement.position;
             const double native[] = {position.x, position.y, position.z};
@@ -227,7 +229,7 @@ static sulfur_status prepare(struct demonstration *demo, sulfur_graphics_context
 static sulfur_status evaluate(struct demonstration *demo, double time)
 {
     sulfur_status status = SULFUR_STATUS_SUCCESS;
-    if (COORDINATE_EXAMPLE == PLANETARY) {
+    if (demo->mode == PLANETARY) {
         const double masses[] = {26.5, .01};
         status = sulfur_nbody_step_f64(NULL, 2U, demo->orbit, demo->velocity, masses, 1.0, .001, .016, 1U);
         sulfur_scene_placement satellite;
@@ -278,9 +280,9 @@ static sulfur_status draw(struct demonstration *demo, sulfur_graphics_target *ta
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_transform_orthographic_f32(-6, 6, -4.5f, 4.5f, .1f, 40, &projection);
     }
-    const sulfur_vec3d origin = COORDINATE_EXAMPLE == PLANETARY ? demo->planet.origin : (sulfur_vec3d){0};
+    const sulfur_vec3d origin = demo->mode == PLANETARY ? demo->planet.origin : (sulfur_vec3d){0};
     const sulfur_mat4f view = sulfur_transform_compose_f32(sulfur_transform_translation_f32((sulfur_vec3f){0, .55f, -15}),
-        sulfur_transform_rotate_x_f32(COORDINATE_EXAMPLE == PLANETARY ? .32f : .1f));
+        sulfur_transform_rotate_x_f32(demo->mode == PLANETARY ? .32f : .1f));
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_scene_renderer_prepare(demo->renderer,SULFUR_DEFORMATION_AUTO);
     if (status == SULFUR_STATUS_SUCCESS) {
         const sulfur_graphics_scene_draw command = {.camera={.view=view,.projection=projection,.origin=origin},
@@ -291,8 +293,8 @@ static sulfur_status draw(struct demonstration *demo, sulfur_graphics_target *ta
         status = sulfur_graphics_set_orthographic(target, 0, (float)width, 0, (float)height);
     }
     const sulfur_graphics_color ink = {.88f, .93f, 1, 1}, accent = {.95f, .75f, .43f, 1};
-    const char *title = COORDINATE_EXAMPLE == PLANETARY ? "Planetary reference frames" :
-        COORDINATE_EXAMPLE == CUSTOM ? "Application-defined coordinates" : "One definition, four coordinate placements";
+    const char *title = demo->mode == PLANETARY ? "Planetary reference frames" :
+        demo->mode == CUSTOM ? "Application-defined coordinates" : "One definition, four coordinate placements";
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_graphics_draw_text(target, title, 26, 35, 24, (float)width - 52, ink);
     }
@@ -305,11 +307,11 @@ static sulfur_status draw(struct demonstration *demo, sulfur_graphics_target *ta
         }
         if (status == SULFUR_STATUS_SUCCESS) {
             char label[170];
-            const char *name = (COORDINATE_EXAMPLE == PLANETARY ? planet_names : coordinate_names)[i];
+            const char *name = (demo->mode == PLANETARY ? planet_names : coordinate_names)[i];
             snprintf(label, sizeof(label), "%s  (%.3f, %.3f, %.3f)   →   (%.3f, %.3f, %.3f)%s", name,
                 placement.position.x, placement.position.y, placement.position.z,
                 world.m[3] - origin.x, world.m[7] - origin.y, world.m[11] - origin.z,
-                COORDINATE_EXAMPLE == PLANETARY ? " relative" : "");
+                demo->mode == PLANETARY ? " relative" : "");
             status = sulfur_graphics_draw_text(target, label, 27, (float)height - 122 + 21.f * i, 15,
                 (float)width - 54, i == demo->selected ? accent : ink);
         }
@@ -322,164 +324,40 @@ static sulfur_status draw(struct demonstration *demo, sulfur_graphics_target *ta
     return status;
 }
 
-int main(int argc, char **argv)
+
+static sulfur_status open_demo(const showcase_frame *frame, unsigned mode, void **state)
 {
-    bool headless = false;
-    unsigned long limit = 0U;
-    for (int i = 1; i < argc; ++i) {
-        if (strcmp(argv[i], "--headless") == 0) {
-            headless = true;
-        } else if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc && argv[i + 1][0] >= '1' && argv[i + 1][0] <= '9') {
-            char *end;
-            errno = 0;
-            limit = strtoul(argv[++i], &end, 10);
-            if (errno != 0 || *end != '\0') {
-                return 2;
-            }
-        } else {
-            return 2;
-        }
-    }
-    if (headless && limit == 0U) {
-        limit = 1U;
-    }
-    struct demonstration demo = {0};
-    sulfur_window_context *windows = NULL;
-    sulfur_window *window = NULL;
-    sulfur_graphics_context *graphics = NULL;
-    sulfur_graphics_target *offscreen = NULL;
-    sulfur_event_context *events = NULL;
-    sulfur_event_loop *loop = NULL;
-    sulfur_input_context *input = NULL;
-    sulfur_event_subscription subscription;
-    sulfur_status status;
-    if (headless) {
-        status = sulfur_graphics_context_create(&graphics);
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_graphics_offscreen_target_create(graphics, WIDTH, HEIGHT, &offscreen);
-        }
-    } else {
-        status = sulfur_window_context_create(&windows);
-        sulfur_window_config config;
-        sulfur_window_config_default(&config);
-        config.title = "Sulfur Coordinate Scenes";
-        config.width = WIDTH;
-        config.height = HEIGHT;
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_window_create(windows, &config, &window);
-        }
-        sulfur_window_info info;
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_window_get_info(window, &info);
-        }
-        if (status == SULFUR_STATUS_SUCCESS) {
-            demo.window_id = info.id;
-            status = sulfur_window_context_get_graphics(windows, &graphics);
-        }
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_event_context_create(NULL, &events);
-        }
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_event_loop_create(events, NULL, &loop);
-        }
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_window_attach_event_loop(windows, loop);
-        }
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_input_context_create(&input);
-        }
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_event_on(events, &sulfur_input_event_type, 0, key, &demo, &subscription);
-        }
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_window_attach_input(windows, input);
-        }
-    }
-    if (status == SULFUR_STATUS_SUCCESS) {
-        status = prepare(&demo, graphics);
-    }
-    unsigned long frame = 0U;
-    const struct timespec delay = {.tv_nsec = 16666667L};
-    while (status == SULFUR_STATUS_SUCCESS && (limit == 0U || frame < limit) &&
-           (headless || !sulfur_window_should_close(window))) {
-        sulfur_window_info info = {.logical_width = WIDTH, .logical_height = HEIGHT};
-        sulfur_graphics_target *target = offscreen;
-        if (!headless) {
-            status = sulfur_event_loop_poll(loop);
-            if (status == SULFUR_STATUS_SUCCESS) {
-                status = sulfur_event_loop_dispatch(loop, 0U, NULL);
-            }
-            if (status == SULFUR_STATUS_SUCCESS) {
-                status = sulfur_window_get_info(window, &info);
-            }
-            if (sulfur_window_should_close(window)) {
-                break;
-            }
-            if (status == SULFUR_STATUS_SUCCESS && info.minimized) {
-                nanosleep(&delay, NULL);
-                continue;
-            }
-        }
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = evaluate(&demo, .016 * frame);
-        }
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = headless ? sulfur_graphics_begin(target, WIDTH, HEIGHT, 1U) : sulfur_window_frame_begin(window, &target);
-        }
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = draw(&demo, target, info.logical_width, info.logical_height);
-            const sulfur_status end = headless ? sulfur_graphics_end(target) : sulfur_window_frame_end(window);
-            if (status == SULFUR_STATUS_SUCCESS) {
-                status = end;
-            }
-        }
-        ++frame;
-        if (!headless) {
-            nanosleep(&delay, NULL);
-        }
-    }
-    if (headless && status == SULFUR_STATUS_SUCCESS && COORDINATE_EXAMPLE == MIXED) {
-        uint8_t *pixels = malloc(WIDTH * HEIGHT * 4U);
-        status = pixels != NULL ? sulfur_graphics_target_read_rgba8(offscreen, pixels, WIDTH * HEIGHT * 4U) :
-            SULFUR_STATUS_ALLOCATION_FAILED;
-        if (status == SULFUR_STATUS_SUCCESS) {
-            size_t colored = 0U;
-            for (size_t i = WIDTH * 110U * 4U; i < WIDTH * 480U * 4U; i += 4U) {
-                colored += memcmp(pixels, pixels + i, 3U) != 0;
-            }
-            if (colored < 400U) {
-                status = SULFUR_STATUS_COMPUTE_FAILED;
-            } else {
-                printf("Verified %zu non-background pixels in the marker region\n", colored);
-            }
-        }
-        free(pixels);
-    }
-    sulfur_graphics_target_destroy(offscreen);
-    sulfur_window_destroy(window);
-    if (demo.renderer != NULL) {
-        const sulfur_status released = sulfur_graphics_scene_renderer_destroy(demo.renderer);
-        if (status == SULFUR_STATUS_SUCCESS) status = released;
-    }
-    sulfur_scene_instance_destroy(demo.instance);
-    sulfur_scene_destroy(demo.scene);
-    for (unsigned i = 0U; i < OBJECTS; ++i) {
-        sulfur_primitive_mesh_destroy(demo.primitives[i]);
-    }
-    sulfur_window_context_destroy(windows);
-    sulfur_event_loop_destroy(loop);
-    sulfur_event_context_destroy(events);
-    sulfur_input_context_destroy(input);
-    if (headless && graphics != NULL) {
-        const sulfur_status released = sulfur_graphics_context_destroy(graphics);
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = released;
-        }
-    }
-    if (status != SULFUR_STATUS_SUCCESS) {
-        fprintf(stderr, "Coordinate scene failed (%s)\n", sulfur_status_string(status));
-        return 1;
-    }
-    printf("Rendered %lu frames %s\n", frame, headless ? "offscreen" : "on Wayland");
-    return 0;
+    struct demonstration *demo = calloc(1, sizeof(*demo));
+    *state = demo;
+    if (demo == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    demo->mode = mode;
+    demo->window_id = frame->window_info.id;
+    return prepare(demo, frame->graphics);
 }
+
+static sulfur_status prepare_demo(void *state, const showcase_frame *frame)
+{
+    return evaluate(state, frame->elapsed);
+}
+
+static sulfur_status draw_demo(void *state, const showcase_frame *frame)
+{
+    return draw(state, frame->target, frame->width, frame->height);
+}
+
+static sulfur_status close_demo(void *state)
+{
+    struct demonstration *demo = state;
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    if (demo->renderer != NULL) status = sulfur_graphics_scene_renderer_destroy(demo->renderer);
+    sulfur_scene_instance_destroy(demo->instance);
+    sulfur_scene_destroy(demo->scene);
+    for (unsigned i = 0; i < OBJECTS; ++i) sulfur_primitive_mesh_destroy(demo->primitives[i]);
+    free(demo);
+    return status;
+}
+
+const showcase_demo showcase_coordinates = {
+    .open = open_demo, .prepare = prepare_demo, .draw = draw_demo, .close = close_demo,
+    .input = key,
+};

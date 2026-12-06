@@ -128,7 +128,7 @@ Vulkan rendering of planar text, or upload the generated spatial mesh.
 ## 5. Native Vulkan Interoperability
 
 This section documents current Vulkan interoperability for maintenance. Under
-the [Sulfur Architectural Contract](../../../../README.md#architectural-contract),
+the [Sulfur Architectural Contract](../../../website/guides/technical-reference.md#architectural-contract),
 public rendering capabilities keep Vulkan synchronization inside Sulfur.
 
 1. Borrow handles after first target creation: `sulfur_graphics_get_native(gfx, &native)` (`VkInstance`, `VkPhysicalDevice`, `VkDevice`, `VkQueue`, `queue_family`) and `sulfur_graphics_geometry_get_native(geom, &native_geom)` (`VkBuffer vertices/indices`, stride `36` without normals or `48` with normals at `SULFUR_GRAPHICS_VERTEX_*_OFFSET`).

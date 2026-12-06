@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "examples/graphics/geometry_gallery.h"
+#include "examples/graphics/gallery_arrows.h"
 #include "tests/integration/visual_example.h"
 
 #include <ctype.h>
@@ -1434,7 +1435,7 @@ sulfur_status geom_gallery_init(geom_gallery *gallery, const geom_cli_options *o
         status = sulfur_ui_button_create(gallery->ui, &gallery->prev_button);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_ui_button_set_text(gallery->prev_button, "<-");
+        status = gallery_arrow_button(gallery->prev_button, true, &gallery->arrows[0]);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_ui_control_set_accessibility(
@@ -1444,7 +1445,7 @@ sulfur_status geom_gallery_init(geom_gallery *gallery, const geom_cli_options *o
         status = sulfur_ui_button_create(gallery->ui, &gallery->next_button);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_ui_button_set_text(gallery->next_button, "->");
+        status = gallery_arrow_button(gallery->next_button, false, &gallery->arrows[1]);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_ui_control_set_accessibility(
@@ -1659,6 +1660,9 @@ sulfur_status geom_gallery_destroy(geom_gallery *gallery)
     }
 
     sulfur_ui_context_destroy(gallery->ui);
+    sulfur_visual_destroy(gallery->arrows[0]);
+    sulfur_visual_destroy(gallery->arrows[1]);
+    gallery->arrows[0] = gallery->arrows[1] = NULL;
     gallery->ui = NULL;
 
     if (gallery->offscreen != NULL) {

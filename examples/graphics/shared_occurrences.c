@@ -1,4 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
+#include "examples/graphics/showcase.h"
 
 #include "tests/integration/visual_example.h"
 
@@ -24,6 +25,7 @@ struct mesh_resource {
 };
 
 struct demo {
+    unsigned mode;
     sulfur_scene *scene;
     sulfur_scene_instance *instances[2];
     struct mesh_resource resources[MAX_MESHES];
@@ -66,7 +68,7 @@ static sulfur_status shape(struct demo *demo, unsigned primitive,
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_mesh_asset_from_primitive(resource->primitive, resource->sections, 6U, &source.geometry);
     }
-    const bool morph = SHARED_SCENE_EXAMPLE == ANIMATION && demo->mesh_count == 1U;
+    const bool morph = demo->mode == ANIMATION && demo->mesh_count == 1U;
     resource->material = sulfur_mesh_material_default(morph ? SULFUR_SHADING_PBR : SULFUR_SHADING_TRADITIONAL);
     resource->material.diffuse = color;
     resource->material.ambient = (sulfur_vec3f){.4f,.4f,.4f};
@@ -117,7 +119,7 @@ static sulfur_status prepare(struct demo *demo, sulfur_graphics_context *graphic
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_scene_add_definition(demo->scene, &group, &assembly);
     }
-    if (SHARED_SCENE_EXAMPLE == FOREST) {
+    if (demo->mode == FOREST) {
         demo->ceiling = MAX_PLACEMENTS;
         demo->count = 36U;
         demo->original = placement(0, 1.75f, 0, 1.55f, 1.75f, 1.55f);
@@ -130,7 +132,7 @@ static sulfur_status prepare(struct demo *demo, sulfur_graphics_context *graphic
             status = shape(demo, 2U, (sulfur_vec3f){.23f,.68f,.38f}, "Crown", demo->original,
                 &demo->shared_definition);
         }
-    } else if (SHARED_SCENE_EXAMPLE == BUILDINGS) {
+    } else if (demo->mode == BUILDINGS) {
         demo->ceiling = demo->count = 4U;
         demo->original = placement(0,0,0,.6f,.64f,.12f);
         if (status == SULFUR_STATUS_SUCCESS) {
@@ -154,7 +156,7 @@ static sulfur_status prepare(struct demo *demo, sulfur_graphics_context *graphic
                 sulfur_mat4f_identity(), &demo->shared_definition);
         }
     }
-    if (SHARED_SCENE_EXAMPLE == BUILDINGS) {
+    if (demo->mode == BUILDINGS) {
         for (unsigned i = 0U; i < 4U && status == SULFUR_STATUS_SUCCESS; ++i) {
             group.local = placement(i % 2U == 0U ? -.88f : .88f, i < 2U ? .83f : 1.78f, .71f, 1,1,1);
             status = sulfur_scene_add_definition(demo->scene, &group, &part);
@@ -166,12 +168,12 @@ static sulfur_status prepare(struct demo *demo, sulfur_graphics_context *graphic
     }
     for (uint32_t i = 0U; i < demo->ceiling && status == SULFUR_STATUS_SUCCESS; ++i) {
         group.local = sulfur_mat4f_identity();
-        if (SHARED_SCENE_EXAMPLE == FOREST) {
+        if (demo->mode == FOREST) {
             const float scale = .75f + .11f * (float)(i % 5U);
             group.local = sulfur_mat4f_mul(placement(2.25f * ((float)(i % 8U) - 3.5f), 0,
                 -2.2f * (float)(i / 8U), scale, scale, scale), sulfur_transform_rotate_y_f32((float)i * .34f));
             group.visible = i < demo->count;
-        } else if (SHARED_SCENE_EXAMPLE == BUILDINGS) {
+        } else if (demo->mode == BUILDINGS) {
             group.local = placement(3.45f * ((float)i - 1.5f),0,0,1,1,1);
         } else {
             group.local = placement(2.15f * ((float)i - .5f), 0, 0, 1.3f,1.3f,1.3f);
@@ -184,7 +186,7 @@ static sulfur_status prepare(struct demo *demo, sulfur_graphics_context *graphic
     sulfur_scene_light direct = sulfur_scene_light_default(SULFUR_LIGHT_DIRECTIONAL);
     direct.direction = (sulfur_vec3f){-.35f,-1,-.5f};
     direct.color = (sulfur_vec3f){1,.88f,.71f};
-    direct.shadow.requested = SHARED_SCENE_EXAMPLE == ANIMATION;
+    direct.shadow.requested = demo->mode == ANIMATION;
     direct.shadow.resolution = 512U;
     direct.shadow.distance = 24.f;
     direct.shadow.depth_bias = .0008f;
@@ -199,7 +201,7 @@ static sulfur_status prepare(struct demo *demo, sulfur_graphics_context *graphic
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_add_node(demo->scene,&light_node,&id);
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_add_light(demo->scene,&ambient,&light_node.light);
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_add_node(demo->scene,&light_node,&id);
-    if (status == SULFUR_STATUS_SUCCESS && SHARED_SCENE_EXAMPLE == ANIMATION) {
+    if (status == SULFUR_STATUS_SUCCESS && demo->mode == ANIMATION) {
         uint32_t ground;
         status = shape(demo,0U,(sulfur_vec3f){.58f,.54f,.5f},"Shadow receiver",
             placement(0,-.84f,0,6.8f,.12f,4.1f),&ground);
@@ -218,7 +220,7 @@ static sulfur_status prepare(struct demo *demo, sulfur_graphics_context *graphic
     }
     const sulfur_scene_asset *asset = sulfur_scene_get_asset(demo->scene);
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_instance_create(asset, &demo->instances[0]);
-    if (status == SULFUR_STATUS_SUCCESS && SHARED_SCENE_EXAMPLE == ANIMATION) {
+    if (status == SULFUR_STATUS_SUCCESS && demo->mode == ANIMATION) {
         status = sulfur_scene_instance_create(asset, &demo->instances[1]);
         for (unsigned i = 0U; i < 2U && status == SULFUR_STATUS_SUCCESS; ++i) {
             status = sulfur_scene_instance_set_root(demo->instances[i], placement(i == 0U ? -3.5f : 3.5f,0,0,1,1,1));
@@ -228,7 +230,7 @@ static sulfur_status prepare(struct demo *demo, sulfur_graphics_context *graphic
         }
         demo->playback = (sulfur_animation_playback){.speed = 1.0, .loop = true};
     }
-    const unsigned count = SHARED_SCENE_EXAMPLE == ANIMATION ? 2U : 1U;
+    const unsigned count = demo->mode == ANIMATION ? 2U : 1U;
     for (unsigned i = 0U; i < count && status == SULFUR_STATUS_SUCCESS; ++i) {
         status = sulfur_scene_instance_update(demo->instances[i]);
         if (status == SULFUR_STATUS_SUCCESS) {
@@ -253,13 +255,13 @@ static sulfur_event_flow key(const void *payload, void *data)
         case KEY_TAB: demo->selected = (demo->selected + 1U) % demo->count; break;
         case KEY_EQUAL: if (demo->count < demo->ceiling) ++demo->count; break;
         case KEY_MINUS:
-            if (SHARED_SCENE_EXAMPLE == FOREST && demo->count > 1U) {
+            if (demo->mode == FOREST && demo->count > 1U) {
                 --demo->count;
                 demo->selected %= demo->count;
             }
             break;
         case KEY_SPACE:
-            if (SHARED_SCENE_EXAMPLE == ANIMATION) demo->playback.paused = !demo->playback.paused;
+            if (demo->mode == ANIMATION) demo->playback.paused = !demo->playback.paused;
             break;
         default: return SULFUR_EVENT_CONTINUE;
     }
@@ -293,7 +295,7 @@ static sulfur_status apply_edits(struct demo *demo)
     if (demo->reset) {
         demo->reset = demo->shared = false;
         demo->selected = 0U;
-        demo->count = SHARED_SCENE_EXAMPLE == FOREST ? 36U : demo->ceiling;
+        demo->count = demo->mode == FOREST ? 36U : demo->ceiling;
         memset(demo->moved, 0, sizeof(demo->moved));
         sulfur_scene_instance_reset(demo->instances[0]);
     }
@@ -316,9 +318,9 @@ static sulfur_status apply_edits(struct demo *demo)
 
 static sulfur_status draw(struct demo *demo, sulfur_graphics_target *target, uint32_t width, uint32_t height)
 {
-    const bool animated = SHARED_SCENE_EXAMPLE == ANIMATION;
-    const float distance = SHARED_SCENE_EXAMPLE == FOREST ? 27.f : animated ? 16.f : 23.f;
-    const float center_z = SHARED_SCENE_EXAMPLE == FOREST ? 7.f : 0.f;
+    const bool animated = demo->mode == ANIMATION;
+    const float distance = demo->mode == FOREST ? 27.f : animated ? 16.f : 23.f;
+    const float center_z = demo->mode == FOREST ? 7.f : 0.f;
     const sulfur_mat4f view = sulfur_mat4f_mul(placement(0, -.6f, -distance,1,1,1),
         sulfur_mat4f_mul(sulfur_transform_rotate_x_f32(animated ? .28f : .48f), placement(0,0,center_z,1,1,1)));
     sulfur_graphics_scene_draw params = {.camera={.view=view,.near_plane=.1f,.far_plane=100.f},
@@ -336,7 +338,7 @@ static sulfur_status draw(struct demo *demo, sulfur_graphics_target *target, uin
     }
     const sulfur_graphics_color white = {.9f,.95f,1,1};
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_graphics_draw_text(target, titles[SHARED_SCENE_EXAMPLE], 24, 38, 22, (float)width - 48.f, white);
+        status = sulfur_graphics_draw_text(target, titles[demo->mode], 24, 38, 22, (float)width - 48.f, white);
     }
     sulfur_scene_stats stats;
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_instance_get_stats(demo->instances[0], &stats);
@@ -352,135 +354,57 @@ static sulfur_status draw(struct demo *demo, sulfur_graphics_target *target, uin
         "Left: one shared pose                   Right: independent phases       Space pause   R reset",
     };
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_graphics_draw_text(target, controls[SHARED_SCENE_EXAMPLE], 24, (float)height - 26, 14,
+        status = sulfur_graphics_draw_text(target, controls[demo->mode], 24, (float)height - 26, 14,
             (float)width - 48.f, white);
     }
     return status;
 }
 
-int main(int argc, char **argv)
+
+static sulfur_status open_demo(const showcase_frame *frame, unsigned mode, void **state)
 {
-    bool headless = false;
-    uint32_t limit = 0U;
-    for (int i = 1; i < argc; ++i) {
-        if (strcmp(argv[i], "--headless") == 0) {
-            headless = true;
-        } else if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc &&
-            sulfur_example_parse_frames(argv[i + 1], &limit)) {
-            ++i;
-        } else {
-            fprintf(stderr, "Usage: %s [--frames N] [--headless]\n", argv[0]);
-            return 2;
-        }
-    }
-    if (headless && limit == 0U) limit = 1U;
-    struct demo demo = {.changed = true};
-    sulfur_graphics_context *graphics = NULL;
-    sulfur_window_context *windows = NULL;
-    sulfur_graphics_target *offscreen = NULL;
-    sulfur_window *window = NULL;
-    sulfur_event_context *events = NULL;
-    sulfur_event_loop *loop = NULL;
-    sulfur_input_context *input = NULL;
-    sulfur_status status;
-    if (headless) {
-        status = sulfur_graphics_context_create(&graphics);
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_graphics_offscreen_target_create(graphics, WIDTH, HEIGHT, &offscreen);
-        }
-    } else {
-        status = sulfur_window_context_create(&windows);
-        sulfur_window_config config;
-        sulfur_window_config_default(&config);
-        config.title = titles[SHARED_SCENE_EXAMPLE];
-        config.width = WIDTH;
-        config.height = HEIGHT;
-        config.min_width = 680;
-        config.min_height = 480;
-        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_create(windows, &config, &window);
-        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_context_get_graphics(windows, &graphics);
-        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_event_context_create(NULL, &events);
-        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_event_loop_create(events, NULL, &loop);
-        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_attach_event_loop(windows, loop);
-        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_input_context_create(&input);
-        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_attach_input(windows, input);
-        sulfur_event_subscription subscription;
-        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_event_on(events, &sulfur_input_event_type, 0, key, &demo, &subscription);
-    }
-    if (status == SULFUR_STATUS_SUCCESS) status = prepare(&demo, graphics);
-    uint32_t frames = 0U;
-    sulfur_window_info previous = {0};
-    while (status == SULFUR_STATUS_SUCCESS && !demo.quit && !sulfur_window_should_close(window) &&
-        (limit == 0U || frames < limit)) {
-        sulfur_window_info info = {.logical_width = WIDTH, .logical_height = HEIGHT};
-        const bool animated = SHARED_SCENE_EXAMPLE == ANIMATION && !demo.playback.paused;
-        if (!headless) {
-            status = animated || limit != 0U ? sulfur_event_loop_wait_timeout(loop, 16000000U) :
-                frames == 0U ? sulfur_event_loop_poll(loop) : sulfur_event_loop_wait(loop);
-            if (status == SULFUR_STATUS_SUCCESS) status = sulfur_event_loop_dispatch(loop, 0U, NULL);
-            if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_get_info(window, &info);
-            if (status != SULFUR_STATUS_SUCCESS || demo.quit || info.close_requested) break;
-            if (info.minimized || info.logical_width == 0U || info.logical_height == 0U) continue;
-            demo.changed |= info.logical_width != previous.logical_width || info.logical_height != previous.logical_height ||
-                info.display_scale != previous.display_scale;
-        }
-        if (!demo.changed && !animated && limit == 0U) continue;
-        if (SHARED_SCENE_EXAMPLE == ANIMATION) {
-            status = advance_animation(&demo, headless ? .6 : .016);
-        } else if (demo.changed) {
-            status = apply_edits(&demo);
-        }
-        sulfur_graphics_target *target = offscreen;
-        if (status == SULFUR_STATUS_SUCCESS) status = headless ? sulfur_graphics_begin(target, WIDTH, HEIGHT, 1U) :
-            sulfur_window_frame_begin(window, &target);
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = draw(&demo, target, info.logical_width, info.logical_height);
-            const sulfur_status end = headless ? sulfur_graphics_end(target) : sulfur_window_frame_end(window);
-            if (status == SULFUR_STATUS_SUCCESS) status = end;
-            if (status == SULFUR_STATUS_SUCCESS) ++frames;
-        }
-        demo.changed = false;
-        previous = info;
-    }
-    if (headless && status == SULFUR_STATUS_SUCCESS) {
-        uint8_t *pixels = malloc(WIDTH * HEIGHT * 4U);
-        status = pixels != NULL ? sulfur_graphics_target_read_rgba8(offscreen, pixels, WIDTH * HEIGHT * 4U) :
-            SULFUR_STATUS_ALLOCATION_FAILED;
-        if (status == SULFUR_STATUS_SUCCESS) {
-            size_t changed = 0U;
-            for (size_t i = WIDTH * 140U * 4U; i < WIDTH * 500U * 4U; i += 4U) {
-                changed += memcmp(pixels + i, pixels, 3U) != 0;
-            }
-            if (changed < 250U) status = SULFUR_STATUS_COMPUTE_FAILED;
-            else printf("Verified %zu non-background pixels in the scene region\n", changed);
-        }
-        free(pixels);
-    }
-    const sulfur_status window_end = sulfur_window_destroy_checked(window);
-    if (status == SULFUR_STATUS_SUCCESS) status = window_end;
-    sulfur_graphics_target_destroy(offscreen);
-    for (unsigned i = 0U; i < 2U; ++i) {
-        if (demo.renderers[i] != NULL) {
-            const sulfur_status end = sulfur_graphics_scene_renderer_destroy(demo.renderers[i]);
-            if (status == SULFUR_STATUS_SUCCESS) status = end;
-        }
-        sulfur_scene_instance_destroy(demo.instances[i]);
-    }
-    sulfur_scene_destroy(demo.scene);
-    for (uint32_t i = 0U; i < demo.mesh_count; ++i) {
-        struct mesh_resource *resource = &demo.resources[i];
-        sulfur_primitive_mesh_destroy(resource->primitive);
-        free(resource->delta);
-    }
-    sulfur_window_context_destroy(windows);
-    if (headless && graphics != NULL) {
-        const sulfur_status end = sulfur_graphics_context_destroy(graphics);
-        if (status == SULFUR_STATUS_SUCCESS) status = end;
-    }
-    sulfur_input_context_destroy(input);
-    sulfur_event_loop_destroy(loop);
-    sulfur_event_context_destroy(events);
-    if (status == SULFUR_STATUS_SUCCESS) printf("Rendered %u frames %s\n", frames, headless ? "offscreen" : "on Wayland");
-    else fprintf(stderr, "%s failed: %s\n", titles[SHARED_SCENE_EXAMPLE], sulfur_status_string(status));
-    return status == SULFUR_STATUS_SUCCESS ? 0 : 1;
+    struct demo *demo = calloc(1, sizeof(*demo));
+    *state = demo;
+    if (demo == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    demo->mode = mode;
+    demo->changed = true;
+    return prepare(demo, frame->graphics);
 }
+
+static sulfur_status prepare_demo(void *state, const showcase_frame *frame)
+{
+    struct demo *demo = state;
+    if (demo->mode == ANIMATION) return advance_animation(demo, frame->window != NULL ? .016 : .6);
+    if (!demo->changed) return SULFUR_STATUS_SUCCESS;
+    demo->changed = false;
+    return apply_edits(demo);
+}
+
+static sulfur_status draw_demo(void *state, const showcase_frame *frame)
+{
+    return draw(state, frame->target, frame->width, frame->height);
+}
+
+static sulfur_status close_demo(void *state)
+{
+    struct demo *demo = state;
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    for (unsigned i = 0; i < 2; ++i) {
+        if (demo->renderers[i] != NULL) {
+            const sulfur_status end = sulfur_graphics_scene_renderer_destroy(demo->renderers[i]);
+            if (status == SULFUR_STATUS_SUCCESS) status = end;
+        }
+        sulfur_scene_instance_destroy(demo->instances[i]);
+    }
+    sulfur_scene_destroy(demo->scene);
+    for (uint32_t i = 0; i < demo->mesh_count; ++i) {
+        sulfur_primitive_mesh_destroy(demo->resources[i].primitive);
+        free(demo->resources[i].delta);
+    }
+    free(demo);
+    return status;
+}
+
+const showcase_demo showcase_occurrences = {
+    .open = open_demo, .prepare = prepare_demo, .draw = draw_demo, .close = close_demo, .input = key,
+};

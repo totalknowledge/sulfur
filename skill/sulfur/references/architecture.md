@@ -1,6 +1,6 @@
 # Sulfur Architecture
 
-Follow the [Architectural Contract](../../../../README.md#architectural-contract). Identify the owner of the capability and extend the existing generic public operation. The [dependency table](build-and-dependencies.md) maps public headers to Bazel targets and SDK packages.
+Follow the [Architectural Contract](../../../website/guides/technical-reference.md#architectural-contract). Identify the owner of the capability and extend the existing generic public operation. The [dependency table](build-and-dependencies.md) maps public headers to Bazel targets and SDK packages.
 
 - **Math and Mesh.** Native Math owns numeric and geometric algorithms and runs without Vulkan. Math keeps a single authoritative native implementation. Mesh owns topology, attributes, storage and material associations through `<sulfur/mesh.h>`. Format consumes Mesh and Math. The SDK groups Mesh, Scene, Animation, appearance and font processing in `sulfur-scene`.
 - **Scene, Animation and Graphics.** Scene owns hierarchy and occurrences. Animation consumes Scene and Math. The format-independent renderer consumes evaluated Scene state. Direct Graphics can render independently of Scene hierarchy. Graphics owns Vulkan rendering and synchronization, including offscreen, SVG, text and UI. CPU code may decode, calculate geometry or shape text, while Vulkan produces graphical output.

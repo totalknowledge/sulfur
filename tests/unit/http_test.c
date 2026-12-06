@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "examples/graphics/x3d_remote.h"
+#include <sulfur/format/x3d_static_scene.h>
 #include <sulfur/event.h>
 #include <sulfur/network.h>
 
@@ -639,39 +640,38 @@ static void test_x3d_remote(void **state)
     scene.http.allowed_host_count = 1;
 
     assert_int_equal(open_local_scene(&scene, *state, "scene"), SULFUR_STATUS_SUCCESS);
-    assert_non_null(strstr(sulfur_x3d_get_info(scene.document)->source, "/archive/root.x3d"));
-    assert_int_equal(sulfur_x3d_get_scene_info(scene.model)->document_count, 2);
-    assert_int_equal(sulfur_x3d_get_scene_info(scene.model)->unsupported_count, 0);
-    const sulfur_scene_asset *asset = sulfur_x3d_get_scene(scene.model);
+    assert_non_null(strstr(sulfur_x3d_get_info(sulfur_x3d_get_source_document(sulfur_scene_document_get_x3d(scene.document)))->source, "/archive/root.x3d"));
+    assert_int_equal(sulfur_x3d_get_scene_info(sulfur_scene_document_get_x3d(scene.document))->document_count, 2);
+    assert_int_equal(sulfur_x3d_get_scene_info(sulfur_scene_document_get_x3d(scene.document))->unsupported_count, 0);
+    const sulfur_scene_asset *asset = sulfur_x3d_get_scene(sulfur_scene_document_get_x3d(scene.document));
     assert_int_equal(asset->mesh_count, 1);
     assert_int_equal(asset->material_image_count, 1);
     const server *local = *state;
     assert_int_equal(atomic_load(&local->requests), 7);
-    const sulfur_x3d_scene_info *loaded = sulfur_x3d_get_scene_info(scene.model);
+    const sulfur_x3d_scene_info *loaded = sulfur_x3d_get_scene_info(sulfur_scene_document_get_x3d(scene.document));
     assert_int_equal(loaded->diagnostic_count, 2);
     assert_true(loaded->diagnostics[0].recovered);
     assert_string_equal(loaded->diagnostics[0].reason, "HTTP 404");
     assert_non_null(strstr(loaded->diagnostics[0].effective_url, "/archive/absent.x3d"));
     assert_true(loaded->diagnostics[1].recovered);
     assert_non_null(strstr(loaded->diagnostics[1].effective_url, "/good"));
-    assert_non_null(strstr(sulfur_x3d_get_document_source(scene.model, 1), "/published/panel.x3d"));
+    assert_non_null(strstr(sulfur_x3d_get_document_source(sulfur_scene_document_get_x3d(scene.document), 1), "/published/panel.x3d"));
     x3d_remote_close(&scene);
     assert_null(scene.document);
-    assert_null(scene.model);
 
     assert_int_equal(open_local_scene(&scene, *state, "sphere.x3d"), SULFUR_STATUS_SUCCESS);
-    const sulfur_x3d_scene_info *info = sulfur_x3d_get_scene_info(scene.model);
+    const sulfur_x3d_scene_info *info = sulfur_x3d_get_scene_info(sulfur_scene_document_get_x3d(scene.document));
     assert_int_equal(info->document_count, 1);
     assert_int_equal(info->inline_failure_count, 1);
     assert_non_null(strstr(info->first_inline_failure.reason, "missing.x3d"));
-    assert_int_equal(sulfur_x3d_get_scene(scene.model)->material_image_count, 0);
+    assert_int_equal(sulfur_x3d_get_scene(sulfur_scene_document_get_x3d(scene.document))->material_image_count, 0);
     assert_int_equal(atomic_load(&local->requests), 9);
     x3d_remote_close(&scene);
 
     assert_int_equal(open_local_scene(&scene, *state, "missing.x3d"), SULFUR_STATUS_TRANSFER_FAILED);
     assert_string_equal(scene.diagnostic.reason, "HTTP 404");
     assert_int_equal(open_local_scene(&scene, *state, "good"), SULFUR_STATUS_INVALID_ARGUMENT);
-    assert_string_equal(scene.label, "Parsing failed");
+    assert_int_not_equal(scene.diagnostic.kind, SULFUR_SCENE_DOCUMENT_DIAGNOSTIC_NONE);
     scene.http.transfer_timeout_ms = 30;
     scene.http.connect_timeout_ms = 20;
     assert_int_equal(open_local_scene(&scene, *state, "slow"), SULFUR_STATUS_TRANSFER_FAILED);
@@ -682,7 +682,6 @@ static void test_x3d_remote(void **state)
     scene.cancel_user = &polls;
     assert_int_equal(open_local_scene(&scene, *state, "slow"), SULFUR_STATUS_RESOURCE_BUSY);
     assert_null(scene.document);
-    assert_null(scene.model);
 }
 
 static void test_x3d_remote_reload(void **state)
@@ -698,9 +697,9 @@ static void test_x3d_remote_reload(void **state)
     for (unsigned i = 0; i < sizeof(titles)/sizeof(titles[0]); ++i) {
         assert_int_equal(open_local_scene(&scene, *state, "scene"), SULFUR_STATUS_SUCCESS);
         assert_string_equal(scene.label, "remote XML");
-        assert_string_equal(sulfur_x3d_get_info(scene.document)->title, titles[i]);
-        assert_int_equal(sulfur_x3d_get_scene_info(scene.model)->document_count, 2);
-        const sulfur_scene_asset *asset = sulfur_x3d_get_scene(scene.model);
+        assert_string_equal(sulfur_x3d_get_info(sulfur_x3d_get_source_document(sulfur_scene_document_get_x3d(scene.document)))->title, titles[i]);
+        assert_int_equal(sulfur_x3d_get_scene_info(sulfur_scene_document_get_x3d(scene.document))->document_count, 2);
+        const sulfur_scene_asset *asset = sulfur_x3d_get_scene(sulfur_scene_document_get_x3d(scene.document));
         assert_int_equal(asset->material_image_count, 1);
         assert_int_equal(asset->mesh_count, 1);
         assert_float_equal(asset->meshes[0].geometry.bounds.box.max.x, .5f*(i+1), 0);

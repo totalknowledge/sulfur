@@ -79,7 +79,7 @@ static bool window_decoration_cases(char *demo)
     }
     const char *const modes[] = {"--borderless", "--sulfur", "--native", NULL};
     for (size_t i = 0; i < sizeof(modes) / sizeof(*modes); ++i) {
-        char *args[] = {demo, "--frames", "2", (char *)modes[i], NULL};
+        char *args[] = {demo, "--demo", "window", "--frames", "2", (char *)modes[i], NULL};
         FILE *trace = tmpfile();
         if (trace == NULL) {
             return false;
@@ -159,12 +159,14 @@ static int visual_suite(int argc, char **argv, const char *runfiles)
         if (!example_path(runfiles, argv[i], demo)) {
             return 1;
         }
-        if (!offscreen && strcmp(argv[i], "examples/window/window") == 0) {
-            if (!window_decoration_cases(demo)) {
-                return 1;
-            }
-            continue;
-        }
+        const bool showcase = strcmp(argv[i], "examples/graphics/showcase") == 0;
+        if (!offscreen && showcase && !window_decoration_cases(demo)) return 1;
+        static const char *const showcase_demos[] = {
+            "graphics_demo", "dimensions", "panes", "buffered_panes", "hybrid", "virtual_pane",
+            "text", "sprite_geometry", "textures", "coordinates", "geometry", "spatial", "polygons",
+            "balls", "mixed_coordinates", "planetary_frames", "custom_coordinates",
+            "procedural_forest", "shared_buildings", "shared_animation", "window", "vulkan_interop",
+        };
         const bool images = strcmp(argv[i], "examples/graphics/images") == 0;
         const bool geometry = strcmp(argv[i], "examples/graphics/geometry") == 0;
         static const char *const image_demos[] = {"png", "jpeg", "svg", "webp"};
@@ -179,8 +181,8 @@ static int visual_suite(int argc, char **argv, const char *runfiles)
             "lighting-scene",
             "shadows",
         };
-        const char *const *sub_demos = images ? image_demos : (geometry ? geometry_demos : NULL);
-        const size_t case_count = images ? sizeof(image_demos) / sizeof(*image_demos) :
+        const char *const *sub_demos = showcase ? showcase_demos : images ? image_demos : geometry ? geometry_demos : NULL;
+        const size_t case_count = showcase ? sizeof(showcase_demos) / sizeof(*showcase_demos) : images ? sizeof(image_demos) / sizeof(*image_demos) :
             (geometry ? sizeof(geometry_demos) / sizeof(*geometry_demos) : 1U);
         for (size_t c = 0U; c < case_count; ++c) {
             char *readback[] = {demo, "--headless", "--frames", "2",
@@ -226,14 +228,15 @@ int main(int argc, char **argv)
     if (argc != 2 || !example_path(runfiles, argv[1], demo)) {
         return 1;
     }
-    char *direct[] = {demo, "--headless", "--frames", "12",
+    char *direct[] = {demo, "--demo", "graphics_demo", "--headless", "--frames", "12",
                       "--retention", "0.0", NULL};
-    char *buffered[] = {demo, "--headless", "--frames", "12",
+    char *buffered[] = {demo, "--demo", "1", "--headless", "--frames", "12",
                         "--retention", "1.0", NULL};
     char *invalid[] = {demo, "--headless", "--retention", "1.1", NULL};
-    if (!run_case(demo, direct, 0, NULL) || !run_case(demo, buffered, 0, NULL) ||
+    char *unknown[] = {demo, "--demo", "999", NULL};
+    if (!run_case(demo, unknown, 2, NULL) || !run_case(demo, direct, 0, NULL) || !run_case(demo, buffered, 0, NULL) ||
         !run_case(demo, invalid, 2, NULL)) {
-        fprintf(stderr, "Graphics demo integration cases failed: %s\n",
+        fprintf(stderr, "Graphics showcase integration cases failed: %s\n",
                 strerror(errno));
         return 1;
     }

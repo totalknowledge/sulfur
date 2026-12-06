@@ -1,6 +1,8 @@
 #define _POSIX_C_SOURCE 200809L
 
-#include "tests/integration/visual_example.h"
+#include "examples/graphics/showcase.h"
+
+#include <stdlib.h>
 
 #include <sulfur/graphics.h>
 #include <sulfur/window.h>
@@ -11,17 +13,12 @@
 #include <string.h>
 #include <time.h>
 
-static sulfur_status draw_pane(sulfur_pane *pane,
+static sulfur_status render_content(sulfur_graphics_target *target,
                                sulfur_graphics_geometry *triangle,
                                uint32_t kind, uint32_t tick)
 {
-    sulfur_graphics_target *target = NULL;
-    sulfur_status status = sulfur_pane_frame_begin(pane, &target);
-    if (status != SULFUR_STATUS_SUCCESS) {
-        return status;
-    }
     const sulfur_graphics_color transparent = {0.0f, 0.0f, 0.0f, 0.0f};
-    status = sulfur_graphics_clear(target, kind == 0U
+    sulfur_status status = sulfur_graphics_clear(target, kind == 0U
         ? (sulfur_graphics_color){0.06f, 0.09f, 0.15f, 1.0f} : transparent);
     if (kind == 0U) {
         for (uint32_t i = 0U; i < 18U && status == SULFUR_STATUS_SUCCESS; ++i) {
@@ -79,61 +76,28 @@ static sulfur_status draw_pane(sulfur_pane *pane,
             24.0f, 220.0f, 52.0f, 24.0f,
             (sulfur_graphics_color){1.0f, 0.73f, 0.28f, 0.78f});
     }
-    sulfur_status end = sulfur_pane_frame_end(pane);
-    return status == SULFUR_STATUS_SUCCESS ? end : status;
+    return status;
 }
 
-static double elapsed_ms(struct timespec start, struct timespec end)
-{
-    return (double)(end.tv_sec - start.tv_sec) * 1000.0 +
-           (double)(end.tv_nsec - start.tv_nsec) / 1000000.0;
-}
+typedef struct hybrid_demo {
+    sulfur_graphics_geometry *triangle;
+    sulfur_pane *panes[3];
+} hybrid_demo;
 
-int main(int argc, char **argv)
+static const sulfur_pane_config pane_configs[3] = {
+        {.bounds = {80, 145, 350U, 310U}, .stacking_order = 1, .visible = true},
+        {.bounds = {475, 220, 320U, 260U}, .stacking_order = 2, .visible = true},
+        {.bounds = {280, 50, 360U, 105U}, .stacking_order = 3, .visible = true},
+    };
+
+static sulfur_status open_demo(const showcase_frame *frame, unsigned mode, void **state)
 {
-    float retention = .5f;
-    uint32_t frames = 0U;
-    for (int i = 1; i < argc; ++i) {
-        if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc &&
-            sulfur_example_parse_frames(argv[i + 1], &frames)) {
-            ++i;
-        } else if (strcmp(argv[i], "--retention") == 0 && i + 1 < argc) {
-            char *end;
-            const char *text = argv[++i];
-            retention = strtof(text, &end);
-            if (end == text || *end != '\0' || !isfinite(retention) || retention < 0.f || retention > 1.f) {
-                fputs("Retention must be between 0 and 1.\n", stderr);
-                return 2;
-            }
-        } else {
-            fputs("Usage: hybrid [--retention 0.0..1.0] [--frames N]\n", stderr);
-            return 2;
-        }
-    }
-    sulfur_window_context *context = NULL;
-    sulfur_window *window = NULL;
-    sulfur_graphics_context *graphics = NULL;
-    sulfur_graphics_geometry *triangle = NULL;
-    sulfur_pane *base = NULL;
-    sulfur_pane *panes[3] = {0};
-    sulfur_status status = sulfur_window_context_create(&context);
-    sulfur_window_config config;
-    sulfur_window_config_default(&config);
-    config.title = "Sulfur Hybrid Rendering";
-    config.width = 960U;
-    config.height = 640U;
-    if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_window_create(context, &config, &window);
-    }
-    if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_window_context_get_graphics(context, &graphics);
-    }
-    if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_graphics_set_retention_preference(graphics, retention);
-    }
-    if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_window_get_default_pane(window, &base);
-    }
+    (void)mode;
+    hybrid_demo *demo = calloc(1, sizeof(*demo));
+    if (demo == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    *state = demo;
+    sulfur_graphics_context *graphics = frame->graphics;
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
     const float positions[] = {120.0f, 55.0f, 170.0f, 55.0f,
                                145.0f, 105.0f};
     const sulfur_graphics_geometry_desc triangle_desc = {
@@ -141,96 +105,80 @@ int main(int argc, char **argv)
         .vertex_count = 3U, .topology = SULFUR_GRAPHICS_TRIANGLES,
     };
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_graphics_geometry_create(graphics, &triangle_desc, &triangle);
+        status = sulfur_graphics_geometry_create(graphics, &triangle_desc, &demo->triangle);
     }
-    const sulfur_pane_config pane_configs[3] = {
-        {.bounds = {80, 145, 350U, 310U}, .stacking_order = 1, .visible = true},
-        {.bounds = {475, 220, 320U, 260U}, .stacking_order = 2, .visible = true},
-        {.bounds = {280, 50, 360U, 105U}, .stacking_order = 3, .visible = true},
-    };
-    for (size_t i = 0U; i < 3U && status == SULFUR_STATUS_SUCCESS; ++i) {
-        status = sulfur_pane_create(window, &pane_configs[i], &panes[i]);
+    for (unsigned i = 0; frame->window != NULL && i < 3 && status == SULFUR_STATUS_SUCCESS; ++i)
+        status = showcase_create_pane(frame, &pane_configs[i], 960, 640, &demo->panes[i]);
+    return status;
+}
+
+static sulfur_status draw_demo(void *state, const showcase_frame *frame)
+{
+    hybrid_demo *demo = state;
+    sulfur_status status = sulfur_graphics_set_orthographic(frame->target, 0, 960, 0, 640);
+    if (status == SULFUR_STATUS_SUCCESS)
+        status = render_content(frame->target, demo->triangle, 0, frame->number);
+    return status;
+}
+
+static sulfur_status draw_panes(void *state, const showcase_frame *frame)
+{
+    hybrid_demo *demo = state;
+    const uint32_t tick = frame->number;
+    sulfur_window_rect first_bounds = pane_configs[0].bounds;
+    first_bounds.x += (int32_t)(42.0f * sinf((float)tick * 0.013f));
+    sulfur_window_rect second_bounds = pane_configs[1].bounds;
+    second_bounds.y += (int32_t)(38.0f * cosf((float)tick * 0.017f));
+    sulfur_status status = showcase_position_pane(frame, demo->panes[0], first_bounds, 960, 640);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = showcase_position_pane(frame, demo->panes[1], second_bounds, 960, 640);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        printf("Hybrid retention preference: %.2f; close the window to exit.\n",
-               retention);
+        status = sulfur_pane_set_stacking_order(demo->panes[1],
+            (tick / 180U) % 2U == 0U ? 2 : 4);
     }
-    const struct timespec delay = {.tv_nsec = 16000000L};
-    uint32_t tick = 0U;
-    uint32_t presented = 0U;
-    while (status == SULFUR_STATUS_SUCCESS && !sulfur_window_should_close(window) && (frames == 0U || presented < frames)) {
-        status = sulfur_window_poll_events(context);
-        if (status != SULFUR_STATUS_SUCCESS || sulfur_window_should_close(window)) {
-            break;
-        }
-        sulfur_window_rect first_bounds = pane_configs[0].bounds;
-        first_bounds.x += (int32_t)(42.0f * sinf((float)tick * 0.013f));
-        sulfur_window_rect second_bounds = pane_configs[1].bounds;
-        second_bounds.y += (int32_t)(38.0f * cosf((float)tick * 0.017f));
-        status = sulfur_pane_set_bounds(panes[0], &first_bounds);
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_pane_set_bounds(panes[1], &second_bounds);
-        }
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_pane_set_stacking_order(panes[1],
-                (tick / 180U) % 2U == 0U ? 2 : 4);
-        }
-        struct timespec start = {0};
-        struct timespec end = {0};
-        if (status == SULFUR_STATUS_SUCCESS) {
-            (void)clock_gettime(CLOCK_MONOTONIC, &start);
+    if (status == SULFUR_STATUS_SUCCESS)
+        status = showcase_position_pane(frame, demo->panes[2], pane_configs[2].bounds, 960, 640);
+    for (unsigned i = 0; i < 3 && status == SULFUR_STATUS_SUCCESS; ++i) {
+        if (i < 2) {
+            status = sulfur_pane_frame_reuse(demo->panes[i]);
+            if (status == SULFUR_STATUS_SUCCESS) continue;
+            if (status != SULFUR_STATUS_RESOURCE_BUSY) break;
         }
         sulfur_graphics_target *target = NULL;
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_window_frame_begin(window, &target);
-        }
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = draw_pane(base, triangle, 0U, tick);
-        }
-        for (size_t i = 0U; i < 2U && status == SULFUR_STATUS_SUCCESS; ++i) {
-            status = sulfur_pane_frame_reuse(panes[i]);
-            if (status == SULFUR_STATUS_RESOURCE_BUSY) {
-                status = draw_pane(panes[i], triangle, (uint32_t)i + 1U, tick);
-            }
-        }
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = draw_pane(panes[2], triangle, 3U, tick);
-        }
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_window_frame_end(window);
-            presented += status == SULFUR_STATUS_SUCCESS;
-        }
-        if (status == SULFUR_STATUS_SUCCESS) {
-            (void)clock_gettime(CLOCK_MONOTONIC, &end);
-        }
-        if (status == SULFUR_STATUS_SUCCESS && tick % 120U == 0U) {
-            sulfur_window_render_stats stats = {0};
-            status = sulfur_window_get_render_stats(window, &stats);
-            if (status == SULFUR_STATUS_SUCCESS) {
-                printf("frame=%u direct=%u buffered=%u cache_hits=%llu "
-                       "pane_redraws=%llu retained_gpu_memory_bytes=%llu "
-                       "frame_execution_ms=%.3f\n", tick,
-                       stats.direct_panes, stats.buffered_panes,
-                       (unsigned long long)stats.cache_hits,
-                       (unsigned long long)stats.pane_redraws,
-                       (unsigned long long)stats.retained_gpu_bytes,
-                       elapsed_ms(start, end));
-            }
-        }
-        ++tick;
-        (void)nanosleep(&delay, NULL);
+        status = sulfur_pane_frame_begin(demo->panes[i], &target);
+        if (status != SULFUR_STATUS_SUCCESS) break;
+        status = sulfur_graphics_set_orthographic(target, 0, (float)pane_configs[i].bounds.width,
+            0, (float)pane_configs[i].bounds.height);
+        if (status == SULFUR_STATUS_SUCCESS) status = render_content(target, demo->triangle, i + 1, tick);
+        const sulfur_status end = sulfur_pane_frame_end(demo->panes[i]);
+        if (status == SULFUR_STATUS_SUCCESS) status = end;
     }
-    sulfur_window_destroy(window);
-    if (triangle != NULL) {
-        sulfur_status end = sulfur_graphics_geometry_destroy(triangle);
+    if (status == SULFUR_STATUS_SUCCESS && tick % 120U == 0U) {
+        sulfur_window_render_stats stats = {0};
+        status = sulfur_window_get_render_stats(frame->window, &stats);
         if (status == SULFUR_STATUS_SUCCESS) {
-            status = end;
+            printf("frame=%u direct=%u buffered=%u cache_hits=%llu "
+                   "pane_redraws=%llu retained_gpu_memory_bytes=%llu\n", tick,
+                   stats.direct_panes, stats.buffered_panes,
+                   (unsigned long long)stats.cache_hits,
+                   (unsigned long long)stats.pane_redraws,
+                   (unsigned long long)stats.retained_gpu_bytes);
         }
     }
-    sulfur_window_context_destroy(context);
-    if (status != SULFUR_STATUS_SUCCESS) {
-        fprintf(stderr, "Hybrid example failed: %s\n", sulfur_status_string(status));
-        return 1;
-    }
-    return 0;
+    return status;
 }
+
+static sulfur_status close_demo(void *state)
+{
+    hybrid_demo *demo = state;
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    for (unsigned i = 0; i < 3; ++i) sulfur_pane_destroy(demo->panes[i]);
+    if (demo->triangle != NULL) status = sulfur_graphics_geometry_destroy(demo->triangle);
+    free(demo);
+    return status;
+}
+
+const showcase_demo showcase_hybrid = {
+    .open = open_demo, .draw = draw_demo, .close = close_demo, .draw_panes = draw_panes,
+};
