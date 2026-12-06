@@ -269,7 +269,6 @@ static uint64_t scheduler_capacity_core(const sulfur_device_info *info,
                 free_bytes = free_bytes > stats.allocated_bytes
                     ? free_bytes - stats.allocated_bytes : 0U;
             }
-            /* Existing compatible device buffers will be reused rather than double-counted. */
             for (uint32_t b = 0U; b < dev->buffer_count; ++b) {
                 sulfur_buffer_info binfo = {0};
                 if (sulfur_buffer_get_info(dev->buffers[b], &binfo) == SULFUR_STATUS_SUCCESS) {
@@ -288,7 +287,6 @@ static uint64_t scheduler_capacity_core(const sulfur_device_info *info,
         free_bytes = heap_available_from_info(info, info->memory_heaps, info->memory_heap_count,
                                               true, &needs_staging);
     }
-    /* Shared-memory / CPU / integrated devices share host RAM with the OS and other devices. */
     const bool shared_physical = info->type != SULFUR_DEVICE_TYPE_DISCRETE_GPU;
     uint64_t legal_allowance = shared_physical ? (free_bytes / 2U) : ((free_bytes / 4U) * 3U);
     uint64_t pref_allowance = shared_physical ? (free_bytes / 4U) : (free_bytes / 2U);

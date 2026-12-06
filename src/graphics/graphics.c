@@ -4020,7 +4020,6 @@ static sulfur_status graphics_make_offscreen_resources(sulfur_graphics_target *t
         return status;
     }
 
-    /* Transition the offscreen image to SHADER_READ_ONLY_OPTIMAL with transparent pixels. */
     result = sulfur_device_wait_fences(target->context->device, 1U, &target->fence, VK_TRUE, UINT64_MAX);
     if (result == VK_SUCCESS) {
         result = vkResetCommandBuffer(target->command_buffer, 0U);

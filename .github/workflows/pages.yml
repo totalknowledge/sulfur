@@ -35,7 +35,7 @@ jobs:
       - name: Install documentation tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y doxygen python3-markdown python3-pygments
+          sudo apt-get install -y python3-markdown python3-pygments
       - name: Build and validate the static site
         env:
           GH_TOKEN: ${{ github.token }}

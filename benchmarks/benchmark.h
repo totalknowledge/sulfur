@@ -108,7 +108,6 @@ typedef struct bench_config {
     uint32_t selected_count;
     const char *json_path;
 
-    /* Benchmark-specific overrides (0 = preset default) */
     uint64_t mat_m;
     uint64_t mat_k;
     uint64_t mat_n;
@@ -301,7 +300,6 @@ const bench_descriptor *bench_registry_find(const char *name);
 
 int bench_run_cli(int argc, char **argv);
 
-/* Individual benchmark descriptors */
 const bench_descriptor *bench_matrix_descriptor(void);
 const bench_descriptor *bench_gravity_descriptor(void);
 const bench_descriptor *bench_solar_descriptor(void);

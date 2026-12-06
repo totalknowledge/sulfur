@@ -379,7 +379,6 @@ int main(void)
     free(cache_output);
     free(cache_input);
 
-    /* Operation-local residency state tracking & cross-device exchange test */
     if (passed && scheduler->count >= 1U) {
         sulfur_compute_pipeline *rpipe = NULL;
         passed &= sulfur_scheduler_resident_pipeline(scheduler, 0U, program, &rpipe) ==
@@ -391,11 +390,9 @@ int main(void)
         passed &= sulfur_scheduler_resident_acquire(scheduler, 0U, 0U, rbytes,
                                                     &rbuf0, &ralloc, &rreuse) ==
                   SULFUR_STATUS_SUCCESS && ralloc == 1U;
-        /* Reading an UNINITIALIZED resident slot must be rejected */
         uint32_t tmp_out[1024] = {0};
         passed &= sulfur_scheduler_resident_readback(scheduler, 0U, 0U, tmp_out, 0U, rbytes,
                                                      NULL, NULL) != SULFUR_STATUS_SUCCESS;
-        /* Upload -> VALID -> readback succeeds */
         uint32_t tmp_in[1024];
         for (uint32_t i = 0U; i < 1024U; ++i) {
             tmp_in[i] = i * 13U + 5U;
@@ -407,7 +404,6 @@ int main(void)
         passed &= sulfur_scheduler_resident_readback(scheduler, 0U, 0U, tmp_out, 0U, rbytes,
                                                      NULL, &dn_b) == SULFUR_STATUS_SUCCESS &&
                   dn_b == rbytes && memcmp(tmp_in, tmp_out, rbytes) == 0;
-        /* Next operation resets state to UNINITIALIZED while reusing allocation */
         sulfur_scheduler_resident_begin(scheduler, 0U);
         ralloc = 0U; rreuse = 0U;
         passed &= sulfur_scheduler_resident_acquire(scheduler, 0U, 0U, rbytes,
@@ -416,9 +412,7 @@ int main(void)
         passed &= sulfur_scheduler_resident_readback(scheduler, 0U, 0U, tmp_out, 0U, rbytes,
                                                      NULL, NULL) != SULFUR_STATUS_SUCCESS;
 
-        /* Regression: partial writes, nonzero offsets, gaps, coalescing, failed transfer atomicity */
         const uint64_t quarter = rbytes / 4U;
-        /* Write ONLY [quarter, 2*quarter): prefix [0, quarter) and [0, 2*quarter) MUST fail */
         passed &= sulfur_scheduler_resident_upload(scheduler, 0U, 0U, tmp_in + 256U, quarter,
                                                    quarter, NULL, NULL) == SULFUR_STATUS_SUCCESS;
         passed &= sulfur_scheduler_resident_readback(scheduler, 0U, 0U, tmp_out, 0U, quarter,
@@ -429,19 +423,16 @@ int main(void)
         passed &= sulfur_scheduler_resident_readback(scheduler, 0U, 0U, tmp_out, quarter, quarter,
                                                      NULL, NULL) == SULFUR_STATUS_SUCCESS &&
                   memcmp(tmp_in + 256U, tmp_out, quarter) == 0;
-        /* Write disjoint [3*quarter, 4*quarter): gap [2*quarter, 3*quarter) MUST fail */
         passed &= sulfur_scheduler_resident_upload(scheduler, 0U, 0U, tmp_in + 768U, quarter * 3U,
                                                    quarter, NULL, NULL) == SULFUR_STATUS_SUCCESS;
         passed &= sulfur_scheduler_resident_readback(scheduler, 0U, 0U, tmp_out, quarter,
                                                      quarter * 3U, NULL, NULL) ==
                   SULFUR_STATUS_INVALID_RANGE;
-        /* Out-of-bounds upload MUST fail and leave existing valid ranges intact */
         passed &= sulfur_scheduler_resident_upload(scheduler, 0U, 0U, tmp_in, rbytes - 4U, 16U,
                                                    NULL, NULL) == SULFUR_STATUS_INVALID_RANGE;
         passed &= sulfur_scheduler_resident_readback(scheduler, 0U, 0U, tmp_out, quarter * 3U,
                                                      quarter, NULL, NULL) == SULFUR_STATUS_SUCCESS &&
                   memcmp(tmp_in + 768U, tmp_out, quarter) == 0;
-        /* Fill prefix [0, quarter) and gap [2*quarter, 3*quarter) -> full range coalesces */
         passed &= sulfur_scheduler_resident_upload(scheduler, 0U, 0U, tmp_in, 0U, quarter,
                                                    NULL, NULL) == SULFUR_STATUS_SUCCESS &&
                   sulfur_scheduler_resident_upload(scheduler, 0U, 0U, tmp_in + 512U, quarter * 2U,
@@ -451,7 +442,6 @@ int main(void)
                                                      NULL, NULL) == SULFUR_STATUS_SUCCESS &&
                   memcmp(tmp_in, tmp_out, rbytes) == 0;
 
-        /* Regression: resident_observe records profile used by resident device selection */
         sulfur_scheduler_resident_observe(scheduler, 0U, program, 777U, 100000U,
                                           0.0005, 0.0010, 0.0008, 0.0004, true);
         size_t sel_idx[4] = {0};
@@ -468,7 +458,6 @@ int main(void)
         passed &= sulfur_scheduler_resident_acquire(scheduler, 0U, 0U, rbytes,
                                                     &rbuf0, &ralloc, &rreuse) ==
                   SULFUR_STATUS_SUCCESS;
-        /* Cross-device bounded host-staged exchange when >= 2 devices are present */
         if (passed && scheduler->count >= 2U) {
             sulfur_compute_pipeline *rpipe1 = NULL;
             if (sulfur_scheduler_resident_pipeline(scheduler, 1U, program, &rpipe1) ==

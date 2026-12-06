@@ -23,15 +23,6 @@ sulfur_status sulfur_sha256_finish(const sulfur_sha256_stream *stream, sulfur_sh
 sulfur_status sulfur_ed25519_verify(const uint8_t public_key[32], const uint8_t signature[64],
     const void *message, size_t size, bool *valid);
 
-/*
- * Integer-only FIPS 180-4 SHA-256 hashing (single message, fixed-length batch, variable-length batch).
- *
- * Contract:
- * - Pure 32-bit integer arithmetic with exact big-endian digest byte order.
- * - Supports empty messages (length == 0), arbitrary byte offsets, and multi-block messages.
- * - Rejects NULL required pointers, zero message_count, out-of-range offsets/lengths, and
- *   overlapping input/output buffers in batch operations.
- */
 sulfur_status sulfur_sha256_single(const void *data, uint64_t length,
                                    sulfur_sha256_digest *out);
 

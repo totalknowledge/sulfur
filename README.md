@@ -14,7 +14,7 @@ Sulfur is a compute-first C23 foundation for native applications. It brings toge
 - Load mixed-format scenes, images, SVG, audio, video and scripts through capability-based APIs.
 - Link the individual libraries you use or choose the bundled SDK.
 
-[Website](https://totalknowledge.github.io/sulfur/) · [API reference](https://totalknowledge.github.io/sulfur/reference.html) · [Examples](https://totalknowledge.github.io/sulfur/examples.html) · [Benchmarks](https://totalknowledge.github.io/sulfur/benchmarks.html)
+[Website](https://totalknowledge.github.io/sulfur/) · [API reference](https://totalknowledge.github.io/sulfur/api/index.html) · [Examples](https://totalknowledge.github.io/sulfur/examples.html) · [Benchmarks](https://totalknowledge.github.io/sulfur/benchmarks.html)
 
 ## Install the SDK
 

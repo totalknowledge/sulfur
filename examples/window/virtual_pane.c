@@ -142,7 +142,6 @@ static sulfur_status prepare_demo(void *state, const showcase_frame *frame)
         target = NULL;
     }
 
-    /* 2. Composite demo->scene_pane into a second virtual pane (virtual -> virtual). */
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_pane_frame_begin(demo->composite_pane, &target);
     }

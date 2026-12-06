@@ -8,7 +8,6 @@
 #include "math/math_internal.h"
 #include "scheduler/scheduler_internal.h"
 
-/* Internal entry points linked from //:sulfur for direct stage/path testing */
 sulfur_status sulfur_sort_device_radix(sulfur_math_context *context, void *values,
                                        uint64_t count, bool wide, bool is_float,
                                        uint32_t radix_bits);
@@ -330,7 +329,6 @@ static bool test_scheduled_scientific_modules(sulfur_math_context *ctx)
 static bool test_scheduled_convolution_comprehensive(sulfur_math_context *ctx)
 {
     bool ok = true;
-    /* Small/irregular/radii-boundary scheduled checks (0, 1, 15, 16, 17) on 515 x 511 */
     const uint32_t sw = 515U;
     const uint32_t sh = 511U;
     const size_t sn = (size_t)sw * (size_t)sh;
@@ -391,10 +389,6 @@ static bool test_scheduled_convolution_comprehensive(sulfur_math_context *ctx)
         return false;
     }
 
-    /*
-     * 3001 x 3005 FP32 = ~36.1 MiB (> 32 MiB per-binding scheduler buffer cap),
-     * forcing >= 2 scheduled partitions per pass on irregular non-square dims.
-     */
     const uint32_t wf = 3001U;
     const uint32_t hf = 3005U;
     const size_t nf = (size_t)wf * (size_t)hf;
@@ -422,7 +416,6 @@ static bool test_scheduled_convolution_comprehensive(sulfur_math_context *ctx)
     }
     memcpy(in_orig, in_f, nf * sizeof(*in_f));
 
-    /* Test fused r=15 for 1, 2, 3 passes (distinct + in-place) and non-fused r=17 (2 passes) */
     const uint32_t mp_cases[][2] = {{15U, 1U}, {15U, 2U}, {15U, 3U}, {16U, 2U}, {17U, 2U}};
     for (size_t ci = 0U; ok && ci < sizeof(mp_cases) / sizeof(mp_cases[0]); ++ci) {
         const uint32_t r = mp_cases[ci][0];
@@ -458,7 +451,6 @@ static bool test_scheduled_convolution_comprehensive(sulfur_math_context *ctx)
         ok &= memcmp(in_f, in_orig, nf * sizeof(*in_f)) == 0;
     }
 
-    /* Scheduled in-place (in == out) for 1, 2, and 3 passes with multi-partition fused radius=15 */
     for (uint32_t passes = 1U; ok && passes <= 3U; ++passes) {
         memcpy(out_f, in_orig, nf * sizeof(*out_f));
         ok &= sulfur_convolve_gaussian_2d_f32(ctx, out_f, out_f, wf, hf, 15U, 5.0f, passes) ==
@@ -486,13 +478,11 @@ static bool test_scheduled_convolution_comprehensive(sulfur_math_context *ctx)
         }
     }
 
-    /* Partial overlap must be rejected even on scheduled path */
     ok &= sulfur_convolve_gaussian_2d_f32(ctx, in_f, in_f + wf, wf, hf - 1U, 15U, 5.0f, 1U) ==
           SULFUR_STATUS_INVALID_ARGUMENT;
 
     free(in_f); free(in_orig); free(out_f); free(ref_f);
 
-    /* Multi-partition FP64 (2101 x 2103 * 8 = ~35.3 MiB -> >= 2 partitions per pass) */
     const uint32_t wd = 2101U;
     const uint32_t hd = 2103U;
     const size_t nd = (size_t)wd * (size_t)hd;
@@ -590,7 +580,6 @@ static int integ_cmp_f64(const void *a, const void *b)
 
 static bool test_gpu_sorting_comprehensive(sulfur_math_context *ctx)
 {
-    /* Direct GPU radix tests (both 8-bit and 4-bit) so native fallback cannot hide GPU bugs */
     const uint32_t widths[2] = {8U, 4U};
     const uint64_t edge_sizes[] = {1U, 2U, 17U, 256U, 1024U, 1025U, 4097U, 65537U};
 
@@ -668,7 +657,6 @@ static bool test_gpu_sorting_comprehensive(sulfur_math_context *ctx)
             free(f32_a); free(f32_r); free(f64_a); free(f64_r);
         }
 
-        /* GPU NaN rejection test: must return INVALID_ARGUMENT and leave caller array unmodified */
         const uint64_t nan_n = 2051U;
         float *fn = malloc((size_t)nan_n * sizeof(*fn));
         float *fn_orig = malloc((size_t)nan_n * sizeof(*fn_orig));
@@ -700,7 +688,6 @@ static bool test_gpu_sorting_comprehensive(sulfur_math_context *ctx)
         }
     }
 
-    /* Deep 3-level hierarchical prefix scan test (> 1,048,576 histogram entries -> g0 > 1024) */
     const uint64_t big_n = 1050003U;
     uint32_t *big_u32 = malloc((size_t)big_n * sizeof(*big_u32));
     uint32_t *big_ref = malloc((size_t)big_n * sizeof(*big_ref));
@@ -760,7 +747,6 @@ static bool test_assignment_c_residency_and_acceleration(sulfur_math_context *ct
 {
     bool ok = true;
 
-    /* 1. Multi-step resident batched gravity + heterogeneous multi-device gravity */
     const uint64_t bodies = 256U;
     sulfur_vec3f *p_res = malloc((size_t)bodies * sizeof(*p_res));
     sulfur_vec3f *v_res = malloc((size_t)bodies * sizeof(*v_res));
@@ -801,7 +787,6 @@ static bool test_assignment_c_residency_and_acceleration(sulfur_math_context *ct
     if (!ok) {
         fprintf(stderr, "resident batched gravity failed\n");
     }
-    /* Explicit multi-device heterogeneous execution */
     const sulfur_status het_stat = sulfur_nbody_step_heterogeneous(
         ctx, false, bodies, p_het, v_het, masses, 1.0, 0.1, 0.01, 5U);
     ok &= het_stat == SULFUR_STATUS_SUCCESS;
@@ -821,7 +806,6 @@ static bool test_assignment_c_residency_and_acceleration(sulfur_math_context *ct
         return false;
     }
 
-    /* 2. Multi-K-tile device-resident GEMM accumulation (FP32 and FP64) */
     for (int prec = 0; prec < 2 && ok; ++prec) {
         const sulfur_math_type mt = prec == 0 ? SULFUR_MATH_F32 : SULFUR_MATH_F64;
         sulfur_matrix a = {0}, b = {0}, c_tile = {0}, c_ref = {0};
@@ -866,7 +850,6 @@ static bool test_assignment_c_residency_and_acceleration(sulfur_math_context *ct
         return false;
     }
 
-    /* 3. Subgroup-accelerated reduction, dot product, and integration verification */
     const uint64_t rn = 1048576U;
     double *rx = malloc((size_t)rn * sizeof(*rx));
     double *ry = malloc((size_t)rn * sizeof(*ry));
@@ -901,7 +884,6 @@ static bool test_assignment_c_residency_and_acceleration(sulfur_math_context *ct
         return false;
     }
 
-    /* 4. Hardware VK_KHR_ray_query FP32 all-hits equivalence + FP64 exclusion */
     const uint64_t rq_rays = 1024U;
     const uint32_t rq_tris = 256U;
     sulfur_rayf *rf = malloc((size_t)rq_rays * sizeof(*rf));
@@ -977,7 +959,6 @@ static bool test_assignment_c_residency_and_acceleration(sulfur_math_context *ct
     } else if (rq_stat != SULFUR_STATUS_UNSUPPORTED) {
         ok = false;
     }
-    /* FP64 must never use ray_query */
     ok &= sulfur_ray_intersect_triangles_f64(ctx, rd, rq_rays, td, rq_tris, hd_s) ==
           SULFUR_STATUS_SUCCESS &&
           sulfur_ray_intersect_triangles_f64(NULL, rd, rq_rays, td, rq_tris, hd_ref) ==
@@ -1006,37 +987,22 @@ static bool test_stabilization_regressions(sulfur_math_context *ctx)
 {
     bool ok = true;
 
-    /* 1. Adversarial ray-query Moller-Trumbore equivalence:
-     *    shared edges, exact vertices, coincident triangles, near-parallel rays,
-     *    degenerate triangles, and extreme distances (t > 1e30). */
     const sulfur_trianglef adv_tris[6] = {
-        /* 0 & 1: share diagonal edge from (1,0,1) to (0,1,1) */
         {.v0 = {0.0f, 0.0f, 1.0f}, .v1 = {1.0f, 0.0f, 1.0f}, .v2 = {0.0f, 1.0f, 1.0f}},
         {.v0 = {1.0f, 0.0f, 1.0f}, .v1 = {1.0f, 1.0f, 1.0f}, .v2 = {0.0f, 1.0f, 1.0f}},
-        /* 2 & 3: coincident identical triangles at z=2 (lower index 2 must win deterministically) */
         {.v0 = {2.0f, 0.0f, 2.0f}, .v1 = {3.0f, 0.0f, 2.0f}, .v2 = {2.0f, 1.0f, 2.0f}},
         {.v0 = {2.0f, 0.0f, 2.0f}, .v1 = {3.0f, 0.0f, 2.0f}, .v2 = {2.0f, 1.0f, 2.0f}},
-        /* 4: degenerate collinear triangle */
         {.v0 = {5.0f, 5.0f, 1.0f}, .v1 = {6.0f, 5.0f, 1.0f}, .v2 = {7.0f, 5.0f, 1.0f}},
-        /* 5: zero-area collapsed triangle */
         {.v0 = {-2.0f, -2.0f, 1.0f}, .v1 = {-2.0f, -2.0f, 1.0f}, .v2 = {-2.0f, -2.0f, 1.0f}},
     };
     const sulfur_rayf adv_rays[8] = {
-        /* 0: exact shared diagonal midpoint (0.5, 0.5, 1.0) -> hits tris 0 & 1 */
         {.origin = {0.5f, 0.5f, 0.0f}, .direction = {0.0f, 0.0f, 1.0f}},
-        /* 1: exact vertex v0 = (0, 0, 1) -> hits tri 0 */
         {.origin = {0.0f, 0.0f, 0.0f}, .direction = {0.0f, 0.0f, 1.0f}},
-        /* 2: exact shared vertex (1, 0, 1) -> hits tris 0 & 1 */
         {.origin = {1.0f, 0.0f, 0.0f}, .direction = {0.0f, 0.0f, 1.0f}},
-        /* 3: exact shared vertex (0, 1, 1) -> hits tris 0 & 1 */
         {.origin = {0.0f, 1.0f, 0.0f}, .direction = {0.0f, 0.0f, 1.0f}},
-        /* 4: coincident triangles interior -> hit_count == 2, closest == 2 */
         {.origin = {2.25f, 0.25f, 0.0f}, .direction = {0.0f, 0.0f, 1.0f}},
-        /* 5: near-parallel ray with |det| = 5e-7 <= 1e-6 -> MUST miss */
         {.origin = {0.25f, 0.25f, 0.9999995f}, .direction = {1.0f, 0.0f, 5.0e-7f}},
-        /* 6: grazing ray with |det| = 2e-5 > 1e-6 -> hits tri 0 */
         {.origin = {0.25f, 0.25f, 0.99999f}, .direction = {0.0f, 0.0f, 2.0e-5f}},
-        /* 7: ray aimed directly at degenerate collinear triangle -> MUST miss */
         {.origin = {6.0f, 5.0f, 0.0f}, .direction = {0.0f, 0.0f, 1.0f}},
     };
     sulfur_ray_hitf adv_rq[8] = {0};
@@ -1061,7 +1027,6 @@ static bool test_stabilization_regressions(sulfur_math_context *ctx)
                 ok = false;
             }
         }
-        /* Confirm shared edge (ray 0) & coincident (ray 4) both report hit_count == 2, closest == 0/2 */
         ok &= adv_rq[0].hit_count == 2U && adv_rq[0].closest_triangle == 0U &&
               adv_rq[4].hit_count == 2U && adv_rq[4].closest_triangle == 2U &&
               adv_rq[5].hit_count == 0U && adv_rq[7].hit_count == 0U;
@@ -1070,7 +1035,6 @@ static bool test_stabilization_regressions(sulfur_math_context *ctx)
         ok = false;
     }
 
-    /* Extreme distance (t = 1e34 > 1e30): public API must retain ordinary compute & match CPU */
     const uint64_t ext_n = 2048U;
     sulfur_rayf *ext_rays = malloc((size_t)ext_n * sizeof(*ext_rays));
     sulfur_ray_hitf *ext_got = malloc((size_t)ext_n * sizeof(*ext_got));
@@ -1101,8 +1065,6 @@ static bool test_stabilization_regressions(sulfur_math_context *ctx)
         return false;
     }
 
-    /* 2. Constrained-capacity matrix multiplication: direct residency budget exceeded ->
-     *    must automatically fall back to tiled resident GEMM instead of failing or CPU fallback. */
     sulfur_math_context *mat_ctx = NULL;
     if (sulfur_math_context_create(&mat_ctx) != SULFUR_STATUS_SUCCESS) {
         return false;
@@ -1128,7 +1090,6 @@ static bool test_stabilization_regressions(sulfur_math_context *ctx)
     sulfur_matrix mc = {.rows = gm, .cols = gn, .type = SULFUR_MATH_F32, .data = gc};
     sulfur_matrix mc_ref = {.rows = gm, .cols = gn, .type = SULFUR_MATH_F32, .data = gc_ref};
     ok &= sulfur_matrix_multiply(NULL, &ma, &mb, &mc_ref) == SULFUR_STATUS_SUCCESS;
-    /* Direct 256x256 FP32 needs 768 KiB (3 * 256 KiB); cap budget to 512 KiB -> forces tiled! */
     sulfur_math_test_set_memory_budget(mat_ctx, 512ULL * 1024ULL);
     ok &= sulfur_matrix_multiply(mat_ctx, &ma, &mb, &mc) == SULFUR_STATUS_SUCCESS;
     sulfur_math_diagnostics mdiag = {0};
@@ -1147,7 +1108,6 @@ static bool test_stabilization_regressions(sulfur_math_context *ctx)
         return false;
     }
 
-    /* 3. Alternating workloads on ONE sulfur_math_context + automatic variant exploration */
     sulfur_math_context *alt_ctx = NULL;
     if (sulfur_math_context_create(&alt_ctx) != SULFUR_STATUS_SUCCESS) {
         return false;
@@ -1354,7 +1314,6 @@ static bool test_execution_optimization_regressions(void)
     }
     bool ok = true;
 
-    /* 1. Runge-Kutta must not be poisoned by exploratory cold GPU runs. */
     const uint64_t ntraj = 16384U;
     sulfur_ode_statef *rk_in = calloc(ntraj, sizeof(*rk_in));
     sulfur_ode_statef *rk_out = calloc(ntraj, sizeof(*rk_out));
@@ -1389,7 +1348,6 @@ static bool test_execution_optimization_regressions(void)
     free(rk_out);
     free(rk_ref);
 
-    /* 2. Multi-step solar N-body (100 bodies x 200 steps) must consider total steps. */
     const uint64_t nb = 100U;
     sulfur_vec3f *pos = calloc(nb, sizeof(*pos));
     sulfur_vec3f *vel = calloc(nb, sizeof(*vel));
@@ -1418,7 +1376,6 @@ static bool test_execution_optimization_regressions(void)
     free(vel);
     free(mass);
 
-    /* 3. Gaussian convolution (1024x1024, radius=7) selects faster separable variant once warm. */
     const uint32_t gw = 1024U, gh = 1024U;
     float *gin = calloc((size_t)gw * gh, sizeof(float));
     float *gout = calloc((size_t)gw * gh, sizeof(float));

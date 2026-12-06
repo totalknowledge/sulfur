@@ -323,7 +323,6 @@ sulfur_status sulfur_sha256_batch_variable(sulfur_math_context *context,
         sulfur_compute_program *program = NULL;
         sulfur_status status = sha256_get_program(context, &program);
         if (status == SULFUR_STATUS_SUCCESS) {
-            /* Direct single-shot path when buffer fits in 32-bit byte addressing. */
             if (buffer_bytes <= (uint64_t)(UINT32_MAX - 4U)) {
                 const uint64_t aligned_bytes = buffer_bytes == 0U
                     ? 4U : ((buffer_bytes + 3U) & ~3ULL);
@@ -395,7 +394,6 @@ sulfur_status sulfur_sha256_batch_variable(sulfur_math_context *context,
                 }
             }
 
-            /* Chunked variable-length fallback for huge buffers exceeding single storage range. */
             const uint64_t chunk_byte_cap = 64ULL * 1024ULL * 1024ULL;
             if (max_len <= chunk_byte_cap && total_msg_bytes > chunk_byte_cap) {
                 uint8_t *chunk_buf = malloc((size_t)(chunk_byte_cap + 4U));

@@ -17,20 +17,6 @@ typedef enum sulfur_compact_op {
     SULFUR_COMPACT_RANGE,
 } sulfur_compact_op;
 
-/*
- * Order-preserving stream compaction for 32-bit and 64-bit integer and floating-point arrays.
- *
- * Contract:
- * - Preserves exact relative order of selected elements.
- * - For SULFUR_COMPACT_RANGE, selects elements satisfying threshold_a <= x && x <= threshold_b.
- *   For all other operations, compares x against threshold_a and ignores threshold_b.
- * - Always writes the exact total selected element count to *out_count on valid inputs.
- * - If out == NULL && out_capacity == 0, performs a count query and returns SULFUR_STATUS_SUCCESS.
- * - If out != NULL && out_capacity < selected, writes the first out_capacity matching elements
- *   (when out_capacity > 0) and returns SULFUR_STATUS_INVALID_RANGE with exact *out_count.
- * - In-place aliasing (out == in) is supported; partial overlaps (out != in with overlapping
- *   ranges) are rejected with SULFUR_STATUS_INVALID_ARGUMENT.
- */
 sulfur_status sulfur_compact_i32(sulfur_math_context *context,
                                  const int32_t *in, uint64_t count,
                                  sulfur_compact_op op,

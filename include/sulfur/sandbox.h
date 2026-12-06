@@ -91,7 +91,6 @@ typedef int (*sulfur_sandbox_runtime_fd_fn)(void *user);
 typedef void (*sulfur_sandbox_ready_fn)(sulfur_sandbox *sandbox, sulfur_sandbox_state state, void *user);
 
 sulfur_sandbox_capabilities sulfur_sandbox_discover(void);
-/* An absolute trusted runtime library directory is passed to the worker's loader only. */
 sulfur_status sulfur_sandbox_create_with_runtime(const char *worker_path, const char *library_directory,
     const sulfur_execution_policy *policy, sulfur_sandbox **sandbox, sulfur_sandbox_diagnostic *diagnostic);
 sulfur_status sulfur_sandbox_create(const char *worker_path, const sulfur_execution_policy *policy,

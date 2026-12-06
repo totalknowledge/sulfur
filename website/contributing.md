@@ -11,7 +11,7 @@ bazel build --config=release //...
 bazel test //...
 ```
 
-For documentation changes, install Python Markdown, Pygments and Doxygen, then run `python3 website/build.py`. The generated site stays in the ignored `build-website/` directory. [Build prerequisites](technical-reference.html#building)
+For documentation changes, install Python Markdown and Pygments, then run `python3 website/build.py`. The generated site stays in the ignored `build-website/` directory. [Build prerequisites](technical-reference.html#building)
 
 ## Publish the SDK and site
 

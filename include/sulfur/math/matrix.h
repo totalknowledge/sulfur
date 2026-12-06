@@ -151,42 +151,16 @@ sulfur_status sulfur_mat4f_batch_mul(sulfur_math_context *context, const sulfur_
 sulfur_status sulfur_mat4d_batch_mul(sulfur_math_context *context, const sulfur_mat4d *a,
                                      const sulfur_mat4d *b, sulfur_mat4d *out, uint64_t count);
 
-/*
- * LU factorization with partial pivoting (P * A = L * U) for an N x N matrix.
- * - lu stores strict lower L (implicit unit diagonal) and upper U in row-major order.
- *   In-place (lu->data == a->data) is supported; partial overlap is rejected.
- * - pivots (length N) records the row-swap sequence: at step k (0 <= k < N), row k
- *   was exchanged with row pivots[k] (k <= pivots[k] < N).
- * - sign (optional, nullable) receives +1 for an even swap count or -1 for odd.
- * - Returns SULFUR_STATUS_INVALID_RANGE for singular or non-finite matrices.
- */
 sulfur_status sulfur_matrix_lu_factor(sulfur_math_context *context, const sulfur_matrix *a,
                                       sulfur_matrix *lu, uint32_t *pivots, int32_t *sign);
 
-/*
- * Solves (P * A) * X = P * B using a factored LU matrix and pivot swap array.
- * - b and x have shape N x nrhs (nrhs >= 1); in-place (b->data == x->data) is supported,
- *   partial overlap is rejected.
- * - Returns SULFUR_STATUS_INVALID_RANGE if U has a zero or non-finite diagonal entry.
- */
 sulfur_status sulfur_matrix_lu_solve(sulfur_math_context *context, const sulfur_matrix *lu,
                                      const uint32_t *pivots, const sulfur_matrix *b,
                                      sulfur_matrix *x);
 
-/*
- * Solves A * X = B for an N x N matrix A and N x nrhs RHS matrix B (nrhs >= 1) via
- * LU factorization with partial pivoting. Supports b->data == x->data.
- */
 sulfur_status sulfur_matrix_solve(sulfur_math_context *context, const sulfur_matrix *a,
                                   const sulfur_matrix *b, sulfur_matrix *x);
 
-/*
- * Blocked Cholesky factorization (A = L * L^T) for a symmetric positive-definite N x N matrix.
- * - l receives lower-triangular L with the strict upper triangle zeroed.
- *   In-place (l->data == a->data) is supported; partial overlap is rejected.
- * - Returns SULFUR_STATUS_INVALID_RANGE for non-symmetric (outside 1e-5 * scale for FP32
- *   or 1e-12 * scale for FP64), non-positive-definite, or non-finite matrices.
- */
 sulfur_status sulfur_matrix_cholesky(sulfur_math_context *context, const sulfur_matrix *a,
                                      sulfur_matrix *l);
 

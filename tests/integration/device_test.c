@@ -34,7 +34,6 @@ int main(void)
             sulfur_device_destroy(context);
             return 1;
         }
-        /* Extension availability vs supported capability consistency */
         if (info.capabilities.cooperative_matrix &&
             (!info.specialized.has_coop_matrix_ext || info.specialized.coop_matrix_mode_count == 0U)) {
             fprintf(stderr, "FAIL: device %zu reports cooperative_matrix without ext/modes\n", i);
@@ -48,7 +47,6 @@ int main(void)
             sulfur_device_destroy(context);
             return 1;
         }
-        /* Verify opening with default features does NOT silently report unrequested specialized features enabled */
         sulfur_device *plain = NULL;
         if (sulfur_device_open(context, i, NULL, &plain) == SULFUR_STATUS_SUCCESS) {
             sulfur_compute_capabilities enabled = {0};
@@ -61,7 +59,6 @@ int main(void)
             }
             (void)sulfur_device_close(plain);
         }
-        /* Verify opening with core + subgroup features succeeds and reports them enabled */
         sulfur_compute_capabilities core_req = {
             .float_64 = info.capabilities.float_64,
             .subgroup_arithmetic = info.capabilities.subgroup_arithmetic,
@@ -88,7 +85,6 @@ int main(void)
         }
         (void)sulfur_device_close(core_dev);
 
-        /* Verify opening with specialized features (may be unavailable under ASan virtual-memory reservation) */
         sulfur_compute_capabilities req = core_req;
         req.cooperative_matrix = info.capabilities.cooperative_matrix;
         req.ray_query = info.capabilities.ray_query;

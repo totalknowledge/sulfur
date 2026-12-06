@@ -125,9 +125,6 @@ size_t sulfur_embed_registry_count(const sulfur_embed_registry *registry);
 const sulfur_embed_adapter *sulfur_embed_registry_at(const sulfur_embed_registry *registry,
                                                       size_t index);
 
-/* Adapter descriptors are immutable and borrowed. A context initially belongs to
- * its creating thread. Serialize destruction with cross-thread operations.
- * Isolation concerns runtime state, not process security. */
 sulfur_status sulfur_embed_context_create(const sulfur_embed_adapter *adapter,
     const sulfur_embed_config *config, sulfur_embed_context **context,
     sulfur_embed_diagnostic *diagnostic);

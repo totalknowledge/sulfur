@@ -182,7 +182,6 @@ static bool matrix_prepare(const bench_config *cfg, void **bench_ctx, bench_work
         }
     }
 
-    /* Full reference for small/medium (fast via thread pool); sampled exact dot-product for large+ */
     if ((double)m * (double)k * (double)n <= 2.5e9) {
         ctx->ref_c = malloc((size_t)cb);
         if (ctx->ref_c != NULL) {

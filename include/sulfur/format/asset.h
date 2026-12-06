@@ -27,7 +27,6 @@ typedef struct sulfur_asset_location {
     char failure_reason[192];
 } sulfur_asset_location;
 
-/* Locations are canonical when available and borrowed for the lifetime of resource. */
 typedef sulfur_status (*sulfur_asset_resolve_relative_fn)(const char *source, const char *reference,
     size_t max_bytes, void *user, sulfur_asset_resource *resource, sulfur_asset_location *location);
 
@@ -111,12 +110,9 @@ typedef struct sulfur_asset_diagnostic {
     char source[512], reference[512], resolved[512], effective[512], reason[192];
 } sulfur_asset_diagnostic;
 
-/* On success resource owns the binary bytes. Release it with sulfur_asset_resource_release.
- * The byte limit is literal, including zero. media identifies the explicit type, or is empty. */
 sulfur_status sulfur_asset_data_uri_decode(const char *uri, size_t max_bytes,
     char media[64], sulfur_asset_resource *resource);
 
-/* Release once and zero the resource. Its accompanying location becomes invalid. */
 void sulfur_asset_resource_release(sulfur_asset_resource *resource);
 
 #ifdef __cplusplus

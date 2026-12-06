@@ -484,7 +484,6 @@ static sulfur_status radix_sort_device_impl(sulfur_math_context *context, void *
         const uint32_t in_flag = (is_float && pass == 0U) ? RADIX_FLAG_FLOAT_IN : 0U;
         const uint32_t out_flag = (is_float && pass + 1U == pass_count) ? RADIX_FLAG_FLOAT_OUT : 0U;
 
-        /* Phase 0: Privatized Histogram -> SoA counts_buf[bin * blocks + block] */
         const bool gpu_nan_stage = (check_gpu_nan && pass == 0U);
         const radix_push p_hist = {(uint32_t)count, shift, (uint32_t)blocks,
                                    RADIX_PHASE_HISTOGRAM, in_flag, 0U};
@@ -494,7 +493,6 @@ static sulfur_status radix_sort_device_impl(sulfur_math_context *context, void *
                            gpu_nan_stage ? sizeof(uint32_t) : scan0_bytes,
                            &p_hist, (uint32_t)blocks, 0U);
 
-        /* Phase 1/2: Hierarchical parallel exclusive prefix scan over hist_elems */
         const radix_push p_s0 = {(uint32_t)hist_elems, 0U, (uint32_t)g0,
                                  RADIX_PHASE_SCAN_BLOCKS, 0U, 0U};
         append_radix_stage(&builder, pipe, source, target, data_bytes,
@@ -507,7 +505,6 @@ static sulfur_status radix_sort_device_impl(sulfur_math_context *context, void *
                                sums0_buf, scan0_bytes, scan0_buf, scan0_bytes,
                                sums1_buf, scan1_bytes, &p_s1, (uint32_t)g1, 1U);
             if (g1 > 1U) {
-                /* Level 2: single workgroup scans <= 1024 entries; counts_buf is dead now */
                 const radix_push p_s2 = {(uint32_t)g1, 0U, 1U,
                                          RADIX_PHASE_SCAN_BLOCKS, 0U, 0U};
                 append_radix_stage(&builder, pipe, source, target, data_bytes,
@@ -526,7 +523,6 @@ static sulfur_status radix_sort_device_impl(sulfur_math_context *context, void *
                                sums0_buf, scan0_bytes, &p_a0, (uint32_t)g0, 1U);
         }
 
-        /* Phase 3: Parallel stable local radix sort + coalesced global scatter */
         const radix_push p_scat = {(uint32_t)count, shift, (uint32_t)blocks,
                                    RADIX_PHASE_SCATTER, in_flag | out_flag, 0U};
         append_radix_stage(&builder, pipe, source, target, data_bytes,
@@ -704,7 +700,6 @@ static sulfur_status radix_sort_device_impl(sulfur_math_context *context, void *
                                       sort_profile_key ^ (uint64_t)use_sg, count,
                                       upload_seconds, compute_host, compute_device,
                                       readback_seconds, has_dev_time);
-    /* Record COMPLETE recurring caller-visible cost decomposed into fixed, transfer, and compute */
     const double work_ops = count > 1U ? (double)count * log2((double)count) : 0.0;
     if (record_profile) {
         sulfur_scheduler_observe_resident(context->policy, SULFUR_MATH_CLASS_SORT, wide, work_ops,
@@ -733,7 +728,6 @@ static sulfur_status sort_select_radix_device(sulfur_math_context *context, void
                                  count < 524288U ? 1U :
                                  count < 4194304U ? 2U : 3U;
     const uint64_t variant_key = (0xA00ULL << 32U) | ((uint64_t)wide << 16U) | size_bucket;
-    /* 0 = 8-bit (auto subgroup -> ordinary), 1 = 4-bit (auto subgroup -> ordinary) */
     const uint32_t cands[2] = {0U, 1U};
     for (uint32_t attempt = 0U; attempt < 2U; ++attempt) {
         const uint32_t chosen = sulfur_math_variant_choose(context, variant_key, cands, 2U);

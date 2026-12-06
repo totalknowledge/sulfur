@@ -187,7 +187,6 @@ static sulfur_status nbody_execute_resident(sulfur_math_context *context,
         return status == SULFUR_STATUS_SUCCESS ? SULFUR_STATUS_UNSUPPORTED : status;
     }
     if (force_heterogeneous && dev_count == 1U && context->scheduler->count >= 2U && count >= 2U) {
-        /* Collect up to 2 compatible devices for explicit heterogeneous integration verification */
         size_t found = 0U;
         for (size_t i = 0U; i < context->scheduler->count && found < 2U; ++i) {
             sulfur_compute_pipeline *test_pipe = NULL;
@@ -367,9 +366,6 @@ static sulfur_status nbody_execute_resident(sulfur_math_context *context,
         return status;
     }
 
-    /* Heterogeneous multi-device resident execution:
-     * Each device owns its velocity ping-pong buffers permanently on-device across all steps,
-     * and exchanges ONLY updated position slices between devices each step. */
     uint64_t slice_first[4] = {0};
     uint64_t slice_count[4] = {0};
     uint64_t assigned = 0U;
@@ -495,7 +491,6 @@ static sulfur_status nbody_execute_resident(sulfur_math_context *context,
             sulfur_scheduler_resident_mark_written(context->scheduler, d, odd ? 1U : 3U, sbytes);
         }
         if (s + 1U < steps) {
-            /* Synchronize updated global positions across participating devices */
             for (size_t src = 0U; src < dev_count && status == SULFUR_STATUS_SUCCESS; ++src) {
                 const uint64_t off = slice_first[src] * vec4_bytes;
                 const uint64_t sbytes = slice_count[src] * vec4_bytes;
@@ -722,7 +717,7 @@ static sulfur_status nbody_run_internal(sulfur_math_context *context, bool fp64,
             const uint64_t step_bucket = steps == 1U ? 0U : steps <= 10U ? 1U : 2U;
             const uint64_t variant_key = (0x700ULL << 32U) | ((uint64_t)fp64 << 24U) |
                                          (step_bucket << 8U) | body_bucket;
-            const uint32_t cands[2] = {0U, 1U}; /* 0 = resident, 1 = partitioned */
+            const uint32_t cands[2] = {0U, 1U};
             const uint32_t pref = (force_heterogeneous || steps > 1U)
                 ? 0U : sulfur_math_variant_choose(context, variant_key, cands, 2U);
             const uint32_t order[2] = {pref, pref == 0U ? 1U : 0U};

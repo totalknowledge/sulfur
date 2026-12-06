@@ -22,10 +22,6 @@ typedef enum sulfur_fft_direction {
     SULFUR_FFT_INVERSE = 1,
 } sulfur_fft_direction;
 
-/* Batched 1D power-of-two complex FFT (length >= 1, power of two; batch_count >= 1).
- * Forward computes X[k] = sum_{j=0}^{N-1} x[j] * exp(-2*pi*i*j*k/N).
- * Inverse computes x[j] = (1/N) * sum_{k=0}^{N-1} X[k] * exp(+2*pi*i*j*k/N).
- * In-place execution (in == out) is permitted; partial overlaps are rejected. */
 sulfur_status sulfur_fft_1d_f32(sulfur_math_context *context,
                                 const sulfur_complexf *in,
                                 sulfur_complexf *out,

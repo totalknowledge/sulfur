@@ -1023,7 +1023,6 @@ sulfur_status sulfur_scheduler_select_devices(sulfur_scheduler *scheduler,
                 ? UINT64_MAX : available + reusable;
             available = plus < cap ? plus : cap;
         }
-        /* Account for resident buffers + staging headroom when device-local is not host-visible. */
         const uint64_t staging_need = largest_buffer_bytes < (64ULL * 1024ULL * 1024ULL)
             ? largest_buffer_bytes : (64ULL * 1024ULL * 1024ULL);
         const bool shared_physical = cand->info.type != SULFUR_DEVICE_TYPE_DISCRETE_GPU;
@@ -1098,7 +1097,6 @@ sulfur_status sulfur_scheduler_select_devices(sulfur_scheduler *scheduler,
         free(eligible_est);
         return SULFUR_STATUS_UNSUPPORTED;
     }
-    /* Drop any trailing devices that would receive zero elements after rounding. */
     while (opened > 1U) {
         const double last_share = (1.0 / eligible_est[opened - 1U]) / total_rate;
         if ((uint64_t)llround((double)element_count * last_share) >= 1U) {
@@ -1463,7 +1461,6 @@ static sulfur_status scheduler_execute(sulfur_scheduler *scheduler,
         bool cap_changed = false;
         (void)scheduler_allocate_assigned_buffers(scheduler, workload, workers, result, 0U,
                                                   &cap_changed);
-        /* Reconcile if any device failed probe buffer allocation before executing probes. */
         uint64_t assigned_probe = 0U;
         for (size_t i = 0U; i < scheduler->count; ++i) {
             if (workers[i].target == 0U) {
@@ -1486,7 +1483,6 @@ static sulfur_status scheduler_execute(sulfur_scheduler *scheduler,
             sulfur_scheduler_plan(&run);
             if (!scheduler_allocate_assigned_buffers(scheduler, workload, workers, result,
                                                      remaining, &cap_changed)) {
-                /* Re-plan remaining elements onto surviving devices if any device failed alloc. */
                 run.next = assigned_probe;
                 for (size_t i = 0U; i < scheduler->count; ++i) {
                     result->devices[i].assigned_elements = result->devices[i].completed_elements;
@@ -1842,7 +1838,6 @@ uint32_t sulfur_scheduler_variant_choose(sulfur_scheduler_policy *policy, uint64
     if (entry == NULL) {
         return candidate_ids[0];
     }
-    /* Bounded exploration: measure each eligible candidate once before selecting lowest cost. */
     for (uint32_t i = 0U; i < candidate_count; ++i) {
         scheduler_variant_candidate *cand = variant_get_candidate(entry, candidate_ids[i], true);
         if (cand != NULL && !cand->unavailable && cand->samples == 0U) {
@@ -1862,7 +1857,6 @@ uint32_t sulfur_scheduler_variant_choose(sulfur_scheduler_policy *policy, uint64
             best_id = candidate_ids[i];
         }
     }
-    /* Re-measure a candidate once warm if its sole sample had cold-start allocation/clock bias. */
     for (uint32_t i = 0U; i < candidate_count; ++i) {
         const scheduler_variant_candidate *cand =
             variant_get_candidate(entry, candidate_ids[i], false);

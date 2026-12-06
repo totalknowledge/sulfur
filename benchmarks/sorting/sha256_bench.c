@@ -207,7 +207,6 @@ static bool sha256_prepare(const bench_config *cfg, void **bench_ctx, bench_work
         memcpy(ctx->buffer + (size_t)w, &v, (size_t)(ctx->buffer_bytes - w));
     }
 
-    /* Reference digests via pure-integer native-single FIPS 180-4 SHA-256. */
     if (variable) {
         for (uint64_t i = 0U; i < msg_count; ++i) {
             const uint64_t len = ctx->lengths[i];
@@ -231,7 +230,6 @@ static bool sha256_prepare(const bench_config *cfg, void **bench_ctx, bench_work
                  (unsigned long long)msg_count, msg_len,
                  (unsigned long long)ctx->total_input_bytes);
     }
-    /* SHA-256 is strictly integer-only regardless of --precision. */
     snprintf(info->precision_label, sizeof(info->precision_label), "u32");
     info->primary_work = (double)msg_count * 1.0e-6;
     snprintf(info->primary_unit, sizeof(info->primary_unit), "MHash/s");
@@ -313,7 +311,6 @@ static bool sha256_plan_gpu_buffers(const sha256_bench_ctx *ctx, sha256_bench_be
         return be->chunk_meta != NULL;
     }
 
-    /* Variable-length mode: single-shot if entire buffer & metadata fit in range_cap, else chunked. */
     const uint64_t total_meta_bytes = ctx->message_count * sizeof(bench_sha256_meta);
     const uint64_t total_out_bytes = ctx->message_count * sizeof(sulfur_sha256_digest);
     if (ctx->aligned_buffer_bytes <= range_cap &&

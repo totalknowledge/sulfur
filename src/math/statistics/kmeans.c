@@ -332,9 +332,6 @@ static sulfur_status kmeans_execute_resident(sulfur_math_context *context,
         return status;
     }
 
-    /* Heterogeneous multi-device resident execution:
-     * Each device holds its own points & assignments slice resident across all iterations;
-     * only compact (k * dims) partial sums & (k) counts are exchanged per iteration. */
     uint64_t slice_first[4] = {0};
     uint64_t slice_count[4] = {0};
     uint64_t assigned = 0U;

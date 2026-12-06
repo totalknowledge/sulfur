@@ -652,7 +652,6 @@ static void test_profile_retained_across_exploratory_initial_and_shift(void **st
     sulfur_scheduler_observe(&devices[0], 4096U, 0.0005, 0.0010, 0.0008, 0.0004, true);
     sulfur_scheduler_observe(&devices[1], 61440U, 0.0008, 0.0020, 0.0018, 0.0006, true);
 
-    /* 1. Exploratory run must persist profiles instead of returning early. */
     sulfur_scheduler_evaluate(&scheduler, &workload, 7U, workers, &result, true);
     assert_int_equal(devices[0].profile_count, 1U);
     assert_int_equal(devices[1].profile_count, 1U);
@@ -661,19 +660,16 @@ static void test_profile_retained_across_exploratory_initial_and_shift(void **st
     assert_true(fabs(devices[0].profiles[0].previous_upload - 0.0005) < 1.0e-9);
     assert_true(fabs(devices[0].profiles[0].previous_readback - 0.0004) < 1.0e-9);
 
-    /* 2. Initial warm run (warm_runs == 0) must also persist updated profiles. */
     sulfur_scheduler_observe(&devices[0], 16384U, 0.0009, 0.0025, 0.0022, 0.0007, true);
     sulfur_scheduler_evaluate(&scheduler, &workload, 7U, workers, &result, false);
     assert_int_equal(devices[0].profiles[0].samples, 2U);
     assert_int_equal(devices[0].profiles[0].element_count, 16384U);
 
-    /* 3. Sustained shift must also persist updated profiles. */
     devices[0].shift_streak = 4;
     sulfur_scheduler_observe(&devices[0], 32768U, 0.0015, 0.0050, 0.0045, 0.0012, true);
     sulfur_scheduler_evaluate(&scheduler, &workload, 7U, workers, &result, false);
     assert_int_equal(devices[0].profiles[0].samples, 3U);
 
-    /* 4. Switching away and reloading restores element count and transfer observations. */
     const double saved_up = devices[0].previous_upload;
     const double saved_dn = devices[0].previous_readback;
     const uint64_t saved_elems = devices[0].previous_profile_elements;
@@ -731,7 +727,6 @@ static void test_alternating_workloads_and_program_identity(void **state)
         .execution_seconds = 0.006, .device_result_count = 2U, .devices = det_b,
     };
 
-    /* Alternate A -> B -> A -> B and verify independent histories and profiles survive. */
     sulfur_scheduler_profile_load(&devices[0], &prog_a, 1U, 10U);
     sulfur_scheduler_observe(&devices[0], 90000U, 0.0005, 0.0030, 0.0028, 0.0005, true);
     sulfur_scheduler_evaluate(&scheduler, &wl_a, 10U, workers, &res_a, false);
@@ -744,14 +739,12 @@ static void test_alternating_workloads_and_program_identity(void **state)
     assert_true(fabs(scheduler.histories[0].best_shares[0] - 0.90) < 1.0e-6);
     assert_true(fabs(scheduler.histories[1].best_shares[0] - 0.25) < 1.0e-6);
 
-    /* Switching back to A preserves A's warm_runs, best_shares, and profile samples. */
     sulfur_scheduler_profile_load(&devices[0], &prog_a, 1U, 10U);
     assert_int_equal(devices[0].profile_samples, 1U);
     sulfur_scheduler_evaluate(&scheduler, &wl_a, 10U, workers, &res_a, false);
     assert_int_equal(scheduler.histories[0].warm_runs, 2U);
     assert_int_equal(scheduler.histories[1].warm_runs, 1U);
 
-    /* Simulated pointer reuse with a new program ID must never match stale profile. */
     prog_a.id = 999U;
     sulfur_scheduler_profile_load(&devices[0], &prog_a, 1U, 10U);
     assert_int_equal(devices[0].profile_samples, 0U);
@@ -764,7 +757,6 @@ static void test_resident_selector_element_count_and_device_cap(void **state)
         .id = 301U,
         .local_size = {64U, 1U, 1U},
     };
-    /* Build 20 synthetic devices (> old 16 cap) with real measured resident profiles. */
     sulfur_scheduler_device devs[20] = {0};
     for (size_t i = 0U; i < 20U; ++i) {
         devs[i].info.type = SULFUR_DEVICE_TYPE_DISCRETE_GPU;
@@ -779,7 +771,6 @@ static void test_resident_selector_element_count_and_device_cap(void **state)
         devs[i].info.memory_heaps[0].available = true;
         devs[i].info.memory_heaps[0].device_local = true;
         devs[i].info.memory_heaps[0].size = 1ULL << 32U;
-        /* Mark device as already open with non-NULL dummy pointer so open isn't invoked. */
         devs[i].device = (sulfur_device *)(uintptr_t)(i + 1U);
         devs[i].profiles[0] = (sulfur_scheduler_profile){
             .program_id = prog.id,
@@ -793,22 +784,17 @@ static void test_resident_selector_element_count_and_device_cap(void **state)
         };
         devs[i].profile_count = 1U;
     }
-    /* Device 0: high fixed overhead, ultra-fast per element (wins for large element_count). */
     devs[0].profiles[0].fixed_seconds = 0.010;
     devs[0].profiles[0].variable_seconds_per_element = 1.0e-9;
     devs[0].profiles[0].seconds_per_element = 1.0e-9;
-    /* Device 18 (>16!): tiny fixed overhead, slower per element (wins for small element_count). */
     devs[18].profiles[0].fixed_seconds = 0.0001;
     devs[18].profiles[0].variable_seconds_per_element = 1.0e-6;
     devs[18].profiles[0].seconds_per_element = 1.0e-6;
 
     sulfur_scheduler scheduler = {.devices = devs, .count = 20U};
-    /* Note: dev->device is fake, so prevent sulfur_device_memory_stats call by keeping NULL
-     * and testing device-selection logic cleanly: */
     for (size_t i = 0U; i < 20U; ++i) {
         devs[i].device = NULL;
     }
-    /* Test cost estimation directly through profile lookup with real element_count scaling. */
     sulfur_scheduler_profile_load(&devs[0], &prog, 55U, SULFUR_SCHEDULER_RESIDENT_LAYOUT);
     sulfur_scheduler_profile_load(&devs[18], &prog, 55U, SULFUR_SCHEDULER_RESIDENT_LAYOUT);
     const double d0_small = sulfur_scheduler_cost(&devs[0], 16U);
@@ -841,7 +827,6 @@ static void test_native_worker_pool_behavior(void **state)
     assert_non_null(pool);
     assert_int_equal(sulfur_native_pool_size(pool), 4U);
 
-    /* Zero items and small min_items clamping */
     uint64_t buf[1024] = {0};
     pool_test_state st = {.slots = buf};
     assert_int_equal(sulfur_native_pool_parallel_for(pool, 0U, 1U, pool_test_fn, &st), 0U);
@@ -850,7 +835,6 @@ static void test_native_worker_pool_behavior(void **state)
         assert_int_equal(buf[i], i * 3U + 7U);
     }
 
-    /* Multi-worker reuse across repeated calls */
     memset(buf, 0, sizeof(buf));
     memset(st.worker_hits, 0, sizeof(st.worker_hits));
     for (uint32_t rep = 0U; rep < 3U; ++rep) {

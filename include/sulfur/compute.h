@@ -72,21 +72,15 @@ typedef struct sulfur_compute_batch {
     const sulfur_compute_stage *stages;
     uint32_t stage_count;
     bool measure_stages;
-    /* Optional caller-supplied output array populated by sulfur_compute_execute_batch
-     * when measure_stages is true. Ignored by sulfur_compute_submit_batch; use
-     * sulfur_compute_execution_stage_times after sulfur_compute_wait for async batches. */
     double *stage_device_seconds;
     uint32_t stage_device_capacity;
 } sulfur_compute_batch;
 
 typedef struct sulfur_compute_timing {
-    /* Submission through fence completion for both synchronous and asynchronous calls. */
     double host_seconds;
     double device_seconds;
     bool device_time_available;
-    /* Validation, resource acquisition, command recording, and queue submission. */
     double preparation_seconds;
-    /* Full sulfur_compute_execute call, including cleanup; zero after submit/wait. */
     double complete_host_seconds;
     double resource_acquisition_seconds;
     double descriptor_seconds;
@@ -100,7 +94,6 @@ typedef struct sulfur_compute_timing {
 } sulfur_compute_timing;
 
 typedef struct sulfur_compute_resource_stats {
-    /* Cumulative counts for one logical device's lifetime. */
     uint64_t descriptor_pool_creations;
     uint64_t descriptor_set_allocations;
     uint64_t descriptor_set_reuses;

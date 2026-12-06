@@ -286,7 +286,6 @@ void main()
     const uint block = gl_WorkGroupID.x;
 
     if (params.phase == 0u) {
-        /* Phase 0: Privatized workgroup histogram -> SoA scan_in[bin * blocks + block] */
         if (lane == 0u) {
             s_nan_flag = 0u;
         }
@@ -344,7 +343,6 @@ void main()
             atomicOr(scan_sums[0], 1u);
         }
     } else if (params.phase == 1u) {
-        /* Phase 1: Parallel Blelloch exclusive prefix scan of 1024 uint32s per workgroup */
         const uint base = block * 1024u;
         for (uint j = 0u; j < 4u; ++j) {
             const uint off = j * 256u + lane;
@@ -421,7 +419,6 @@ void main()
             }
         }
     } else if (params.phase == 2u) {
-        /* Phase 2: Add scanned block offset back to each 1024-element tile */
         if (block == 0u) {
             return;
         }
@@ -434,7 +431,6 @@ void main()
             }
         }
     } else {
-        /* Phase 3: Parallel stable local radix sort in shared memory + coalesced global scatter */
         const uint base = block * 1024u;
         const uint valid_count = params.count > base ? min(1024u, params.count - base) : 0u;
         for (uint j = 0u; j < 4u; ++j) {

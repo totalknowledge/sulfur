@@ -487,7 +487,6 @@ static void intersect_verify(void *raw_ctx, bench_backend_id backend, void *raw_
                 if (e > tol) ok = false;
             }
         }
-        /* Allow rare grazing-edge FP32 tie (<0.05% of rays) only for FP32 */
         const uint64_t max_grazing = ctx->fp64 ? 0U : (ctx->ray_count / 2000U + 1U);
         if (mismatches > max_grazing) {
             ok = false;

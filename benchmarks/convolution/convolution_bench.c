@@ -524,7 +524,6 @@ static void conv_verify(void *raw_ctx, bench_backend_id backend, void *raw_be,
         }
     }
     if (ctx->ref_out == NULL && ok && ctx->passes == 1U) {
-        /* Exact 2D separable spot check on corners, borders, and interior */
         const int w = (int)ctx->width, h = (int)ctx->height, r = (int)ctx->radius;
         uint64_t rng = ctx->cfg.seed ^ 0x5077C4ECULL;
         for (uint32_t s = 0U; s < 512U; ++s) {

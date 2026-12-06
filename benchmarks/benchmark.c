@@ -1630,7 +1630,6 @@ static bool execute_single_benchmark(const bench_descriptor *desc, const bench_c
     }
 
     bool all_ok = true;
-    /* Warm-up pass (records cold time on first execution) */
     for (uint32_t b = 0U; b < BENCH_BACKEND_COUNT; ++b) {
         if (!cfg->backend_enabled[b] || !rec->results[b].supported) {
             continue;
@@ -1652,7 +1651,6 @@ static bool execute_single_benchmark(const bench_descriptor *desc, const bench_c
         }
     }
 
-    /* Alternating measured runs across enabled backends */
     for (uint32_t r = 0U; r < cfg->repeat; ++r) {
         for (uint32_t b = 0U; b < BENCH_BACKEND_COUNT; ++b) {
             if (!cfg->backend_enabled[b] || !rec->results[b].supported) {
@@ -1685,7 +1683,6 @@ static bool execute_single_benchmark(const bench_descriptor *desc, const bench_c
         }
     }
 
-    /* Verify and compute statistics */
     for (uint32_t b = 0U; b < BENCH_BACKEND_COUNT; ++b) {
         if (!cfg->backend_enabled[b] || !rec->results[b].executed) {
             continue;

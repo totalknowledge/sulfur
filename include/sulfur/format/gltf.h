@@ -175,23 +175,15 @@ typedef struct sulfur_gltf_accessor_info {
     bool normalized;
 } sulfur_gltf_accessor_info;
 
-/* Zero limits take defaults. Loaders copy memory input and return a null document on error.
- * Memory loads require callbacks for external buffers. File loads default to the source directory.
- * Calls are synchronous. A blocking resolver must handle its own cooperative cancellation.
- * Cancellation callbacks and their user data remain valid while the document is used. */
 void sulfur_gltf_config_default(sulfur_gltf_config *config);
 sulfur_status sulfur_gltf_document_load_file(const char *path, const sulfur_gltf_config *config,
     sulfur_gltf_diagnostic *diagnostic, sulfur_gltf_document **document);
 sulfur_status sulfur_gltf_document_load_memory(const void *data, size_t size, const char *source,
     const sulfur_gltf_config *config, sulfur_gltf_diagnostic *diagnostic, sulfur_gltf_document **document);
 
-/* Successful loads validate core data. A required unsupported extension is reported here while
- * the document remains inspectable. The optional warning returned by get_diagnostic is borrowed. */
 sulfur_status sulfur_gltf_document_validate(const sulfur_gltf_document *document, sulfur_gltf_diagnostic *diagnostic);
 const sulfur_gltf_diagnostic *sulfur_gltf_get_diagnostic(const sulfur_gltf_document *document);
 
-/* Views and strings are borrowed until document destruction. Concurrent readers may share an
- * immutable document as long as destruction and resolver-owned buffer changes are excluded. */
 const sulfur_gltf_info *sulfur_gltf_get_info(const sulfur_gltf_document *document);
 const char *sulfur_gltf_get_json(const sulfur_gltf_document *document, size_t *size);
 const char *sulfur_gltf_get_extension(const sulfur_gltf_document *document, bool required, size_t index);
@@ -214,9 +206,6 @@ sulfur_status sulfur_gltf_get_buffer_view(const sulfur_gltf_document *document, 
 sulfur_status sulfur_gltf_get_accessor(const sulfur_gltf_document *document, size_t index,
     sulfur_gltf_accessor_info *info);
 
-/* Capacity is in scalar components. Matrices are column-major without padding.
- * Raw doubles preserve every core component exactly, including unsigned 32-bit values.
- * f32 applies authored normalization. u32 accepts unsigned integer components only. */
 sulfur_status sulfur_gltf_accessor_read_f32(const sulfur_gltf_document *document, size_t accessor,
     size_t first, size_t count, float *output, size_t capacity);
 sulfur_status sulfur_gltf_accessor_read_u32(const sulfur_gltf_document *document, size_t accessor,
@@ -225,12 +214,8 @@ sulfur_status sulfur_gltf_accessor_read_raw(const sulfur_gltf_document *document
     size_t first, size_t count, double *output, size_t capacity);
 sulfur_status sulfur_gltf_build_mesh(const sulfur_gltf_document *document, size_t index,
     const sulfur_mesh_limits *limits, sulfur_gltf_diagnostic *diagnostic, sulfur_mesh **mesh);
-/* Pass SULFUR_GLTF_NO_INDEX to select the authored default or the first scene.
- * The returned Scene owns its resources independently of the source document. */
 sulfur_status sulfur_gltf_build_scene(const sulfur_gltf_document *document, size_t selection,
     sulfur_gltf_diagnostic *diagnostic, sulfur_scene **scene);
-/* Source associations are borrowed from the returned Scene. Node records are
- * indexed by definition index. Channels retain their original document indices. */
 sulfur_status sulfur_gltf_build_scene_with_sources(const sulfur_gltf_document *document, size_t selection,
     sulfur_gltf_diagnostic *diagnostic, sulfur_scene **scene, const sulfur_gltf_scene_sources **sources);
 void sulfur_gltf_document_destroy(sulfur_gltf_document *document);

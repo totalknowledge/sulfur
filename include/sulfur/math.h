@@ -1,31 +1,6 @@
 #ifndef SULFUR_MATH_H
 #define SULFUR_MATH_H
 
-/*
- * Sulfur Mathematics Library
- *
- * Link //:sulfur_math_native for scalar, vector, matrix, quaternion, transform,
- * coordinate and native geometry operations that take no execution context.
- * Context-taking operations, even when called with NULL, require //:sulfur.
- * Full computational modules such as reduction, solvers and physics also use //:sulfur.
- *
- * Conventions:
- * - Coordinate system: right-handed 3D Cartesian (+X right, +Y up, +Z out of page).
- * - Matrix storage: row-major (element (r, c) at index r * cols + c).
- * - Multiplication: column-vector convention (v' = M * v); matrix composition A * B
- *   applies B first and then A: (A * B) * v = A * (B * v).
- * - Angles: radians. Positive rotation follows the right-hand rule around the axis.
- * - Quaternions: (x, y, z, w) with vector part (x, y, z) and scalar part w; identity
- *   is (0, 0, 0, 1). Quaternion product q1 * q2 applies q2 first and then q1.
- * - Floating-point comparisons: approx_equal returns false for NaN, true for matching
- *   signed infinities, and checks |a - b| <= abs_tol + rel_tol * max(|a|, |b|).
- * - Numerical integrity: requested precision (FP32/FP64) is never silently reduced.
- *   In-place aliasing (output == input) is permitted for element-wise array ops;
- *   partial overlaps are rejected with SULFUR_STATUS_INVALID_ARGUMENT.
- * - Data residency: bulk operations operate on host-resident storage and reuse
- *   internal scheduler pipelines and device buffers across invocations on a context.
- *   Transparent cross-operation device-resident scheduling is not implemented.
- */
 
 #include <sulfur/math/types.h>
 
@@ -41,7 +16,6 @@ typedef enum sulfur_math_execution_path {
 
 typedef struct sulfur_math_diagnostics {
     sulfur_math_execution_path path;
-    /* Complete public operation for multi-stage scheduled operations. */
     double elapsed_seconds;
     double initialization_seconds;
     double upload_seconds;
@@ -57,7 +31,6 @@ typedef struct sulfur_math_diagnostics {
     uint64_t buffer_reuses;
     uint64_t worker_creations;
     uint64_t peak_allocated_bytes;
-    /* Sums of per-device Sulfur allocations; shared physical memory may overlap. */
     uint64_t retained_allocated_bytes;
     uint64_t active_buffer_bytes;
     uint64_t cached_buffer_bytes;

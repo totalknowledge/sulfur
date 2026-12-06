@@ -366,7 +366,7 @@ uint64_t sulfur_math_workload_key(sulfur_math_op_class op_class,
 {
     const uint64_t eb = math_log2_bucket(elements);
     const uint64_t ab = math_log2_bucket(aux_dim);
-    uint64_t k = 0x5354524154ULL; /* "STRAT" namespace distinct from module variant keys */
+    uint64_t k = 0x5354524154ULL;
     k = (k * 1099511628211ULL) ^ (uint64_t)op_class;
     k = (k * 1099511628211ULL) ^ (uint64_t)sub_op;
     k = (k * 1099511628211ULL) ^ (uint64_t)type;

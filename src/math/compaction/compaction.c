@@ -470,7 +470,6 @@ static sulfur_status compact_execute_gpu(sulfur_math_context *context, sulfur_ma
     uint64_t up_bytes = 0U;
     uint64_t dn_bytes = 0U;
 
-    /* Upload all device slices before any output write so out == in is always safe. */
     for (size_t i = 0U; i < dev_count && status == SULFUR_STATUS_SUCCESS; ++i) {
         const void *slice_ptr = (const char *)upload_src + (size_t)(plans[i].slice_first * esz);
         status = sulfur_scheduler_resident_upload(context->scheduler, plans[i].dev_index, 0U,
@@ -503,13 +502,11 @@ static sulfur_status compact_execute_gpu(sulfur_math_context *context, sulfur_ma
         const uint32_t g1 = (uint32_t)plans[i].g1;
         const uint32_t ocap = (uint32_t)plans[i].slice_out_cap;
 
-        /* Mode 0: predicate evaluation -> packed flags + per-workgroup counts in bufs[3] */
         append_compact_stage(&plans[i], type, sc, nb, COMPACT_MODE_PREDICATE, op, ocap,
                              thresh_a, thresh_b,
                              plans[i].bufs[3], plans[i].offsets_bytes,
                              plans[i].bufs[6], sizeof(uint32_t), wg_blocks);
 
-        /* Mode 1/2: hierarchical exclusive prefix scan; final total always lands in bufs[6][0] */
         if (g0 == 1U) {
             append_compact_stage(&plans[i], type, nb, 1U, COMPACT_MODE_SCAN_BLOCKS, op, ocap,
                                  thresh_a, thresh_b,
@@ -551,7 +548,6 @@ static sulfur_status compact_execute_gpu(sulfur_math_context *context, sulfur_ma
                                  plans[i].bufs[4], plans[i].sums0_bytes, wg_g0);
         }
 
-        /* Mode 3: workgroup-local exclusive scan of flags + ordered scatter */
         if (ocap > 0U) {
             append_compact_stage(&plans[i], type, sc, nb, COMPACT_MODE_SCATTER, op, ocap,
                                  thresh_a, thresh_b,

@@ -54,9 +54,6 @@ typedef enum sulfur_embed_byte_order {
 
 #define SULFUR_EMBED_MAX_DIMENSIONS 32U
 
-/* CPU-accessible storage. Offset is from data to the first logical element.
- * Strides are in bytes and may be negative. NULL strides mean packed row-major.
- * The exporter synchronizes access and keeps storage live through its last use. */
 typedef struct sulfur_embed_buffer {
     void *data;
     size_t size;
@@ -100,9 +97,6 @@ size_t sulfur_embed_element_size(sulfur_embed_element element);
 sulfur_status sulfur_embed_buffer_validate(const sulfur_embed_buffer *buffer);
 sulfur_status sulfur_embed_buffer_contiguous(const sulfur_embed_buffer *buffer, size_t *bytes);
 
-/* Zero initialization makes a null value. Plain assignment borrows; retain creates
- * an owned reference or copies borrowed data. Outputs must be empty. Release on
- * the originating runtime thread when a value contains runtime-owned objects. */
 sulfur_status sulfur_embed_value_retain(const sulfur_embed_value *value, sulfur_embed_value *retained);
 void sulfur_embed_value_release(sulfur_embed_value *value);
 sulfur_status sulfur_embed_value_own(sulfur_embed_value *value,

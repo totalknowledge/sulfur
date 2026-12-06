@@ -378,7 +378,6 @@ static void test_convolution_aliasing_and_edge_cases(void **state)
 {
     (void)state;
     const uint32_t radii[] = {0U, 1U, 15U, 16U, 17U, 20U};
-    /* Image smaller than kernel diameter (5x7) + irregular dimensions */
     const uint32_t w = 5U;
     const uint32_t h = 7U;
     const size_t n = (size_t)w * (size_t)h;
@@ -417,7 +416,6 @@ static void test_convolution_aliasing_and_edge_cases(void **state)
             }
         }
     }
-    /* Partial overlap must be explicitly rejected */
     float overlap_buf[64] = {0};
     double overlap_buf_d[64] = {0};
     assert_int_equal(sulfur_convolve_gaussian_2d_f32(
@@ -469,7 +467,6 @@ static int cmp_f64_total_ref(const void *a, const void *b)
 static void test_sorting_comprehensive(void **state)
 {
     (void)state;
-    /* Invalid arguments */
     uint32_t dummy32 = 1U;
     uint64_t dummy64 = 1U;
     float dummyf = 1.0f;
@@ -483,7 +480,6 @@ static void test_sorting_comprehensive(void **state)
     assert_int_equal(sulfur_sort_f64(NULL, NULL, 4U), SULFUR_STATUS_INVALID_ARGUMENT);
     assert_int_equal(sulfur_sort_f64(NULL, &dummyd, 0U), SULFUR_STATUS_INVALID_ARGUMENT);
 
-    /* NaN rejection preserves input unmodified */
     float f_nan[5] = {5.0f, -1.0f, 3.0f, -NAN, 2.0f};
     float f_nan_copy[5];
     memcpy(f_nan_copy, f_nan, sizeof(f_nan));
@@ -500,7 +496,6 @@ static void test_sorting_comprehensive(void **state)
     double single_dnan = -NAN;
     assert_int_equal(sulfur_sort_f64(NULL, &single_dnan, 1U), SULFUR_STATUS_INVALID_ARGUMENT);
 
-    /* Exact IEEE-754 total ordering: -Inf < -max < -subnormal < -0.0 < +0.0 < +subnormal < +Inf */
     float f_special[] = {
         INFINITY, 0.0f, -0.0f, -INFINITY, FLT_TRUE_MIN, -FLT_TRUE_MIN,
         FLT_MAX, -FLT_MAX, 1.0f, -1.0f, 0.0f, -0.0f,
@@ -523,7 +518,6 @@ static void test_sorting_comprehensive(void **state)
     assert_int_equal(sulfur_sort_f64(NULL, d_special, d_sp_n), SULFUR_STATUS_SUCCESS);
     assert_memory_equal(d_special, d_special_ref, sizeof(d_special));
 
-    /* 64-bit high/low word boundary values */
     uint64_t u64_edges[] = {
         UINT64_MAX, 0ULL, 0x0000000200000000ULL, 0x00000001FFFFFFFFULL,
         0x0000000100000000ULL, 0x00000000FFFFFFFFULL, 0xFFFFFFFF00000000ULL,
@@ -536,7 +530,6 @@ static void test_sorting_comprehensive(void **state)
     assert_int_equal(sulfur_sort_u64(NULL, u64_edges, u64_en), SULFUR_STATUS_SUCCESS);
     assert_memory_equal(u64_edges, u64_edges_ref, sizeof(u64_edges));
 
-    /* Sizes & distributions across all 4 types */
     const uint64_t sizes[] = {1U, 2U, 17U, 256U, 1024U, 1025U, 4097U};
     for (size_t si = 0U; si < sizeof(sizes) / sizeof(sizes[0]); ++si) {
         const uint64_t n = sizes[si];
@@ -558,13 +551,13 @@ static void test_sorting_comprehensive(void **state)
             for (uint64_t i = 0U; i < n; ++i) {
                 rng = rng * 6364136223846793005ULL + 1442695040888963407ULL;
                 uint64_t v = rng;
-                if (dist == 1U) v = i; /* sorted */
-                else if (dist == 2U) v = n - 1U - i; /* reverse */
-                else if (dist == 3U) v = (i % 64U == 0U) ? (rng % n) : i; /* nearly sorted */
-                else if (dist == 4U) v = 0x4242424242424242ULL; /* identical */
-                else if (dist == 5U) v = rng % 7U; /* many duplicates */
-                else if (dist == 6U) v = 0xAABBCC0000000000ULL | (rng & 0xFFU); /* skewed radix */
-                else if (dist == 7U) v = (i & 1U) ? UINT64_MAX : 0ULL; /* alternating min/max */
+                if (dist == 1U) v = i;
+                else if (dist == 2U) v = n - 1U - i;
+                else if (dist == 3U) v = (i % 64U == 0U) ? (rng % n) : i;
+                else if (dist == 4U) v = 0x4242424242424242ULL;
+                else if (dist == 5U) v = rng % 7U;
+                else if (dist == 6U) v = 0xAABBCC0000000000ULL | (rng & 0xFFU);
+                else if (dist == 7U) v = (i & 1U) ? UINT64_MAX : 0ULL;
 
                 u32_a[i] = u32_r[i] = (uint32_t)v;
                 u64_a[i] = u64_r[i] = v;
@@ -712,7 +705,6 @@ static void test_parallel_integer_and_strategy_regressions(void **state)
         a32[i] = (int32_t)((i % 100U) + 1U);
         b32[i] = (int32_t)((i % 50U) + 1U);
     }
-    /* Repeated calls allow strategy exploration to exercise native-multi cleanly. */
     for (uint32_t r = 0U; r < 4U; ++r) {
         assert_int_equal(sulfur_array_add_i32(ctx, a32, b32, o32, n), SULFUR_STATUS_SUCCESS);
     }
@@ -720,7 +712,6 @@ static void test_parallel_integer_and_strategy_regressions(void **state)
         assert_int_equal(o32[i], a32[i] + b32[i]);
     }
 
-    /* Overflow in a later parallel chunk must be detected deterministically. */
     a32[n - 17U] = INT32_MAX;
     b32[n - 17U] = 1;
     assert_int_equal(sulfur_array_add_i32(ctx, a32, b32, o32, n), SULFUR_STATUS_INVALID_RANGE);
@@ -728,7 +719,6 @@ static void test_parallel_integer_and_strategy_regressions(void **state)
     b32[n - 17U] = 0;
     assert_int_equal(sulfur_array_div_i32(ctx, a32, b32, o32, n), SULFUR_STATUS_INVALID_RANGE);
 
-    /* Exact sequential-prefix signed sum overflow in a later chunk ([INT32_MAX, 1, -1]). */
     memset(a32, 0, n * sizeof(int32_t));
     a32[n - 100U] = INT32_MAX;
     a32[n - 99U] = 1;
@@ -737,7 +727,6 @@ static void test_parallel_integer_and_strategy_regressions(void **state)
     for (uint32_t r = 0U; r < 3U; ++r) {
         assert_int_equal(sulfur_reduce_sum_i32(ctx, a32, n, &sum32), SULFUR_STATUS_INVALID_RANGE);
     }
-    /* Without intermediate overflow, sum succeeds and equals exact value. */
     a32[n - 100U] = 100;
     a32[n - 99U] = 200;
     a32[n - 98U] = -50;
@@ -746,7 +735,6 @@ static void test_parallel_integer_and_strategy_regressions(void **state)
         assert_int_equal(sum32, 250);
     }
 
-    /* Diagnostics must report selection_reason and native_workers >= 1. */
     sulfur_math_diagnostics diag = {0};
     assert_int_equal(sulfur_math_last_diagnostics(ctx, &diag), SULFUR_STATUS_SUCCESS);
     assert_true(diag.native_workers >= 1U);

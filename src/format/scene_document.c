@@ -133,7 +133,6 @@ static bool obj_statement(const char *line, size_t length)
     return false;
 }
 
-/* OBJ has no signature, so text qualifies when its first statement is an OBJ keyword. */
 static bool starts_obj(const char *bytes, size_t size)
 {
     size_t i = 0;
@@ -205,7 +204,6 @@ sulfur_status sulfur_scene_document_identify(const void *data, size_t size, cons
         ++first;
     }
     const sulfur_scene_document_format suffix = identify_suffix(source);
-    /* X3D XML is Sulfur's only XML scene encoding. */
     if ((size >= 2U && ((memcmp(bytes, "\xff\xfe", 2U) == 0) ||
         (memcmp(bytes, "\xfe\xff", 2U) == 0) || (bytes[0] == 0 && bytes[1] == '<'))) ||
         (first < size && bytes[first] == '<')) {
@@ -656,7 +654,6 @@ static bool is_viewpoint(const sulfur_scene_asset *asset, uint32_t occurrence)
     return asset->nodes[occurrence].camera != UINT32_MAX && sulfur_scene_occurrence_exists(asset, occurrence);
 }
 
-/* Model viewpoints are the camera occurrences in occurrence order. */
 static uint32_t model_viewpoint(const sulfur_scene_asset *asset, uint32_t index)
 {
     for (uint32_t occurrence = 0; occurrence < asset->node_count; ++occurrence) {
@@ -667,7 +664,6 @@ static uint32_t model_viewpoint(const sulfur_scene_asset *asset, uint32_t index)
     return UINT32_MAX;
 }
 
-/* The authored initial viewpoint, otherwise the first camera, as the formats' default camera. */
 static uint32_t model_initial_occurrence(const sulfur_scene_asset *asset)
 {
     const uint32_t bound = asset->initial_bindings[SULFUR_SCENE_BIND_VIEWPOINT];
@@ -1002,7 +998,6 @@ sulfur_status sulfur_scene_document_runtime_pointer(sulfur_scene_document_runtim
         SULFUR_STATUS_SUCCESS;
 }
 
-/* Sulfur input reports keyboard controls by their evdev key codes. */
 static sulfur_x3d_key_action x3d_key_action(size_t key)
 {
     if (key >= KEY_F1 && key <= KEY_F10) {

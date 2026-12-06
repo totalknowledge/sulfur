@@ -109,3 +109,4 @@ pre { overflow-x: auto; padding: 1rem; tab-size: 4; }
 .demo { margin: 2rem 0; }
 .demo img { display: block; width: 100%; border: 1px solid var(--line); border-radius: .4rem; }
 .demo figcaption { color: var(--muted); margin-top: .5rem; font-size: .9rem; }
+.prose h1.api-header { font-family: var(--mono); font-size: clamp(1.3rem, 3.5vw, 2.4rem); overflow-wrap: anywhere; }

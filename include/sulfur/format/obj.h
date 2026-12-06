@@ -24,8 +24,6 @@ typedef struct sulfur_obj_resource {
     void *user;
 } sulfur_obj_resource;
 
-/* The path is normalized and relative to the asset root. On success the bytes
- * remain valid until release, or until load returns when release is NULL. */
 typedef sulfur_status (*sulfur_obj_resolve_fn)(const char *path, size_t max_bytes,
     void *user, sulfur_obj_resource *resource);
 
@@ -78,10 +76,7 @@ sulfur_status sulfur_mtl_load_file(const char *path, const sulfur_obj_config *co
     sulfur_obj_diagnostic *diagnostic, sulfur_obj **library);
 sulfur_status sulfur_mtl_load_memory(const void *data, size_t size, const char *source_name,
     const sulfur_obj_config *config, sulfur_obj_diagnostic *diagnostic, sulfur_obj **library);
-/* The asset and all of its members remain borrowed until sulfur_obj_destroy. */
 const sulfur_mesh_asset *sulfur_obj_get_mesh(const sulfur_obj *obj);
-/* Returns distinct mtllib references in source order. Paths are root-relative
- * when resolved and otherwise use their original spelling. */
 const char *const *sulfur_obj_get_material_libraries(const sulfur_obj *obj, uint32_t *count);
 void sulfur_obj_destroy(sulfur_obj *obj);
 

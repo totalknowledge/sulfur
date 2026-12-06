@@ -806,7 +806,6 @@ static void test_virtual_pane_contracts_and_feedback_loops(void **state)
     const sulfur_graphics_color white = {1.0f, 1.0f, 1.0f, 1.0f};
     const uint8_t pixel[4] = {255U, 255U, 255U, 255U};
 
-    /* Invalid arguments and virtual pane metadata contracts. */
     sulfur_pane *created = NULL;
     assert_int_equal(sulfur_pane_create_virtual(NULL, 64U, 64U, &created),
                      SULFUR_STATUS_INVALID_ARGUMENT);
@@ -827,41 +826,35 @@ static void test_virtual_pane_contracts_and_feedback_loops(void **state)
     assert_int_equal(sulfur_pane_set_visible(&vp1, false),
                      SULFUR_STATUS_UNSUPPORTED);
 
-    /* Borrowed offscreen texture cannot be directly destroyed or CPU-updated. */
     assert_int_equal(sulfur_graphics_texture_destroy(&vp1_tex),
                      SULFUR_STATUS_INVALID_ARGUMENT);
     assert_int_equal(sulfur_graphics_texture_update(&vp1_tex,
                      (sulfur_graphics_image_region){0U, 0U, 1U, 1U}, pixel),
                      SULFUR_STATUS_INVALID_ARGUMENT);
 
-    /* Direct self-feedback (vp1 -> vp1) must be rejected. */
     assert_int_equal(sulfur_graphics_begin(&vp1_target, 128U, 128U, 1U),
                      SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_graphics_draw_textured(&vp1_target, &quad, &vp1_tex,
                      NULL, SULFUR_GRAPHICS_FILTER_LINEAR, white),
                      SULFUR_STATUS_INVALID_ARGUMENT);
 
-    /* Sampling vp1 while vp1 is still active (concurrent / cyclic feedback) must be rejected. */
     assert_int_equal(sulfur_graphics_begin(&vp2_target, 128U, 128U, 1U),
                      SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_graphics_draw_textured(&vp2_target, &quad, &vp1_tex,
                      NULL, SULFUR_GRAPHICS_FILTER_LINEAR, white),
                      SULFUR_STATUS_RESOURCE_BUSY);
 
-    /* Once vp1 finishes its frame, vp2 can sample vp1_tex directly. */
     vp1_target.frame_active = false;
     assert_int_equal(sulfur_graphics_draw_textured(&vp2_target, &quad, &vp1_tex,
                      NULL, SULFUR_GRAPHICS_FILTER_LINEAR, white),
                      SULFUR_STATUS_SUCCESS);
     assert_int_equal(vp1_tex.frame_references, 1U);
 
-    /* Starting vp1 while vp2's active frame references vp1_tex must be rejected. */
     assert_int_equal(sulfur_graphics_begin(&vp1_target, 128U, 128U, 1U),
                      SULFUR_STATUS_RESOURCE_BUSY);
     assert_int_equal(sulfur_graphics_target_resize(&vp1_target, 64U, 64U),
                      SULFUR_STATUS_RESOURCE_BUSY);
 
-    /* Releasing vp2's draws frees vp1_tex references. */
     vp2_target.frame_active = false;
     assert_int_equal(sulfur_graphics_begin(&vp2_target, 128U, 128U, 1U),
                      SULFUR_STATUS_SUCCESS);

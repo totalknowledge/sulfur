@@ -219,7 +219,6 @@ typedef enum sulfur_window_event_kind {
 
 typedef struct sulfur_window_event {
     sulfur_window_event_kind kind;
-    /* Borrowed for the callback. Native resources may already be closed. */
     sulfur_window *window;
     sulfur_window_info info;
 } sulfur_window_event;
@@ -229,7 +228,6 @@ extern const sulfur_event_type sulfur_window_event_type;
 void sulfur_window_config_default(sulfur_window_config *config);
 sulfur_status sulfur_window_context_create(sulfur_window_context **context);
 void sulfur_window_context_destroy(sulfur_window_context *context);
-/* RESOURCE_BUSY preserves ownership for a later cleanup attempt. */
 sulfur_status sulfur_window_context_destroy_checked(sulfur_window_context *context);
 sulfur_status sulfur_window_context_get_graphics(sulfur_window_context *context,
                                                   sulfur_graphics_context **graphics);
@@ -238,7 +236,6 @@ sulfur_status sulfur_window_wait_events(sulfur_window_context *context);
 sulfur_status sulfur_window_attach_event_loop(sulfur_window_context *context,
                                                sulfur_event_loop *loop);
 sulfur_status sulfur_window_detach_event_loop(sulfur_window_context *context);
-/* Attach borrowed Input to the Window context's existing Event Loop. */
 sulfur_status sulfur_window_attach_input(sulfur_window_context *context,
                                          sulfur_input_context *input);
 sulfur_status sulfur_window_detach_input(sulfur_window_context *context);
@@ -246,7 +243,6 @@ sulfur_status sulfur_window_create(sulfur_window_context *context,
                                    const sulfur_window_config *config,
                                    sulfur_window **window);
 void sulfur_window_destroy(sulfur_window *window);
-/* RESOURCE_BUSY preserves ownership for a later cleanup attempt. */
 sulfur_status sulfur_window_destroy_checked(sulfur_window *window);
 sulfur_status sulfur_window_get_info(const sulfur_window *window,
                                      sulfur_window_info *info);

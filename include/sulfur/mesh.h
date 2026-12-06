@@ -139,7 +139,6 @@ typedef struct sulfur_mesh_material {
     float shininess;
     float opacity;
     sulfur_mesh_shading shading;
-    /* Source illumination code when supplied by the importer. */
     uint32_t illumination;
     sulfur_mesh_map diffuse_map;
     sulfur_mesh_map opacity_map;
@@ -185,8 +184,6 @@ typedef enum sulfur_mesh_attribute_kind {
     SULFUR_MESH_COLOR,
 } sulfur_mesh_attribute_kind;
 
-/* Texture coordinates are sulfur_vec2f and colors are sulfur_vec4f.
- * Source indices are optional. UINT32_MAX identifies an unauthored value. */
 typedef struct sulfur_mesh_attribute_set {
     sulfur_mesh_attribute_kind kind;
     uint32_t set;
@@ -196,8 +193,6 @@ typedef struct sulfur_mesh_attribute_set {
     const char *name;
 } sulfur_mesh_attribute_set;
 
-/* All arrays are borrowed. Optional vertex arrays may be NULL. A section or
- * map uses UINT32_MAX for the default material or an absent image. */
 typedef struct sulfur_mesh_asset {
     union {
         sulfur_geometry_view geometry;
@@ -225,7 +220,6 @@ typedef struct sulfur_mesh_asset {
     const char *texcoord_name;
 } sulfur_mesh_asset;
 
-/* Direct arrays contain the additional sets. This accessor also resolves set zero. */
 sulfur_status sulfur_mesh_asset_get_attribute_set(const sulfur_mesh_asset *asset, sulfur_mesh_attribute_kind kind,
     uint32_t set, sulfur_mesh_attribute_set *attribute);
 
@@ -234,7 +228,6 @@ sulfur_status sulfur_mesh_material_validate_texcoords(const sulfur_mesh_material
 sulfur_status sulfur_mesh_asset_get_named_texcoords(const sulfur_mesh_asset *asset, const char *name,
     sulfur_mesh_attribute_set *attribute);
 
-/* Compact selected runs in place and return original face and corner indices. */
 sulfur_status sulfur_mesh_compact_polygon_runs(uint32_t *vertices, uint32_t *corner_count,
     uint32_t *sizes, uint32_t *run_count, const bool *keep, uint32_t *faces, uint32_t *corners);
 
@@ -415,16 +408,11 @@ typedef struct sulfur_mesh_mappings {
     const uint32_t *normal_domains;
 } sulfur_mesh_mappings;
 
-/* Maps retained primitive sources into Mesh identities. Free the allocation
- * returned in storage after the mappings are no longer in use. */
 sulfur_status sulfur_mesh_map_primitive_sources(const sulfur_primitive_mesh *mesh, size_t limit,
     sulfur_mesh_mappings *mappings, void **storage, size_t *bytes);
 
-/* Check authored polygon faces against updated positions in the mesh's render vertex order.
- * The mesh must come from a polygon batch with distinct face IDs. Invalid geometry returns INVALID_PROGRAM. */
 sulfur_status sulfur_mesh_validate_polygon_positions(const sulfur_mesh *mesh, const sulfur_vec3f *positions,
     uint32_t vertex_count, bool reverse_winding);
-/* Refresh generated normal domains after polygon positions change. Authored normals are copied from current_normals. */
 sulfur_status sulfur_mesh_deformed_normals(const sulfur_mesh *mesh, const sulfur_vec3f *positions,
     const sulfur_vec3f *current_normals, sulfur_vec3f *normals, uint32_t count);
 sulfur_status sulfur_mesh_map_sparse_offsets(const sulfur_mesh_mappings *mappings, uint32_t source_count,
@@ -501,9 +489,6 @@ sulfur_status sulfur_mesh_asset_recalculate_bounds(sulfur_mesh_asset *asset);
 sulfur_status sulfur_mesh_asset_validate(const sulfur_mesh_asset *asset, const sulfur_mesh_validation *validation,
     sulfur_mesh_quality *quality);
 sulfur_status sulfur_mesh_recalculate_bounds(sulfur_mesh *mesh);
-/* The optional selection has one UV set per section. UINT32_MAX skips a section.
- * With no selection, triangle sections use set zero. The optional returned map
- * is indexed by the new vertex index and is released by the caller with free(). */
 sulfur_status sulfur_mesh_generate_tangents(sulfur_mesh *mesh, const uint32_t *section_uv_sets,
     uint32_t section_count, bool preserve_authored, uint32_t **new_to_old);
 sulfur_status sulfur_mesh_generate_normals(sulfur_mesh *mesh, sulfur_mesh_normal_mode mode, double crease_radians,

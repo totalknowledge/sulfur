@@ -45,8 +45,6 @@ typedef struct sulfur_graphics_mesh_draw {
     float line_width;
 } sulfur_graphics_mesh_draw;
 
-/* Uploads an indexed mesh and its images. The CPU asset may be destroyed after
- * this call returns. All sections share one vertex and one index buffer. */
 sulfur_status sulfur_graphics_mesh_create(sulfur_graphics_context *context,
     const sulfur_mesh_asset *asset, sulfur_graphics_mesh **mesh);
 sulfur_status sulfur_graphics_mesh_create_from_primitive(sulfur_graphics_context *context,
@@ -59,13 +57,9 @@ sulfur_status sulfur_graphics_draw_mesh(sulfur_graphics_target *target,
     const sulfur_graphics_mesh *mesh, const sulfur_graphics_mesh_draw *draw);
 sulfur_status sulfur_graphics_draw_mesh_instances(sulfur_graphics_target *target, const sulfur_graphics_mesh *mesh,
     const sulfur_graphics_mesh_draw *draw, const sulfur_mat4f *models, uint32_t count);
-/* The caller supplies an uploaded mesh or material variant for this
- * occurrence. The draw uses its effective visibility and relative transform. */
 sulfur_status sulfur_graphics_draw_scene_mesh(sulfur_graphics_target *target,
     const sulfur_graphics_mesh *mesh, const sulfur_scene_instance *instance, uint32_t occurrence,
     sulfur_vec3d origin, const sulfur_graphics_mesh_draw *draw);
-/* Resolve evaluated Scene lights in the same coordinate space as mesh draws.
- * A disabled result represents a hidden or inapplicable occurrence. */
 sulfur_status sulfur_graphics_scene_light_prepare(const sulfur_scene_instance *instance,
     uint32_t occurrence, uint32_t recipient, sulfur_vec3d origin, sulfur_graphics_light *light);
 sulfur_status sulfur_graphics_scene_lights(const sulfur_scene_instance *instance, uint32_t recipient,
@@ -90,7 +84,6 @@ sulfur_status sulfur_graphics_scene_environment_replace(const sulfur_scene_insta
     sulfur_graphics_environment *environment);
 sulfur_status sulfur_graphics_scene_environment_lighting(const sulfur_scene_instance *instance,
     sulfur_graphics_environment *environment, sulfur_graphics_lighting *lighting);
-/* Returns an owned variant, or NULL if the original section bindings match. */
 sulfur_status sulfur_graphics_mesh_create_occurrence_variant(sulfur_graphics_mesh *mesh,
     const sulfur_scene_instance *instance, uint32_t occurrence, sulfur_graphics_mesh **variant);
 sulfur_status sulfur_graphics_mesh_update_occurrence_variant(sulfur_graphics_mesh *variant,
@@ -112,10 +105,8 @@ sulfur_status sulfur_graphics_mesh_deformer_destroy(sulfur_graphics_mesh_deforme
 sulfur_status sulfur_graphics_mesh_shadow_casters(const sulfur_graphics_mesh *mesh,
     sulfur_mat4f model, sulfur_graphics_depth_state depth,
     sulfur_graphics_shadow_caster *casters, size_t capacity, size_t *count);
-/* Reports actual Vulkan buffer and image allocations owned by this mesh. */
 sulfur_status sulfur_graphics_mesh_get_allocation(const sulfur_graphics_mesh *mesh,
     uint64_t *bytes);
-/* Returns RESOURCE_BUSY while an active frame or retained pane uses the mesh. */
 sulfur_status sulfur_graphics_mesh_destroy(sulfur_graphics_mesh *mesh);
 
 #ifdef __cplusplus

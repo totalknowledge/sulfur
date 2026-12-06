@@ -324,7 +324,6 @@ static sulfur_status test_headless_virtual_pane(void)
         status = sulfur_pane_frame_begin(vp1, &target);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        /* Direct feedback loop (vp1 -> vp1) must be rejected. */
         if (sulfur_graphics_draw_textured(target, quad, vp1_tex, NULL,
                 SULFUR_GRAPHICS_FILTER_LINEAR, white) != SULFUR_STATUS_INVALID_ARGUMENT) {
             status = SULFUR_STATUS_INITIALIZATION_FAILED;
@@ -364,7 +363,6 @@ static sulfur_status test_headless_virtual_pane(void)
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_pane_frame_end(vp1);
     }
-    /* Composite vp1 into vp2 (virtual -> virtual) without CPU readback. */
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_pane_frame_begin(vp2, &target);
     }
@@ -392,7 +390,6 @@ static sulfur_status test_headless_virtual_pane(void)
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_pane_frame_end(vp2);
     }
-    /* Resize vp1 after vp2 ends and re-render cleanly. */
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_pane_set_size(vp1, 64U, 64U);
     }

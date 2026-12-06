@@ -292,7 +292,7 @@ static sulfur_status reduce_run(sulfur_math_context *context, uint32_t opcode, b
                                      count < 8388608U ? 2U : 3U;
         const uint64_t variant_key = (0x500ULL << 32U) | ((uint64_t)fp64 << 24U) |
                                      ((uint64_t)opcode << 8U) | size_bucket;
-        const uint32_t cands[2] = {1U, 0U}; /* 1 = subgroup, 0 = ordinary shared */
+        const uint32_t cands[2] = {1U, 0U};
         const uint32_t preferred = sulfur_math_variant_choose(context, variant_key, cands, 2U);
         const uint32_t order[2] = {preferred, preferred == 1U ? 0U : 1U};
         for (uint32_t attempt = 0U; attempt < 2U; ++attempt) {

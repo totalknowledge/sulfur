@@ -21,10 +21,6 @@ typedef struct sulfur_embed_callback {
     void *user;
 } sulfur_embed_callback;
 
-/* All callbacks and registration changes run on the context owner thread. Borrowed
- * Event, Event Loop and Runtime objects must survive until registration removal.
- * A STRING function names a global. CALLABLE functions retain their runtime reference.
- * Native payloads are raw bytes unless a converter provides a structured value. */
 sulfur_status sulfur_embed_event_on(sulfur_embed_context *context, sulfur_event_context *events,
     const sulfur_event_type *type, int priority, const sulfur_embed_callback *callback,
     sulfur_embed_event_convert_fn convert, sulfur_embed_registration *registration);

@@ -469,7 +469,6 @@ static void mc_verify(void *raw_ctx, bench_backend_id backend, void *raw_be,
         err = fmax(e1, fmax(e2, e3));
         if (err > tol) ok = false;
     } else {
-        /* Analytical E[r^2] = steps; allow 6 sigma Monte Carlo margin */
         const double rel_msd = fabs(s->mean_squared_displacement - (double)ctx->steps) /
                                (double)ctx->steps;
         err = rel_msd;

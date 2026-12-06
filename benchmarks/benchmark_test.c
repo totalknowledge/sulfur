@@ -208,7 +208,6 @@ static void test_sorting_64bit_gpu_equivalence(void **state)
                 bench_init_info init = {0};
                 char skip[256] = {0};
                 if (!d->init_backend(ctx, backends[bi], &be, &init, skip, sizeof(skip))) {
-                    /* Only allowed to skip when no Vulkan device exists in test environment */
                     continue;
                 }
                 bench_run_timing timing = {0};

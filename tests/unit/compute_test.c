@@ -134,7 +134,6 @@ static void test_dispatch_validation(void **state)
     dispatch.push_constant_size = 0U;
     assert_int_equal(sulfur_compute_validate_dispatch(&pipeline, &dispatch), SULFUR_STATUS_INVALID_ARGUMENT);
 
-    /* Batch validation edge cases (without requiring a Vulkan device) */
     sulfur_compute_execution *exec = NULL;
     assert_int_equal(sulfur_compute_submit_batch(NULL, &exec), SULFUR_STATUS_INVALID_ARGUMENT);
     sulfur_compute_batch empty_batch = {.stages = NULL, .stage_count = 0U};
@@ -148,7 +147,6 @@ static void test_dispatch_validation(void **state)
     assert_int_equal(sulfur_compute_submit_batch(&bad_dep_batch, &exec),
                      SULFUR_STATUS_INVALID_ARGUMENT);
 
-    /* Cross-device stage mismatch must be rejected */
     dispatch.push_constant_size = 4U;
     sulfur_device other_dev = {.info = &info};
     sulfur_compute_pipeline other_pipe = {.program = &program, .device = &other_dev};

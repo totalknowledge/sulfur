@@ -8,17 +8,15 @@ import json
 import os
 from pathlib import Path
 import re
-import shlex
 import shutil
-import subprocess
-import tempfile
 from urllib.error import HTTPError
 from urllib.parse import quote, unquote, urlsplit
 from urllib.request import Request, urlopen
-from xml.etree import ElementTree
 
 import markdown
+from pygments import highlight
 from pygments.formatters import HtmlFormatter
+from pygments.lexers import CLexer
 
 
 SITE = Path(__file__).resolve().parent
@@ -38,6 +36,7 @@ PAGES = {
     "contributing": "Contributing",
 }
 PRIMARY = ("capabilities", "getting-started", "reference", "examples", "downloads")
+API_INDEX = "api/index.html"
 GUIDES = {p.stem for p in (SITE / "guides").glob("*.md")}
 CATEGORIES = {
     "resources": ("Assets and formats", ("format.h", "format/asset.h", "format/image.h", "format/svg.h",
@@ -96,56 +95,58 @@ def latest_assets(discover):
     return tag, expected, matches
 
 
+PUBLIC_DECLARATION = re.compile(
+    r"^#[ \t]*define[ \t]+((?:SULFUR_|sulfur_)\w+)"
+    r"|^\w[^\n;{}]*?\b(sulfur_\w+)[ \t]*(?=\()"
+    r"|^(?:typedef |extern |})[^;\n]*?\b(sulfur_\w+)[ \t]*(?=;)"
+    r"|^typedef [^\n;]*?\([ \t]*\*[ \t]*(sulfur_\w+)[ \t]*\)"
+    r"|^[ \t]+(SULFUR_\w+)[ \t]*(?=[=,]|$)",
+    re.MULTILINE,
+)
+
+
 def api_reference(output):
     header_root = ROOT / "include" / "sulfur"
-    with tempfile.TemporaryDirectory(prefix="sulfur-doxygen-") as work:
-        scratch = Path(work)
-        inputs = scratch / "include" / "sulfur"
-        groups = defaultdict(list)
-        for source in sorted(header_root.rglob("*.h")):
-            name = source.relative_to(header_root).as_posix()
-            group, = [key for key, (_, patterns) in CATEGORIES.items()
-                      if any(name == pattern or pattern.endswith("/") and name.startswith(pattern)
-                             for pattern in patterns)]
-            groups[group].append(name)
-            target = inputs / name
-            target.parent.mkdir(parents=True, exist_ok=True)
-            source_text = re.sub(r"/\*(?![*!])", "/**", source.read_text())
-            target.write_text(f"/** @file\n * @ingroup {group}\n */\n" + source_text)
+    (output / "api").mkdir(exist_ok=True)
+    groups = defaultdict(list)
+    symbols = {}
+    for source in sorted(header_root.rglob("*.h")):
+        relative = source.relative_to(header_root)
+        name = relative.as_posix()
+        group, = [key for key, (_, patterns) in CATEGORIES.items()
+                  if any(name == pattern or pattern.endswith("/") and name.startswith(pattern)
+                         for pattern in patterns)]
+        url = f"{name}.html"
+        groups[group].append(f'<li><a href="{url}"><code>&lt;sulfur/{name}&gt;</code></a></li>')
+        target = output / "api" / url
+        target.parent.mkdir(parents=True, exist_ok=True)
+        header = source.read_text()
+        guard = re.match(r"\s*#ifndef[ \t]+(\w+)", header)
+        for match in PUBLIC_DECLARATION.finditer(header):
+            symbol = next(value for value in match.groups() if value is not None)
+            if guard and symbol == guard[1]:
+                continue
+            line = header.count("\n", 0, match.start()) + 1
+            symbols.setdefault(symbol, f"api/{url}#line-{line}")
 
-        main = scratch / "modules.dox"
-        parts = ["/** @mainpage Sulfur C API\n"
-                 "Browse the capability groups or use the search field for a declaration. "
-                 "The <a href=\"../reference.html\">API guide</a> covers common workflows, package selection and ownership.\n*/"]
-        for key, (label, _) in CATEGORIES.items():
-            parts.append(f"/** @defgroup {key} {label}\n"
-                         f"See the <a href=\"../reference.html#{key}\">capability guide</a> for entry points and examples.\n*/")
-        main.write_text("\n\n".join(parts))
-        tags = scratch / "api.xml"
-        options = (SITE / "Doxyfile").read_text() + f'''
-PROJECT_NUMBER = {version()}
-PROJECT_LOGO = "{SITE / 'assets/sulfur.png'}"
-HTML_EXTRA_STYLESHEET = "{SITE / 'api.css'}"
-INPUT = "{inputs}" "{main}" "{SITE / 'contracts.dox'}"
-OUTPUT_DIRECTORY = "{output}"
-STRIP_FROM_PATH = "{scratch / 'include'}"
-GENERATE_TAGFILE = "{tags}"
-'''
-        doxygen = shlex.split(os.environ.get("DOXYGEN", "doxygen"))
-        subprocess.run([*doxygen, "-"], input=options, text=True, check=True)
-        tag_root = ElementTree.parse(tags).getroot()
-        files = [item for item in tag_root.findall("compound") if item.get("kind") == "file"]
-        documented = {item.findtext("path", "") + item.findtext("name") for item in files}
-        missing = set(f"sulfur/{name}" for names in groups.values() for name in names) - documented
-        if missing:
-            raise ValueError(f"Public headers missing from Doxygen: {sorted(missing)}")
-        symbols = {}
-        for file in files:
-            for member in file.findall("member"):
-                anchorfile = member.findtext("anchorfile")
-                anchor = member.findtext("anchor")
-                if anchorfile and anchor:
-                    symbols[member.findtext("name")] = f"api/{anchorfile}#{anchor}"
+        code = highlight(header, CLexer(stripnl=False), HtmlFormatter(cssclass="codehilite", lineanchors="line"))
+        body = (f'<h1 class="api-header">&lt;sulfur/{name}&gt;</h1>'
+                f'<p><a href="{("../" * (len(relative.parts) - 1))}index.html#{group}">Public C API</a></p>'
+                f'{code}')
+        target.write_text(shell("reference", f"<sulfur/{name}>", body, article=True,
+                                root="../" * len(relative.parts)))
+
+    topics = "".join(f'<li><a href="#{key}">{title}</a></li>' for key, (title, _) in CATEGORIES.items())
+    sections = "".join(f'<section><h2 id="{key}">{title}</h2><ul>{"".join(groups[key])}</ul></section>'
+                       for key, (title, _) in CATEGORIES.items())
+    body = ('<h1>Public C API</h1><p><a href="symbols.html">Symbol index</a> · '
+            '<a href="../reference.html">Usage guide</a></p>'
+            f'<ul>{topics}</ul>{sections}')
+    (output / API_INDEX).write_text(shell("reference", "Public C API", body, article=True, root="../"))
+    entries = "".join(f'<li><a href="../{url}"><code>{symbol}</code></a></li>'
+                      for symbol, url in sorted(symbols.items(), key=lambda pair: pair[0].casefold()))
+    body = f'<h1>Symbol index</h1><p><a href="index.html">Browse by capability</a></p><ul>{entries}</ul>'
+    (output / "api" / "symbols.html").write_text(shell("reference", "Symbol index", body, article=True, root="../"))
     return symbols
 
 
@@ -177,9 +178,10 @@ def render_markdown(text):
     return body, converter.toc
 
 
-def shell(key, title, body, *, article=False, toc=""):
-    navigation = "".join(f'<a href="{page}.html"{aria(page == key)}>{PAGES[page]}</a>' for page in PRIMARY)
-    footer = "".join(f'<a href="{page}.html">{label}</a>' for page, label in PAGES.items())
+def shell(key, title, body, *, article=False, toc="", root=""):
+    urls = {page: root + (API_INDEX if page == "reference" else f"{page}.html") for page in PAGES}
+    navigation = "".join(f'<a href="{urls[page]}"{aria(page == key)}>{PAGES[page]}</a>' for page in PRIMARY)
+    footer = "".join(f'<a href="{urls[page]}">{label}</a>' for page, label in PAGES.items())
     content = f'<main id="content" class="layout{ " with-toc" if toc else ""}">' if article else '<main id="content">'
     if toc:
         content += f'<aside aria-label="On this page">{toc}</aside>'
@@ -189,16 +191,16 @@ def shell(key, title, body, *, article=False, toc=""):
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="description" content="Sulfur is a compute-first C23 development foundation for native applications.">
 <title>{html.escape(title)} · Sulfur</title>
-<link rel="icon" href="assets/sulfur.png"><link rel="stylesheet" href="assets/site.css">
+<link rel="icon" href="{root}assets/sulfur.png"><link rel="stylesheet" href="{root}assets/site.css">
 </head><body>
 <a class="skip" href="#content">Skip to content</a>
 <header class="masthead"><div class="wrap top">
-<a class="wordmark" href="index.html"><img src="assets/sulfur.png" alt="" width="35" height="35">Sulfur</a>
+<a class="wordmark" href="{root}index.html"><img src="{root}assets/sulfur.png" alt="" width="35" height="35">Sulfur</a>
 <nav aria-label="Main navigation">{navigation}</nav>
 <a class="source-link" href="{GITHUB}">GitHub <span aria-hidden="true">↗</span></a>
 </div></header>
 {content}</main>
-<footer><div class="wrap footer-grid"><div><a class="wordmark" href="index.html">Sulfur</a>
+<footer><div class="wrap footer-grid"><div><a class="wordmark" href="{root}index.html">Sulfur</a>
 <p>C23 · Open source under the MIT license</p></div>
 <nav aria-label="Site directory">{footer}</nav></div></footer>
 </body></html>'''

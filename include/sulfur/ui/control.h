@@ -247,7 +247,6 @@ sulfur_status sulfur_ui_control_set_hit_shape(sulfur_ui_control *control,
     sulfur_ui_hit_shape shape, double radius);
 sulfur_status sulfur_ui_control_set_hit_callback(sulfur_ui_control *control,
     sulfur_ui_hit_callback callback, void *user);
-/* The borrowed SVG is rasterized at the current scale. Hits require Graphics. */
 sulfur_status sulfur_ui_control_set_hit_svg(sulfur_ui_control *control,
     const sulfur_svg *document, const char *element_id, uint8_t alpha_threshold);
 

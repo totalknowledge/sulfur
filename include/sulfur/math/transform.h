@@ -60,7 +60,6 @@ sulfur_status sulfur_transform_point_f64(sulfur_mat4d transform, sulfur_vec3d po
                                          sulfur_vec3d *out);
 sulfur_vec3f sulfur_transform_direction_f32(sulfur_mat4f transform, sulfur_vec3f direction);
 sulfur_vec3d sulfur_transform_direction_f64(sulfur_mat4d transform, sulfur_vec3d direction);
-/* Inverse transpose of the affine transform's linear part. */
 sulfur_status sulfur_transform_normal_matrix_f32(sulfur_mat4f transform, sulfur_mat3f *out);
 
 sulfur_mat3d sulfur_transform_2d_translation_f64(double tx, double ty);

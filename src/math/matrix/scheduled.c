@@ -122,7 +122,6 @@ static void gemm_choose_tile_dims(const sulfur_scheduler_device *dev,
     }
     const uint64_t max_range_elems = info->limits.max_storage_buffer_range / elem;
     const uint64_t avail = sulfur_scheduler_device_available_bytes(dev, true);
-    /* Allow up to half of live available bytes for the 3 active tile buffers (+ staging). */
     const uint64_t budget_bytes = dev->memory_budget_override != 0U
         ? (dev->memory_budget_override / 2U)
         : (avail / 2U);
@@ -143,7 +142,6 @@ static void gemm_choose_tile_dims(const sulfur_scheduler_device *dev,
     uint64_t nt = cols < target ? cols : gemm_align_down_16(target);
     uint64_t kt = inner < target ? inner : gemm_align_down_16(target);
     if (forced_tile_dim == 0U && mt == rows && nt == cols && kt == inner) {
-        /* When explicitly comparing tiled against direct, partition the largest dim in half. */
         if (rows >= cols && rows >= inner && rows > 32U) {
             mt = gemm_align_down_16((rows + 1U) / 2U);
         } else if (cols >= inner && cols > 32U) {
@@ -382,7 +380,7 @@ static sulfur_status gemm_execute_resident(sulfur_math_context *context, bool fp
     bool compare_variants = forced_tile_dim == 0U && direct_eligible &&
                             (a->rows > 32U || b->cols > 32U || a->cols > 32U);
     if (compare_variants) {
-        const uint32_t cands[2] = {0U, 1U}; /* 0 = direct, 1 = tiled */
+        const uint32_t cands[2] = {0U, 1U};
         use_tiled = sulfur_math_variant_choose(context, variant_key, cands, 2U) == 1U;
     }
 
@@ -424,7 +422,6 @@ static sulfur_status gemm_execute_resident(sulfur_math_context *context, bool fp
             }
         }
         if (status == SULFUR_STATUS_ALLOCATION_FAILED) {
-            /* Direct residency cannot be allocated under current memory limits: retry tiled. */
             use_tiled = true;
             compare_variants = false;
         } else if (status != SULFUR_STATUS_SUCCESS) {
@@ -556,8 +553,6 @@ static sulfur_status gemm_execute_resident(sulfur_math_context *context, bool fp
         }
     }
 
-    /* Tiled device-resident K-accumulation: C_tile stays resident across all K slices,
-     * and independent (m0, n0) output tiles can execute across multiple devices concurrently. */
     size_t primary_idx = dev_idx;
     if (primary_idx >= context->scheduler->count) {
         const uint64_t min_tile = 16U * 16U * elem;

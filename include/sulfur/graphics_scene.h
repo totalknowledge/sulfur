@@ -55,8 +55,6 @@ typedef struct sulfur_graphics_scene_stats {
     size_t owned_host_bytes;
 } sulfur_graphics_scene_stats;
 
-/* The context, instance and its referenced CPU resources are borrowed. Evaluate the
- * instance before preparing and destroy the renderer before those dependencies. */
 sulfur_status sulfur_graphics_scene_renderer_create(sulfur_graphics_context *context,
     const sulfur_scene_instance *instance, sulfur_graphics_scene_renderer **renderer);
 sulfur_status sulfur_graphics_scene_renderer_prepare(sulfur_graphics_scene_renderer *renderer,
@@ -67,8 +65,6 @@ sulfur_status sulfur_graphics_scene_camera_prepare(const sulfur_scene_instance *
     float aspect, sulfur_graphics_scene_camera *camera);
 sulfur_status sulfur_graphics_scene_camera_ray(const sulfur_graphics_scene_camera *camera, sulfur_vec2f ndc,
     sulfur_rayd *ray);
-/* Draw into an active target on the same context. Draw never clears the target.
- * A mesh filter of zero draws all meshes; other values are one-based mesh IDs. */
 sulfur_status sulfur_graphics_scene_renderer_draw(sulfur_graphics_scene_renderer *renderer,
     sulfur_graphics_target *target, const sulfur_graphics_scene_draw *draw);
 sulfur_status sulfur_graphics_scene_renderer_get_stats(const sulfur_graphics_scene_renderer *renderer,

@@ -916,7 +916,6 @@ static bool sorting_run_once(void *raw_ctx, bench_backend_id backend, void *raw_
             return true;
         }
 
-        /* Parallel GPU Radix Sort (8-bit or 4-bit, 32-bit or 64-bit) */
         double conv_s = 0.0, rec_s = 0.0;
         void *xfer_ptr = be->data;
 #if !BENCH_SORT_LITTLE_ENDIAN

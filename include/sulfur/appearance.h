@@ -285,9 +285,6 @@ typedef struct sulfur_light_shadow {
     sulfur_shadow_update update;
 } sulfur_light_shadow;
 
-/* Zeroed profile selects legacy inverse-square and smooth cosine falloff.
- * Polynomial attenuation divides by max(1, constant + linear*d + quadratic*d²).
- * Distance scale converts render-space distances into the attenuation units. */
 sulfur_status sulfur_light_profile_validate(sulfur_light_type type, const sulfur_light_profile *profile);
 sulfur_status sulfur_light_shadow_validate(const sulfur_light_shadow *shadow);
 bool sulfur_appearance_color_valid(sulfur_vec3f color);

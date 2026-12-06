@@ -7,18 +7,6 @@
 extern "C" {
 #endif
 
-/*
- * Global in-place ascending sort for 32-bit and 64-bit integer and floating-point arrays.
- *
- * Ordering and representation contract:
- * - Unsigned integers (u32, u64) sort in exact ascending numeric order across [0, MAX].
- * - Floating-point values (f32, f64) sort in total ascending IEEE-754 order:
- *     -Inf < finite negatives < -0.0 < +0.0 < finite positives < +Inf
- *   Exact bit representations (including signed zero and subnormals) and duplicate
- *   elements are preserved without normalization.
- * - NaN inputs are rejected with SULFUR_STATUS_INVALID_ARGUMENT.
- * - count == 0 or values == NULL returns SULFUR_STATUS_INVALID_ARGUMENT; count == 1 succeeds.
- */
 sulfur_status sulfur_sort_u32(sulfur_math_context *context, uint32_t *values, uint64_t count);
 sulfur_status sulfur_sort_u64(sulfur_math_context *context, uint64_t *values, uint64_t count);
 sulfur_status sulfur_sort_f32(sulfur_math_context *context, float *values, uint64_t count);

@@ -17,10 +17,6 @@ sulfur_status sulfur_nbody_step_f64(sulfur_math_context *context, uint64_t count
                                     const double *masses, double g, double softening,
                                     double dt, uint32_t steps);
 
-/* Positions, velocities, radii, and inverse masses remain caller-owned. Bounds
- * contain circle edges; zero inverse mass makes a circle immovable. A step uses
- * constant acceleration and resolves circle and wall contacts in pair order.
- * Coincident centers use the positive X direction as their contact normal. */
 typedef struct sulfur_circle_step_config_f32 {
     sulfur_vec2f min;
     sulfur_vec2f max;

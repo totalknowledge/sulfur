@@ -72,9 +72,7 @@ typedef struct sulfur_scheduler_result {
     size_t discovered_devices;
     size_t eligible_devices;
     size_t participating_devices;
-    /* Complete successful call latency, including preparation and result construction. */
     double elapsed_seconds;
-    /* Worker execution interval; useful for excluding one-time initialization from profiles. */
     double execution_seconds;
     double initialization_seconds;
     double elements_per_second;

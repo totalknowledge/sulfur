@@ -619,7 +619,6 @@ static sulfur_status convolve_gaussian_run(sulfur_math_context *context, bool fp
         const uint64_t variant_key = (0xB00ULL << 32U) | ((uint64_t)fp64 << 24U) |
                                      ((uint64_t)(passes > 1U) << 16U) | (rad_bucket << 8U) |
                                      size_bucket;
-        /* 0 = resident-separable, 1 = resident-fused (r<=16); fallback to partitioned-separable */
         uint32_t cands[2] = {0U, 1U};
         uint32_t cand_count = fused_eligible ? 2U : 1U;
         const sulfur_math_program_id id_h = fp64 ? SULFUR_MATH_PROG_GAUSS_H_F64 :

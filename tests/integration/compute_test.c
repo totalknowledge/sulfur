@@ -325,8 +325,6 @@ int main(void)
             status = SULFUR_STATUS_COMPUTE_FAILED;
         }
         if (status == SULFUR_STATUS_SUCCESS) {
-            /* Test multi-stage dependent batch with multiple pipelines, ping-pong bindings,
-             * RAW/WAR/WAW barriers, per-stage timestamps, async submit/wait, and reuse. */
             sulfur_compute_pipeline *pipe2 = NULL;
             status = sulfur_compute_prepare_on_device(program, current->device, &pipe2);
             if (status == SULFUR_STATUS_SUCCESS) {

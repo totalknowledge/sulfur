@@ -260,7 +260,6 @@ _COMMON_COPTS = [
     "-Werror",
 ]
 
-# Standalone raw Vulkan helper with NO Sulfur dependency
 cc_library(
     name = "raw_vulkan_runner",
     srcs = ["raw_vulkan.c"],

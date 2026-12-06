@@ -1,8 +1,8 @@
 # API reference
 
-[Open the searchable C API](api/index.html) · [Browse capability groups](api/topics.html) · [Browse public headers](api/files.html)
+[Browse the public C API by capability](api/index.html)
 
-The generated reference is built from every header under `include/sulfur`. It includes public signatures, fields, types, enumeration values, macros and existing header comments. Use the guides below for ownership, execution and thread rules that span multiple operations. Symbols are linked to the generated reference.
+The reference displays the declarations from every public header in `include/sulfur`, including signatures, structures, enumerations and macros. Operation links below jump to their declarations.
 
 ## Resources
 
@@ -81,6 +81,20 @@ The generated reference is built from every header under `include/sulfur`. It in
 ## Core
 
 Use `sulfur-core` for statuses, events, the optional Runtime and native scheduling. Report fallible operations using [sulfur_status_string]({{api:sulfur_status_string}}). A context or event loop can be used independently when its capability is needed. Preserve handler and payload lifetimes where events are queued. The generated SDK header included by `<sulfur/version.h>` exposes `SULFUR_VERSION_MAJOR`, `SULFUR_VERSION_YEAR`, `SULFUR_VERSION_MONTH`, `SULFUR_VERSION_DAY` and `SULFUR_VERSION_STRING` from the module version. [Event and Runtime lifecycle](technical-reference.html#event-system-and-runtime)
+
+## Loading and ownership contracts
+
+| Operation | Contract |
+| --- | --- |
+| [sulfur_scene_load]({{api:sulfur_scene_load}}) | The caller owns the loaded document. Destroy it after its runtimes and instances. Use the location or memory variants for diagnostics, adapter settings or existing bytes. |
+| [sulfur_visual_load]({{api:sulfur_visual_load}}) and [sulfur_visual_load_memory]({{api:sulfur_visual_load_memory}}) | Destroy the returned visual with `sulfur_visual_destroy`. The optional source of a memory load lets SVG references resolve against their origin. |
+| [sulfur_graphics_draw_visual]({{api:sulfur_graphics_draw_visual}}) | Record a draw in an active frame using the target's coordinates for the destination rectangle. |
+| [sulfur_audio_load]({{api:sulfur_audio_load}}) and [sulfur_audio_load_memory]({{api:sulfur_audio_load_memory}}) | Destroy the owned decoder with `sulfur_audio_decoder_destroy`. The memory loader copies the encoded bytes. Use `sulfur_audio_decoder_load` when specifying an encoded byte limit. |
+| [sulfur_video_load]({{api:sulfur_video_load}}) and [sulfur_video_load_memory]({{api:sulfur_video_load_memory}}) | Load WebM with AV1 and optional Opus. Start the owned player with `sulfur_video_playback_play`, advance with `sulfur_video_playback_update` and release it with `sulfur_video_playback_destroy`. |
+| [sulfur_embed_load]({{api:sulfur_embed_load}}) and [sulfur_embed_load_memory]({{api:sulfur_embed_load_memory}}) | Location loads identify the language by suffix. Memory loads accept a language identifier and source bytes or a compatible artifact. Destroy any returned context on its owner thread, including one returned for diagnostics after an execution error. |
+| [sulfur_font_load]({{api:sulfur_font_load}}) | Destroy the owned font with `sulfur_font_destroy`. Use `sulfur_font_create` for bytes. |
+| [sulfur_compute_prepare]({{api:sulfur_compute_prepare}}) | Keep the validated program alive until its pipeline is destroyed. Sulfur checks compatible devices and their limits at execution time. |
+| [sulfur_buffer_create]({{api:sulfur_buffer_create}}) | Describe the byte size, usage and placement constraints. Release the owned buffer with `sulfur_buffer_destroy`. |
 
 ## Detailed technical guides
 

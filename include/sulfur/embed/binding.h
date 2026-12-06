@@ -46,9 +46,6 @@ struct sulfur_embed_signature {
     sulfur_embed_value_kind result;
 };
 
-/* Callbacks borrow arguments and transfer any owned result. Class descriptors and
- * userdata remain valid until bindings and surviving native objects are released.
- * A constant can carry a map to expose an enumeration. */
 struct sulfur_embed_binding {
     const char *space;
     const char *name;
