@@ -191,10 +191,7 @@ sulfur_status sulfur_video_recording_create(const sulfur_video_recording_config 
     }
     *recording = NULL;
     sulfur_video_context *context = NULL;
-    sulfur_status status = sulfur_video_context_create(1, &context);
-    if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_video_context_register(context, sulfur_video_av1_software_backend());
-    }
+    sulfur_status status = sulfur_video_av1_context_create(&context);
     if (status == SULFUR_STATUS_SUCCESS) {
         status = open_recording(context, config, inputs, path, recording);
     }

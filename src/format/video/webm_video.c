@@ -6,10 +6,16 @@
 #include <stdlib.h>
 #include <string.h>
 
+sulfur_status sulfur_video_av1_prepend_configuration(sulfur_video_packet *packet, const void *configuration,
+    size_t configuration_size, size_t maximum, void **owned);
+
 struct sulfur_webm_video_stream {
     sulfur_webm_reader *reader;
     sulfur_video_decoder *decoder;
     uint64_t track;
+    const uint8_t *configuration;
+    size_t configuration_size, packet_limit;
+    bool needs_configuration;
     bool drained, failed;
 };
 
@@ -42,6 +48,13 @@ sulfur_status sulfur_webm_video_stream_create(sulfur_webm_reader *reader, uint64
     }
     created->reader = reader;
     created->track = selected->number;
+    created->packet_limit = config->max_packet_bytes;
+    const uint8_t *private_data = selected->codec_private;
+    if (selected->codec_private_size > 4 && private_data[0] == 0x81) {
+        created->configuration = private_data + 4;
+        created->configuration_size = selected->codec_private_size - 4;
+        created->needs_configuration = true;
+    }
     sulfur_video_codec_config requested = *config;
     requested.codec = SULFUR_VIDEO_CODEC_AV1;
     requested.frame.width = selected->width;
@@ -77,6 +90,7 @@ sulfur_status sulfur_webm_video_stream_seek(sulfur_webm_video_stream *stream, ui
         status = sulfur_video_decoder_reset(stream->decoder);
         stream->failed = status != SULFUR_STATUS_SUCCESS;
         stream->drained = false;
+        stream->needs_configuration = stream->configuration_size != 0;
     }
     return status;
 }
@@ -118,11 +132,22 @@ sulfur_status sulfur_webm_video_stream_read(sulfur_webm_video_stream *stream, si
         } else if (source.track != stream->track) {
             status = SULFUR_STATUS_INVALID_PROGRAM;
         } else {
-            const sulfur_video_packet packet = {
+            sulfur_video_packet packet = {
                 .data = source.data, .size = source.size, .timestamp_ns = source.timestamp_ns,
                 .duration_ns = source.duration_ns, .keyframe = source.keyframe,
             };
-            status = sulfur_video_decoder_submit(stream->decoder, &packet);
+            void *combined = NULL;
+            if (stream->needs_configuration) {
+                status = sulfur_video_av1_prepend_configuration(&packet, stream->configuration,
+                    stream->configuration_size, stream->packet_limit, &combined);
+            }
+            if (status == SULFUR_STATUS_SUCCESS) {
+                status = sulfur_video_decoder_submit(stream->decoder, &packet);
+                if (status == SULFUR_STATUS_SUCCESS) {
+                    stream->needs_configuration = false;
+                }
+            }
+            free(combined);
         }
         if (status != SULFUR_STATUS_SUCCESS) {
             stream->failed = true;
@@ -212,10 +237,7 @@ static sulfur_status initialize_playback(webm_playback *source, const sulfur_web
     }
 
     sulfur_video_context *context = NULL;
-    status = sulfur_video_context_create(1, &context);
-    if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_video_context_register(context, sulfur_video_av1_software_backend());
-    }
+    status = sulfur_video_av1_context_create(&context);
     if (status == SULFUR_STATUS_SUCCESS) {
         sulfur_video_codec_config codec;
         sulfur_video_codec_config_default(&codec);

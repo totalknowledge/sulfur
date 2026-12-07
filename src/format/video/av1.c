@@ -4,6 +4,7 @@
 #include <aom/aom_encoder.h>
 #include <aom/aomcx.h>
 #include <aom/aomdx.h>
+#include <av1/common/obu_util.h>
 #include <common/av1_config.h>
 
 #include <limits.h>
@@ -438,9 +439,8 @@ static sulfur_status reset_decoder(void *opaque)
     return status;
 }
 
-static sulfur_status encoder_configuration(void *opaque, void *data, size_t capacity, size_t *size)
+static sulfur_status av1_configuration(const void *obu, size_t bytes, void *data, size_t capacity, size_t *size)
 {
-    av1_state *state = opaque;
     *size = 4;
     if (!data) {
         return SULFUR_STATUS_SUCCESS;
@@ -448,19 +448,72 @@ static sulfur_status encoder_configuration(void *opaque, void *data, size_t capa
     if (capacity < *size) {
         return SULFUR_STATUS_INVALID_RANGE;
     }
-    aom_fixed_buf_t *headers = aom_codec_get_global_headers(&state->codec);
-    if (!headers) {
-        return SULFUR_STATUS_ALLOCATION_FAILED;
-    }
     Av1Config config;
-    int parsed = get_av1config_from_obu(headers->buf, headers->sz, 0, &config);
-    free(headers->buf);
-    free(headers);
-    if (parsed || write_av1config(&config, capacity, size, data)) {
+    if (get_av1config_from_obu(obu, bytes, 0, &config) || write_av1config(&config, capacity, size, data)) {
         *size = 0;
         return SULFUR_STATUS_INVALID_PROGRAM;
     }
     return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_video_av1_prepend_configuration(sulfur_video_packet *packet, const void *configuration,
+    size_t configuration_size, size_t maximum, void **owned);
+
+sulfur_status sulfur_video_av1_prepend_configuration(sulfur_video_packet *packet, const void *configuration,
+    size_t configuration_size, size_t maximum, void **owned)
+{
+    *owned = NULL;
+    if (packet->size > maximum) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    const uint8_t *data = packet->data;
+    size_t delimiter_size = 0;
+    for (size_t offset = 0; offset < packet->size;) {
+        const size_t remaining = packet->size - offset;
+        ObuHeader obu;
+        size_t payload, header;
+        if (aom_read_obu_header_and_size(data + offset, remaining, 0, &obu, &payload, &header) != AOM_CODEC_OK ||
+            !header || header > remaining || payload > remaining - header) {
+            return SULFUR_STATUS_INVALID_PROGRAM;
+        }
+        if (obu.type == OBU_SEQUENCE_HEADER) {
+            return SULFUR_STATUS_SUCCESS;
+        }
+        if (offset == 0 && obu.type == OBU_TEMPORAL_DELIMITER) {
+            delimiter_size = header + payload;
+        }
+        offset += header + payload;
+    }
+    if (configuration_size > maximum - packet->size) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    uint8_t *combined = malloc(configuration_size + packet->size);
+    if (combined == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    memcpy(combined, data, delimiter_size);
+    memcpy(combined + delimiter_size, configuration, configuration_size);
+    memcpy(combined + delimiter_size + configuration_size, data + delimiter_size, packet->size - delimiter_size);
+    packet->data = combined;
+    packet->size += configuration_size;
+    *owned = combined;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status encoder_configuration(void *opaque, void *data, size_t capacity, size_t *size)
+{
+    av1_state *state = opaque;
+    if (data == NULL || capacity < 4) {
+        return av1_configuration(NULL, 0, data, capacity, size);
+    }
+    aom_fixed_buf_t *headers = aom_codec_get_global_headers(&state->codec);
+    if (headers == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    const sulfur_status status = av1_configuration(headers->buf, headers->sz, data, capacity, size);
+    free(headers->buf);
+    free(headers);
+    return status;
 }
 
 const sulfur_video_backend *sulfur_video_av1_software_backend(void)
@@ -471,4 +524,23 @@ const sulfur_video_backend *sulfur_video_av1_software_backend(void)
         .submit_packet = submit_packet, .receive_frame = receive_frame, .reset = reset_decoder,
     };
     return &backend;
+}
+
+sulfur_status sulfur_video_av1_context_create(sulfur_video_context **context)
+{
+    if (context == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *context = NULL;
+    sulfur_video_context *created = NULL;
+    sulfur_status status = sulfur_video_context_create(1, &created);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_video_context_register(created, sulfur_video_av1_software_backend());
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        *context = created;
+    } else {
+        sulfur_video_context_destroy(created);
+    }
+    return status;
 }

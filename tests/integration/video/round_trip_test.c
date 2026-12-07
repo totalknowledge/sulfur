@@ -83,6 +83,9 @@ static void verify_inputs(const char *path, sulfur_webm_limits limits)
     CHECK(sulfur_video_load("video-test://library/fixture.webm", &playback));
     assert(sulfur_video_playback_duration(playback) == 125000000);
     sulfur_video_frame *frame = NULL;
+    CHECK(sulfur_video_playback_step(playback, &frame));
+    assert(frame && sulfur_video_frame_description(frame)->timestamp_ns == 0);
+    sulfur_video_frame_release(frame);
     CHECK(sulfur_video_playback_seek(playback, 67000000));
     CHECK(sulfur_video_playback_step(playback, &frame));
     assert(frame && sulfur_video_frame_description(frame)->timestamp_ns == 67000000);
@@ -223,6 +226,35 @@ static void round_trip(const char *path, sulfur_video_pixel_format format)
     assert(sulfur_webm_reader_open_memory("garbage", 7, &limits, &reader) == SULFUR_STATUS_INVALID_PROGRAM);
 }
 
+static void verify_codec_private(const char *path)
+{
+    const uint8_t configuration[] = {
+        0x81, 0x00, 0x0c, 0x00, 0x0a, 0x0a, 0x00, 0x00, 0x00, 0x02, 0xaf, 0xf7, 0x9b, 0x5f, 0x30, 0x08,
+    };
+    const uint8_t first_frame[] = {
+        0x12, 0x00, 0x32, 0x17, 0x10, 0x00, 0x80, 0x00, 0x00, 0x4b, 0x17, 0xc5, 0x74, 0xf0,
+        0xaf, 0xe0, 0xd3, 0x97, 0xc2, 0xd4, 0x5e, 0x98, 0xd2, 0xd2, 0x4c, 0x27, 0xc0,
+    };
+    const uint8_t last_frame[] = {
+        0x12, 0x00, 0x32, 0x16, 0x10, 0x00, 0x80, 0x00, 0x00, 0x4b, 0x17, 0xc4, 0x68, 0xe0,
+        0xaf, 0xe0, 0xd3, 0x9c, 0x4f, 0x31, 0x7a, 0x63, 0x4b, 0x4c, 0x22, 0x3c,
+    };
+    const sulfur_webm_track track = {.number = 1, .codec = SULFUR_WEBM_AV1, .width = 64, .height = 48,
+        .codec_private = configuration, .codec_private_size = sizeof(configuration)};
+    sulfur_webm_limits limits;
+    sulfur_webm_limits_default(&limits);
+    sulfur_webm_writer *writer = NULL;
+    CHECK(sulfur_webm_writer_open_file(path, &track, 1, &limits, &writer));
+    CHECK(sulfur_webm_writer_submit(writer, &(sulfur_webm_packet){.track = 1,
+        .data = first_frame, .size = sizeof(first_frame), .duration_ns = 67000000, .keyframe = true}));
+    CHECK(sulfur_webm_writer_submit(writer, &(sulfur_webm_packet){.track = 1,
+        .data = last_frame, .size = sizeof(last_frame), .timestamp_ns = 67000000,
+        .duration_ns = 58000000, .keyframe = true}));
+    CHECK(sulfur_webm_writer_finalize(writer));
+    sulfur_webm_writer_destroy(writer);
+    verify_inputs(path, limits);
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2) {
@@ -242,6 +274,7 @@ int main(int argc, char **argv)
     round_trip(path, SULFUR_VIDEO_P010);
     round_trip(path, SULFUR_VIDEO_I422);
     round_trip(path, SULFUR_VIDEO_I444);
+    verify_codec_private(path);
     assert(!unlink(path));
     return EXIT_SUCCESS;
 }
