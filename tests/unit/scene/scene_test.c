@@ -1185,10 +1185,128 @@ static void test_instance_convention(void **state)
     sulfur_scene_instance_destroy(first);
 }
 
+static void test_camera_overrides(void **state)
+{
+    (void)state;
+    const sulfur_scene_camera perspective = {
+        .vertical_fov = .8f, .near_plane = .1f, .far_plane = 100.f, .forward = {0, 0, -1}, .up = {0, 1, 0},
+    };
+    const sulfur_scene_camera infinite_far = {
+        .vertical_fov = .8f, .near_plane = .1f, .far_plane = INFINITY, .forward = {0, 0, -1}, .up = {0, 1, 0},
+    };
+    const sulfur_scene_camera ortho = {
+        .orthographic = true, .orthographic_size = {4.f, 2.f}, .near_plane = 0.f, .far_plane = 50.f,
+        .forward = {0, 0, -1}, .up = {0, 1, 0},
+    };
+    assert_int_equal(sulfur_scene_camera_validate(&perspective), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_camera_validate(&infinite_far), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_camera_validate(&ortho), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_camera_validate(NULL), SULFUR_STATUS_INVALID_ARGUMENT);
+    sulfur_scene_camera invalid = perspective;
+    invalid.vertical_fov = 0.f;
+    assert_int_equal(sulfur_scene_camera_validate(&invalid), SULFUR_STATUS_INVALID_ARGUMENT);
+    invalid = perspective;
+    invalid.vertical_fov = SULFUR_MATH_PI_F32;
+    assert_int_equal(sulfur_scene_camera_validate(&invalid), SULFUR_STATUS_INVALID_ARGUMENT);
+    invalid = perspective;
+    invalid.near_plane = 0.f;
+    assert_int_equal(sulfur_scene_camera_validate(&invalid), SULFUR_STATUS_INVALID_ARGUMENT);
+    invalid = perspective;
+    invalid.far_plane = .05f;
+    assert_int_equal(sulfur_scene_camera_validate(&invalid), SULFUR_STATUS_INVALID_ARGUMENT);
+    invalid = ortho;
+    invalid.far_plane = INFINITY;
+    assert_int_equal(sulfur_scene_camera_validate(&invalid), SULFUR_STATUS_INVALID_ARGUMENT);
+    invalid = ortho;
+    invalid.orthographic_size.y = 0.f;
+    assert_int_equal(sulfur_scene_camera_validate(&invalid), SULFUR_STATUS_INVALID_ARGUMENT);
+
+    sulfur_scene *scene = NULL;
+    assert_int_equal(sulfur_scene_create(NULL, &scene), SULFUR_STATUS_SUCCESS);
+    uint32_t cam_id, def_cam, def_plain, occ_a, occ_b, occ_plain;
+    assert_int_equal(sulfur_scene_add_camera(scene, &perspective, &cam_id), SULFUR_STATUS_SUCCESS);
+    sulfur_scene_node cam_node = sulfur_scene_node_default();
+    cam_node.camera = cam_id;
+    const sulfur_scene_node plain_node = sulfur_scene_node_default();
+    assert_int_equal(sulfur_scene_add_definition(scene, &cam_node, &def_cam), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_add_definition(scene, &plain_node, &def_plain), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instantiate(scene, def_cam, UINT32_MAX, &occ_a), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instantiate(scene, def_cam, UINT32_MAX, &occ_b), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instantiate(scene, def_plain, UINT32_MAX, &occ_plain), SULFUR_STATUS_SUCCESS);
+    const sulfur_scene_asset *asset = sulfur_scene_get_asset(scene);
+
+    sulfur_scene_instance *first, *second;
+    assert_int_equal(sulfur_scene_instance_create(asset, &first), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_create(asset, &second), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_update(first), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_update(second), SULFUR_STATUS_SUCCESS);
+
+    const sulfur_scene_camera *current = NULL;
+    assert_int_equal(sulfur_scene_instance_get_occurrence_camera(first, occ_plain, &current), SULFUR_STATUS_SUCCESS);
+    assert_null(current);
+    assert_int_equal(sulfur_scene_instance_set_occurrence_camera(first, occ_plain, &perspective),
+        SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_scene_instance_get_camera(first, cam_id + 1U, &current), SULFUR_STATUS_INVALID_ARGUMENT);
+
+    sulfur_scene_stats before, after;
+    assert_int_equal(sulfur_scene_instance_get_stats(first, &before), SULFUR_STATUS_SUCCESS);
+    sulfur_scene_camera shared_edit = perspective;
+    shared_edit.vertical_fov = 1.2f;
+    shared_edit.near_plane = .5f;
+    shared_edit.far_plane = 250.f;
+    assert_int_equal(sulfur_scene_instance_set_camera(first, cam_id, &shared_edit), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_get_stats(first, &after), SULFUR_STATUS_SUCCESS);
+    assert_true(after.owned_instance_bytes > before.owned_instance_bytes);
+
+    sulfur_scene_camera_pose pose;
+    assert_int_equal(sulfur_scene_instance_camera_pose(first, occ_a, 1.5f, &pose), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(pose.vertical_fov, 1.2f, 1e-6f);
+    assert_float_equal(pose.near_plane, .5f, 1e-6f);
+    assert_float_equal(pose.far_plane, 250.f, 1e-6f);
+    assert_int_equal(sulfur_scene_instance_camera_pose(first, occ_b, 1.5f, &pose), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(pose.vertical_fov, 1.2f, 1e-6f);
+    assert_int_equal(sulfur_scene_instance_camera_pose(second, occ_a, 1.5f, &pose), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(pose.vertical_fov, .8f, 1e-6f);
+
+    sulfur_scene_camera occ_edit = ortho;
+    occ_edit.orthographic_size = (sulfur_vec2f){6.f, 3.f};
+    occ_edit.orthographic_flip_x = true;
+    assert_int_equal(sulfur_scene_instance_set_occurrence_camera(first, occ_b, &occ_edit), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_camera_pose(first, occ_b, 2.f, &pose), SULFUR_STATUS_SUCCESS);
+    assert_true(pose.orthographic && pose.orthographic_flip_x && !pose.orthographic_flip_y);
+    assert_float_equal(pose.orthographic_size.x, 6.f, 1e-6f);
+    assert_float_equal(pose.orthographic_size.y, 3.f, 1e-6f);
+    sulfur_mat4f projection;
+    assert_int_equal(sulfur_scene_camera_projection(&pose, 2.f, &projection), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(projection.m[0], -1.f / 3.f, 1e-6f);
+    assert_float_equal(projection.m[5], -2.f / 3.f, 1e-6f);
+
+    uint32_t occ_c;
+    assert_int_equal(sulfur_scene_instance_instantiate(first, def_cam, UINT32_MAX, &occ_c), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_update(first), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_get_camera(first, cam_id, &current), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(current->vertical_fov, 1.2f, 1e-6f);
+    assert_int_equal(sulfur_scene_instance_get_occurrence_camera(first, occ_b, &current), SULFUR_STATUS_SUCCESS);
+    assert_true(current->orthographic && current->orthographic_flip_x);
+
+    assert_int_equal(sulfur_scene_instance_set_occurrence_camera(first, occ_b, NULL), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_get_occurrence_camera(first, occ_b, &current), SULFUR_STATUS_SUCCESS);
+    assert_false(current->orthographic);
+    assert_float_equal(current->vertical_fov, 1.2f, 1e-6f);
+
+    sulfur_scene_instance_reset(first);
+    assert_int_equal(sulfur_scene_instance_get_camera(first, cam_id, &current), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(current->vertical_fov, .8f, 1e-6f);
+
+    sulfur_scene_instance_destroy(second);
+    sulfur_scene_instance_destroy(first);
+    sulfur_scene_destroy(scene);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
-        cmocka_unit_test(test_camera_bindings),
+        cmocka_unit_test(test_camera_bindings), cmocka_unit_test(test_camera_overrides),
         cmocka_unit_test(test_navigation), cmocka_unit_test(test_runtime_hierarchy),
         cmocka_unit_test(test_subscene_publication), cmocka_unit_test(test_scoped_visibility), cmocka_unit_test(test_append_resources),
         cmocka_unit_test(test_region_crossings), cmocka_unit_test(test_constrained_scene_drag),

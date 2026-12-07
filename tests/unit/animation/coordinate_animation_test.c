@@ -305,10 +305,360 @@ static void test_discrete_sequence(void **state)
     assert_int_equal(index,3);
 }
 
+static sulfur_animation_track scalar_track(sulfur_animation_key keys[2], sulfur_vec4f a, sulfur_vec4f b)
+{
+    keys[0] = (sulfur_animation_key){.time = 0.0, .value = a};
+    keys[1] = (sulfur_animation_key){.time = 1.0, .value = b};
+    return (sulfur_animation_track){.target = SULFUR_ANIMATION_SCALAR, .keys = keys, .key_count = 2U};
+}
+
+static void test_camera_property_animation(void **state)
+{
+    (void)state;
+    const sulfur_scene_camera cameras[] = {
+        {.vertical_fov = .5f, .near_plane = .1f, .far_plane = 100.f, .forward = {0, 0, -1}, .up = {0, 1, 0},
+            .automatic_near = true, .automatic_far = true},
+        {.orthographic = true, .orthographic_size = {2.f, 4.f}, .near_plane = 0.f, .far_plane = 20.f,
+            .forward = {0, 0, -1}, .up = {0, 1, 0}},
+    };
+    sulfur_scene_node nodes[] = {sulfur_scene_node_default(), sulfur_scene_node_default(), sulfur_scene_node_default()};
+    nodes[0].camera = 0U;
+    nodes[1].camera = 0U;
+    nodes[2].camera = 1U;
+    const sulfur_scene_asset asset = {
+        .nodes = nodes, .node_count = 3U, .cameras = cameras, .camera_count = 2U,
+    };
+    sulfur_scene_instance *instance;
+    assert_int_equal(sulfur_scene_instance_create(&asset, &instance), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_update(instance), SULFUR_STATUS_SUCCESS);
+
+    sulfur_animation_key keys[2];
+    sulfur_animation_track track = scalar_track(keys, (sulfur_vec4f){.5f, 0, 0, 0}, (sulfur_vec4f){1.5f, 0, 0, 0});
+    assert_int_equal(sulfur_animation_apply_appearance(instance, SULFUR_ANIMATION_SHARED_CAMERA, 0U, 0U,
+        SULFUR_ANIMATION_CAMERA_FOV, &track, .5), SULFUR_STATUS_SUCCESS);
+    const sulfur_scene_camera *cam = NULL;
+    assert_int_equal(sulfur_scene_instance_get_camera(instance, 0U, &cam), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(cam->vertical_fov, 1.f, 1e-6f);
+    assert_int_equal(sulfur_animation_apply_appearance(instance, SULFUR_ANIMATION_SHARED_CAMERA, 1U, 0U,
+        SULFUR_ANIMATION_CAMERA_FOV, &track, .5), SULFUR_STATUS_INVALID_ARGUMENT);
+
+    track = scalar_track(keys, (sulfur_vec4f){.2f, 0, 0, 0}, (sulfur_vec4f){.6f, 0, 0, 0});
+    assert_int_equal(sulfur_animation_apply_appearance(instance, SULFUR_ANIMATION_OCCURRENCE_CAMERA, 1U, 0U,
+        SULFUR_ANIMATION_CAMERA_NEAR_PLANE, &track, .5), SULFUR_STATUS_SUCCESS);
+    track = scalar_track(keys, (sulfur_vec4f){50.f, 0, 0, 0}, (sulfur_vec4f){150.f, 0, 0, 0});
+    assert_int_equal(sulfur_animation_apply_appearance(instance, SULFUR_ANIMATION_OCCURRENCE_CAMERA, 1U, 0U,
+        SULFUR_ANIMATION_CAMERA_FAR_PLANE, &track, .5), SULFUR_STATUS_SUCCESS);
+    sulfur_scene_camera_pose pose;
+    assert_int_equal(sulfur_scene_instance_camera_pose(instance, 1U, 1.f, &pose), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(pose.vertical_fov, 1.f, 1e-6f);
+    assert_float_equal(pose.near_plane, .4f, 1e-6f);
+    assert_float_equal(pose.far_plane, 100.f, 1e-6f);
+    assert_int_equal(sulfur_scene_instance_get_occurrence_camera(instance, 1U, &cam), SULFUR_STATUS_SUCCESS);
+    assert_false(cam->automatic_near || cam->automatic_far);
+
+    track = scalar_track(keys, (sulfur_vec4f){1.f, 10.f, 0, 0}, (sulfur_vec4f){3.f, 30.f, 0, 0});
+    assert_int_equal(sulfur_animation_apply_appearance(instance, SULFUR_ANIMATION_SHARED_CAMERA, 0U, 0U,
+        SULFUR_ANIMATION_CAMERA_CLIP_PLANES, &track, .5), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_camera_pose(instance, 0U, 1.f, &pose), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(pose.near_plane, 2.f, 1e-6f);
+    assert_float_equal(pose.far_plane, 20.f, 1e-6f);
+
+    track = scalar_track(keys, (sulfur_vec4f){1.f, 2.f, 0, 0}, (sulfur_vec4f){3.f, 6.f, 0, 0});
+    assert_int_equal(sulfur_animation_apply_appearance(instance, SULFUR_ANIMATION_OCCURRENCE_CAMERA, 2U, 0U,
+        SULFUR_ANIMATION_CAMERA_ORTHOGRAPHIC_MAGNIFICATION, &track, .5), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_camera_pose(instance, 2U, 1.f, &pose), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(pose.orthographic_size.x, 4.f, 1e-6f);
+    assert_float_equal(pose.orthographic_size.y, 8.f, 1e-6f);
+    assert_false(pose.orthographic_flip_x || pose.orthographic_flip_y);
+
+    track = scalar_track(keys, (sulfur_vec4f){-2.f, 0, 0, 0}, (sulfur_vec4f){-4.f, 0, 0, 0});
+    assert_int_equal(sulfur_animation_apply_appearance(instance, SULFUR_ANIMATION_OCCURRENCE_CAMERA, 2U, 0U,
+        SULFUR_ANIMATION_CAMERA_ORTHOGRAPHIC_MAGNIFICATION_X, &track, .5), SULFUR_STATUS_SUCCESS);
+    track = scalar_track(keys, (sulfur_vec4f){-1.f, 0, 0, 0}, (sulfur_vec4f){-3.f, 0, 0, 0});
+    assert_int_equal(sulfur_animation_apply_appearance(instance, SULFUR_ANIMATION_OCCURRENCE_CAMERA, 2U, 0U,
+        SULFUR_ANIMATION_CAMERA_ORTHOGRAPHIC_MAGNIFICATION_Y, &track, .5), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_camera_pose(instance, 2U, 1.f, &pose), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(pose.orthographic_size.x, 6.f, 1e-6f);
+    assert_float_equal(pose.orthographic_size.y, 4.f, 1e-6f);
+    assert_true(pose.orthographic_flip_x && pose.orthographic_flip_y);
+
+    assert_int_equal(sulfur_animation_apply_appearance(instance, SULFUR_ANIMATION_SHARED_CAMERA, 0U, 0U,
+        SULFUR_ANIMATION_CAMERA_ORTHOGRAPHIC_MAGNIFICATION, &track, .5), SULFUR_STATUS_INVALID_ARGUMENT);
+    track = scalar_track(keys, (sulfur_vec4f){0.f, 0, 0, 0}, (sulfur_vec4f){0.f, 0, 0, 0});
+    assert_int_equal(sulfur_animation_apply_appearance(instance, SULFUR_ANIMATION_OCCURRENCE_CAMERA, 2U, 0U,
+        SULFUR_ANIMATION_CAMERA_ORTHOGRAPHIC_MAGNIFICATION_X, &track, .5), SULFUR_STATUS_INVALID_ARGUMENT);
+    sulfur_scene_instance_destroy(instance);
+}
+
+static void test_light_property_animation(void **state)
+{
+    (void)state;
+    sulfur_scene_light point = sulfur_scene_light_default(SULFUR_LIGHT_POINT);
+    point.profile.attenuation = SULFUR_LIGHT_POLYNOMIAL;
+    point.profile.coefficients = (sulfur_vec3f){1.f, 0.f, 0.f};
+    sulfur_scene_light directional = sulfur_scene_light_default(SULFUR_LIGHT_DIRECTIONAL);
+    sulfur_scene_light spot = sulfur_scene_light_default(SULFUR_LIGHT_SPOT);
+    const sulfur_scene_light lights[] = {point, directional, spot};
+    sulfur_scene_node nodes[] = {sulfur_scene_node_default(), sulfur_scene_node_default(), sulfur_scene_node_default()};
+    nodes[0].light = 0U;
+    nodes[1].light = 1U;
+    nodes[2].light = 2U;
+    const sulfur_scene_asset asset = {.nodes = nodes, .node_count = 3U, .lights = lights, .light_count = 3U};
+    sulfur_scene_instance *instance;
+    assert_int_equal(sulfur_scene_instance_create(&asset, &instance), SULFUR_STATUS_SUCCESS);
+
+    sulfur_animation_key keys[2];
+    sulfur_animation_track track = scalar_track(keys, (sulfur_vec4f){4.f, 0, 0, 0}, (sulfur_vec4f){12.f, 0, 0, 0});
+    assert_int_equal(sulfur_animation_apply_appearance(instance, SULFUR_ANIMATION_SHARED_LIGHT, 0U, 0U,
+        SULFUR_ANIMATION_LIGHT_RANGE, &track, .5), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_animation_apply_appearance(instance, SULFUR_ANIMATION_SHARED_LIGHT, 1U, 0U,
+        SULFUR_ANIMATION_LIGHT_RANGE, &track, .5), SULFUR_STATUS_INVALID_ARGUMENT);
+
+    track = scalar_track(keys, (sulfur_vec4f){1.f, .2f, .02f, 0}, (sulfur_vec4f){1.f, .6f, .06f, 0});
+    assert_int_equal(sulfur_animation_apply_appearance(instance, SULFUR_ANIMATION_SHARED_LIGHT, 0U, 0U,
+        SULFUR_ANIMATION_LIGHT_ATTENUATION, &track, .5), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_animation_apply_appearance(instance, SULFUR_ANIMATION_SHARED_LIGHT, 2U, 0U,
+        SULFUR_ANIMATION_LIGHT_ATTENUATION, &track, .5), SULFUR_STATUS_INVALID_ARGUMENT);
+
+    track = scalar_track(keys, (sulfur_vec4f){.5f, 0, 0, 0}, (sulfur_vec4f){1.5f, 0, 0, 0});
+    assert_int_equal(sulfur_animation_apply_appearance(instance, SULFUR_ANIMATION_OCCURRENCE_LIGHT, 0U, 0U,
+        SULFUR_ANIMATION_LIGHT_DISTANCE_SCALE, &track, .5), SULFUR_STATUS_SUCCESS);
+    track = scalar_track(keys, (sulfur_vec4f){.1f, 0, 0, 0}, (sulfur_vec4f){.5f, 0, 0, 0});
+    assert_int_equal(sulfur_animation_apply_appearance(instance, SULFUR_ANIMATION_OCCURRENCE_LIGHT, 0U, 0U,
+        SULFUR_ANIMATION_LIGHT_MINIMUM_DISTANCE, &track, .5), SULFUR_STATUS_SUCCESS);
+
+    const sulfur_scene_light *light = NULL;
+    assert_int_equal(sulfur_scene_instance_get_occurrence_light_description(instance, 0U, &light), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(light->range, 8.f, 1e-6f);
+    assert_float_equal(light->profile.coefficients.x, 1.f, 1e-6f);
+    assert_float_equal(light->profile.coefficients.y, .4f, 1e-6f);
+    assert_float_equal(light->profile.coefficients.z, .04f, 1e-6f);
+    assert_float_equal(light->profile.distance_scale, 1.f, 1e-6f);
+    assert_float_equal(light->minimum_distance, .3f, 1e-6f);
+
+    track = scalar_track(keys, (sulfur_vec4f){-1.f, 0, 0, 0}, (sulfur_vec4f){-2.f, 0, 0, 0});
+    assert_int_equal(sulfur_animation_apply_appearance(instance, SULFUR_ANIMATION_SHARED_LIGHT, 0U, 0U,
+        SULFUR_ANIMATION_LIGHT_RANGE, &track, .5), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_animation_apply_appearance(instance, SULFUR_ANIMATION_SHARED_LIGHT, 1U, 0U,
+        SULFUR_ANIMATION_LIGHT_DISTANCE_SCALE, &track, .5), SULFUR_STATUS_INVALID_ARGUMENT);
+    sulfur_scene_instance_destroy(instance);
+}
+
+static void test_material_and_texture_animation(void **state)
+{
+    (void)state;
+    const sulfur_vec3f positions[] = {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}};
+    const sulfur_vec3f normals[] = {{0, 0, 1}, {0, 0, 1}, {0, 0, 1}};
+    const sulfur_vec2f texcoords[] = {{0, 0}, {1, 0}, {0, 1}};
+    const uint32_t indices[] = {0, 1, 2};
+    const sulfur_mesh_section section = {.topology = SULFUR_MESH_TRIANGLES, .index_count = 3U, .material = 0U};
+    sulfur_mesh_material materials[] = {
+        sulfur_mesh_material_default(SULFUR_SHADING_PBR),
+        sulfur_mesh_material_default(SULFUR_SHADING_TRADITIONAL),
+        sulfur_mesh_material_default(SULFUR_SHADING_UNLIT),
+    };
+    const uint32_t shared_map[] = {0U};
+    const sulfur_scene_mesh mesh = {
+        .geometry = {.positions = positions, .normals = normals, .texcoords = texcoords, .indices = indices,
+            .vertex_count = 3U, .index_count = 3U, .sections = &section, .section_count = 1U,
+            .materials = &materials[0], .material_count = 1U},
+        .shared_materials = shared_map,
+    };
+    sulfur_scene_node node = sulfur_scene_node_default();
+    node.mesh = 0U;
+    const sulfur_scene_asset asset = {
+        .nodes = &node, .node_count = 1U, .meshes = &mesh, .mesh_count = 1U,
+        .materials = materials, .material_count = 3U,
+    };
+    sulfur_scene_instance *instance;
+    assert_int_equal(sulfur_scene_instance_create(&asset, &instance), SULFUR_STATUS_SUCCESS);
+
+    sulfur_animation_key keys[2];
+    const struct {
+        sulfur_animation_appearance_property property;
+        sulfur_vec4f a, b;
+    } pbr_updates[] = {
+        {SULFUR_ANIMATION_MATERIAL_EMISSIVE_COLOR, {.1f, .2f, .3f, 0}, {.5f, .6f, .7f, 0}},
+        {SULFUR_ANIMATION_MATERIAL_SPECULAR_STRENGTH, {.2f, 0, 0, 0}, {.8f, 0, 0, 0}},
+        {SULFUR_ANIMATION_MATERIAL_SPECULAR_COLOR, {.2f, .4f, .6f, 0}, {.6f, .8f, 1.f, 0}},
+        {SULFUR_ANIMATION_MATERIAL_IOR, {1.5f, 0, 0, 0}, {2.5f, 0, 0, 0}},
+        {SULFUR_ANIMATION_MATERIAL_CLEARCOAT, {.2f, 0, 0, 0}, {.6f, 0, 0, 0}},
+        {SULFUR_ANIMATION_MATERIAL_CLEARCOAT_ROUGHNESS, {.1f, 0, 0, 0}, {.5f, 0, 0, 0}},
+        {SULFUR_ANIMATION_MATERIAL_CLEARCOAT_NORMAL_STRENGTH, {.5f, 0, 0, 0}, {1.5f, 0, 0, 0}},
+        {SULFUR_ANIMATION_MATERIAL_SHEEN_COLOR, {.2f, .1f, .4f, 0}, {.6f, .5f, .8f, 0}},
+        {SULFUR_ANIMATION_MATERIAL_SHEEN_ROUGHNESS, {.3f, 0, 0, 0}, {.7f, 0, 0, 0}},
+        {SULFUR_ANIMATION_MATERIAL_ANISOTROPY, {.2f, 0, 0, 0}, {.8f, 0, 0, 0}},
+        {SULFUR_ANIMATION_MATERIAL_ANISOTROPY_ROTATION, {.5f, 0, 0, 0}, {1.5f, 0, 0, 0}},
+        {SULFUR_ANIMATION_MATERIAL_TRANSMISSION, {.1f, 0, 0, 0}, {.9f, 0, 0, 0}},
+        {SULFUR_ANIMATION_MATERIAL_THICKNESS, {.5f, 0, 0, 0}, {2.5f, 0, 0, 0}},
+        {SULFUR_ANIMATION_MATERIAL_ATTENUATION_DISTANCE, {2.f, 0, 0, 0}, {6.f, 0, 0, 0}},
+        {SULFUR_ANIMATION_MATERIAL_ATTENUATION_COLOR, {.2f, .4f, .6f, 0}, {.8f, .6f, .4f, 0}},
+        {SULFUR_ANIMATION_MATERIAL_IRIDESCENCE, {.2f, 0, 0, 0}, {.8f, 0, 0, 0}},
+        {SULFUR_ANIMATION_MATERIAL_IRIDESCENCE_IOR, {1.2f, 0, 0, 0}, {1.8f, 0, 0, 0}},
+        {SULFUR_ANIMATION_MATERIAL_IRIDESCENCE_THICKNESS_MIN, {100.f, 0, 0, 0}, {200.f, 0, 0, 0}},
+        {SULFUR_ANIMATION_MATERIAL_IRIDESCENCE_THICKNESS_MAX, {400.f, 0, 0, 0}, {600.f, 0, 0, 0}},
+        {SULFUR_ANIMATION_MATERIAL_DISPERSION, {.1f, 0, 0, 0}, {.5f, 0, 0, 0}},
+        {SULFUR_ANIMATION_MATERIAL_NORMAL_STRENGTH, {.4f, 0, 0, 0}, {1.2f, 0, 0, 0}},
+        {SULFUR_ANIMATION_MATERIAL_OCCLUSION_STRENGTH, {.2f, 0, 0, 0}, {.6f, 0, 0, 0}},
+        {SULFUR_ANIMATION_MATERIAL_OCCLUSION, {.3f, 0, 0, 0}, {.9f, 0, 0, 0}},
+        {SULFUR_ANIMATION_MATERIAL_ALPHA_CUTOFF, {.25f, 0, 0, 0}, {.75f, 0, 0, 0}},
+        {SULFUR_ANIMATION_MATERIAL_DIFFUSE_UV_ROTATION, {.25f, 0, 0, 0}, {.75f, 0, 0, 0}},
+        {SULFUR_ANIMATION_MATERIAL_DIFFUSE_UV_CENTER, {.2f, .3f, 0, 0}, {.8f, .7f, 0, 0}},
+    };
+    for (size_t i = 0U; i < sizeof(pbr_updates) / sizeof(pbr_updates[0]); ++i) {
+        const sulfur_animation_track track = scalar_track(keys, pbr_updates[i].a, pbr_updates[i].b);
+        assert_int_equal(sulfur_animation_apply_appearance(instance, SULFUR_ANIMATION_SHARED_MATERIAL, 0U, 0U,
+            pbr_updates[i].property, &track, .5), SULFUR_STATUS_SUCCESS);
+    }
+
+    const sulfur_mesh_material *m = NULL;
+    assert_int_equal(sulfur_scene_instance_get_shared_material(instance, 0U, &m), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(m->emissive.x, .3f, 1e-6f);
+    assert_float_equal(m->emissive.y, .4f, 1e-6f);
+    assert_float_equal(m->emissive.z, .5f, 1e-6f);
+    assert_true(m->pbr.layers.specular_enabled);
+    assert_float_equal(m->pbr.layers.specular_strength, .5f, 1e-6f);
+    assert_float_equal(m->pbr.layers.specular_color.x, .4f, 1e-6f);
+    assert_float_equal(m->pbr.layers.specular_color.y, .6f, 1e-6f);
+    assert_float_equal(m->pbr.layers.specular_color.z, .8f, 1e-6f);
+    assert_float_equal(m->pbr.layers.optics.ior, 2.f, 1e-6f);
+    assert_float_equal(m->pbr.specular_reflectance, 1.f / 9.f, 1e-6f);
+    assert_float_equal(m->pbr.layers.clearcoat, .4f, 1e-6f);
+    assert_float_equal(m->pbr.layers.clearcoat_roughness, .3f, 1e-6f);
+    assert_float_equal(m->pbr.layers.clearcoat_normal_strength, 1.f, 1e-6f);
+    assert_float_equal(m->pbr.layers.sheen_color.x, .4f, 1e-6f);
+    assert_float_equal(m->pbr.layers.sheen_color.y, .3f, 1e-6f);
+    assert_float_equal(m->pbr.layers.sheen_color.z, .6f, 1e-6f);
+    assert_float_equal(m->pbr.layers.sheen_roughness, .5f, 1e-6f);
+    assert_float_equal(m->pbr.layers.anisotropy, .5f, 1e-6f);
+    assert_float_equal(m->pbr.layers.anisotropy_rotation, 1.f, 1e-6f);
+    assert_float_equal(m->pbr.layers.optics.transmission, .5f, 1e-6f);
+    assert_float_equal(m->pbr.layers.optics.thickness, 1.5f, 1e-6f);
+    assert_float_equal(m->pbr.layers.optics.attenuation_distance, 4.f, 1e-6f);
+    assert_float_equal(m->pbr.layers.optics.attenuation_color.x, .5f, 1e-6f);
+    assert_float_equal(m->pbr.layers.optics.attenuation_color.y, .5f, 1e-6f);
+    assert_float_equal(m->pbr.layers.optics.attenuation_color.z, .5f, 1e-6f);
+    assert_float_equal(m->pbr.layers.optics.iridescence, .5f, 1e-6f);
+    assert_float_equal(m->pbr.layers.optics.iridescence_ior, 1.5f, 1e-6f);
+    assert_float_equal(m->pbr.layers.optics.iridescence_thickness_min_nm, 150.f, 1e-6f);
+    assert_float_equal(m->pbr.layers.optics.iridescence_thickness_max_nm, 500.f, 1e-6f);
+    assert_float_equal(m->pbr.layers.optics.dispersion, .3f, 1e-6f);
+    assert_float_equal(m->pbr.normal_strength, .8f, 1e-6f);
+    assert_float_equal(m->pbr.occlusion_map.strength, .4f, 1e-6f);
+    assert_float_equal(m->pbr.occlusion_map.value_base, .6f, 1e-6f);
+    assert_float_equal(m->pbr.occlusion_map.value_gain, .4f, 1e-6f);
+    assert_true((m->pbr.occlusion_map.options & (SULFUR_MESH_MAP_STRENGTH | SULFUR_MESH_MAP_VALUE_RANGE)) ==
+        (SULFUR_MESH_MAP_STRENGTH | SULFUR_MESH_MAP_VALUE_RANGE));
+    assert_float_equal(m->pbr.occlusion, .6f, 1e-6f);
+    assert_float_equal(m->alpha_cutoff, .5f, 1e-6f);
+    assert_float_equal(m->pbr.alpha_cutoff, .5f, 1e-6f);
+    assert_float_equal(m->diffuse_map.rotation, .5f, 1e-6f);
+    assert_float_equal(m->diffuse_map.center.x, .5f, 1e-6f);
+    assert_float_equal(m->diffuse_map.center.y, .5f, 1e-6f);
+
+    sulfur_animation_track track = scalar_track(keys, (sulfur_vec4f){0.f, 0, 0, 0}, (sulfur_vec4f){0.f, 0, 0, 0});
+    assert_int_equal(sulfur_animation_apply_appearance(instance, SULFUR_ANIMATION_OCCURRENCE_MATERIAL, 0U, 0U,
+        SULFUR_ANIMATION_MATERIAL_IOR, &track, 0.0), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_resolve_material(instance, 0U, 0U, NULL, &m), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(m->pbr.layers.optics.ior, 0.f, 1e-6f);
+    assert_float_equal(m->pbr.specular_reflectance, 1.f, 1e-6f);
+
+    track = scalar_track(keys, (sulfur_vec4f){.5f, 0, 0, 0}, (sulfur_vec4f){.5f, 0, 0, 0});
+    assert_int_equal(sulfur_animation_apply_appearance(instance, SULFUR_ANIMATION_SHARED_MATERIAL, 0U, 0U,
+        SULFUR_ANIMATION_MATERIAL_IOR, &track, 0.0), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_animation_apply_appearance(instance, SULFUR_ANIMATION_SHARED_MATERIAL, 1U, 0U,
+        SULFUR_ANIMATION_MATERIAL_CLEARCOAT, &track, 0.0), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_animation_apply_appearance(instance, SULFUR_ANIMATION_SHARED_MATERIAL, 2U, 0U,
+        SULFUR_ANIMATION_MATERIAL_NORMAL_STRENGTH, &track, 0.0), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_animation_apply_appearance(instance, SULFUR_ANIMATION_SHARED_MATERIAL, 2U, 0U,
+        SULFUR_ANIMATION_MATERIAL_OCCLUSION_STRENGTH, &track, 0.0), SULFUR_STATUS_INVALID_ARGUMENT);
+
+    track = scalar_track(keys, (sulfur_vec4f){.2f, .4f, .6f, 0}, (sulfur_vec4f){.6f, .8f, 1.f, 0});
+    assert_int_equal(sulfur_animation_apply_appearance(instance, SULFUR_ANIMATION_SHARED_MATERIAL, 1U, 0U,
+        SULFUR_ANIMATION_MATERIAL_SPECULAR_COLOR, &track, .5), SULFUR_STATUS_SUCCESS);
+    track = scalar_track(keys, (sulfur_vec4f){.5f, 0, 0, 0}, (sulfur_vec4f){1.5f, 0, 0, 0});
+    assert_int_equal(sulfur_animation_apply_appearance(instance, SULFUR_ANIMATION_SHARED_MATERIAL, 1U, 0U,
+        SULFUR_ANIMATION_MATERIAL_NORMAL_STRENGTH, &track, .5), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_get_shared_material(instance, 1U, &m), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(m->specular.x, .4f, 1e-6f);
+    assert_float_equal(m->normal_map.strength, 1.f, 1e-6f);
+
+    for (unsigned b = SULFUR_ANIMATION_TEXTURE_DIFFUSE; b <= SULFUR_ANIMATION_TEXTURE_REFLECTION_CUBE_BACK; ++b) {
+        const float tag = (float)(b + 1U);
+        const sulfur_animation_track offset_t = scalar_track(keys, (sulfur_vec4f){tag, tag + .5f, 0, 0},
+            (sulfur_vec4f){tag, tag + .5f, 0, 0});
+        assert_int_equal(sulfur_animation_apply_texture_transform(instance, SULFUR_ANIMATION_OCCURRENCE_MATERIAL,
+            0U, 0U, (sulfur_animation_texture_binding)b, SULFUR_ANIMATION_TEXTURE_OFFSET, &offset_t, 0.0),
+            SULFUR_STATUS_SUCCESS);
+        const sulfur_animation_track scale_t = scalar_track(keys, (sulfur_vec4f){2.f, 3.f, 0, 0},
+            (sulfur_vec4f){4.f, 5.f, 0, 0});
+        assert_int_equal(sulfur_animation_apply_texture_transform(instance, SULFUR_ANIMATION_OCCURRENCE_MATERIAL,
+            0U, 0U, (sulfur_animation_texture_binding)b, SULFUR_ANIMATION_TEXTURE_SCALE, &scale_t, .5),
+            SULFUR_STATUS_SUCCESS);
+        const sulfur_animation_track rot_t = scalar_track(keys, (sulfur_vec4f){.1f * tag, 0, 0, 0},
+            (sulfur_vec4f){.3f * tag, 0, 0, 0});
+        assert_int_equal(sulfur_animation_apply_texture_transform(instance, SULFUR_ANIMATION_OCCURRENCE_MATERIAL,
+            0U, 0U, (sulfur_animation_texture_binding)b, SULFUR_ANIMATION_TEXTURE_ROTATION, &rot_t, .5),
+            SULFUR_STATUS_SUCCESS);
+        const sulfur_animation_track center_t = scalar_track(keys, (sulfur_vec4f){.25f, .75f, 0, 0},
+            (sulfur_vec4f){.25f, .75f, 0, 0});
+        assert_int_equal(sulfur_animation_apply_texture_transform(instance, SULFUR_ANIMATION_OCCURRENCE_MATERIAL,
+            0U, 0U, (sulfur_animation_texture_binding)b, SULFUR_ANIMATION_TEXTURE_CENTER, &center_t, 0.0),
+            SULFUR_STATUS_SUCCESS);
+    }
+    assert_int_equal(sulfur_scene_instance_resolve_material(instance, 0U, 0U, NULL, &m), SULFUR_STATUS_SUCCESS);
+    const sulfur_mesh_map *checked_maps[] = {
+        &m->diffuse_map, &m->opacity_map, &m->bump_map, &m->ambient_map, &m->specular_map, &m->shininess_map,
+        &m->pbr.emissive_map, &m->pbr.normal_map, &m->displacement_map, &m->pbr.metallic_map, &m->pbr.roughness_map,
+        &m->pbr.occlusion_map,
+    };
+    for (size_t i = 0U; i < sizeof(checked_maps) / sizeof(checked_maps[0]); ++i) {
+        const float tag = (float)(i + 1U);
+        assert_float_equal(checked_maps[i]->offset.x, tag, 1e-6f);
+        assert_float_equal(checked_maps[i]->offset.y, tag + .5f, 1e-6f);
+        assert_float_equal(checked_maps[i]->scale.x, 3.f, 1e-6f);
+        assert_float_equal(checked_maps[i]->scale.y, 4.f, 1e-6f);
+        assert_float_equal(checked_maps[i]->rotation, .2f * tag, 1e-5f);
+        assert_float_equal(checked_maps[i]->center.x, .25f, 1e-6f);
+        assert_float_equal(checked_maps[i]->center.y, .75f, 1e-6f);
+    }
+    for (size_t i = 0U; i < SULFUR_PBR_LAYER_MAP_COUNT; ++i) {
+        const float tag = (float)(SULFUR_ANIMATION_TEXTURE_PBR_SPECULAR_STRENGTH + i + 1U);
+        assert_float_equal(m->pbr.layer_maps[i].offset.x, tag, 1e-6f);
+        assert_float_equal(m->pbr.layer_maps[i].scale.x, 3.f, 1e-6f);
+        assert_float_equal(m->pbr.layer_maps[i].rotation, .2f * tag, 1e-5f);
+        assert_float_equal(m->pbr.layer_maps[i].center.y, .75f, 1e-6f);
+    }
+    for (size_t i = 0U; i < SULFUR_MESH_REFLECTION_COUNT; ++i) {
+        const float tag = (float)(SULFUR_ANIMATION_TEXTURE_REFLECTION_SPHERE + i + 1U);
+        assert_float_equal(m->reflection_maps[i].offset.x, tag, 1e-6f);
+        assert_float_equal(m->reflection_maps[i].scale.y, 4.f, 1e-6f);
+        assert_float_equal(m->reflection_maps[i].rotation, .2f * tag, 1e-5f);
+    }
+
+    const sulfur_animation_track rot_track = scalar_track(keys, (sulfur_vec4f){.5f, 0, 0, 0}, (sulfur_vec4f){.5f, 0, 0, 0});
+    assert_int_equal(sulfur_animation_apply_texture_transform(instance, SULFUR_ANIMATION_SHARED_LIGHT, 0U, 0U,
+        SULFUR_ANIMATION_TEXTURE_DIFFUSE, SULFUR_ANIMATION_TEXTURE_ROTATION, &rot_track, 0.0),
+        SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_animation_apply_texture_transform(instance, SULFUR_ANIMATION_SHARED_MATERIAL, 1U, 0U,
+        SULFUR_ANIMATION_TEXTURE_METALLIC, SULFUR_ANIMATION_TEXTURE_ROTATION, &rot_track, 0.0),
+        SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_animation_apply_texture_transform(instance, SULFUR_ANIMATION_SHARED_MATERIAL, 2U, 0U,
+        SULFUR_ANIMATION_TEXTURE_NORMAL, SULFUR_ANIMATION_TEXTURE_ROTATION, &rot_track, 0.0),
+        SULFUR_STATUS_INVALID_ARGUMENT);
+    const sulfur_animation_track nan_track = scalar_track(keys, (sulfur_vec4f){NAN, 0, 0, 0}, (sulfur_vec4f){NAN, 0, 0, 0});
+    assert_int_equal(sulfur_animation_apply_texture_transform(instance, SULFUR_ANIMATION_SHARED_MATERIAL, 0U, 0U,
+        SULFUR_ANIMATION_TEXTURE_DIFFUSE, SULFUR_ANIMATION_TEXTURE_ROTATION, &nan_track, 0.0),
+        SULFUR_STATUS_INVALID_ARGUMENT);
+    sulfur_scene_instance_destroy(instance);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {cmocka_unit_test(test_policy), cmocka_unit_test(test_shared_animation),
         cmocka_unit_test(test_shared_interpolator), cmocka_unit_test(test_frame_player),
-        cmocka_unit_test(test_skin_weight_tables), cmocka_unit_test(test_discrete_sequence)};
+        cmocka_unit_test(test_skin_weight_tables), cmocka_unit_test(test_discrete_sequence),
+        cmocka_unit_test(test_camera_property_animation), cmocka_unit_test(test_light_property_animation),
+        cmocka_unit_test(test_material_and_texture_animation)};
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

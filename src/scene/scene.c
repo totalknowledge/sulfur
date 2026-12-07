@@ -149,6 +149,7 @@ struct sulfur_scene_instance {
     uint64_t mesh_revision;
     size_t mesh_edit_bytes;
     sulfur_scene_light **lights, **occurrence_lights;
+    sulfur_scene_camera **cameras, **occurrence_cameras;
     struct material_edit **materials;
     struct section_material_edit **section_materials;
     uint32_t material_variant;
@@ -1177,6 +1178,22 @@ static void clear_light_edits(sulfur_scene_instance *instance)
     instance->occurrence_lights = NULL;
 }
 
+static void clear_camera_edits(sulfur_scene_instance *instance)
+{
+    sulfur_scene_camera **edits[] = {instance->cameras, instance->occurrence_cameras};
+    const uint32_t counts[] = {instance->asset->camera_count, instance->asset->node_count};
+    for (size_t i = 0U; i < 2U; ++i) {
+        if (edits[i] != NULL) {
+            for (uint32_t j = 0U; j < counts[i]; ++j) {
+                free(edits[i][j]);
+            }
+            free(edits[i]);
+        }
+    }
+    instance->cameras = NULL;
+    instance->occurrence_cameras = NULL;
+}
+
 static void clear_section_materials(struct section_material_edit *edit)
 {
     while (edit != NULL) {
@@ -1492,6 +1509,7 @@ void sulfur_scene_instance_destroy(sulfur_scene_instance *instance)
         clear_mesh_attributes(instance);
         clear_definitions(instance);
         clear_light_edits(instance);
+        clear_camera_edits(instance);
         clear_material_edits(instance);
         free(instance->spatial);
         free(instance->nodes);
@@ -1523,6 +1541,7 @@ void sulfur_scene_instance_reset(sulfur_scene_instance *instance)
     clear_mesh_attributes(instance);
     clear_definitions(instance);
     clear_light_edits(instance);
+    clear_camera_edits(instance);
     clear_material_edits(instance);
     instance->material_variant = UINT32_MAX;
     for (unsigned i = 0; i < SULFUR_SCENE_BINDABLE_COUNT; ++i) {
@@ -2529,6 +2548,18 @@ sulfur_status sulfur_scene_instance_get_stats(const sulfur_scene_instance *insta
         value.owned_instance_bytes += (size_t)asset->node_count * sizeof(*instance->occurrence_lights);
         for (uint32_t i = 0U; i < asset->node_count; ++i) {
             if (instance->occurrence_lights[i] != NULL) value.owned_instance_bytes += sizeof(*instance->occurrence_lights[i]);
+        }
+    }
+    if (instance->cameras != NULL) {
+        value.owned_instance_bytes += (size_t)asset->camera_count * sizeof(*instance->cameras);
+        for (uint32_t i = 0U; i < asset->camera_count; ++i) {
+            if (instance->cameras[i] != NULL) value.owned_instance_bytes += sizeof(*instance->cameras[i]);
+        }
+    }
+    if (instance->occurrence_cameras != NULL) {
+        value.owned_instance_bytes += (size_t)asset->node_count * sizeof(*instance->occurrence_cameras);
+        for (uint32_t i = 0U; i < asset->node_count; ++i) {
+            if (instance->occurrence_cameras[i] != NULL) value.owned_instance_bytes += sizeof(*instance->occurrence_cameras[i]);
         }
     }
     const sulfur_scene *scene = asset->native_scene;
@@ -4814,6 +4845,10 @@ static sulfur_status commit_hierarchy(sulfur_scene_instance *instance,sulfur_sce
         next->occurrence_lights = calloc(count,sizeof(*next->occurrence_lights));
         if (next->occurrence_lights == NULL) status = SULFUR_STATUS_ALLOCATION_FAILED;
     }
+    if (status == SULFUR_STATUS_SUCCESS && instance->occurrence_cameras != NULL && count != 0) {
+        next->occurrence_cameras = calloc(count,sizeof(*next->occurrence_cameras));
+        if (next->occurrence_cameras == NULL) status = SULFUR_STATUS_ALLOCATION_FAILED;
+    }
     if (status == SULFUR_STATUS_SUCCESS && instance->section_materials != NULL && count != 0) {
         next->section_materials = calloc(count,sizeof(*next->section_materials));
         if (next->section_materials == NULL) status = SULFUR_STATUS_ALLOCATION_FAILED;
@@ -4822,6 +4857,11 @@ static sulfur_status commit_hierarchy(sulfur_scene_instance *instance,sulfur_sce
         instance->asset->light_count != next->asset->light_count) {
         next->lights = calloc(next->asset->light_count,sizeof(*next->lights));
         if (next->lights == NULL) status = SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    if (status == SULFUR_STATUS_SUCCESS && instance->cameras != NULL &&
+        instance->asset->camera_count != next->asset->camera_count) {
+        next->cameras = calloc(next->asset->camera_count,sizeof(*next->cameras));
+        if (next->cameras == NULL) status = SULFUR_STATUS_ALLOCATION_FAILED;
     }
     if (status == SULFUR_STATUS_SUCCESS && instance->mesh_edits != NULL &&
         instance->asset->mesh_count != next->asset->mesh_count) {
@@ -4847,6 +4887,10 @@ static sulfur_status commit_hierarchy(sulfur_scene_instance *instance,sulfur_sce
             next->occurrence_lights[i] = instance->occurrence_lights[i];
             instance->occurrence_lights[i] = NULL;
         }
+        if (next->occurrence_cameras != NULL) {
+            next->occurrence_cameras[i] = instance->occurrence_cameras[i];
+            instance->occurrence_cameras[i] = NULL;
+        }
         if (next->section_materials != NULL) {
             next->section_materials[i] = instance->section_materials[i];
             instance->section_materials[i] = NULL;
@@ -4857,6 +4901,15 @@ static sulfur_status commit_hierarchy(sulfur_scene_instance *instance,sulfur_sce
         memcpy(next->lights,instance->lights,(size_t)instance->asset->light_count*sizeof(*next->lights));
         free(instance->lights);
     } else next->lights = instance->lights;
+    if (next->cameras != NULL) {
+        const uint32_t copied = instance->asset->camera_count < next->asset->camera_count ?
+            instance->asset->camera_count : next->asset->camera_count;
+        memcpy(next->cameras,instance->cameras,(size_t)copied*sizeof(*next->cameras));
+        for (uint32_t i = copied; i < instance->asset->camera_count; ++i) {
+            free(instance->cameras[i]);
+        }
+        free(instance->cameras);
+    } else next->cameras = instance->cameras;
     next->materials = instance->materials;
     next->material_variant = instance->material_variant;
     if (next->mesh_edits != NULL) {
@@ -4896,6 +4949,7 @@ static sulfur_status commit_hierarchy(sulfur_scene_instance *instance,sulfur_sce
     next->lighting_revision = instance->lighting_revision+1;
     next->structure_revision = instance->structure_revision+1;
     instance->lights = NULL;
+    instance->cameras = NULL;
     instance->materials = NULL;
     instance->mesh_edits = NULL;
     instance->time_workspace = NULL;
@@ -5790,12 +5844,125 @@ sulfur_status sulfur_scene_instance_fog(const sulfur_scene_instance *instance, u
     return status;
 }
 
-static const sulfur_scene_camera *camera_resource(const sulfur_scene_instance *instance, uint32_t occurrence)
+sulfur_status sulfur_scene_camera_validate(const sulfur_scene_camera *camera)
+{
+    if (camera == NULL || !isfinite(camera->aspect) || camera->aspect < 0.f ||
+        !isfinite(camera->near_plane) || !(camera->far_plane > camera->near_plane) ||
+        !isfinite(camera->forward.x) || !isfinite(camera->forward.y) || !isfinite(camera->forward.z) ||
+        !isfinite(camera->up.x) || !isfinite(camera->up.y) || !isfinite(camera->up.z) ||
+        !isfinite(camera->orthographic_center.x) || !isfinite(camera->orthographic_center.y) ||
+        !isfinite(camera->center_of_rotation.x) || !isfinite(camera->center_of_rotation.y) ||
+        !isfinite(camera->center_of_rotation.z)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (camera->orthographic) {
+        if (camera->near_plane < 0.f || !isfinite(camera->far_plane) ||
+            !isfinite(camera->orthographic_size.x) || !isfinite(camera->orthographic_size.y) ||
+            !(camera->orthographic_size.x >= 0.f) || !(camera->orthographic_size.y > 0.f)) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+    } else if (!(camera->near_plane > 0.f) ||
+        !(camera->vertical_fov > 0.f && camera->vertical_fov < SULFUR_MATH_PI_F32)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (camera->has_navigation) {
+        const sulfur_scene_navigation *navigation = &camera->navigation;
+        if (!isfinite(navigation->speed) || navigation->speed < 0.0 ||
+            !isfinite(navigation->visibility_limit) || navigation->visibility_limit < 0.0 ||
+            !isfinite(navigation->transition_time) || navigation->transition_time < 0.0 ||
+            !isfinite(navigation->radius) || navigation->radius < 0.0 ||
+            !isfinite(navigation->eye_height) || navigation->eye_height < 0.0 ||
+            !isfinite(navigation->step_height) || navigation->step_height < 0.0 ||
+            navigation->mode_count > SULFUR_SCENE_NAV_MODE_COUNT) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status set_camera_edit(sulfur_scene_instance *instance, const sulfur_scene_camera *value,
+    sulfur_scene_camera ***table, uint32_t index, uint32_t count)
+{
+    if (value != NULL) {
+        const sulfur_status status = sulfur_scene_camera_validate(value);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+        if (*table == NULL) {
+            *table = calloc(count, sizeof(**table));
+            if (*table == NULL) {
+                return SULFUR_STATUS_ALLOCATION_FAILED;
+            }
+        }
+        sulfur_scene_camera **entry = &(*table)[index];
+        if (*entry == NULL) {
+            *entry = malloc(sizeof(**entry));
+            if (*entry == NULL) {
+                return SULFUR_STATUS_ALLOCATION_FAILED;
+            }
+        }
+        **entry = *value;
+    } else {
+        if (*table == NULL || (*table)[index] == NULL) return SULFUR_STATUS_SUCCESS;
+        free((*table)[index]);
+        (*table)[index] = NULL;
+    }
+    ++instance->revision;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_scene_instance_get_camera(const sulfur_scene_instance *instance, uint32_t camera,
+    const sulfur_scene_camera **value)
+{
+    if (instance == NULL || value == NULL || camera >= instance->asset->camera_count) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const sulfur_scene_camera *edited = instance->cameras != NULL ? instance->cameras[camera] : NULL;
+    *value = edited != NULL ? edited : &instance->asset->cameras[camera];
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_scene_instance_set_camera(sulfur_scene_instance *instance, uint32_t camera,
+    const sulfur_scene_camera *value)
+{
+    if (instance == NULL || camera >= instance->asset->camera_count) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    return set_camera_edit(instance, value, &instance->cameras, camera, instance->asset->camera_count);
+}
+
+sulfur_status sulfur_scene_instance_get_occurrence_camera(const sulfur_scene_instance *instance, uint32_t occurrence,
+    const sulfur_scene_camera **value)
 {
     uint32_t camera;
-    return instance != NULL &&
-        sulfur_scene_instance_get_associations(instance,occurrence,NULL,&camera,NULL) == SULFUR_STATUS_SUCCESS &&
-        camera < instance->asset->camera_count ? &instance->asset->cameras[camera] : NULL;
+    if (value == NULL || sulfur_scene_instance_get_associations(instance, occurrence, NULL, &camera, NULL) != SULFUR_STATUS_SUCCESS) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *value = NULL;
+    if (camera == UINT32_MAX) return SULFUR_STATUS_SUCCESS;
+    if (instance->occurrence_cameras != NULL && instance->occurrence_cameras[occurrence] != NULL) {
+        *value = instance->occurrence_cameras[occurrence];
+        return SULFUR_STATUS_SUCCESS;
+    }
+    return sulfur_scene_instance_get_camera(instance, camera, value);
+}
+
+sulfur_status sulfur_scene_instance_set_occurrence_camera(sulfur_scene_instance *instance, uint32_t occurrence,
+    const sulfur_scene_camera *value)
+{
+    uint32_t camera;
+    if (sulfur_scene_instance_get_associations(instance, occurrence, NULL, &camera, NULL) != SULFUR_STATUS_SUCCESS ||
+        camera == UINT32_MAX) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    return set_camera_edit(instance, value, &instance->occurrence_cameras, occurrence, instance->asset->node_count);
+}
+
+static const sulfur_scene_camera *camera_resource(const sulfur_scene_instance *instance, uint32_t occurrence)
+{
+    const sulfur_scene_camera *camera = NULL;
+    return sulfur_scene_instance_get_occurrence_camera(instance, occurrence, &camera) == SULFUR_STATUS_SUCCESS ?
+        camera : NULL;
 }
 
 static sulfur_status camera_authored(const sulfur_scene_instance *instance, uint32_t occurrence, float aspect,
@@ -5821,7 +5988,12 @@ static sulfur_status camera_authored(const sulfur_scene_instance *instance, uint
     value.near_plane = (float)near_plane;
     value.far_plane = (float)far_plane;
     const struct definition_state *edit = definition_state(instance,occurrence);
-    if (edit != NULL && edit->has_camera_fov) value.vertical_fov = edit->camera_fov;
+    uint32_t camera_id = UINT32_MAX;
+    const bool camera_overridden =
+        (instance->occurrence_cameras != NULL && instance->occurrence_cameras[occurrence] != NULL) ||
+        (sulfur_scene_instance_get_associations(instance, occurrence, NULL, &camera_id, NULL) == SULFUR_STATUS_SUCCESS &&
+         camera_id < instance->asset->camera_count && instance->cameras != NULL && instance->cameras[camera_id] != NULL);
+    if (edit != NULL && edit->has_camera_fov && !camera_overridden) value.vertical_fov = edit->camera_fov;
     if (camera->ignore_scale) {
         sulfur_quatd world_rotation, basis;
         status = sulfur_scene_instance_get_world_rotation(instance,occurrence,&world_rotation);

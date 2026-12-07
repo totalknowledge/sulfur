@@ -261,20 +261,271 @@ sulfur_status sulfur_animation_track_sample(const sulfur_animation_track *track,
     return SULFUR_STATUS_SUCCESS;
 }
 
+static bool valid_magnification(float value)
+{
+    return isfinite(value) && value != 0.f && fabsf(value) <= FLT_MAX * .5f;
+}
+
+static_assert(SULFUR_ANIMATION_TEXTURE_IRIDESCENCE_THICKNESS - SULFUR_ANIMATION_TEXTURE_PBR_SPECULAR_STRENGTH + 1 ==
+    SULFUR_PBR_LAYER_MAP_COUNT, "PBR layer texture binding enum must match sulfur_pbr_layer_map");
+static_assert(SULFUR_ANIMATION_TEXTURE_REFLECTION_CUBE_BACK - SULFUR_ANIMATION_TEXTURE_REFLECTION_SPHERE + 1 ==
+    SULFUR_MESH_REFLECTION_COUNT, "Reflection texture binding enum must match sulfur_mesh_reflection_type");
+
+static sulfur_status apply_map_transform(sulfur_mesh_map *map, sulfur_animation_texture_property property,
+    sulfur_vec4f value)
+{
+    switch (property) {
+    case SULFUR_ANIMATION_TEXTURE_OFFSET:
+        if (!isfinite(value.x) || !isfinite(value.y)) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        map->offset = (sulfur_vec2f){value.x, value.y};
+        return SULFUR_STATUS_SUCCESS;
+    case SULFUR_ANIMATION_TEXTURE_SCALE:
+        if (!isfinite(value.x) || !isfinite(value.y)) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        map->scale = (sulfur_vec2f){value.x, value.y};
+        return SULFUR_STATUS_SUCCESS;
+    case SULFUR_ANIMATION_TEXTURE_ROTATION:
+        if (!isfinite(value.x)) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        map->rotation = value.x;
+        return SULFUR_STATUS_SUCCESS;
+    case SULFUR_ANIMATION_TEXTURE_CENTER:
+        if (!isfinite(value.x) || !isfinite(value.y)) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        map->center = (sulfur_vec2f){value.x, value.y};
+        return SULFUR_STATUS_SUCCESS;
+    default:
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+}
+
+static bool map_has_binding(const sulfur_mesh_map *map)
+{
+    return map->enabled || map->image != UINT32_MAX || map->path != NULL || map->texture != NULL;
+}
+
+static sulfur_status resolve_material_maps(sulfur_mesh_material *material, sulfur_animation_texture_binding binding,
+    sulfur_mesh_map **primary, sulfur_mesh_map **secondary)
+{
+    *primary = NULL;
+    *secondary = NULL;
+    const bool pbr = material->shading == SULFUR_SHADING_PBR;
+    switch (binding) {
+    case SULFUR_ANIMATION_TEXTURE_DIFFUSE: *primary = &material->diffuse_map; return SULFUR_STATUS_SUCCESS;
+    case SULFUR_ANIMATION_TEXTURE_OPACITY: *primary = &material->opacity_map; return SULFUR_STATUS_SUCCESS;
+    case SULFUR_ANIMATION_TEXTURE_BUMP: *primary = &material->bump_map; return SULFUR_STATUS_SUCCESS;
+    case SULFUR_ANIMATION_TEXTURE_AMBIENT: *primary = &material->ambient_map; return SULFUR_STATUS_SUCCESS;
+    case SULFUR_ANIMATION_TEXTURE_SPECULAR: *primary = &material->specular_map; return SULFUR_STATUS_SUCCESS;
+    case SULFUR_ANIMATION_TEXTURE_SHININESS: *primary = &material->shininess_map; return SULFUR_STATUS_SUCCESS;
+    case SULFUR_ANIMATION_TEXTURE_EMISSIVE:
+        if (pbr) {
+            *primary = &material->pbr.emissive_map;
+            if (map_has_binding(&material->emissive_map)) {
+                *secondary = &material->emissive_map;
+            }
+        } else {
+            *primary = &material->emissive_map;
+        }
+        return SULFUR_STATUS_SUCCESS;
+    case SULFUR_ANIMATION_TEXTURE_NORMAL:
+        if (material->shading == SULFUR_SHADING_UNLIT) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        if (pbr) {
+            *primary = &material->pbr.normal_map;
+            if (map_has_binding(&material->normal_map)) {
+                *secondary = &material->normal_map;
+            }
+        } else {
+            *primary = &material->normal_map;
+        }
+        return SULFUR_STATUS_SUCCESS;
+    case SULFUR_ANIMATION_TEXTURE_DISPLACEMENT: *primary = &material->displacement_map; return SULFUR_STATUS_SUCCESS;
+    case SULFUR_ANIMATION_TEXTURE_METALLIC:
+        if (!pbr) return SULFUR_STATUS_INVALID_ARGUMENT;
+        *primary = &material->pbr.metallic_map;
+        return SULFUR_STATUS_SUCCESS;
+    case SULFUR_ANIMATION_TEXTURE_ROUGHNESS:
+        if (!pbr) return SULFUR_STATUS_INVALID_ARGUMENT;
+        *primary = &material->pbr.roughness_map;
+        return SULFUR_STATUS_SUCCESS;
+    case SULFUR_ANIMATION_TEXTURE_OCCLUSION:
+        if (material->shading == SULFUR_SHADING_UNLIT) return SULFUR_STATUS_INVALID_ARGUMENT;
+        *primary = &material->pbr.occlusion_map;
+        return SULFUR_STATUS_SUCCESS;
+    case SULFUR_ANIMATION_TEXTURE_PBR_SPECULAR_STRENGTH:
+    case SULFUR_ANIMATION_TEXTURE_PBR_SPECULAR_COLOR:
+    case SULFUR_ANIMATION_TEXTURE_CLEARCOAT:
+    case SULFUR_ANIMATION_TEXTURE_CLEARCOAT_ROUGHNESS:
+    case SULFUR_ANIMATION_TEXTURE_CLEARCOAT_NORMAL:
+    case SULFUR_ANIMATION_TEXTURE_SHEEN_COLOR:
+    case SULFUR_ANIMATION_TEXTURE_SHEEN_ROUGHNESS:
+    case SULFUR_ANIMATION_TEXTURE_ANISOTROPY:
+    case SULFUR_ANIMATION_TEXTURE_TRANSMISSION:
+    case SULFUR_ANIMATION_TEXTURE_THICKNESS:
+    case SULFUR_ANIMATION_TEXTURE_IRIDESCENCE:
+    case SULFUR_ANIMATION_TEXTURE_IRIDESCENCE_THICKNESS:
+        if (!pbr) return SULFUR_STATUS_INVALID_ARGUMENT;
+        *primary = &material->pbr.layer_maps[binding - SULFUR_ANIMATION_TEXTURE_PBR_SPECULAR_STRENGTH];
+        return SULFUR_STATUS_SUCCESS;
+    case SULFUR_ANIMATION_TEXTURE_REFLECTION_SPHERE:
+    case SULFUR_ANIMATION_TEXTURE_REFLECTION_CUBE_RIGHT:
+    case SULFUR_ANIMATION_TEXTURE_REFLECTION_CUBE_LEFT:
+    case SULFUR_ANIMATION_TEXTURE_REFLECTION_CUBE_TOP:
+    case SULFUR_ANIMATION_TEXTURE_REFLECTION_CUBE_BOTTOM:
+    case SULFUR_ANIMATION_TEXTURE_REFLECTION_CUBE_FRONT:
+    case SULFUR_ANIMATION_TEXTURE_REFLECTION_CUBE_BACK:
+        *primary = &material->reflection_maps[binding - SULFUR_ANIMATION_TEXTURE_REFLECTION_SPHERE];
+        return SULFUR_STATUS_SUCCESS;
+    default:
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+}
+
+static sulfur_status load_target_material(const sulfur_scene_instance *instance, sulfur_animation_appearance_target target,
+    uint32_t index, uint32_t section, sulfur_mesh_material *material)
+{
+    const sulfur_mesh_material *source = NULL;
+    sulfur_status status;
+    if (target == SULFUR_ANIMATION_SHARED_MATERIAL) {
+        status = sulfur_scene_instance_get_shared_material(instance, index, &source);
+    } else if (target == SULFUR_ANIMATION_OCCURRENCE_MATERIAL) {
+        status = sulfur_scene_instance_resolve_material(instance, index, section, NULL, &source);
+    } else {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (status != SULFUR_STATUS_SUCCESS || source == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *material = *source;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status store_target_material(sulfur_scene_instance *instance, sulfur_animation_appearance_target target,
+    uint32_t index, uint32_t section, const sulfur_mesh_material *material)
+{
+    return target == SULFUR_ANIMATION_SHARED_MATERIAL ?
+        sulfur_scene_instance_set_shared_material(instance, index, material) :
+        sulfur_scene_instance_set_occurrence_material(instance, index, section, material);
+}
+
+static void enable_pbr_specular(sulfur_pbr_layers *layers)
+{
+    if (!layers->specular_enabled) {
+        layers->specular_enabled = true;
+        layers->specular_color = (sulfur_vec3f){1.f, 1.f, 1.f};
+        layers->specular_strength = 1.f;
+    }
+}
+
+sulfur_status sulfur_animation_apply_texture_transform(sulfur_scene_instance *instance,
+    sulfur_animation_appearance_target target, uint32_t index, uint32_t section,
+    sulfur_animation_texture_binding binding, sulfur_animation_texture_property property,
+    const sulfur_animation_track *track, double time)
+{
+    if (instance == NULL || track == NULL || track->target != SULFUR_ANIMATION_SCALAR) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_vec4f value;
+    sulfur_status status = sulfur_animation_track_sample(track, time, &value);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    sulfur_mesh_material material;
+    status = load_target_material(instance, target, index, section, &material);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    sulfur_mesh_map *primary, *secondary;
+    status = resolve_material_maps(&material, binding, &primary, &secondary);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    status = apply_map_transform(primary, property, value);
+    if (status == SULFUR_STATUS_SUCCESS && secondary != NULL) {
+        status = apply_map_transform(secondary, property, value);
+    }
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    return store_target_material(instance, target, index, section, &material);
+}
+
 sulfur_status sulfur_animation_apply_appearance(sulfur_scene_instance *instance,
     sulfur_animation_appearance_target target, uint32_t index, uint32_t section,
     sulfur_animation_appearance_property property, const sulfur_animation_track *track, double time)
 {
-    if (track == NULL || track->target != SULFUR_ANIMATION_SCALAR) return SULFUR_STATUS_INVALID_ARGUMENT;
+    if (instance == NULL || track == NULL || track->target != SULFUR_ANIMATION_SCALAR) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
     sulfur_vec4f value;
     sulfur_status status = sulfur_animation_track_sample(track, time, &value);
     if (status != SULFUR_STATUS_SUCCESS) return status;
+    if (target == SULFUR_ANIMATION_SHARED_CAMERA || target == SULFUR_ANIMATION_OCCURRENCE_CAMERA) {
+        const sulfur_scene_camera *source;
+        status = target == SULFUR_ANIMATION_SHARED_CAMERA ? sulfur_scene_instance_get_camera(instance, index, &source) :
+            sulfur_scene_instance_get_occurrence_camera(instance, index, &source);
+        if (status != SULFUR_STATUS_SUCCESS || source == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+        sulfur_scene_camera camera = *source;
+        switch (property) {
+        case SULFUR_ANIMATION_CAMERA_FOV:
+            if (camera.orthographic) return SULFUR_STATUS_INVALID_ARGUMENT;
+            camera.vertical_fov = value.x;
+            break;
+        case SULFUR_ANIMATION_CAMERA_NEAR_PLANE:
+            camera.near_plane = value.x;
+            camera.automatic_near = false;
+            break;
+        case SULFUR_ANIMATION_CAMERA_FAR_PLANE:
+            camera.far_plane = value.x;
+            camera.automatic_far = false;
+            break;
+        case SULFUR_ANIMATION_CAMERA_CLIP_PLANES:
+            camera.near_plane = value.x;
+            camera.far_plane = value.y;
+            camera.automatic_near = false;
+            camera.automatic_far = false;
+            break;
+        case SULFUR_ANIMATION_CAMERA_ORTHOGRAPHIC_MAGNIFICATION:
+            if (!camera.orthographic || !valid_magnification(value.x) || !valid_magnification(value.y)) {
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            }
+            camera.orthographic_size = (sulfur_vec2f){2.f * fabsf(value.x), 2.f * fabsf(value.y)};
+            camera.orthographic_flip_x = value.x < 0.f;
+            camera.orthographic_flip_y = value.y < 0.f;
+            break;
+        case SULFUR_ANIMATION_CAMERA_ORTHOGRAPHIC_MAGNIFICATION_X:
+            if (!camera.orthographic || !valid_magnification(value.x)) {
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            }
+            camera.orthographic_size.x = 2.f * fabsf(value.x);
+            camera.orthographic_flip_x = value.x < 0.f;
+            break;
+        case SULFUR_ANIMATION_CAMERA_ORTHOGRAPHIC_MAGNIFICATION_Y:
+            if (!camera.orthographic || !valid_magnification(value.x)) {
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            }
+            camera.orthographic_size.y = 2.f * fabsf(value.x);
+            camera.orthographic_flip_y = value.x < 0.f;
+            break;
+        default: return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        return target == SULFUR_ANIMATION_SHARED_CAMERA ? sulfur_scene_instance_set_camera(instance, index, &camera) :
+            sulfur_scene_instance_set_occurrence_camera(instance, index, &camera);
+    }
     if (target == SULFUR_ANIMATION_SHARED_LIGHT || target == SULFUR_ANIMATION_OCCURRENCE_LIGHT) {
         const sulfur_scene_light *source;
         status = target == SULFUR_ANIMATION_SHARED_LIGHT ? sulfur_scene_instance_get_light(instance, index, &source) :
             sulfur_scene_instance_get_occurrence_light_description(instance, index, &source);
         if (status != SULFUR_STATUS_SUCCESS || source == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
         sulfur_scene_light light = *source;
+        const bool punctual = light.type == SULFUR_LIGHT_POINT || light.type == SULFUR_LIGHT_SPOT;
+        const bool positional = punctual || light.type == SULFUR_LIGHT_AREA;
         switch (property) {
         case SULFUR_ANIMATION_LIGHT_COLOR: light.color = (sulfur_vec3f){value.x, value.y, value.z}; break;
         case SULFUR_ANIMATION_LIGHT_INTENSITY: light.intensity = value.x; break;
@@ -284,39 +535,186 @@ sulfur_status sulfur_animation_apply_appearance(sulfur_scene_instance *instance,
             light.outer_cone = value.y;
             break;
         case SULFUR_ANIMATION_LIGHT_ENABLED: light.enabled = value.x >= .5f; break;
+        case SULFUR_ANIMATION_LIGHT_RANGE:
+            if (!positional) return SULFUR_STATUS_INVALID_ARGUMENT;
+            light.range = value.x;
+            break;
+        case SULFUR_ANIMATION_LIGHT_ATTENUATION:
+            if (!punctual || light.profile.attenuation != SULFUR_LIGHT_POLYNOMIAL) return SULFUR_STATUS_INVALID_ARGUMENT;
+            light.profile.coefficients = (sulfur_vec3f){value.x, value.y, value.z};
+            break;
+        case SULFUR_ANIMATION_LIGHT_DISTANCE_SCALE:
+            if (!punctual) return SULFUR_STATUS_INVALID_ARGUMENT;
+            light.profile.distance_scale = value.x;
+            break;
+        case SULFUR_ANIMATION_LIGHT_MINIMUM_DISTANCE:
+            if (!positional) return SULFUR_STATUS_INVALID_ARGUMENT;
+            light.minimum_distance = value.x;
+            break;
         default: return SULFUR_STATUS_INVALID_ARGUMENT;
         }
         return target == SULFUR_ANIMATION_SHARED_LIGHT ? sulfur_scene_instance_set_light(instance, index, &light) :
             sulfur_scene_instance_set_occurrence_light(instance, index, &light);
     }
-    const sulfur_mesh_material *source;
-    if (target == SULFUR_ANIMATION_SHARED_MATERIAL) {
-        status = sulfur_scene_instance_get_shared_material(instance, index, &source);
-    } else if (target == SULFUR_ANIMATION_OCCURRENCE_MATERIAL) {
-        status = sulfur_scene_instance_resolve_material(instance, index, section, NULL, &source);
-    } else {
-        return SULFUR_STATUS_INVALID_ARGUMENT;
-    }
-    if (status != SULFUR_STATUS_SUCCESS || source == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
-    sulfur_mesh_material material = *source;
-    if (property >= SULFUR_ANIMATION_MATERIAL_METALLIC && property <= SULFUR_ANIMATION_MATERIAL_EMISSIVE_INTENSITY &&
-        material.shading != SULFUR_SHADING_PBR) return SULFUR_STATUS_INVALID_ARGUMENT;
+    sulfur_mesh_material material;
+    status = load_target_material(instance, target, index, section, &material);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    const bool pbr = material.shading == SULFUR_SHADING_PBR;
     switch (property) {
     case SULFUR_ANIMATION_MATERIAL_COLOR: material.diffuse = (sulfur_vec3f){value.x, value.y, value.z}; break;
     case SULFUR_ANIMATION_MATERIAL_OPACITY: material.opacity = value.x; break;
-    case SULFUR_ANIMATION_MATERIAL_METALLIC: material.pbr.metallic = value.x; break;
-    case SULFUR_ANIMATION_MATERIAL_ROUGHNESS: material.pbr.roughness = value.x; break;
-    case SULFUR_ANIMATION_MATERIAL_EMISSIVE_INTENSITY: material.pbr.emissive_intensity = value.x; break;
+    case SULFUR_ANIMATION_MATERIAL_EMISSIVE_COLOR: material.emissive = (sulfur_vec3f){value.x, value.y, value.z}; break;
+    case SULFUR_ANIMATION_MATERIAL_METALLIC:
+        if (!pbr) return SULFUR_STATUS_INVALID_ARGUMENT;
+        material.pbr.metallic = value.x;
+        break;
+    case SULFUR_ANIMATION_MATERIAL_ROUGHNESS:
+        if (!pbr) return SULFUR_STATUS_INVALID_ARGUMENT;
+        material.pbr.roughness = value.x;
+        break;
+    case SULFUR_ANIMATION_MATERIAL_EMISSIVE_INTENSITY:
+        if (!pbr) return SULFUR_STATUS_INVALID_ARGUMENT;
+        material.pbr.emissive_intensity = value.x;
+        break;
+    case SULFUR_ANIMATION_MATERIAL_SPECULAR_COLOR:
+        if (pbr) {
+            enable_pbr_specular(&material.pbr.layers);
+            material.pbr.layers.specular_color = (sulfur_vec3f){value.x, value.y, value.z};
+        } else if (material.shading == SULFUR_SHADING_TRADITIONAL) {
+            material.specular = (sulfur_vec3f){value.x, value.y, value.z};
+        } else {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        break;
+    case SULFUR_ANIMATION_MATERIAL_SPECULAR_STRENGTH:
+        if (!pbr) return SULFUR_STATUS_INVALID_ARGUMENT;
+        enable_pbr_specular(&material.pbr.layers);
+        material.pbr.layers.specular_strength = value.x;
+        break;
+    case SULFUR_ANIMATION_MATERIAL_IOR: {
+        if (!pbr || !isfinite(value.x) || (value.x != 0.f && value.x < 1.f)) return SULFUR_STATUS_INVALID_ARGUMENT;
+        const double ior = value.x;
+        const double ratio = ior == 0.0 ? 1.0 : (ior - 1.0) / (ior + 1.0);
+        material.pbr.layers.optics.ior = value.x;
+        material.pbr.specular_reflectance = (float)(ratio * ratio);
+        break;
+    }
+    case SULFUR_ANIMATION_MATERIAL_CLEARCOAT:
+        if (!pbr) return SULFUR_STATUS_INVALID_ARGUMENT;
+        material.pbr.layers.clearcoat = value.x;
+        break;
+    case SULFUR_ANIMATION_MATERIAL_CLEARCOAT_ROUGHNESS:
+        if (!pbr) return SULFUR_STATUS_INVALID_ARGUMENT;
+        material.pbr.layers.clearcoat_roughness = value.x;
+        break;
+    case SULFUR_ANIMATION_MATERIAL_CLEARCOAT_NORMAL_STRENGTH:
+        if (!pbr) return SULFUR_STATUS_INVALID_ARGUMENT;
+        material.pbr.layers.clearcoat_normal_strength = value.x;
+        break;
+    case SULFUR_ANIMATION_MATERIAL_SHEEN_COLOR:
+        if (!pbr) return SULFUR_STATUS_INVALID_ARGUMENT;
+        material.pbr.layers.sheen_color = (sulfur_vec3f){value.x, value.y, value.z};
+        break;
+    case SULFUR_ANIMATION_MATERIAL_SHEEN_ROUGHNESS:
+        if (!pbr) return SULFUR_STATUS_INVALID_ARGUMENT;
+        material.pbr.layers.sheen_roughness = value.x;
+        break;
+    case SULFUR_ANIMATION_MATERIAL_ANISOTROPY:
+        if (!pbr) return SULFUR_STATUS_INVALID_ARGUMENT;
+        material.pbr.layers.anisotropy = value.x;
+        break;
+    case SULFUR_ANIMATION_MATERIAL_ANISOTROPY_ROTATION:
+        if (!pbr) return SULFUR_STATUS_INVALID_ARGUMENT;
+        material.pbr.layers.anisotropy_rotation = value.x;
+        break;
+    case SULFUR_ANIMATION_MATERIAL_TRANSMISSION:
+        if (!pbr) return SULFUR_STATUS_INVALID_ARGUMENT;
+        material.pbr.layers.optics.transmission = value.x;
+        break;
+    case SULFUR_ANIMATION_MATERIAL_THICKNESS:
+        if (!pbr) return SULFUR_STATUS_INVALID_ARGUMENT;
+        material.pbr.layers.optics.thickness = value.x;
+        break;
+    case SULFUR_ANIMATION_MATERIAL_ATTENUATION_DISTANCE:
+        if (!pbr) return SULFUR_STATUS_INVALID_ARGUMENT;
+        material.pbr.layers.optics.attenuation_distance = value.x;
+        break;
+    case SULFUR_ANIMATION_MATERIAL_ATTENUATION_COLOR:
+        if (!pbr) return SULFUR_STATUS_INVALID_ARGUMENT;
+        material.pbr.layers.optics.attenuation_color = (sulfur_vec3f){value.x, value.y, value.z};
+        break;
+    case SULFUR_ANIMATION_MATERIAL_IRIDESCENCE:
+        if (!pbr) return SULFUR_STATUS_INVALID_ARGUMENT;
+        material.pbr.layers.optics.iridescence = value.x;
+        break;
+    case SULFUR_ANIMATION_MATERIAL_IRIDESCENCE_IOR:
+        if (!pbr) return SULFUR_STATUS_INVALID_ARGUMENT;
+        material.pbr.layers.optics.iridescence_ior = value.x;
+        break;
+    case SULFUR_ANIMATION_MATERIAL_IRIDESCENCE_THICKNESS_MIN:
+        if (!pbr) return SULFUR_STATUS_INVALID_ARGUMENT;
+        material.pbr.layers.optics.iridescence_thickness_min_nm = value.x;
+        break;
+    case SULFUR_ANIMATION_MATERIAL_IRIDESCENCE_THICKNESS_MAX:
+        if (!pbr) return SULFUR_STATUS_INVALID_ARGUMENT;
+        material.pbr.layers.optics.iridescence_thickness_max_nm = value.x;
+        break;
+    case SULFUR_ANIMATION_MATERIAL_DISPERSION:
+        if (!pbr) return SULFUR_STATUS_INVALID_ARGUMENT;
+        material.pbr.layers.optics.dispersion = value.x;
+        break;
+    case SULFUR_ANIMATION_MATERIAL_NORMAL_STRENGTH:
+        if (material.shading == SULFUR_SHADING_UNLIT || !isfinite(value.x) || (!pbr && value.x < 0.f)) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        if (pbr) {
+            material.pbr.normal_strength = value.x;
+            if (map_has_binding(&material.normal_map) || (material.normal_map.options & SULFUR_MESH_MAP_STRENGTH) != 0U) {
+                material.normal_map.strength = value.x;
+                material.normal_map.options |= SULFUR_MESH_MAP_STRENGTH;
+            }
+        } else {
+            material.normal_map.strength = value.x;
+            material.normal_map.options |= SULFUR_MESH_MAP_STRENGTH;
+        }
+        break;
+    case SULFUR_ANIMATION_MATERIAL_OCCLUSION_STRENGTH:
+        if (material.shading == SULFUR_SHADING_UNLIT || !(value.x >= 0.f && value.x <= 1.f)) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        material.pbr.occlusion_map.strength = value.x;
+        material.pbr.occlusion_map.options |= SULFUR_MESH_MAP_STRENGTH | SULFUR_MESH_MAP_VALUE_RANGE;
+        material.pbr.occlusion_map.value_base = 1.f - value.x;
+        material.pbr.occlusion_map.value_gain = value.x;
+        break;
+    case SULFUR_ANIMATION_MATERIAL_OCCLUSION:
+        if (!pbr) return SULFUR_STATUS_INVALID_ARGUMENT;
+        material.pbr.occlusion = value.x;
+        break;
+    case SULFUR_ANIMATION_MATERIAL_ALPHA_CUTOFF:
+        if (!isfinite(value.x) || value.x < 0.f) return SULFUR_STATUS_INVALID_ARGUMENT;
+        material.alpha_cutoff = value.x;
+        material.pbr.alpha_cutoff = value.x;
+        break;
     case SULFUR_ANIMATION_MATERIAL_DIFFUSE_UV_OFFSET:
-        material.diffuse_map.offset = (sulfur_vec2f){value.x, value.y};
+        status = apply_map_transform(&material.diffuse_map, SULFUR_ANIMATION_TEXTURE_OFFSET, value);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
         break;
     case SULFUR_ANIMATION_MATERIAL_DIFFUSE_UV_SCALE:
-        material.diffuse_map.scale = (sulfur_vec2f){value.x, value.y};
+        status = apply_map_transform(&material.diffuse_map, SULFUR_ANIMATION_TEXTURE_SCALE, value);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        break;
+    case SULFUR_ANIMATION_MATERIAL_DIFFUSE_UV_ROTATION:
+        status = apply_map_transform(&material.diffuse_map, SULFUR_ANIMATION_TEXTURE_ROTATION, value);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        break;
+    case SULFUR_ANIMATION_MATERIAL_DIFFUSE_UV_CENTER:
+        status = apply_map_transform(&material.diffuse_map, SULFUR_ANIMATION_TEXTURE_CENTER, value);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
         break;
     default: return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    return target == SULFUR_ANIMATION_SHARED_MATERIAL ? sulfur_scene_instance_set_shared_material(instance, index, &material) :
-        sulfur_scene_instance_set_occurrence_material(instance, index, section, &material);
+    return store_target_material(instance, target, index, section, &material);
 }
 
 sulfur_status sulfur_animation_playback_advance(const sulfur_animation_clip *clip, double elapsed,

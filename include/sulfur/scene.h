@@ -460,6 +460,15 @@ sulfur_status sulfur_scene_own_resource(sulfur_scene *scene, void *resource, voi
 sulfur_status sulfur_scene_share_animations(sulfur_scene *scene, const sulfur_animation_clip *clips, uint32_t count);
 sulfur_status sulfur_scene_add_mesh(sulfur_scene *scene, const sulfur_scene_mesh *mesh, uint32_t *index);
 sulfur_status sulfur_scene_add_camera(sulfur_scene *scene, const sulfur_scene_camera *camera, uint32_t *index);
+sulfur_status sulfur_scene_camera_validate(const sulfur_scene_camera *camera);
+sulfur_status sulfur_scene_instance_get_camera(const sulfur_scene_instance *instance, uint32_t camera,
+    const sulfur_scene_camera **value);
+sulfur_status sulfur_scene_instance_set_camera(sulfur_scene_instance *instance, uint32_t camera,
+    const sulfur_scene_camera *value);
+sulfur_status sulfur_scene_instance_get_occurrence_camera(const sulfur_scene_instance *instance, uint32_t occurrence,
+    const sulfur_scene_camera **value);
+sulfur_status sulfur_scene_instance_set_occurrence_camera(sulfur_scene_instance *instance, uint32_t occurrence,
+    const sulfur_scene_camera *value);
 sulfur_status sulfur_scene_instance_bind(sulfur_scene_instance *instance, sulfur_scene_bindable_kind kind,
     uint32_t occurrence, bool bind, double time);
 sulfur_status sulfur_scene_set_initial_binding(sulfur_scene *scene, sulfur_scene_bindable_kind kind,
