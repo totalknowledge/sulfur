@@ -803,7 +803,7 @@ cc_library(
     includes = ["include"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     local_defines = ["SULFUR_SCENE_DOCUMENT_SDK_ABI=%s" % SULFUR_RELEASE_MAJOR],
-    deps = [":sulfur_animation", ":sulfur_format_asset", ":sulfur_format_model",
+    deps = [":sulfur_animation", ":sulfur_format_asset", ":sulfur_format_image", ":sulfur_format_model",
             ":sulfur_format_x3d_scene_headers", ":sulfur_physics_headers", ":sulfur_scene", ":sulfur_scheduler_native"],
     linkopts = ["-ldl", "-lm"],
     visibility = ["//visibility:public"],
@@ -1479,6 +1479,8 @@ cc_library(
     linkopts = ["-lm", "-lpthread"],
     linkstatic = True,
     deps = [
+        ":sulfur_cache",
+        ":sulfur_math_core",
         ":sulfur_scheduler_native",
         ":sulfur_status",
         "@vulkan_sdk_tools//:vulkan_headers",
@@ -1826,6 +1828,7 @@ cc_library(
     hdrs = ["include/sulfur/cache.h"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror", "-ffunction-sections", "-fdata-sections"],
     includes = ["include"],
+    linkopts = ["-pthread"],
     deps = [":sulfur_status"],
     visibility = ["//visibility:public"],
 )

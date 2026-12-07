@@ -2005,7 +2005,7 @@ const sulfur_x3d_document_diagnostic *x3d_document_proto_diagnostics(const sulfu
     return record->prototype_diagnostics;
 }
 
-sulfur_status sulfur_x3d_document_load_memory(const void *data, size_t size, const char *source,
+static sulfur_status parse_document(const void *data, size_t size, const char *source,
     const sulfur_x3d_config *requested, sulfur_x3d_document_diagnostic *out_diagnostic, sulfur_x3d_document **out)
 {
     if (out_diagnostic != NULL) {
@@ -2117,6 +2117,83 @@ sulfur_status sulfur_x3d_document_load_memory(const void *data, size_t size, con
     return state.status;
 }
 
+struct x3d_document_parse_request {
+    const void *data;
+    size_t size;
+    const char *source;
+    const sulfur_x3d_config *config;
+    sulfur_x3d_document_diagnostic *diagnostic;
+};
+
+static sulfur_status create_cached_document(void *user, void **object, size_t *bytes)
+{
+    const struct x3d_document_parse_request *request = user;
+    sulfur_x3d_document *document;
+    const sulfur_status status = parse_document(request->data, request->size, request->source, request->config,
+        request->diagnostic, &document);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        *object = document;
+        *bytes = document->info.retained_bytes;
+    }
+    return status;
+}
+
+static sulfur_status retain_cached_document(const void *object, void **reference)
+{
+    *reference = x3d_document_retain(object);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static void release_cached_document(void *object)
+{
+    sulfur_x3d_document_destroy(object);
+}
+
+static sulfur_status load_document(const sulfur_asset_resource *resource, const void *data, size_t size,
+    const char *source, const sulfur_x3d_config *requested, sulfur_x3d_document_diagnostic *out_diagnostic,
+    sulfur_x3d_document **out)
+{
+    if (resource == NULL || data == NULL || out == NULL ||
+        (requested != NULL && (requested->resolve != NULL ||
+            (requested->resolve_relative != NULL && requested->resolve_relative != asset_resolve_location) ||
+            requested->resolve_user != NULL || requested->cancelled != NULL || requested->cancel_user != NULL))) {
+        return parse_document(data, size, source, requested, out_diagnostic, out);
+    }
+    const sulfur_x3d_config config = effective_config(requested);
+    const sulfur_x3d_document_limits *limits = &config.limits;
+    const sulfur_x3d_composition_limits *composition = &config.composition;
+    char variant[440];
+    const int length = snprintf(variant, sizeof(variant),
+        "x3d:%zu:%zu:%zu:%zu:%u:%u:%zu:%zu:%zu:%u:%u:%u:%u:%u:%u:%zu:%zu:%zu:%u:%d%d%d%d%d%d%d%d",
+        limits->max_bytes, limits->max_parser_bytes, limits->max_parser_allocations, limits->max_retained_bytes,
+        limits->max_depth, limits->max_nodes, limits->max_attributes, limits->max_attribute_bytes,
+        limits->max_field_values, composition->max_inline_depth, composition->max_documents,
+        composition->max_requests, composition->max_nodes, composition->max_definitions, composition->max_occurrences,
+        composition->max_transfer_bytes, composition->max_image_bytes, composition->max_geometry_bytes,
+        composition->max_duration_ms, config.skip_invalid_polygon_faces, config.skip_invalid_interpolators,
+        config.recover_malformed_assets, config.suppress_headlight, config.enable_scripts,
+        config.allow_nonplanar_polygons, config.frame_default_viewpoint, config.resolve_relative != NULL);
+    if (length < 0 || (size_t)length >= sizeof(variant)) {
+        return parse_document(data, size, source, requested, out_diagnostic, out);
+    }
+    if (out_diagnostic != NULL) {
+        *out_diagnostic = (sulfur_x3d_document_diagnostic){0};
+    }
+    struct x3d_document_parse_request request = {data, size, source, &config, out_diagnostic};
+    const asset_cache_derivation derivation = {.create = create_cached_document, .retain = retain_cached_document,
+        .release = release_cached_document};
+    void *object = NULL;
+    const sulfur_status status = asset_cache_derive(resource, variant, &derivation, &request, &object);
+    *out = object;
+    return status;
+}
+
+sulfur_status sulfur_x3d_document_load_memory(const void *data, size_t size, const char *source,
+    const sulfur_x3d_config *requested, sulfur_x3d_document_diagnostic *out_diagnostic, sulfur_x3d_document **out)
+{
+    return load_document(asset_cache_document_source(data, size), data, size, source, requested, out_diagnostic, out);
+}
+
 sulfur_status sulfur_x3d_document_load_file(const char *path, const sulfur_x3d_config *requested,
     sulfur_x3d_document_diagnostic *out_diagnostic, sulfur_x3d_document **out)
 {
@@ -2142,7 +2219,7 @@ sulfur_status sulfur_x3d_document_load_file(const char *path, const sulfur_x3d_c
         if (config.resolve == NULL && config.resolve_relative == NULL && source != NULL) {
             config.resolve_relative = asset_resolve_location;
         }
-        status = sulfur_x3d_document_load_memory(resource.data, resource.size,
+        status = load_document(&resource, resource.data, resource.size,
             canonical != NULL ? canonical : source, &config, out_diagnostic, out);
         free(canonical);
     } else {

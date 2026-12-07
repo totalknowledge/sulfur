@@ -297,7 +297,10 @@ sulfur_status filesystem_resource(asset_budget *budget, const asset_uri_policy *
         close(directory);
         errno = error;
     }
-    sulfur_status status = asset_file_resource(fd, limit, true, &budget->deadline,
+    char path_location[sizeof(canonical_root) + sizeof(diagnostic->resolved) + 1U];
+    snprintf(path_location, sizeof(path_location), "%s%s%s", root, strcmp(root, "/") == 0 ? "" : "/",
+        diagnostic->resolved);
+    sulfur_status status = asset_file_resource_cached(fd, path_location, limit, true, &budget->deadline,
         &destination->resource, diagnostic);
     if (status == SULFUR_STATUS_SUCCESS) {
         const size_t bytes = strlen(root) + strlen(diagnostic->resolved) + 2;

@@ -44,6 +44,7 @@ struct sulfur_graphics_mesh {
     sulfur_graphics_shader_material *section_shaders;
     graphics_mesh_order *order;
     sulfur_graphics_texture **images;
+    sulfur_cache_entry **image_entries;
     graphics_mesh_reflection *reflections;
     uint32_t reflection_count, reflection_capacity;
     uint32_t section_count;
@@ -81,6 +82,9 @@ sulfur_status sulfur_graphics_scene_light_resolve(const sulfur_scene_instance *i
     const sulfur_scene_light *source, sulfur_vec3d origin, sulfur_graphics_light *light);
 sulfur_status sulfur_graphics_mesh_create_reusing_images(sulfur_graphics_context *context,
     const sulfur_mesh_asset *asset, sulfur_graphics_mesh *const *candidates, uint32_t count, sulfur_graphics_mesh **out);
+sulfur_status sulfur_graphics_mesh_create_scene_resource(sulfur_graphics_context *context, const sulfur_mesh_asset *asset,
+    const sulfur_scene *owner, uint32_t index, sulfur_graphics_mesh *image_owner, sulfur_graphics_mesh *const *candidates,
+    uint32_t candidate_count, sulfur_graphics_mesh **out);
 bool sulfur_graphics_mesh_images_match(const sulfur_graphics_mesh *mesh, const sulfur_mesh_asset *asset);
 bool sulfur_graphics_mesh_deformer_busy(const sulfur_graphics_mesh_deformer *deformer);
 

@@ -84,6 +84,20 @@ bool asset_location_is_remote(const char *location);
 bool asset_location_available(const char *location);
 bool asset_scope_begin(asset_load_scope *scope);
 void asset_scope_end(asset_load_scope *scope, bool owner);
+sulfur_asset_cache *asset_cache_capture(void);
+bool asset_cache_active(void);
+bool asset_scope_allows_network(void);
+typedef struct asset_cache_derivation {
+    sulfur_status (*create)(void *user, void **object, size_t *bytes);
+    sulfur_status (*retain)(const void *object, void **reference);
+    void (*release)(void *object);
+    bool track_resources;
+} asset_cache_derivation;
+sulfur_status asset_cache_derive(const sulfur_asset_resource *source, const char *variant,
+    const asset_cache_derivation *derivation, void *user, void **object);
+const sulfur_asset_resource *asset_cache_set_document_source(const sulfur_asset_resource *resource);
+const sulfur_asset_resource *asset_cache_document_source(const void *data, size_t size);
+void asset_cache_note_resource(const sulfur_asset_resource *resource);
 sulfur_status asset_load_location(const char *path, size_t max_bytes, const asset_deadline *deadline,
     sulfur_asset_resource *resource, sulfur_asset_location *location);
 sulfur_status asset_resolve_location(const char *source, const char *reference, size_t max_bytes,
@@ -114,6 +128,8 @@ asset_read_error asset_read_file(int fd, size_t limit, bool allow_empty,
     void **out, size_t *size);
 int open_asset(int root, char *path);
 sulfur_status asset_file_resource(int fd, size_t limit, bool allow_empty,
+    const asset_deadline *deadline, sulfur_asset_resource *resource, sulfur_asset_diagnostic *diagnostic);
+sulfur_status asset_file_resource_cached(int fd, const char *path, size_t limit, bool allow_empty,
     const asset_deadline *deadline, sulfur_asset_resource *resource, sulfur_asset_diagnostic *diagnostic);
 
 sulfur_status asset_data_uri_decode(const char *uri, size_t max_bytes, char media[64],

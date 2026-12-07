@@ -297,9 +297,14 @@ static sulfur_status upload_mesh(sulfur_graphics_scene_renderer *renderer, uint3
         }
     }
     sulfur_graphics_mesh **mesh = &renderer->meshes[id];
+    const sulfur_scene_asset *source = sulfur_scene_instance_get_source_asset(renderer->instance);
+    const sulfur_scene *shared = source != NULL && id < source->mesh_count &&
+        source->meshes[id].geometry.positions == asset->positions &&
+        source->meshes[id].geometry.indices == asset->indices &&
+        sulfur_scene_instance_mesh_geometry_revision(renderer->instance, id) == 0 ? source->native_scene : NULL;
     const sulfur_status status = buffers != NULL ? sulfur_graphics_mesh_create_from_buffers(renderer->context, asset, buffers, mesh)
-        : owner != NULL ? sulfur_graphics_mesh_create_with_shared_images(owner, asset, mesh)
-        : sulfur_graphics_mesh_create_reusing_images(renderer->context, asset, renderer->meshes, renderer->asset->mesh_count, mesh);
+        : sulfur_graphics_mesh_create_scene_resource(renderer->context, asset, shared, id, owner,
+            renderer->meshes, renderer->asset->mesh_count, mesh);
     if (status == SULFUR_STATUS_SUCCESS) {
         renderer->mesh_order[renderer->stats.meshes++] = id;
         renderer->mesh_revisions[id] = revision;

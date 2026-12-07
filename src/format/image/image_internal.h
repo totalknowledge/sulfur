@@ -101,6 +101,8 @@ unsigned asset_image_source_components(const sulfur_image *image);
 sulfur_status asset_image_decode_texture(const void *bytes, size_t size, const char *media,
     const sulfur_image_limits *limits, const struct asset_deadline *deadline, sulfur_image **image);
 sulfur_status asset_image_info(const sulfur_image *image, sulfur_image_info *info, bool *has_alpha);
+sulfur_status asset_image_decode_memory_resource(const sulfur_asset_resource *resource,
+    const sulfur_image_limits *limits, sulfur_image **image);
 sulfur_status asset_image_decode_resource(const sulfur_asset_resource *resource, const char *data_uri,
     const char *media, bool ignore_color_metadata, size_t temporary_source_bytes, size_t embedded_limit,
     size_t *embedded_bytes, const sulfur_image_limits *limits, const struct asset_deadline *deadline,

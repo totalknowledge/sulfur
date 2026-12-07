@@ -1,3 +1,4 @@
+#define _POSIX_C_SOURCE 200809L
 #include <sulfur/format/scene_document.h>
 #include <sulfur/format/image.h>
 
@@ -5,10 +6,13 @@
 #include <math.h>
 #include <setjmp.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include <cmocka.h>
 
 #define SUCCESS SULFUR_STATUS_SUCCESS
@@ -570,6 +574,229 @@ static void test_provider_loading(void **state)
     sulfur_asset_resource_release(&resource);
 }
 
+static sulfur_status load_shared_scene(void *user)
+{
+    return sulfur_scene_load("fixture://store/entry", user);
+}
+
+static sulfur_status load_shared_image(void *user)
+{
+    return sulfur_image_load("fixture://store/materials/pixel.ppm", NULL, user);
+}
+
+struct shared_resource_request {
+    const char *source, *reference;
+    size_t limit;
+    sulfur_asset_resource resource;
+    sulfur_asset_location location;
+};
+
+static sulfur_status load_shared_resource(void *user)
+{
+    struct shared_resource_request *request = user;
+    return sulfur_asset_resolve(request->source, request->reference, request->limit, NULL,
+        &request->resource, &request->location);
+}
+
+static void test_shared_resource_cache(void **state)
+{
+    (void)state;
+    struct provider_calls calls = {0};
+    assert_int_equal(sulfur_asset_provider_register("fixture", load_fixture, &calls), SUCCESS);
+    sulfur_asset_cache *cache;
+    assert_int_equal(sulfur_asset_cache_create(0, &cache), SUCCESS);
+
+    sulfur_scene_document *first, *second;
+    assert_int_equal(sulfur_asset_cache_run(cache, load_shared_scene, &first), SUCCESS);
+    assert_int_equal(sulfur_asset_cache_run(cache, load_shared_scene, &second), SUCCESS);
+    assert_int_equal(calls.root, 1);
+    assert_int_equal(calls.gltf, 1);
+    assert_int_equal(calls.buffer, 1);
+    assert_int_equal(calls.obj, 1);
+    assert_int_equal(calls.mtl, 1);
+    assert_int_equal(calls.image, 1);
+    const sulfur_x3d_document *parsed = sulfur_x3d_get_source_document(sulfur_scene_document_get_x3d(first));
+    assert_non_null(parsed);
+    assert_ptr_equal(parsed, sulfur_x3d_get_source_document(sulfur_scene_document_get_x3d(second)));
+    const sulfur_scene_asset *first_asset = sulfur_scene_document_get_scene(first);
+    const sulfur_scene_asset *second_asset = sulfur_scene_document_get_scene(second);
+    assert_ptr_equal(first_asset, second_asset);
+    assert_int_equal(first_asset->mesh_count, 1);
+    assert_int_equal(second_asset->mesh_count, 1);
+    assert_ptr_equal(first_asset->meshes[0].geometry.images[0].image,
+        second_asset->meshes[0].geometry.images[0].image);
+    sulfur_image *image, *same_image;
+    assert_int_equal(sulfur_asset_cache_run(cache, load_shared_image, &image), SUCCESS);
+    assert_int_equal(sulfur_asset_cache_run(cache, load_shared_image, &same_image), SUCCESS);
+    assert_ptr_equal(image, same_image);
+    assert_int_equal(calls.image, 2);
+    sulfur_image_destroy(same_image);
+    assert_int_equal(sulfur_asset_cache_invalidate(cache, NULL, "fixture://store/materials/pixel.ppm"), SUCCESS);
+    assert_int_equal(sulfur_asset_cache_run(cache, load_shared_image, &same_image), SUCCESS);
+    assert_ptr_not_equal(image, same_image);
+    assert_int_equal(calls.image, 3);
+    sulfur_image_destroy(same_image);
+
+    struct shared_resource_request alias = {.reference = "fixture://store/world/main.x3d", .limit = 4096};
+    assert_int_equal(sulfur_asset_cache_run(cache, load_shared_resource, &alias), SUCCESS);
+    assert_string_equal(alias.location.resolved, "fixture://store/world/main.x3d");
+    assert_string_equal(alias.location.effective, "fixture://store/world/main.x3d");
+    assert_int_equal(calls.root, 1);
+    struct shared_resource_request root = {.reference = "fixture://store/entry", .limit = 1};
+    assert_int_equal(sulfur_asset_cache_run(cache, load_shared_resource, &root), SULFUR_STATUS_INVALID_RANGE);
+    assert_int_equal(calls.root, 1);
+    root.limit = 4096;
+    assert_int_equal(sulfur_asset_cache_run(cache, load_shared_resource, &root), SUCCESS);
+    assert_ptr_equal(root.resource.data, alias.resource.data);
+    sulfur_asset_resource_release(&root.resource);
+
+    assert_int_equal(sulfur_asset_cache_invalidate(cache, "fixture://store/models/shape.obj", "paint.mtl"), SUCCESS);
+    sulfur_scene_document *updated;
+    assert_int_equal(sulfur_asset_cache_run(cache, load_shared_scene, &updated), SUCCESS);
+    assert_ptr_not_equal(first_asset, sulfur_scene_document_get_scene(updated));
+    assert_ptr_equal(parsed, sulfur_x3d_get_source_document(sulfur_scene_document_get_x3d(updated)));
+    assert_int_equal(calls.mtl, 2U);
+    sulfur_scene_document_destroy(updated);
+
+    assert_int_equal(sulfur_asset_cache_invalidate(cache, NULL, "fixture://store/entry"), SUCCESS);
+    assert_int_equal(sulfur_asset_cache_run(cache, load_shared_resource, &root), SUCCESS);
+    assert_int_equal(calls.root, 2);
+    assert_ptr_not_equal(root.resource.data, alias.resource.data);
+    assert_memory_equal(root.resource.data, alias.resource.data, root.resource.size);
+    sulfur_asset_resource_release(&root.resource);
+    sulfur_scene_document *fresh;
+    assert_int_equal(sulfur_asset_cache_run(cache, load_shared_scene, &fresh), SUCCESS);
+    assert_ptr_not_equal(parsed, sulfur_x3d_get_source_document(sulfur_scene_document_get_x3d(fresh)));
+    sulfur_scene_document_destroy(fresh);
+    root.source = "fixture://store/caller.x3d";
+    assert_int_equal(sulfur_asset_cache_run(cache, load_shared_resource, &root), SUCCESS);
+    assert_int_equal(calls.root, 3);
+    sulfur_asset_resource_release(&root.resource);
+    root.source = NULL;
+
+    assert_int_equal(sulfur_asset_provider_unregister("fixture"), SUCCESS);
+    assert_int_equal(sulfur_asset_cache_run(cache, load_shared_resource, &root), SULFUR_STATUS_UNSUPPORTED);
+    struct provider_calls replacement = {0};
+    assert_int_equal(sulfur_asset_provider_register("fixture", load_fixture, &replacement), SUCCESS);
+    assert_int_equal(sulfur_asset_cache_run(cache, load_shared_resource, &root), SUCCESS);
+    assert_int_equal(replacement.root, 1);
+    sulfur_asset_resource_release(&root.resource);
+    assert_int_equal(sulfur_asset_cache_clear(cache), SUCCESS);
+    assert_int_equal(sulfur_asset_cache_run(cache, load_shared_resource, &root), SUCCESS);
+    assert_int_equal(replacement.root, 2);
+    sulfur_asset_resource_release(&root.resource);
+    sulfur_asset_cache *tiny;
+    assert_int_equal(sulfur_asset_cache_create(1, &tiny), SUCCESS);
+    assert_int_equal(sulfur_asset_cache_run(tiny, load_shared_resource, &root), SUCCESS);
+    sulfur_asset_resource_release(&root.resource);
+    assert_int_equal(sulfur_asset_cache_run(tiny, load_shared_resource, &root), SUCCESS);
+    sulfur_asset_resource_release(&root.resource);
+    assert_int_equal(replacement.root, 4);
+    sulfur_asset_cache_destroy(tiny);
+    assert_int_equal(sulfur_asset_provider_unregister("fixture"), SUCCESS);
+
+    sulfur_asset_cache_destroy(cache);
+    sulfur_scene_document_destroy(first);
+    sulfur_scene_document_destroy(second);
+    assert_memory_equal(alias.resource.data, "<X3D", 4);
+    sulfur_asset_resource_release(&alias.resource);
+    const uint8_t *pixels;
+    assert_int_equal(sulfur_image_get_pixels(image, &pixels), SUCCESS);
+    assert_memory_equal(pixels, ((const uint8_t[]){255, 0, 0, 255}), 4);
+    sulfur_image_destroy(image);
+}
+
+static sulfur_status load_deferred_provider(const char *source, const char *reference, size_t limit, void *user,
+    sulfur_asset_resource *resource, sulfur_asset_location *location)
+{
+    assert_string_equal(source, "deferredcache://store/root.x3d");
+    assert_string_equal(reference, "deferredcache://store/child.x3d");
+    atomic_uint *calls = user;
+    atomic_fetch_add(calls, 1U);
+    const sulfur_status status = resolve_deferred(source, "child.x3d", limit, NULL, resource, location);
+    location->effective = reference;
+    return status;
+}
+
+static void test_shared_file_replacement(void **state)
+{
+    (void)state;
+    const char *temporary = getenv("TEST_TMPDIR");
+    assert_non_null(temporary);
+    char path[4096];
+    assert_true(snprintf(path, sizeof(path), "%s/asset-XXXXXX", temporary) < (int)sizeof(path));
+    int fd = mkstemp(path);
+    assert_true(fd >= 0);
+    assert_int_equal(write(fd, "old", 3), 3);
+    sulfur_asset_cache *cache;
+    assert_int_equal(sulfur_asset_cache_create(0, &cache), SUCCESS);
+    struct shared_resource_request first = {.reference = path, .limit = 100};
+    struct shared_resource_request second = {.reference = path, .limit = 100};
+    assert_int_equal(sulfur_asset_cache_run(cache, load_shared_resource, &first), SUCCESS);
+    assert_int_equal(sulfur_asset_cache_run(cache, load_shared_resource, &second), SUCCESS);
+    assert_ptr_equal(first.resource.data, second.resource.data);
+    sulfur_asset_resource_release(&second.resource);
+    assert_int_equal(lseek(fd, 0, SEEK_SET), 0);
+    assert_int_equal(write(fd, "fresh", 5), 5);
+    assert_int_equal(close(fd), 0);
+    assert_int_equal(sulfur_asset_cache_run(cache, load_shared_resource, &second), SUCCESS);
+    assert_int_equal(second.resource.size, 5);
+    assert_memory_equal(second.resource.data, "fresh", 5);
+    assert_memory_equal(first.resource.data, "old", 3);
+    sulfur_asset_resource_release(&first.resource);
+    sulfur_asset_resource_release(&second.resource);
+    sulfur_asset_cache_destroy(cache);
+    assert_int_equal(unlink(path), 0);
+}
+
+static sulfur_status load_deferred_parent(void *user)
+{
+    const char xml[] = "<X3D profile='Immersive' version='3.3'><Scene>"
+        "<Inline DEF='Portal' load='false' url='&quot;child.x3d&quot;'/></Scene></X3D>";
+    return sulfur_scene_document_load_memory(xml, sizeof(xml) - 1U, "deferredcache://store/root.x3d", NULL, NULL, user);
+}
+
+static void test_shared_cache_deferred_worker(void **state)
+{
+    (void)state;
+    atomic_uint calls = 0;
+    assert_int_equal(sulfur_asset_provider_register("deferredcache", load_deferred_provider, &calls), SUCCESS);
+    sulfur_asset_cache *cache;
+    assert_int_equal(sulfur_asset_cache_create(0, &cache), SUCCESS);
+    struct shared_resource_request child = {.source = "deferredcache://store/root.x3d", .reference = "child.x3d",
+        .limit = 1024};
+    assert_int_equal(sulfur_asset_cache_run(cache, load_shared_resource, &child), SUCCESS);
+    sulfur_asset_resource_release(&child.resource);
+
+    sulfur_scene_document *document;
+    sulfur_scene_instance *instance;
+    sulfur_scene_document_runtime *runtime;
+    assert_int_equal(sulfur_asset_cache_run(cache, load_deferred_parent, &document), SUCCESS);
+    sulfur_asset_cache_destroy(cache);
+    assert_int_equal(sulfur_scene_document_instance_create(document, &instance), SUCCESS);
+    assert_int_equal(sulfur_scene_document_runtime_create(document, instance, NULL, &runtime), SUCCESS);
+    assert_int_equal(sulfur_scene_document_runtime_step(runtime, 0, 1), SUCCESS);
+    sulfur_x3d_runtime *x3d = sulfur_scene_document_runtime_get_x3d(runtime);
+    sulfur_x3d_inline_info inline_info;
+    assert_int_equal(sulfur_x3d_runtime_get_inline(x3d, 0, &inline_info), SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_send(x3d, inline_info.node.scope, inline_info.node.source_node, "set_load",
+        SULFUR_X3D_SFBOOL, (const double[]){1}, 1), SUCCESS);
+    sulfur_scene_document_load *load;
+    assert_int_equal(sulfur_scene_document_runtime_take_load(runtime, 0, &load), SUCCESS);
+    assert_non_null(load);
+    assert_int_equal(sulfur_scene_document_load_submit(load), SUCCESS);
+    sulfur_status loaded;
+    assert_int_equal(sulfur_scene_document_load_join(load, &loaded), SUCCESS);
+    assert_int_equal(loaded, SUCCESS);
+    assert_int_equal(sulfur_scene_document_runtime_complete_load(runtime, load, 0), SUCCESS);
+    assert_int_equal(atomic_load(&calls), 1);
+    sulfur_scene_document_load_destroy(load);
+    sulfur_scene_document_runtime_destroy(runtime);
+    sulfur_scene_instance_destroy(instance);
+    sulfur_scene_document_destroy(document);
+    assert_int_equal(sulfur_asset_provider_unregister("deferredcache"), SUCCESS);
+}
+
 static sulfur_status resolve_inline_fbx(const char *source, const char *reference, size_t limit, void *user,
     sulfur_asset_resource *resource, sulfur_asset_location *location)
 {
@@ -688,6 +915,9 @@ int main(void)
         cmocka_unit_test(test_simultaneous_animations),
         cmocka_unit_test(test_resolver),
         cmocka_unit_test(test_provider_loading),
+        cmocka_unit_test(test_shared_resource_cache),
+        cmocka_unit_test(test_shared_file_replacement),
+        cmocka_unit_test(test_shared_cache_deferred_worker),
         cmocka_unit_test(test_fbx_file),
         cmocka_unit_test(test_inline_fbx),
         cmocka_unit_test(test_failures),

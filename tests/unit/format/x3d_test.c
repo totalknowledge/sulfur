@@ -579,10 +579,21 @@ static void test_inline_failures(void **state)
     sulfur_x3d_document_destroy(document);
 }
 
+static sulfur_status resolve_missing_texture(const char *path, size_t max_bytes, void *user,
+    sulfur_asset_resource *resource)
+{
+    (void)max_bytes;
+    (void)user;
+    (void)resource;
+    assert_true(strcmp(path, "image.png") == 0 || strcmp(path, "missing.png") == 0);
+    return SULFUR_STATUS_TRANSFER_FAILED;
+}
+
 static sulfur_x3d *convert_xml(const char *xml)
 {
+    const sulfur_x3d_config config = {.resolve = resolve_missing_texture};
     sulfur_x3d_document *document;
-    assert_int_equal(load(xml, NULL, NULL, &document), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(load(xml, &config, NULL, &document), SULFUR_STATUS_SUCCESS);
     sulfur_x3d *model;
     assert_int_equal(sulfur_x3d_document_convert(document, NULL, &model), SULFUR_STATUS_SUCCESS);
     sulfur_x3d_document_destroy(document);

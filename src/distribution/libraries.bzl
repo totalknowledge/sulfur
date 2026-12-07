@@ -122,7 +122,7 @@ SDK_LIBRARIES = {
     },
     "format-scene": {
         "owners": [":sulfur_format_scene_document"],
-        "requires": ["format-model", "scene", "math", "network", "core"],
+        "requires": ["format-model", "format-image", "scene", "math", "network", "core"],
         "linkopts": ["-ldl", "-lm"],
         "symbol": "sulfur_scene_load",
     },

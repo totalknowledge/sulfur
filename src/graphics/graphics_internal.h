@@ -2,6 +2,7 @@
 #define SULFUR_GRAPHICS_INTERNAL_H
 
 #include <sulfur/graphics.h>
+#include <sulfur/cache.h>
 #include <sulfur/text.h>
 
 #include "device/device_internal.h"
@@ -42,15 +43,25 @@ enum graphics_material_layout {
     GRAPHICS_MATERIAL_LAYOUT_COUNT,
 };
 
+struct graphics_resource_request {
+    void *user;
+    sulfur_status (*create)(void *user, void **object, size_t *bytes);
+    sulfur_status (*destroy)(void *object);
+};
+
 struct sulfur_graphics_context {
     sulfur_device_context *device_context;
     sulfur_device *device;
+    sulfur_cache *resources;
+    uint32_t resource_class;
+    const struct graphics_resource_request *resource_request;
     struct sulfur_graphics_font font;
     uint32_t font_count;
     uint32_t target_count;
     uint32_t geometry_count;
     uint32_t scene_renderer_count;
     uint32_t texture_count;
+    uint32_t cached_texture_count, cached_geometry_count;
     uint32_t shader_count;
     sulfur_graphics_shader *active_shader;
     uint64_t resource_revision;
@@ -69,10 +80,15 @@ struct sulfur_graphics_context {
     uint64_t retained_pane_bytes;
 };
 
+sulfur_status graphics_resource_acquire(sulfur_graphics_context *context, const char *key,
+    const struct graphics_resource_request *request, sulfur_cache_entry **entry);
+void *graphics_resource_object(const sulfur_cache_entry *entry);
+
 typedef struct sulfur_mesh_asset sulfur_mesh_asset;
 
 struct sulfur_graphics_geometry {
     sulfur_graphics_context *context;
+    sulfur_cache_entry *resident;
     sulfur_buffer *vertices;
     sulfur_buffer *indices;
     sulfur_buffer *indirect;
@@ -184,6 +200,7 @@ static inline sulfur_graphics_environment_source scene_environment_description(c
 
 struct sulfur_graphics_environment {
     sulfur_graphics_texture lifetime;
+    sulfur_cache_entry *resident;
     struct sulfur_graphics_environment_image images[3];
     VkImageView backdrop_view;
     bool background_only;

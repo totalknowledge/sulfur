@@ -1,6 +1,9 @@
+#define _POSIX_C_SOURCE 200809L
 #include <sulfur/cache.h>
 
+#include <pthread.h>
 #include <setjmp.h>
+#include <stdatomic.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -159,10 +162,15 @@ static void test_references_keys_and_classes(void **state)
     class_name[0] = '?';
 
     char key[] = "@opaque:key";
+    sulfur_cache_entry *missing;
+    assert_int_equal(sulfur_cache_lookup(cache,first.class_id,key,&missing),OK);
+    assert_null(missing);
+    assert_int_equal(first.loads,0);
     sulfur_cache_entry *entry = acquire(cache,&first,key);
     const uint64_t original_version = sulfur_cache_entry_version(entry);
     key[0] = '?';
-    sulfur_cache_entry *same = acquire(cache,&first,"@opaque:key");
+    sulfur_cache_entry *same;
+    assert_int_equal(sulfur_cache_lookup(cache,first.class_id,"@opaque:key",&same),OK);
     sulfur_cache_entry *other = acquire(cache,&second,"@opaque:key");
     assert_ptr_equal(entry,same);
     assert_ptr_not_equal(entry,other);
@@ -423,6 +431,80 @@ static void test_allocation_failures(void **state)
 }
 #endif
 
+struct concurrent_cache_fixture {
+    pthread_barrier_t start, publishing;
+    atomic_uint loads;
+    sulfur_cache *cache;
+    uint32_t class_id;
+};
+
+struct concurrent_cache_call {
+    struct concurrent_cache_fixture *fixture;
+    sulfur_cache_entry *entry;
+    sulfur_status status;
+};
+
+static sulfur_status load_concurrently(void *user, sulfur_cache *cache, sulfur_cache_entry *entry,
+    const char *key, void **object, size_t *bytes)
+{
+    (void)cache;
+    (void)entry;
+    (void)key;
+    struct concurrent_cache_fixture *fixture = user;
+    if (atomic_fetch_add(&fixture->loads, 1U) == 0U) {
+        (void)pthread_barrier_wait(&fixture->publishing);
+    }
+    *object = &fixture->loads;
+    *bytes = sizeof(fixture->loads);
+    return OK;
+}
+
+static sulfur_status destroy_concurrent_object(void *user, void *object)
+{
+    (void)user;
+    (void)object;
+    return OK;
+}
+
+static void *acquire_concurrently(void *user)
+{
+    struct concurrent_cache_call *call = user;
+    struct concurrent_cache_fixture *fixture = call->fixture;
+    (void)pthread_barrier_wait(&fixture->start);
+    call->status = sulfur_cache_acquire(fixture->cache, fixture->class_id, "shared", &call->entry);
+    return NULL;
+}
+
+static void test_concurrent_workers(void **state)
+{
+    (void)state;
+    struct concurrent_cache_fixture fixture = {0};
+    const sulfur_cache_class cls = {.name = "workers", .load = load_concurrently, .destroy = destroy_concurrent_object,
+        .user = &fixture};
+    assert_int_equal(sulfur_cache_create(NULL, &fixture.cache), OK);
+    assert_int_equal(sulfur_cache_register_class(fixture.cache, &cls, &fixture.class_id), OK);
+    assert_int_equal(pthread_barrier_init(&fixture.start, NULL, 3U), 0);
+    assert_int_equal(pthread_barrier_init(&fixture.publishing, NULL, 2U), 0);
+    struct concurrent_cache_call calls[] = {{.fixture = &fixture}, {.fixture = &fixture}};
+    pthread_t threads[2];
+    for (size_t i = 0; i < 2U; ++i) {
+        assert_int_equal(pthread_create(&threads[i], NULL, acquire_concurrently, &calls[i]), 0);
+    }
+    (void)pthread_barrier_wait(&fixture.start);
+    (void)pthread_barrier_wait(&fixture.publishing);
+    for (size_t i = 0; i < 2U; ++i) {
+        assert_int_equal(pthread_join(threads[i], NULL), 0);
+        assert_int_equal(calls[i].status, OK);
+    }
+    assert_int_equal(atomic_load(&fixture.loads), 1U);
+    assert_ptr_equal(calls[0].entry, calls[1].entry);
+    sulfur_cache_release(calls[0].entry);
+    sulfur_cache_release(calls[1].entry);
+    assert_int_equal(sulfur_cache_destroy(fixture.cache), OK);
+    assert_int_equal(pthread_barrier_destroy(&fixture.start), 0);
+    assert_int_equal(pthread_barrier_destroy(&fixture.publishing), 0);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -432,6 +514,7 @@ int main(void)
         cmocka_unit_test(test_budget_and_idle_order),
         cmocka_unit_test(test_errors_and_accounting),
         cmocka_unit_test(test_long_graph),
+        cmocka_unit_test(test_concurrent_workers),
 #ifdef __linux__
         cmocka_unit_test(test_allocation_failures),
 #endif

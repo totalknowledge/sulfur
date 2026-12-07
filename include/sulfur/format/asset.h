@@ -17,6 +17,15 @@ typedef struct sulfur_asset_resource {
     void *user;
 } sulfur_asset_resource;
 
+typedef struct sulfur_asset_cache sulfur_asset_cache;
+typedef sulfur_status (*sulfur_asset_cache_operation_fn)(void *user);
+
+sulfur_status sulfur_asset_cache_create(size_t budget_bytes, sulfur_asset_cache **cache);
+sulfur_status sulfur_asset_cache_run(sulfur_asset_cache *cache, sulfur_asset_cache_operation_fn operation, void *user);
+sulfur_status sulfur_asset_cache_invalidate(sulfur_asset_cache *cache, const char *source, const char *reference);
+sulfur_status sulfur_asset_cache_clear(sulfur_asset_cache *cache);
+void sulfur_asset_cache_destroy(sulfur_asset_cache *cache);
+
 typedef sulfur_status (*sulfur_asset_resolve_fn)(const char *path, size_t max_bytes,
     void *user, sulfur_asset_resource *resource);
 

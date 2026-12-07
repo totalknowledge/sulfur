@@ -69,7 +69,7 @@ cc_binary(
     name = "visual_review",
     srcs = ["visual_review.c"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    data = _VISUAL_EXAMPLES + ["//examples/graphics:x3d"],
+    data = _VISUAL_EXAMPLES + ["//examples/graphics:x3d", "//examples/graphics:gltf"],
     testonly = True,
 )
 
@@ -78,6 +78,17 @@ cc_test(
     srcs = ["graphics_demo_test.c"],
     args = ["--x3d-network", "$(rootpath //examples/graphics:x3d)"],
     data = ["//examples/graphics:x3d"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    tags = ["manual", "requires-network"],
+    timeout = "long",
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+cc_test(
+    name = "gltf_network_test",
+    srcs = ["graphics_demo_test.c"],
+    args = ["--gltf-network", "$(rootpath //examples/graphics:gltf)"],
+    data = ["//examples/graphics:gltf"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     tags = ["manual", "requires-network"],
     timeout = "long",

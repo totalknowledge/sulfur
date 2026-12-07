@@ -866,14 +866,46 @@ from `<sulfur/format/asset.h>`. For example, register `catalog` and pass
 receives the containing source, canonical resource URI and byte limit.
 It supplies immutable bytes and may provide an effective URI in the same
 scheme. Sulfur resolves nested references against that effective URI and
-reuses successful provider and HTTP reads within a composed load. A later
-load retrieves fresh bytes. Local filesystem dependencies stay within the
-loader's allowed root.
+reuses successful provider and HTTP reads within a composed load. Independent
+loads retrieve fresh bytes by default. Local filesystem dependencies stay
+within the loader's allowed root.
+
+For reuse across loads, create a `sulfur_asset_cache` and call
+`sulfur_asset_cache_run` with the same cache around the ordinary load
+operations. A zero budget selects 64 MiB. Local file reads use the identity
+and version of the authorized open file. Remote reads use the canonical URI
+and HTTP policy or provider registration. HTTP responses that require
+revalidation or prohibit storage are fetched again. Providers can vary
+results by containing source. The cache owns its copy of provider data.
+
+Eligible decoded images, parsed X3D documents, and prepared X3D, glTF, GLB,
+OBJ, and FBX scenes share the Asset budget. Prepared scenes retain their
+source dependencies and share immutable geometry and material descriptions.
+Scene instances own their evaluated state and runtime overrides. Load
+configurations with custom parser options or resolvers retain their normal
+loading behavior.
+
+Calls to `sulfur_asset_cache_run` can use the same cache on multiple threads.
+Deferred jobs from a scene document loaded with the cache inherit it.
+Keep the application-owned cache handle alive through calls using that
+handle and release it with `sulfur_asset_cache_destroy`. Use
+`sulfur_asset_cache_invalidate` with the source and reference used for
+retrieval, or `sulfur_asset_cache_clear` to refresh the entire cache.
+Outstanding byte, image, and document handles remain valid.
+
+The generic `sulfur_cache` also retains compatible resident resources. Scheduler
+selects the Graphics device and its residency budget. Scene renderers on the
+same Graphics context can reuse immutable mesh buffers and material image
+uploads. Environment maps reuse preprocessing for equivalent source and
+quality settings. Graphics and Compute can reuse shader modules and Vulkan
+pipeline compilation data on the same logical device. Resource handles
+retain their entries while in use. Device-specific entries are released
+before the device closes.
 
 Provider callbacks may run concurrently. Keep their state and returned
 bytes valid until Sulfur calls the resource's release callback, or until
 the provider is successfully unregistered for static borrowed bytes.
-Unregistering a provider with outstanding reads or retained resources
+Unregistering a provider with outstanding reads or retained provider-owned resources
 returns `SULFUR_STATUS_RESOURCE_BUSY`. For direct byte access,
 `sulfur_asset_load` returns a resource released by
 `sulfur_asset_resource_release`. `sulfur_asset_resolve` also accepts a

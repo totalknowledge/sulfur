@@ -382,6 +382,7 @@ const sulfur_scene_asset *sulfur_scene_instance_get_asset(const sulfur_scene_ins
 
 sulfur_scene_node sulfur_scene_node_default(void);
 sulfur_status sulfur_scene_create(const sulfur_coordinate_system *coordinates, sulfur_scene **scene);
+sulfur_status sulfur_scene_retain(const sulfur_scene *scene, sulfur_scene **reference);
 void sulfur_scene_destroy(sulfur_scene *scene);
 sulfur_status sulfur_scene_set_material_variants(sulfur_scene *scene,
     const sulfur_scene_material_variant *variants, uint32_t count);

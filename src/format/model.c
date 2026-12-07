@@ -227,7 +227,7 @@ sulfur_status sulfur_model_load_file(const char *path, const sulfur_model_config
             sulfur_gltf_config_default(&defaults);
             const size_t configured = config != NULL && config->gltf != NULL ? config->gltf->limits.max_source_bytes : 0;
             sulfur_asset_resource bytes;
-            sulfur_status status = asset_file_resource(open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK),
+            sulfur_status status = asset_file_resource_cached(open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK), path,
                 configured != 0 ? configured : defaults.limits.max_source_bytes, false, NULL, &bytes, NULL);
             if (status != SULFUR_STATUS_SUCCESS) {
                 return status;

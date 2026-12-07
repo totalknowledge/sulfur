@@ -1,4 +1,6 @@
 #include "device_internal.h"
+#include <sulfur/cache.h>
+#include <sulfur/math/hash.h>
 
 #include <pthread.h>
 #include <stdio.h>
@@ -22,6 +24,9 @@ struct sulfur_logical_device {
     sulfur_compute_capabilities features;
     size_t references;
     pthread_mutex_t queue_mutex;
+    sulfur_cache *resources;
+    sulfur_cache_entry *pipeline_resident;
+    uint32_t pipeline_cache_class, shader_class;
     atomic_bool lost;
     atomic_uint_least32_t allocations;
     bool graphics, swapchain, present_fences, wide_lines, large_points;
@@ -895,9 +900,152 @@ static void release_logical_device(struct sulfur_logical_device *device)
     }
     pthread_mutex_unlock(&device_registry_mutex);
     if (destroy) {
+        if (device->resources != NULL) {
+            sulfur_cache_release(device->pipeline_resident);
+            (void)sulfur_cache_destroy(device->resources);
+        }
         vkDestroyDevice(device->logical, NULL);
         pthread_mutex_destroy(&device->queue_mutex);
         free(device);
+    }
+}
+
+static sulfur_status load_pipeline_cache(void *user, sulfur_cache *cache, sulfur_cache_entry *entry,
+    const char *key, void **object, size_t *bytes)
+{
+    (void)cache;
+    (void)entry;
+    (void)key;
+    const struct sulfur_logical_device *device = user;
+    VkPipelineCache *pipeline = malloc(sizeof(*pipeline));
+    if (pipeline == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    const VkPipelineCacheCreateInfo info = {.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+    const VkResult result = vkCreatePipelineCache(device->logical, &info, NULL, pipeline);
+    if (result == VK_SUCCESS) {
+        *object = pipeline;
+        *bytes = sizeof(*pipeline);
+    } else {
+        free(pipeline);
+    }
+    return sulfur_vk_status(result);
+}
+
+static sulfur_status destroy_pipeline_cache(void *user, void *object)
+{
+    const struct sulfur_logical_device *device = user;
+    VkPipelineCache *pipeline = object;
+    vkDestroyPipelineCache(device->logical, *pipeline, NULL);
+    free(pipeline);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static thread_local const VkShaderModuleCreateInfo *shader_request;
+
+static sulfur_status load_cached_shader(void *user, sulfur_cache *cache, sulfur_cache_entry *entry,
+    const char *key, void **object, size_t *bytes)
+{
+    (void)cache;
+    (void)entry;
+    (void)key;
+    const struct sulfur_logical_device *device = user;
+    VkShaderModule *module = malloc(sizeof(*module));
+    if (module == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    const VkResult result = vkCreateShaderModule(device->logical, shader_request, NULL, module);
+    if (result == VK_SUCCESS) {
+        *object = module;
+        *bytes = shader_request->codeSize + sizeof(*module);
+    } else {
+        free(module);
+    }
+    return sulfur_vk_status(result);
+}
+
+static sulfur_status destroy_cached_shader(void *user, void *object)
+{
+    const struct sulfur_logical_device *device = user;
+    VkShaderModule *module = object;
+    vkDestroyShaderModule(device->logical, *module, NULL);
+    free(module);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_cache *device_resources(struct sulfur_logical_device *logical)
+{
+    pthread_mutex_lock(&device_registry_mutex);
+    const sulfur_cache_desc desc = {.budget_bytes = 64U << 20};
+    if (logical->resources == NULL && sulfur_cache_create(&desc, &logical->resources) == SULFUR_STATUS_SUCCESS) {
+        const sulfur_cache_class cls = {.name = "pipeline preparation", .load = load_pipeline_cache,
+            .destroy = destroy_pipeline_cache, .user = logical};
+        const sulfur_cache_class shaders = {.name = "shader modules", .load = load_cached_shader,
+            .destroy = destroy_cached_shader, .user = logical};
+        if (sulfur_cache_register_class(logical->resources, &cls, &logical->pipeline_cache_class) != SULFUR_STATUS_SUCCESS ||
+            sulfur_cache_register_class(logical->resources, &shaders, &logical->shader_class) != SULFUR_STATUS_SUCCESS) {
+            (void)sulfur_cache_destroy(logical->resources);
+            logical->resources = NULL;
+        }
+    }
+    sulfur_cache *resources = logical->resources;
+    pthread_mutex_unlock(&device_registry_mutex);
+    return resources;
+}
+
+VkPipelineCache sulfur_device_pipeline_cache(const sulfur_device *device)
+{
+    struct sulfur_logical_device *logical = device->shared;
+    sulfur_cache *resources = device_resources(logical);
+    sulfur_cache_entry *entry;
+    if (resources == NULL ||
+        sulfur_cache_acquire(resources, logical->pipeline_cache_class, "pipeline", &entry) != SULFUR_STATUS_SUCCESS) {
+        return VK_NULL_HANDLE;
+    }
+    const VkPipelineCache result = *(const VkPipelineCache *)sulfur_cache_entry_object(entry);
+    pthread_mutex_lock(&device_registry_mutex);
+    const bool resident = logical->pipeline_resident != NULL;
+    if (!resident) {
+        logical->pipeline_resident = entry;
+    }
+    pthread_mutex_unlock(&device_registry_mutex);
+    if (resident) {
+        sulfur_cache_release(entry);
+    }
+    return result;
+}
+
+VkResult sulfur_device_acquire_shader(const sulfur_device *device, const VkShaderModuleCreateInfo *info,
+    VkShaderModule *module, sulfur_cache_entry **entry)
+{
+    *entry = NULL;
+    sulfur_cache *resources = info->pNext == NULL && info->flags == 0U ? device_resources(device->shared) : NULL;
+    sulfur_sha256_digest digest;
+    if (resources != NULL && sulfur_sha256_single(info->pCode, info->codeSize, &digest) == SULFUR_STATUS_SUCCESS) {
+        char key[2U * sizeof(digest.bytes) + 1U] = {0};
+        const char hex[] = "0123456789abcdef";
+        for (size_t i = 0; i < sizeof(digest.bytes); ++i) {
+            key[2U * i] = hex[digest.bytes[i] >> 4U];
+            key[2U * i + 1U] = hex[digest.bytes[i] & 15U];
+        }
+        const VkShaderModuleCreateInfo *previous = shader_request;
+        shader_request = info;
+        const sulfur_status status = sulfur_cache_acquire(resources, device->shared->shader_class, key, entry);
+        shader_request = previous;
+        if (status == SULFUR_STATUS_SUCCESS) {
+            *module = *(const VkShaderModule *)sulfur_cache_entry_object(*entry);
+            return VK_SUCCESS;
+        }
+    }
+    return vkCreateShaderModule(device->logical, info, NULL, module);
+}
+
+void sulfur_device_release_shader(const sulfur_device *device, VkShaderModule module, sulfur_cache_entry *entry)
+{
+    if (entry != NULL) {
+        sulfur_cache_release(entry);
+    } else {
+        vkDestroyShaderModule(device->logical, module, NULL);
     }
 }
 

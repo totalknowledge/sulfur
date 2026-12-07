@@ -1,4 +1,5 @@
 #include "graphics/graphics_internal.h"
+#include <sulfur/math/hash.h>
 
 #include "src/graphics/environment_0.inc"
 #include "src/graphics/environment_1.inc"
@@ -260,9 +261,11 @@ static VkResult environment_layouts(VkDevice device, struct sulfur_graphics_envi
     return vkCreatePipelineLayout(device, &pipeline, NULL, &backend->pipeline_layout);
 }
 
-static VkResult environment_pipelines(VkDevice device, struct sulfur_graphics_environment_backend *backend,
+static VkResult environment_pipelines(sulfur_device *owner, struct sulfur_graphics_environment_backend *backend,
     size_t first, size_t count)
 {
+    const VkDevice device = owner->logical;
+    const VkPipelineCache cache = sulfur_device_pipeline_cache(owner);
     static const struct {const unsigned char *code; size_t size;} shaders[] = {
         {sulfur_graphics_environment_0_spirv, sizeof(sulfur_graphics_environment_0_spirv)},
         {sulfur_graphics_environment_1_spirv, sizeof(sulfur_graphics_environment_1_spirv)},
@@ -279,14 +282,15 @@ static VkResult environment_pipelines(VkDevice device, struct sulfur_graphics_en
         const VkShaderModuleCreateInfo shader_info = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
             .codeSize = shaders[i].size, .pCode = (const uint32_t *)shaders[i].code};
         VkShaderModule shader;
-        VkResult result = vkCreateShaderModule(device, &shader_info, NULL, &shader);
+        sulfur_cache_entry *shader_entry;
+        VkResult result = sulfur_device_acquire_shader(owner, &shader_info, &shader, &shader_entry);
         if (result != VK_SUCCESS) return result;
         const VkComputePipelineCreateInfo pipeline = {.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
             .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
                 .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = shader, .pName = "main"},
             .layout = backend->pipeline_layout};
-        result = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1U, &pipeline, NULL, &backend->pipelines[i]);
-        vkDestroyShaderModule(device, shader, NULL);
+        result = vkCreateComputePipelines(device, cache, 1U, &pipeline, NULL, &backend->pipelines[i]);
+        sulfur_device_release_shader(owner, shader, shader_entry);
         if (result != VK_SUCCESS) return result;
     }
     return VK_SUCCESS;
@@ -529,7 +533,7 @@ sulfur_status graphics_texture_reorient(sulfur_graphics_texture *texture, const 
     }
     struct sulfur_graphics_environment_backend *backend = context->environment_backend;
     const VkDevice logical = device->logical;
-    VkResult result = environment_pipelines(logical, backend, mode, 1U);
+    VkResult result = environment_pipelines(device, backend, mode, 1U);
     const VkCommandBufferBeginInfo begin = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
         .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
     if (result == VK_SUCCESS) {
@@ -855,6 +859,10 @@ static sulfur_status render_descriptors(sulfur_graphics_environment *environment
 
 static void release_environment(sulfur_graphics_environment *environment)
 {
+    if (environment->resident != NULL) {
+        sulfur_cache_release(environment->resident);
+        return;
+    }
     const VkDevice device = environment->lifetime.context->device->logical;
     vkDestroyDescriptorPool(device, environment->pool, NULL);
     vkDestroyImageView(device,environment->backdrop_view,NULL);
@@ -883,7 +891,7 @@ static sulfur_status build_environment(sulfur_graphics_environment *environment,
     status = graphics_select_device(context, VK_NULL_HANDLE);
     if (status == SULFUR_STATUS_SUCCESS) status = prepare_backend(context);
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_vk_status(environment_pipelines(context->device->logical,context->environment_backend,
+        status = sulfur_vk_status(environment_pipelines(context->device,context->environment_backend,
             0U, environment->background_only ? 1U : 5U));
     }
     if (status != SULFUR_STATUS_SUCCESS) return status;
@@ -910,6 +918,147 @@ static sulfur_status build_environment(sulfur_graphics_environment *environment,
     return status;
 }
 
+struct environment_request {
+    sulfur_graphics_context *context;
+    const sulfur_graphics_environment_source *source;
+    const sulfur_graphics_environment_quality *quality;
+    bool created;
+};
+
+struct environment_resource {
+    sulfur_graphics_environment environment;
+    sulfur_image *images[SULFUR_ENVIRONMENT_FACE_COUNT + 1U];
+};
+
+static sulfur_status destroy_cached_environment(void *object)
+{
+    struct environment_resource *resource = object;
+    const VkResult idle = sulfur_device_queue_wait_idle(resource->environment.lifetime.context->device);
+    if (idle != VK_SUCCESS && idle != VK_ERROR_DEVICE_LOST) {
+        return sulfur_vk_status(idle);
+    }
+    release_environment(&resource->environment);
+    for (size_t i = 0; i < sizeof(resource->images) / sizeof(*resource->images); ++i) {
+        sulfur_image_destroy(resource->images[i]);
+    }
+    free(resource);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status create_cached_environment(void *user, void **object, size_t *bytes)
+{
+    struct environment_request *request = user;
+    struct environment_resource *resource = calloc(1, sizeof(*resource));
+    if (resource == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    resource->environment.lifetime.context = request->context;
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    if (request->source->image != NULL) {
+        status = sulfur_image_retain(request->source->image, &resource->images[0]);
+    }
+    if (request->source->type == SULFUR_ENVIRONMENT_BACKDROP) {
+        for (size_t i = 0; i < SULFUR_ENVIRONMENT_FACE_COUNT && status == SULFUR_STATUS_SUCCESS; ++i) {
+            const sulfur_image *face = request->source->backdrop->faces[i];
+            if (face != NULL) {
+                status = sulfur_image_retain(face, &resource->images[i + 1U]);
+            }
+        }
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = build_environment(&resource->environment, request->source, request->quality);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        const uint64_t images = resource->environment.stats.image_bytes;
+        *bytes = images <= SIZE_MAX - sizeof(*resource) ? (size_t)images + sizeof(*resource) : SIZE_MAX;
+        *object = resource;
+        request->created = true;
+    } else {
+        for (size_t i = 0; i < sizeof(resource->images) / sizeof(*resource->images); ++i) {
+            sulfur_image_destroy(resource->images[i]);
+        }
+        free(resource);
+    }
+    return status;
+}
+
+static sulfur_status prepare_environment(sulfur_graphics_environment *environment,
+    const sulfur_graphics_environment_source *input, const sulfur_graphics_environment_quality *requested)
+{
+    sulfur_graphics_environment_source source;
+    sulfur_status status = environment_source(input, &source);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    sulfur_graphics_context *context = environment->lifetime.context;
+    if (source.texture != NULL) {
+        if (source.texture->context != context) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        if (source.texture->frame_references != 0U ||
+            (source.texture->owner_target != NULL && source.texture->owner_target->frame_active)) {
+            return SULFUR_STATUS_RESOURCE_BUSY;
+        }
+    }
+    const sulfur_graphics_environment_quality quality = sulfur_environment_resolve_quality(requested);
+    const uint64_t properties[] = {source.type, source.encoding, source.width, source.height, source.byte_count,
+        (uintptr_t)source.image, (uintptr_t)source.texture, source.texture != NULL ? source.texture->revision : 0U,
+        quality.face_size, quality.diffuse_size, quality.diffuse_samples, quality.specular_samples,
+        quality.max_gpu_bytes, quality.max_sample_evaluations, source.source_sampling != NULL};
+    const float colors[] = {source.color.x, source.color.y, source.color.z, source.ground.x, source.ground.y,
+        source.ground.z, source.sun_color.x, source.sun_color.y, source.sun_color.z, source.sun_direction.x,
+        source.sun_direction.y, source.sun_direction.z, source.sun_exponent};
+    sulfur_sha256_stream hash;
+    (void)sulfur_sha256_init(&hash);
+    (void)sulfur_sha256_update(&hash, properties, sizeof(properties));
+    (void)sulfur_sha256_update(&hash, colors, sizeof(colors));
+    if (source.pixels != NULL && source.image == NULL) {
+        (void)sulfur_sha256_update(&hash, source.pixels, source.byte_count);
+    }
+    if (source.source_sampling != NULL) {
+        const size_t count = source.type == SULFUR_ENVIRONMENT_CUBEMAP ? 6U : 1U;
+        (void)sulfur_sha256_update(&hash, source.source_sampling, count * sizeof(*source.source_sampling));
+    }
+    if (source.type == SULFUR_ENVIRONMENT_BACKDROP) {
+        const sulfur_environment_backdrop *backdrop = source.backdrop;
+        const uint32_t counts[] = {backdrop->sky_count, backdrop->ground_count, backdrop->nearest_faces,
+            backdrop->bottom_up_faces};
+        (void)sulfur_sha256_update(&hash, counts, sizeof(counts));
+        (void)sulfur_sha256_update(&hash, &backdrop->transparency, sizeof(backdrop->transparency));
+        (void)sulfur_sha256_update(&hash, backdrop->sky, backdrop->sky_count * sizeof(*backdrop->sky));
+        (void)sulfur_sha256_update(&hash, backdrop->ground, backdrop->ground_count * sizeof(*backdrop->ground));
+        (void)sulfur_sha256_update(&hash, backdrop->faces, sizeof(backdrop->faces));
+    }
+    sulfur_sha256_digest digest;
+    status = sulfur_sha256_finish(&hash, &digest);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    char key[sizeof("environment:") + 2U * sizeof(digest.bytes)] = "environment:";
+    const char hex[] = "0123456789abcdef";
+    for (size_t i = 0; i < sizeof(digest.bytes); ++i) {
+        key[sizeof("environment:") - 1U + 2U * i] = hex[digest.bytes[i] >> 4U];
+        key[sizeof("environment:") + 2U * i] = hex[digest.bytes[i] & 15U];
+    }
+    struct environment_request request = {context, input, requested, false};
+    const struct graphics_resource_request resource_request = {&request, create_cached_environment,
+        destroy_cached_environment};
+    sulfur_cache_entry *entry;
+    status = graphics_resource_acquire(context, key, &resource_request, &entry);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        const struct environment_resource *resource = graphics_resource_object(entry);
+        *environment = resource->environment;
+        environment->resident = entry;
+        if (!request.created) {
+            environment->stats.conversion_ms = 0.;
+            environment->stats.diffuse_ms = 0.;
+            environment->stats.specular_ms = 0.;
+            environment->stats.brdf_ms = 0.;
+        }
+    }
+    return status;
+}
+
 sulfur_status sulfur_graphics_environment_create(sulfur_graphics_context *context,
     const sulfur_graphics_environment_source *source, const sulfur_graphics_environment_quality *quality,
     sulfur_graphics_environment **out)
@@ -920,7 +1069,7 @@ sulfur_status sulfur_graphics_environment_create(sulfur_graphics_context *contex
     sulfur_graphics_environment *environment = calloc(1U, sizeof(*environment));
     if (environment == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
     environment->lifetime.context = context;
-    const sulfur_status status = build_environment(environment, source, quality);
+    const sulfur_status status = prepare_environment(environment, source, quality);
     if (status != SULFUR_STATUS_SUCCESS) {
         free(environment);
         return status;
@@ -938,7 +1087,7 @@ sulfur_status sulfur_graphics_environment_replace(sulfur_graphics_environment *e
     if (environment == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
     if (environment->lifetime.frame_references != 0U) return SULFUR_STATUS_RESOURCE_BUSY;
     sulfur_graphics_environment replacement = {.lifetime.context = environment->lifetime.context};
-    const sulfur_status status = build_environment(&replacement, source, quality);
+    const sulfur_status status = prepare_environment(&replacement, source, quality);
     if (status != SULFUR_STATUS_SUCCESS) return status;
     graphics_texture_invalidate(&environment->lifetime);
     release_environment(environment);

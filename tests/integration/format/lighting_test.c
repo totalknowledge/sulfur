@@ -735,7 +735,13 @@ static void test_pregenerated_environment(void **state)
     const sulfur_graphics_environment_quality quality = {.face_size=4,.diffuse_size=2,.diffuse_samples=16,.specular_samples=16};
     assert_int_equal(sulfur_graphics_context_create(&context), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_graphics_environment_create(context,&source,&quality,&first), SULFUR_STATUS_SUCCESS);
+    sulfur_device *device;
+    assert_int_equal(sulfur_graphics_get_device(context, &device), SULFUR_STATUS_SUCCESS);
+    sulfur_memory_stats first_memory, second_memory;
+    assert_int_equal(sulfur_device_memory_stats(device, &first_memory), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_graphics_environment_create(context,&source,&quality,&second), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_device_memory_stats(device, &second_memory), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(first_memory.allocated_bytes, second_memory.allocated_bytes);
     assert_int_equal(sulfur_graphics_context_destroy(context), SULFUR_STATUS_RESOURCE_BUSY);
     sulfur_graphics_environment_stats stats;
     assert_int_equal(sulfur_graphics_environment_get_stats(second,&stats), SULFUR_STATUS_SUCCESS);
@@ -743,6 +749,51 @@ static void test_pregenerated_environment(void **state)
     assert_int_equal(sulfur_graphics_environment_destroy(second), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_graphics_environment_destroy(first), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_graphics_context_destroy(context), SULFUR_STATUS_SUCCESS);
+}
+
+static void test_scene_resident_resources(void **state)
+{
+    const struct fixture *fixture = *state;
+    const uint8_t pixel[] = {255, 255, 255, 255};
+    const sulfur_image_info info = {.width = 1, .height = 1, .stride = 4, .byte_count = sizeof(pixel)};
+    sulfur_image *image;
+    assert_int_equal(sulfur_image_create(&info, pixel, NULL, &image), SULFUR_STATUS_SUCCESS);
+    const sulfur_mesh_image images[] = {{.image = image}};
+    const sulfur_vec3f positions[] = {{-1, -1, 0}, {1, -1, 0}, {0, 1, 0}};
+    const uint32_t indices[] = {0, 1, 2};
+    const sulfur_mesh_section section = {.index_count = 3, .material = UINT32_MAX};
+    const sulfur_scene_mesh mesh = {.geometry = {.positions = positions, .vertex_count = 3, .indices = indices,
+        .index_count = 3, .sections = &section, .section_count = 1, .images = images, .image_count = 1,
+        .bounds.box = {{-1, -1, 0}, {1, 1, 0}}}};
+    sulfur_scene *scene;
+    assert_int_equal(sulfur_scene_create(NULL, &scene), SULFUR_STATUS_SUCCESS);
+    sulfur_scene_node node = sulfur_scene_node_default();
+    assert_int_equal(sulfur_scene_add_mesh(scene, &mesh, &node.mesh), SULFUR_STATUS_SUCCESS);
+    uint32_t occurrence;
+    assert_int_equal(sulfur_scene_add_node(scene, &node, &occurrence), SULFUR_STATUS_SUCCESS);
+    sulfur_scene_instance *instances[2];
+    sulfur_graphics_scene_renderer *renderers[2];
+    sulfur_device *device;
+    sulfur_memory_stats memory[2];
+    assert_int_equal(sulfur_graphics_get_device(fixture->context, &device), SULFUR_STATUS_SUCCESS);
+    const sulfur_scene_asset *asset = sulfur_scene_get_asset(scene);
+    for (size_t i = 0; i < 2U; ++i) {
+        assert_int_equal(sulfur_scene_instance_create(asset, &instances[i]), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_graphics_scene_renderer_create(fixture->context, instances[i], &renderers[i]),
+            SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_graphics_scene_renderer_prepare(renderers[i], SULFUR_DEFORMATION_AUTO),
+            SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_device_memory_stats(device, &memory[i]), SULFUR_STATUS_SUCCESS);
+    }
+    assert_int_equal(memory[0].allocated_bytes, memory[1].allocated_bytes);
+    assert_int_equal(fixture->context->cached_geometry_count, 1U);
+    assert_int_equal(fixture->context->cached_texture_count, 1U);
+    for (size_t i = 0; i < 2U; ++i) {
+        assert_int_equal(sulfur_graphics_scene_renderer_destroy(renderers[i]), SULFUR_STATUS_SUCCESS);
+        sulfur_scene_instance_destroy(instances[i]);
+    }
+    sulfur_scene_destroy(scene);
+    sulfur_image_destroy(image);
 }
 
 static void test_environment(void **state)
@@ -3861,6 +3912,7 @@ int main(int argc, char **argv)
     }
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_asymmetric_camera),
+        cmocka_unit_test_setup_teardown(test_scene_resident_resources,setup,teardown),
         cmocka_unit_test_setup_teardown(test_optical_material_pixels,setup,teardown),
         cmocka_unit_test_setup_teardown(test_optical_scene_order,setup,teardown),
         cmocka_unit_test_setup_teardown(test_optical_outside_viewport,setup,teardown),

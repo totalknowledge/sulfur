@@ -83,6 +83,80 @@ static sulfur_status graphics_result(VkResult result)
         ? SULFUR_STATUS_SUCCESS : sulfur_vk_status(result);
 }
 
+struct graphics_cached_resource {
+    void *object;
+    sulfur_status (*destroy)(void *object);
+};
+
+static sulfur_status load_graphics_resource(void *user, sulfur_cache *cache, sulfur_cache_entry *entry,
+    const char *key, void **object, size_t *bytes)
+{
+    (void)cache;
+    (void)entry;
+    sulfur_graphics_context *context = user;
+    const struct graphics_resource_request *request = context->resource_request;
+    struct graphics_cached_resource *resource = calloc(1, sizeof(*resource));
+    if (resource == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    const sulfur_status status = request->create(request->user, &resource->object, bytes);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        resource->destroy = request->destroy;
+        *object = resource;
+        const size_t overhead = sizeof(*resource) + strlen(key) + 1U;
+        *bytes = *bytes <= SIZE_MAX - overhead ? *bytes + overhead : SIZE_MAX;
+    } else {
+        free(resource);
+    }
+    return status;
+}
+
+static sulfur_status destroy_graphics_resource(void *user, void *object)
+{
+    (void)user;
+    struct graphics_cached_resource *resource = object;
+    const sulfur_status status = resource->destroy(resource->object);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        free(resource);
+    }
+    return status;
+}
+
+sulfur_status graphics_resource_acquire(sulfur_graphics_context *context, const char *key,
+    const struct graphics_resource_request *request, sulfur_cache_entry **entry)
+{
+    if (context->resources == NULL) {
+        sulfur_status status = graphics_select_device(context, VK_NULL_HANDLE);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+        const sulfur_cache_desc desc = {.budget_bytes = sulfur_scheduler_graphics_cache_budget(context->device)};
+        status = sulfur_cache_create(&desc, &context->resources);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+        const sulfur_cache_class cls = {.name = "graphics resource", .load = load_graphics_resource,
+            .destroy = destroy_graphics_resource, .user = context};
+        status = sulfur_cache_register_class(context->resources, &cls, &context->resource_class);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            (void)sulfur_cache_destroy(context->resources);
+            context->resources = NULL;
+            return status;
+        }
+    }
+    const struct graphics_resource_request *previous = context->resource_request;
+    context->resource_request = request;
+    const sulfur_status status = sulfur_cache_acquire(context->resources, context->resource_class, key, entry);
+    context->resource_request = previous;
+    return status;
+}
+
+void *graphics_resource_object(const sulfur_cache_entry *entry)
+{
+    const struct graphics_cached_resource *cached = sulfur_cache_entry_object(entry);
+    return cached != NULL ? cached->object : NULL;
+}
+
 sulfur_status sulfur_graphics_context_create(sulfur_graphics_context **context)
 {
     if (context == NULL) {
@@ -107,10 +181,18 @@ sulfur_status sulfur_graphics_context_destroy(sulfur_graphics_context *context)
     if (context == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    if (context->target_count != 0U || context->geometry_count != 0U || context->scene_renderer_count != 0U ||
-        context->texture_count != (context->material_neutral != NULL ? 1U : 0U) ||
+    if (context->target_count != 0U || context->geometry_count != context->cached_geometry_count ||
+        context->scene_renderer_count != 0U ||
+        context->texture_count - context->cached_texture_count != (context->material_neutral != NULL ? 1U : 0U) ||
         context->font_count != 0U || context->shader_count != 0U) {
         return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    if (context->resources != NULL) {
+        const sulfur_status status = sulfur_cache_destroy(context->resources);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+        context->resources = NULL;
     }
     if (context->device != NULL) {
         if (context->material_neutral != NULL) {
@@ -571,13 +653,17 @@ void sulfur_graphics_geometry_release_idle(sulfur_graphics_geometry *geometry)
         sulfur_buffer_release_graphics(geometry->indirect);
         sulfur_buffer_release_graphics(geometry->indices);
         sulfur_buffer_release_graphics(geometry->vertices);
-    } else {
+    } else if (geometry->resident == NULL) {
         sulfur_buffer_destroy(geometry->indices);
         sulfur_buffer_destroy(geometry->vertices);
     }
-    sulfur_buffer_destroy(geometry->fog_depths);
-    sulfur_buffer_destroy(geometry->material_attributes);
-    free(geometry->uv_sets);
+    if (geometry->resident != NULL) {
+        sulfur_cache_release(geometry->resident);
+    } else {
+        sulfur_buffer_destroy(geometry->fog_depths);
+        sulfur_buffer_destroy(geometry->material_attributes);
+        free(geometry->uv_sets);
+    }
     --geometry->context->geometry_count;
     free(geometry);
 }
@@ -2501,40 +2587,24 @@ sulfur_status graphics_select_device(sulfur_graphics_context *context,
         }
         return sulfur_device_can_present(context->device, surface) ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_UNSUPPORTED;
     }
-    sulfur_status last = SULFUR_STATUS_UNSUPPORTED;
-    for (uint32_t preference = 0U; preference < 4U; ++preference) {
-        for (uint32_t i = 0U; i < context->device_context->device_count; ++i) {
-            bool cpu = context->device_context->devices[i].type == SULFUR_DEVICE_TYPE_CPU;
-            if (cpu != (preference >= 2U)) {
-                continue;
-            }
-            sulfur_device *device = NULL;
-            sulfur_status status = (preference % 2U == 0U) ?
-                sulfur_device_reuse_graphics(context->device_context, i, surface, &device) :
-                sulfur_device_open_graphics(context->device_context, i, surface, &device);
-            if (status == SULFUR_STATUS_SUCCESS) {
-                context->device = device;
-                VkPhysicalDeviceProperties properties;
-                vkGetPhysicalDeviceProperties(device->physical, &properties);
-                const VkPhysicalDeviceLimits *limits = &properties.limits;
-                const uint32_t samples[] = {limits->maxPerStageDescriptorSamplers, limits->maxPerStageDescriptorSampledImages,
-                    limits->maxDescriptorSetSamplers, limits->maxDescriptorSetSampledImages};
-                context->material_sample_limit = samples[0];
-                for (size_t j = 1U; j < sizeof(samples) / sizeof(*samples); ++j) {
-                    if (samples[j] < context->material_sample_limit) {
-                        context->material_sample_limit = samples[j];
-                    }
-                }
-                context->material_varying_limit = limits->maxVertexOutputComponents < limits->maxFragmentInputComponents ?
-                    limits->maxVertexOutputComponents : limits->maxFragmentInputComponents;
-                return SULFUR_STATUS_SUCCESS;
-            }
-            if (status != SULFUR_STATUS_UNSUPPORTED) {
-                last = status;
-            }
+    sulfur_status status = sulfur_scheduler_place_graphics(context->device_context, surface, &context->device);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    VkPhysicalDeviceProperties properties;
+    vkGetPhysicalDeviceProperties(context->device->physical, &properties);
+    const VkPhysicalDeviceLimits *limits = &properties.limits;
+    const uint32_t samples[] = {limits->maxPerStageDescriptorSamplers, limits->maxPerStageDescriptorSampledImages,
+        limits->maxDescriptorSetSamplers, limits->maxDescriptorSetSampledImages};
+    context->material_sample_limit = samples[0];
+    for (size_t i = 1; i < sizeof(samples) / sizeof(*samples); ++i) {
+        if (samples[i] < context->material_sample_limit) {
+            context->material_sample_limit = samples[i];
         }
     }
-    return last;
+    context->material_varying_limit = limits->maxVertexOutputComponents < limits->maxFragmentInputComponents ?
+        limits->maxVertexOutputComponents : limits->maxFragmentInputComponents;
+    return SULFUR_STATUS_SUCCESS;
 }
 
 static sulfur_status graphics_make_depth(sulfur_graphics_target *target,
@@ -2943,13 +3013,14 @@ static sulfur_status graphics_make_pipeline(sulfur_graphics_target *target)
     };
     VkShaderModule vertex = VK_NULL_HANDLE;
     VkShaderModule fragment = VK_NULL_HANDLE;
-    result = vkCreateShaderModule(device, &vertex_info, NULL, &vertex);
+    sulfur_cache_entry *vertex_entry = NULL, *fragment_entry = NULL;
+    result = sulfur_device_acquire_shader(target->context->device, &vertex_info, &vertex, &vertex_entry);
     if (result == VK_SUCCESS) {
-        result = vkCreateShaderModule(device, &fragment_info, NULL, &fragment);
+        result = sulfur_device_acquire_shader(target->context->device, &fragment_info, &fragment, &fragment_entry);
     }
     if (result != VK_SUCCESS) {
         if (vertex != VK_NULL_HANDLE) {
-            vkDestroyShaderModule(device, vertex, NULL);
+            sulfur_device_release_shader(target->context->device, vertex, vertex_entry);
         }
         return sulfur_vk_status(result);
     }
@@ -3024,10 +3095,10 @@ static sulfur_status graphics_make_pipeline(sulfur_graphics_target *target)
         .layout = target->pipeline_layout,
         .renderPass = target->render_pass,
     };
-    result = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1U, &pipeline_info,
+    result = vkCreateGraphicsPipelines(device, sulfur_device_pipeline_cache(target->context->device), 1U, &pipeline_info,
                                        NULL, &target->pipeline);
-    vkDestroyShaderModule(device, fragment, NULL);
-    vkDestroyShaderModule(device, vertex, NULL);
+    sulfur_device_release_shader(target->context->device, fragment, fragment_entry);
+    sulfur_device_release_shader(target->context->device, vertex, vertex_entry);
     return sulfur_vk_status(result);
 }
 
@@ -3074,13 +3145,14 @@ static sulfur_status graphics_make_composite_pipelines(sulfur_graphics_target *t
     };
     VkShaderModule vertex = VK_NULL_HANDLE;
     VkShaderModule fragment = VK_NULL_HANDLE;
-    VkResult result = vkCreateShaderModule(device, &vertex_info, NULL, &vertex);
+    sulfur_cache_entry *vertex_entry = NULL, *fragment_entry = NULL;
+    VkResult result = sulfur_device_acquire_shader(target->context->device, &vertex_info, &vertex, &vertex_entry);
     if (result == VK_SUCCESS) {
-        result = vkCreateShaderModule(device, &fragment_info, NULL, &fragment);
+        result = sulfur_device_acquire_shader(target->context->device, &fragment_info, &fragment, &fragment_entry);
     }
     if (result != VK_SUCCESS) {
         if (vertex != VK_NULL_HANDLE) {
-            vkDestroyShaderModule(device, vertex, NULL);
+            sulfur_device_release_shader(target->context->device, vertex, vertex_entry);
         }
         return sulfur_vk_status(result);
     }
@@ -3157,11 +3229,11 @@ static sulfur_status graphics_make_composite_pipelines(sulfur_graphics_target *t
             .layout = target->composite_pipeline_layout,
             .renderPass = target->render_pass,
         };
-        result = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1U,
+        result = vkCreateGraphicsPipelines(device, sulfur_device_pipeline_cache(target->context->device), 1U,
                                            &pipeline_info, NULL, dst);
     }
-    vkDestroyShaderModule(device, fragment, NULL);
-    vkDestroyShaderModule(device, vertex, NULL);
+    sulfur_device_release_shader(target->context->device, fragment, fragment_entry);
+    sulfur_device_release_shader(target->context->device, vertex, vertex_entry);
     return sulfur_vk_status(result);
 }
 
@@ -3277,7 +3349,7 @@ static sulfur_status graphics_create_draw_pipeline(sulfur_graphics_target *targe
         .renderPass = target->render_pass,
     };
     return sulfur_vk_status(vkCreateGraphicsPipelines(target->context->device->logical,
-        VK_NULL_HANDLE, 1U, &pipeline_info, NULL, pipeline));
+        sulfur_device_pipeline_cache(target->context->device), 1U, &pipeline_info, NULL, pipeline));
 }
 
 static sulfur_status graphics_make_geometry_pipelines(sulfur_graphics_target *target,
@@ -3444,13 +3516,14 @@ static sulfur_status graphics_make_geometry_pipelines(sulfur_graphics_target *ta
     };
     VkShaderModule vertex = VK_NULL_HANDLE;
     VkShaderModule fragment = VK_NULL_HANDLE;
-    result = vkCreateShaderModule(device, &vertex_info, NULL, &vertex);
+    sulfur_cache_entry *vertex_entry = NULL, *fragment_entry = NULL;
+    result = sulfur_device_acquire_shader(target->context->device, &vertex_info, &vertex, &vertex_entry);
     if (result == VK_SUCCESS && !opaque_shadow) {
-        result = vkCreateShaderModule(device, &fragment_info, NULL, &fragment);
+        result = sulfur_device_acquire_shader(target->context->device, &fragment_info, &fragment, &fragment_entry);
     }
     if (result != VK_SUCCESS) {
         if (vertex != VK_NULL_HANDLE) {
-            vkDestroyShaderModule(device, vertex, NULL);
+            sulfur_device_release_shader(target->context->device, vertex, vertex_entry);
         }
         return sulfur_vk_status(result);
     }
@@ -3464,8 +3537,8 @@ static sulfur_status graphics_make_geometry_pipelines(sulfur_graphics_target *ta
         opaque_shadow ? 1U : 2U, topology, state, has_normals,
         opaque_shadow ? 1U : traditional ? 5U : material && !shadow ? 4U : textured || shadow ? 3U : 2U,
         normals, traditional, material && !shadow, shadow, false, pipeline);
-    vkDestroyShaderModule(device, fragment, NULL);
-    vkDestroyShaderModule(device, vertex, NULL);
+    sulfur_device_release_shader(target->context->device, fragment, fragment_entry);
+    sulfur_device_release_shader(target->context->device, vertex, vertex_entry);
     return status;
 }
 
@@ -3481,6 +3554,7 @@ struct sulfur_graphics_shader {
     sulfur_graphics_context *context;
     sulfur_graphics_shader_kind kind;
     VkShaderModule vertex, fragment;
+    sulfur_cache_entry *vertex_module, *fragment_module;
     VkPipelineLayout layout;
     char *vertex_entry, *fragment_entry;
     struct graphics_shader_pipeline *pipelines;
@@ -3533,15 +3607,15 @@ static void graphics_shader_free(sulfur_graphics_shader *shader)
         sulfur_buffer_release_graphics(shader->buffers[i]);
     }
     free(shader->buffers);
-    vkDestroyShaderModule(device, shader->fragment, NULL);
-    vkDestroyShaderModule(device, shader->vertex, NULL);
+    sulfur_device_release_shader(shader->context->device, shader->fragment, shader->fragment_module);
+    sulfur_device_release_shader(shader->context->device, shader->vertex, shader->vertex_module);
     free(shader->fragment_entry);
     free(shader->vertex_entry);
     free(shader);
 }
 
-static sulfur_status graphics_shader_module(VkDevice device, sulfur_graphics_spirv source,
-    uint32_t model, VkShaderModule *module, char **entry)
+static sulfur_status graphics_shader_module(sulfur_device *device, sulfur_graphics_spirv source,
+    uint32_t model, VkShaderModule *module, sulfur_cache_entry **lease, char **entry)
 {
     if (source.bytes == NULL || source.size < 5U * sizeof(uint32_t) || source.size % sizeof(uint32_t) != 0U) {
         return SULFUR_STATUS_INVALID_PROGRAM;
@@ -3560,7 +3634,7 @@ static sulfur_status graphics_shader_module(VkDevice device, sulfur_graphics_spi
             const VkShaderModuleCreateInfo info = {
                 .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = source.size, .pCode = words,
             };
-            status = sulfur_vk_status(vkCreateShaderModule(device, &info, NULL, module));
+            status = sulfur_vk_status(sulfur_device_acquire_shader(device, &info, module, lease));
         }
     }
     free(words);
@@ -3701,9 +3775,11 @@ sulfur_status sulfur_graphics_shader_create_with_buffers(sulfur_graphics_context
             ? (sulfur_graphics_spirv){sulfur_graphics_custom_draw_vert_spirv, sizeof(sulfur_graphics_custom_draw_vert_spirv), NULL}
             : (sulfur_graphics_spirv){sulfur_graphics_custom_post_vert_spirv, sizeof(sulfur_graphics_custom_post_vert_spirv), NULL};
     }
-    sulfur_status status = graphics_shader_module(device, vertex, 0U, &created->vertex, &created->vertex_entry);
+    sulfur_status status = graphics_shader_module(context->device, vertex, 0U, &created->vertex,
+        &created->vertex_module, &created->vertex_entry);
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = graphics_shader_module(device, desc->fragment, 4U, &created->fragment, &created->fragment_entry);
+        status = graphics_shader_module(context->device, desc->fragment, 4U, &created->fragment,
+            &created->fragment_module, &created->fragment_entry);
     }
     if (status == SULFUR_STATUS_SUCCESS && binding_count != 0U) {
         status = graphics_shader_bind_buffers(created, bindings, binding_count);
@@ -10608,13 +10684,14 @@ static sulfur_status graphics_make_material_compute_pipeline(sulfur_graphics_con
     VkDevice device = context->device->logical;
     VkResult result = VK_SUCCESS;
     VkShaderModule module = VK_NULL_HANDLE;
+    sulfur_cache_entry *shader_entry = NULL;
     if (result == VK_SUCCESS) {
         const VkShaderModuleCreateInfo info = {
             .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
             .codeSize = size,
             .pCode = (const uint32_t *)code,
         };
-        result = vkCreateShaderModule(device, &info, NULL, &module);
+        result = sulfur_device_acquire_shader(context->device, &info, &module, &shader_entry);
     }
     if (result == VK_SUCCESS) {
         const VkComputePipelineCreateInfo info = {
@@ -10623,9 +10700,9 @@ static sulfur_status graphics_make_material_compute_pipeline(sulfur_graphics_con
                 .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = module, .pName = "main"},
             .layout = context->material_pack_pipeline_layout,
         };
-        result = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1U, &info, NULL, pipeline);
+        result = vkCreateComputePipelines(device, sulfur_device_pipeline_cache(context->device), 1U, &info, NULL, pipeline);
     }
-    vkDestroyShaderModule(device, module, NULL);
+    sulfur_device_release_shader(context->device, module, shader_entry);
     return sulfur_vk_status(result);
 }
 static sulfur_status graphics_prepare_material_pack_pipeline(sulfur_graphics_context *context)

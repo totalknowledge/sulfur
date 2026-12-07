@@ -616,6 +616,7 @@ sulfur_status sulfur_image_create_packed_u32(uint32_t width, uint32_t height, un
 
 #include <ctype.h>
 #include <errno.h>
+#include <inttypes.h>
 #include <lcms2_plugin.h>
 #include <limits.h>
 #include <math.h>
@@ -3952,6 +3953,98 @@ sulfur_status sulfur_image_decode_memory(const void *data, size_t byte_count, ui
     return sulfur_image_decode_memory_with_limits(data, byte_count, &limits, image);
 }
 
+static sulfur_status decode_texture(const void *data, size_t size, const char *media,
+    bool ignore_color_metadata, const sulfur_image_limits *limits, const asset_deadline *deadline, sulfur_image **out);
+
+struct image_decode_request {
+    const void *data;
+    size_t size;
+    const sulfur_image_limits *limits;
+    const asset_deadline *deadline;
+    const char *media;
+    bool texture, ignore_color_metadata;
+};
+
+static sulfur_status create_cached_image(void *user, void **object, size_t *bytes)
+{
+    const struct image_decode_request *request = user;
+    sulfur_image *image = NULL;
+    sulfur_status status = request->texture ?
+        decode_texture(request->data, request->size, request->media, request->ignore_color_metadata,
+            request->limits, request->deadline, &image) :
+        image_decode(request->data, request->size, request->limits, &image);
+    if (status == SULFUR_STATUS_SUCCESS && request->texture) {
+        uint64_t hash = UINT64_C(14695981039346656037);
+        const size_t pixel_bytes = asset_image_pixel_bytes(image);
+        for (size_t i = 0; i < pixel_bytes; ++i) {
+            hash = (hash ^ image->pixels[i]) * UINT64_C(1099511628211);
+        }
+        image->texture_hash = hash != 0 ? hash : 1;
+        status = asset_deadline_status(request->deadline);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        const size_t retained = asset_image_retained_bytes(image);
+        const bool shareable = !request->texture || image->gpu_variant == NULL;
+        *bytes = shareable && retained <= SIZE_MAX - sizeof(*image) ? retained + sizeof(*image) : SIZE_MAX;
+        *object = image;
+    } else {
+        sulfur_image_destroy(image);
+    }
+    return status;
+}
+
+static sulfur_status retain_cached_image(const void *object, void **reference)
+{
+    sulfur_image *retained;
+    const sulfur_status status = sulfur_image_retain(object, &retained);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        *reference = retained;
+    }
+    return status;
+}
+
+static void release_cached_image(void *object)
+{
+    sulfur_image_destroy(object);
+}
+
+static sulfur_status decode_asset_image(const sulfur_asset_resource *resource, struct image_decode_request *request,
+    sulfur_image **image)
+{
+    const sulfur_image_limits *limits = request->limits;
+    char variant[220];
+    const int length = snprintf(variant, sizeof(variant),
+        "image:%d:%d:%zu:%" PRIu32 ":%" PRIu64 ":%zu:%zu:%zu:%" PRIu32 ":%d:%d:%s",
+        request->texture, request->ignore_color_metadata, limits->max_source_bytes, limits->max_dimension,
+        limits->max_pixels, limits->max_decoded_bytes, limits->max_temporary_bytes,
+        limits->max_jpeg_coefficient_bytes, limits->max_jpeg_scans, limits->retain_png_samples,
+        request->media != NULL, request->media != NULL ? request->media : "");
+    const asset_cache_derivation derivation = {.create = create_cached_image, .retain = retain_cached_image,
+        .release = release_cached_image};
+    void *object = NULL;
+    size_t bytes;
+    sulfur_status status = length >= 0 && (size_t)length < sizeof(variant) ?
+        asset_cache_derive(resource, variant, &derivation, request, &object) :
+        create_cached_image(request, &object, &bytes);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = asset_deadline_status(request->deadline);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        *image = object;
+    } else {
+        sulfur_image_destroy(object);
+    }
+    return status;
+}
+
+sulfur_status asset_image_decode_memory_resource(const sulfur_asset_resource *resource,
+    const sulfur_image_limits *limits, sulfur_image **image)
+{
+    const sulfur_image_limits resolved = image_limits(limits);
+    struct image_decode_request request = {.data = resource->data, .size = resource->size, .limits = &resolved};
+    return decode_asset_image(resource, &request, image);
+}
+
 sulfur_status sulfur_image_load(const char *location, const sulfur_image_limits *limits, sulfur_image **image)
 {
     if (image == NULL) {
@@ -3965,7 +4058,8 @@ sulfur_status sulfur_image_load(const char *location, const sulfur_image_limits 
     sulfur_status status = sulfur_asset_load(location, limit, &resource);
     if (status == SULFUR_STATUS_SUCCESS) {
         resolved.max_temporary_bytes -= resource.size;
-        status = image_decode(resource.data, resource.size, &resolved, image);
+        struct image_decode_request request = {.data = resource.data, .size = resource.size, .limits = &resolved};
+        status = decode_asset_image(&resource, &request, image);
     }
     sulfur_asset_resource_release(&resource);
     return status;
@@ -4052,23 +4146,16 @@ sulfur_status asset_image_decode_resource(const sulfur_asset_resource *resource,
             bounded.max_temporary_bytes -= temporary_source_bytes;
             if (bounded.max_jpeg_coefficient_bytes > bounded.max_temporary_bytes)
                 bounded.max_jpeg_coefficient_bytes = bounded.max_temporary_bytes;
-            status = ignore_color_metadata ?
-                asset_image_decode_texture(bytes, size, media, &bounded, deadline, &decoded->image) :
-                decode_texture(bytes, size, media, false, &bounded, deadline, &decoded->image);
+            struct image_decode_request request = {.data = bytes, .size = size, .limits = &bounded,
+                .deadline = deadline, .media = media, .texture = true, .ignore_color_metadata = ignore_color_metadata};
+            status = decode_asset_image(data_uri == NULL ? resource : NULL, &request, &decoded->image);
         }
     }
     free(owned);
     if (status == SULFUR_STATUS_SUCCESS)
         status = asset_image_info(decoded->image, &decoded->info, &decoded->transparent);
-    if (status == SULFUR_STATUS_SUCCESS) {
-        uint64_t hash = UINT64_C(14695981039346656037);
-        const uint8_t *pixels = decoded->image->pixels;
-        const size_t size = asset_image_pixel_bytes(decoded->image);
-        for (size_t i = 0; i < size; ++i)
-            hash = (hash ^ pixels[i]) * UINT64_C(1099511628211);
-        decoded->image->texture_hash = hash != 0 ? hash : 1;
+    if (status == SULFUR_STATUS_SUCCESS)
         status = asset_deadline_status(deadline);
-    }
     if (status != SULFUR_STATUS_SUCCESS) {
         sulfur_image_destroy(decoded->image);
         *decoded = (asset_decoded_image){0};

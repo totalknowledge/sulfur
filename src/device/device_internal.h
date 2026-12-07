@@ -23,6 +23,7 @@ struct sulfur_device_context {
 };
 
 struct sulfur_compute_execution;
+struct sulfur_cache_entry;
 
 struct sulfur_device {
     struct sulfur_logical_device *shared;
@@ -79,6 +80,13 @@ sulfur_status sulfur_device_open_graphics(sulfur_device_context *context, size_t
 
 sulfur_status sulfur_device_reuse_graphics(sulfur_device_context *context, size_t index,
     VkSurfaceKHR surface, sulfur_device **device);
+sulfur_status sulfur_scheduler_place_graphics(sulfur_device_context *context, VkSurfaceKHR surface,
+    sulfur_device **out);
+size_t sulfur_scheduler_graphics_cache_budget(const sulfur_device *device);
+VkPipelineCache sulfur_device_pipeline_cache(const sulfur_device *device);
+VkResult sulfur_device_acquire_shader(const sulfur_device *device, const VkShaderModuleCreateInfo *info,
+    VkShaderModule *module, struct sulfur_cache_entry **entry);
+void sulfur_device_release_shader(const sulfur_device *device, VkShaderModule module, struct sulfur_cache_entry *entry);
 typedef sulfur_status (*sulfur_device_place_fn)(sulfur_device *device, void *user);
 sulfur_status sulfur_device_place(sulfur_compute_capabilities features, bool compute,
     sulfur_device_place_fn place, void *user, sulfur_device **device);

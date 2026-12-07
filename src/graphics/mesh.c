@@ -4,6 +4,7 @@
 
 #include <float.h>
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -811,11 +812,14 @@ static void release_mesh(sulfur_graphics_mesh *mesh)
             sulfur_graphics_mesh *owner = mesh->image_sources != NULL ? mesh->image_sources[i] : NULL;
             if (owner != NULL) {
                 if (owner != mesh) --owner->variants;
+            } else if (mesh->image_entries != NULL && mesh->image_entries[i] != NULL) {
+                sulfur_cache_release(mesh->image_entries[i]);
             } else if (mesh->images[i] != NULL) {
                 sulfur_graphics_texture_release_idle(mesh->images[i]);
             }
         }
     }
+    free(mesh->image_entries);
     free(mesh->image_sources);
     for (uint32_t i = 0U; i < mesh->reflection_count; ++i) {
         (void)sulfur_graphics_environment_destroy(mesh->reflections[i].environment);
@@ -887,6 +891,68 @@ static bool image_matches_mip_requirements(const sulfur_graphics_texture *textur
         (texture->numeric_mips != NULL && texture->numeric_mips->mip_levels > 1);
 }
 
+struct material_image_request {
+    sulfur_graphics_context *context;
+    const sulfur_image *image;
+    uint8_t requirements;
+};
+
+struct material_image_resource {
+    sulfur_image *image;
+    sulfur_graphics_texture *texture;
+    uint32_t allocations;
+};
+
+static sulfur_status create_material_image(void *user, void **object, size_t *bytes)
+{
+    const struct material_image_request *request = user;
+    struct material_image_resource *resource = calloc(1, sizeof(*resource));
+    if (resource == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    const uint32_t count = request->context->texture_count;
+    sulfur_status status = sulfur_image_retain(request->image, &resource->image);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_texture_create_material(request->context, request->image,
+            (request->requirements & MESH_IMAGE_MIPS) != 0, (request->requirements & MESH_IMAGE_NUMERIC_MIPS) != 0,
+            &resource->texture);
+    }
+    if (status != SULFUR_STATUS_SUCCESS) {
+        sulfur_image_destroy(resource->image);
+        free(resource);
+        return status;
+    }
+    resource->allocations = request->context->texture_count - count;
+    request->context->cached_texture_count += resource->allocations;
+    *object = resource;
+    *bytes = sizeof(*resource);
+    for (const sulfur_graphics_texture *texture = resource->texture; texture != NULL; texture = texture->numeric_mips) {
+        *bytes = texture->allocated_size <= SIZE_MAX - *bytes ? *bytes + (size_t)texture->allocated_size : SIZE_MAX;
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status destroy_material_image(void *object)
+{
+    struct material_image_resource *resource = object;
+    sulfur_graphics_texture *texture = resource->texture;
+    if (texture->frame_references != 0U ||
+        (texture->numeric_mips != NULL && texture->numeric_mips->frame_references != 0U)) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    sulfur_graphics_context *context = texture->context;
+    const VkResult result = sulfur_device_queue_wait_idle(context->device);
+    if (result != VK_SUCCESS && result != VK_ERROR_DEVICE_LOST) {
+        return sulfur_vk_status(result);
+    }
+    graphics_texture_invalidate(texture);
+    sulfur_graphics_texture_release_idle(texture);
+    context->cached_texture_count -= resource->allocations;
+    sulfur_image_destroy(resource->image);
+    free(resource);
+    return SULFUR_STATUS_SUCCESS;
+}
+
 bool sulfur_graphics_mesh_images_match(const sulfur_graphics_mesh *mesh, const sulfur_mesh_asset *asset)
 {
     if (mesh->image_count != asset->image_count || (asset->image_count != 0U && asset->images == NULL)) return false;
@@ -942,9 +1008,15 @@ static sulfur_status upload_images(sulfur_graphics_mesh *mesh, const sulfur_mesh
             }
         }
         if (mesh->images[i] == NULL) {
-            status = sulfur_graphics_texture_create_material(mesh->context, image,
-                (requirements[i] & MESH_IMAGE_MIPS) != 0, (requirements[i] & MESH_IMAGE_NUMERIC_MIPS) != 0,
-                &mesh->images[i]);
+            struct material_image_request input = {mesh->context, image, requirements[i]};
+            const struct graphics_resource_request request = {&input, create_material_image, destroy_material_image};
+            char key[64];
+            snprintf(key, sizeof(key), "material-image:%p:%u", (const void *)image, (unsigned)requirements[i]);
+            status = graphics_resource_acquire(mesh->context, key, &request, &mesh->image_entries[i]);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                const struct material_image_resource *resource = graphics_resource_object(mesh->image_entries[i]);
+                mesh->images[i] = resource->texture;
+            }
         }
     }
     free(requirements);
@@ -999,9 +1071,97 @@ static sulfur_status prepare_mesh_sections(sulfur_graphics_mesh *mesh, const sul
     return status;
 }
 
+struct mesh_geometry_request {
+    sulfur_graphics_context *context;
+    const sulfur_mesh_asset *asset;
+    const sulfur_scene *scene;
+};
+
+struct mesh_geometry_resource {
+    sulfur_graphics_geometry *geometry;
+    sulfur_scene *scene;
+};
+
+static sulfur_status create_mesh_geometry(void *user, void **object, size_t *bytes)
+{
+    const struct mesh_geometry_request *request = user;
+    struct mesh_geometry_resource *resource = calloc(1, sizeof(*resource));
+    if (resource == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    sulfur_status status = sulfur_scene_retain(request->scene, &resource->scene);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_geometry_create_mesh(request->context, request->asset, NULL, &resource->geometry);
+    }
+    if (status != SULFUR_STATUS_SUCCESS) {
+        sulfur_scene_destroy(resource->scene);
+        free(resource);
+        return status;
+    }
+    ++request->context->cached_geometry_count;
+    const sulfur_graphics_geometry *geometry = resource->geometry;
+    const sulfur_buffer *buffers[] = {geometry->vertices, geometry->indices,
+        geometry->fog_depths, geometry->material_attributes};
+    *bytes = sizeof(*resource) + sizeof(*geometry);
+    for (size_t i = 0; i < sizeof(buffers) / sizeof(*buffers); ++i) {
+        if (buffers[i] != NULL) {
+            const uint64_t allocation = buffers[i]->allocated_size;
+            *bytes = allocation <= SIZE_MAX - *bytes ? *bytes + (size_t)allocation : SIZE_MAX;
+        }
+    }
+    *object = resource;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status destroy_mesh_geometry(void *object)
+{
+    struct mesh_geometry_resource *resource = object;
+    sulfur_graphics_context *context = resource->geometry->context;
+    const VkResult idle = sulfur_device_queue_wait_idle(context->device);
+    if (idle != VK_SUCCESS && idle != VK_ERROR_DEVICE_LOST) {
+        return sulfur_vk_status(idle);
+    }
+    sulfur_graphics_geometry_release_idle(resource->geometry);
+    --context->cached_geometry_count;
+    sulfur_scene_destroy(resource->scene);
+    free(resource);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status acquire_mesh_geometry(sulfur_graphics_context *context, const sulfur_mesh_asset *asset,
+    const sulfur_scene *scene, uint32_t index, sulfur_graphics_geometry **out)
+{
+    if (context->geometry_count == UINT32_MAX) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    struct mesh_geometry_request input = {context, asset, scene};
+    const struct graphics_resource_request request = {&input, create_mesh_geometry, destroy_mesh_geometry};
+    char key[64];
+    snprintf(key, sizeof(key), "scene-mesh:%p:%u", (const void *)scene, index);
+    sulfur_cache_entry *entry;
+    const sulfur_status status = graphics_resource_acquire(context, key, &request, &entry);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    sulfur_graphics_geometry *geometry = malloc(sizeof(*geometry));
+    if (geometry == NULL || context->geometry_count == UINT32_MAX) {
+        free(geometry);
+        sulfur_cache_release(entry);
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    const struct mesh_geometry_resource *resource = graphics_resource_object(entry);
+    *geometry = *resource->geometry;
+    geometry->resident = entry;
+    geometry->revision = ++context->resource_revision;
+    ++context->geometry_count;
+    *out = geometry;
+    return SULFUR_STATUS_SUCCESS;
+}
+
 static sulfur_status mesh_create(sulfur_graphics_context *context,
     const sulfur_mesh_asset *asset, sulfur_graphics_mesh *image_owner, sulfur_graphics_mesh *const *candidates,
-    uint32_t candidate_count, const sulfur_graphics_geometry_buffers *buffers, sulfur_graphics_mesh **out)
+    uint32_t candidate_count, const sulfur_graphics_geometry_buffers *buffers, const sulfur_scene *owner,
+    uint32_t index, sulfur_graphics_mesh **out)
 {
     if (out == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -1039,12 +1199,14 @@ static sulfur_status mesh_create(sulfur_graphics_context *context,
     if (image_owner == NULL && mesh->image_count != 0U) {
         mesh->source_image_ids = calloc(mesh->image_count,sizeof(*mesh->source_image_ids));
         mesh->image_sources = calloc(mesh->image_count,sizeof(*mesh->image_sources));
-        if (mesh->source_image_ids == NULL || mesh->image_sources == NULL) {
+        mesh->image_entries = calloc(mesh->image_count, sizeof(*mesh->image_entries));
+        if (mesh->source_image_ids == NULL || mesh->image_sources == NULL || mesh->image_entries == NULL) {
             release_mesh(mesh);
             return SULFUR_STATUS_ALLOCATION_FAILED;
         }
     }
-    sulfur_status status = sulfur_graphics_geometry_create_mesh(context, asset, buffers, &mesh->geometry);
+    sulfur_status status = owner != NULL ? acquire_mesh_geometry(context, asset, owner, index, &mesh->geometry) :
+        sulfur_graphics_geometry_create_mesh(context, asset, buffers, &mesh->geometry);
     if (status == SULFUR_STATUS_SUCCESS && image_owner == NULL) {
         status = upload_images(mesh,asset,candidates,candidate_count);
     }
@@ -1060,7 +1222,7 @@ static sulfur_status mesh_create(sulfur_graphics_context *context,
 sulfur_status sulfur_graphics_mesh_create(sulfur_graphics_context *context,
     const sulfur_mesh_asset *asset, sulfur_graphics_mesh **out)
 {
-    return mesh_create(context,asset,NULL,NULL,0U,NULL,out);
+    return mesh_create(context,asset,NULL,NULL,0U,NULL,NULL,0U,out);
 }
 
 sulfur_status sulfur_graphics_mesh_create_from_buffers(sulfur_graphics_context *context,
@@ -1072,7 +1234,7 @@ sulfur_status sulfur_graphics_mesh_create_from_buffers(sulfur_graphics_context *
         }
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    return mesh_create(context, asset, NULL, NULL, 0U, buffers, out);
+    return mesh_create(context, asset, NULL, NULL, 0U, buffers, NULL, 0U, out);
 }
 
 sulfur_status sulfur_graphics_mesh_set_geometry_buffers(sulfur_graphics_mesh *mesh,
@@ -1100,9 +1262,14 @@ sulfur_status sulfur_graphics_mesh_set_geometry_buffers(sulfur_graphics_mesh *me
         sulfur_graphics_geometry_release_idle(replacement);
         return sulfur_vk_status(idle);
     }
-    replacement->vertices = geometry->vertices;
-    replacement->indices = geometry->indices;
-    replacement->shared_buffers = geometry->shared_buffers;
+    if (geometry->resident != NULL && !geometry->shared_buffers) {
+        replacement->vertices = NULL;
+        replacement->indices = NULL;
+    } else {
+        replacement->vertices = geometry->vertices;
+        replacement->indices = geometry->indices;
+        replacement->shared_buffers = geometry->shared_buffers;
+    }
     geometry->vertices = buffers->vertices;
     geometry->indices = buffers->indices;
     geometry->vertex_offset = buffers->vertex_offset;
@@ -1145,13 +1312,20 @@ sulfur_status sulfur_graphics_mesh_create_with_shared_images(sulfur_graphics_mes
         if (out != NULL) *out = NULL;
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    return mesh_create(owner->context,asset,owner,NULL,0U,NULL,out);
+    return mesh_create(owner->context,asset,owner,NULL,0U,NULL,NULL,0U,out);
 }
 
 sulfur_status sulfur_graphics_mesh_create_reusing_images(sulfur_graphics_context *context,
     const sulfur_mesh_asset *asset, sulfur_graphics_mesh *const *candidates, uint32_t count, sulfur_graphics_mesh **out)
 {
-    return mesh_create(context,asset,NULL,candidates,count,NULL,out);
+    return mesh_create(context,asset,NULL,candidates,count,NULL,NULL,0U,out);
+}
+
+sulfur_status sulfur_graphics_mesh_create_scene_resource(sulfur_graphics_context *context, const sulfur_mesh_asset *asset,
+    const sulfur_scene *owner, uint32_t index, sulfur_graphics_mesh *image_owner, sulfur_graphics_mesh *const *candidates,
+    uint32_t candidate_count, sulfur_graphics_mesh **out)
+{
+    return mesh_create(context, asset, image_owner, candidates, candidate_count, NULL, owner, index, out);
 }
 
 static void release_mesh_sections(sulfur_graphics_mesh *mesh)
@@ -1171,6 +1345,7 @@ sulfur_status sulfur_graphics_mesh_update_attributes(sulfur_graphics_mesh *mesh,
     if (geometry->frame_references != 0) return SULFUR_STATUS_RESOURCE_BUSY;
     const bool layout_changed = asset->section_count != mesh->section_count;
     if (layout_changed && !replace_geometry) return SULFUR_STATUS_INVALID_ARGUMENT;
+    replace_geometry |= geometry->resident != NULL && !geometry->shared_buffers;
     if (replace_geometry) {
         sulfur_graphics_geometry *replacement = NULL;
         sulfur_status status = sulfur_graphics_geometry_create_mesh(mesh->context,asset,NULL,&replacement);

@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include <sulfur/format/scene_document.h>
 #include <sulfur/animation.h>
+#include <sulfur/format/image.h>
 #include <sulfur/scheduler_native.h>
 #include "asset_io_internal.h"
 #define SULFUR_X3D_SCENE_DOCUMENT
@@ -13,17 +14,21 @@
 #include <linux/input-event-codes.h>
 #include <link.h>
 #include <stdio.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <unistd.h>
 
 struct sulfur_scene_document {
+    atomic_size_t references;
+    sulfur_scene_document *owner;
     sulfur_scene_document_format format;
     sulfur_x3d *x3d;
     const sulfur_x3d_scene_document_api *x3d_api;
     sulfur_model *model;
     sulfur_x3d_config x3d_config;
+    sulfur_asset_cache *asset_cache;
     bool retain_scripts;
     char *source;
 };
@@ -466,10 +471,11 @@ static sulfur_status load(const void *data, size_t size, const char *name, bool 
     if (document == NULL) {
         return SULFUR_STATUS_ALLOCATION_FAILED;
     }
+    atomic_init(&document->references, 1U);
     document->format = format;
     document->retain_scripts = config != NULL && config->retain_scripts;
     if (name != NULL && (document->source = strdup(name)) == NULL) {
-        free(document);
+        sulfur_scene_document_destroy(document);
         return SULFUR_STATUS_ALLOCATION_FAILED;
     }
     asset_load_scope scope = {0};
@@ -487,6 +493,171 @@ static sulfur_status load(const void *data, size_t size, const char *name, bool 
         return status;
     }
     *out = document;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+struct scene_document_request {
+    const sulfur_asset_resource *resource;
+    const char *source;
+    bool file;
+    sulfur_scene_document_format format;
+    const sulfur_scene_document_config *config;
+    sulfur_scene_document_diagnostic *diagnostic;
+};
+
+static size_t cached_scene_bytes(const sulfur_scene_document *document, size_t source_size)
+{
+    const sulfur_scene_asset *scene = sulfur_scene_document_get_scene(document);
+    size_t bytes = sizeof(*document);
+    const sulfur_gltf_scene_sources *gltf = sulfur_model_get_gltf_sources(document->model);
+    const size_t resources[] = {
+        source_size,
+        gltf != NULL ? gltf->accounted_bytes : 0U,
+        scene->node_count * sizeof(*scene->nodes),
+        sulfur_scene_definition_slots(scene) * sizeof(*scene->nodes),
+        scene->mesh_count * sizeof(*scene->meshes),
+        scene->camera_count * sizeof(*scene->cameras),
+        scene->light_count * sizeof(*scene->lights),
+        scene->material_count * sizeof(*scene->materials),
+        scene->clip_count * sizeof(*scene->clips),
+        scene->material_image_count * sizeof(*scene->material_images)
+    };
+    for (size_t i = 0; i < sizeof(resources) / sizeof(*resources); ++i) {
+        if (!asset_charge(&bytes, resources[i], SIZE_MAX)) {
+            return SIZE_MAX;
+        }
+    }
+    for (uint32_t i = 0; i < scene->mesh_count; ++i) {
+        const sulfur_scene_mesh *source = &scene->meshes[i];
+        const sulfur_mesh_asset *mesh = &source->geometry;
+        const size_t mesh_bytes[] = {
+            mesh->vertex_count * (2U * sizeof(sulfur_vec3f) + sizeof(sulfur_vec2f) +
+                2U * sizeof(sulfur_vec4f) + sizeof(float)),
+            mesh->index_count * sizeof(*mesh->indices),
+            mesh->section_count * sizeof(*mesh->sections),
+            mesh->material_count * sizeof(*mesh->materials),
+            mesh->image_count * sizeof(*mesh->images)
+        };
+        for (size_t j = 0; j < sizeof(mesh_bytes) / sizeof(*mesh_bytes); ++j) {
+            if (!asset_charge(&bytes, mesh_bytes[j], SIZE_MAX)) {
+                return SIZE_MAX;
+            }
+        }
+        for (uint32_t j = 0; j < mesh->attribute_set_count; ++j) {
+            const sulfur_mesh_attribute_set *set = &mesh->attribute_sets[j];
+            if (!asset_charge(&bytes, sizeof(*set), SIZE_MAX) ||
+                !asset_charge(&bytes, mesh->vertex_count * sizeof(sulfur_vec4f), SIZE_MAX)) {
+                return SIZE_MAX;
+            }
+        }
+        for (uint32_t j = 0; j < mesh->image_count; ++j) {
+            const sulfur_image *image = mesh->images[j].image;
+            if (image != NULL && !sulfur_image_charge_retention(image, 0U, SIZE_MAX, &bytes)) {
+                return SIZE_MAX;
+            }
+        }
+        if (source->skin != NULL &&
+            (!asset_charge(&bytes, source->skin->joint_count * sizeof(*source->skin->joints), SIZE_MAX) ||
+             !asset_charge(&bytes, source->skin->influence_count * sizeof(*source->skin->influences), SIZE_MAX) ||
+             !asset_charge(&bytes, ((size_t)mesh->vertex_count + 1U) * sizeof(*source->skin->first_influence), SIZE_MAX))) {
+            return SIZE_MAX;
+        }
+        for (uint32_t j = 0; j < source->morph_count; ++j) {
+            const sulfur_scene_morph *morph = &source->morphs[j];
+            const size_t shape = sizeof(*morph->shapes) + mesh->vertex_count * 3U * sizeof(sulfur_vec3f);
+            if (!asset_charge(&bytes, sizeof(*morph), SIZE_MAX) || morph->shape_count > (SIZE_MAX - bytes) / shape ||
+                !asset_charge(&bytes, morph->shape_count * shape, SIZE_MAX)) {
+                return SIZE_MAX;
+            }
+        }
+    }
+    for (uint32_t i = 0; i < scene->material_image_count; ++i) {
+        const sulfur_image *image = scene->material_images[i].image;
+        if (image != NULL && !sulfur_image_charge_retention(image, 0U, SIZE_MAX, &bytes)) {
+            return SIZE_MAX;
+        }
+    }
+    for (uint32_t i = 0; i < scene->clip_count; ++i) {
+        const sulfur_animation_clip *clip = &scene->clips[i];
+        if (!asset_charge(&bytes, clip->track_count * sizeof(*clip->tracks), SIZE_MAX)) {
+            return SIZE_MAX;
+        }
+        for (uint32_t j = 0; j < clip->track_count; ++j) {
+            const sulfur_animation_track *track = &clip->tracks[j];
+            if (!asset_charge(&bytes, track->key_count * sizeof(*track->keys), SIZE_MAX)) {
+                return SIZE_MAX;
+            }
+        }
+    }
+    return bytes;
+}
+
+static sulfur_status create_cached_scene(void *user, void **object, size_t *bytes)
+{
+    const struct scene_document_request *request = user;
+    sulfur_scene_document *document;
+    const sulfur_asset_resource *previous = asset_cache_set_document_source(request->resource);
+    const sulfur_status status = load(request->resource->data, request->resource->size, request->source,
+        request->file, request->format, request->config, request->diagnostic, &document);
+    asset_cache_set_document_source(previous);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        *bytes = cached_scene_bytes(document, request->resource->size);
+        *object = document;
+    }
+    return status;
+}
+
+static sulfur_status retain_cached_scene(const void *object, void **reference)
+{
+    sulfur_scene_document *document = (sulfur_scene_document *)object;
+    atomic_fetch_add_explicit(&document->references, 1U, memory_order_relaxed);
+    *reference = document;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static void release_cached_scene(void *object)
+{
+    sulfur_scene_document_destroy(object);
+}
+
+static bool shared_scene_config(const sulfur_scene_document_config *config)
+{
+    return config == NULL || (config->resolver.relative == NULL && config->resolver.path == NULL &&
+        config->cancelled == NULL && config->x3d == NULL && config->model == NULL);
+}
+
+static sulfur_status load_cached_scene(const sulfur_asset_resource *resource, const char *name, bool file,
+    sulfur_scene_document_format format, const sulfur_scene_document_config *config,
+    sulfur_scene_document_diagnostic *diagnostic, sulfur_scene_document **out)
+{
+    const char *source = name != NULL ? name : "";
+    const size_t key_size = strlen(source) + 65U;
+    char *key = malloc(key_size);
+    if (key == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    snprintf(key, key_size, "scene:%u:%d:%d:%d:%s", (unsigned)format, file,
+        config != NULL && config->retain_scripts, asset_scope_allows_network(), source);
+    struct scene_document_request request = {resource, name, file, format, config, diagnostic};
+    const asset_cache_derivation derivation = {.create = create_cached_scene, .retain = retain_cached_scene,
+        .release = release_cached_scene, .track_resources = true};
+    void *object = NULL;
+    const sulfur_status status = asset_cache_derive(resource, key, &derivation, &request, &object);
+    free(key);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    sulfur_scene_document *owner = object;
+    sulfur_scene_document *handle = malloc(sizeof(*handle));
+    if (handle == NULL) {
+        sulfur_scene_document_destroy(owner);
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    *handle = (sulfur_scene_document){.owner = owner, .format = owner->format, .x3d = owner->x3d,
+        .x3d_api = owner->x3d_api, .model = owner->model, .x3d_config = owner->x3d_config,
+        .asset_cache = asset_cache_capture(), .retain_scripts = owner->retain_scripts, .source = owner->source};
+    atomic_init(&handle->references, 1U);
+    *out = handle;
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -529,7 +700,15 @@ sulfur_status sulfur_scene_document_load_memory(const void *data, size_t size, c
     sulfur_scene_document_format format;
     sulfur_status status = select_format(data, size, source, config, diagnostic, &format);
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = load(data, size, source, false, format, config, diagnostic, document);
+        const sulfur_asset_resource *resource = asset_cache_document_source(data, size);
+        if (resource != NULL && shared_scene_config(config)) {
+            status = load_cached_scene(resource, source, false, format, config, diagnostic, document);
+        } else {
+            status = load(data, size, source, false, format, config, diagnostic, document);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                (*document)->asset_cache = asset_cache_capture();
+            }
+        }
     }
     finish_diagnostic(diagnostic, status);
     return status;
@@ -574,7 +753,18 @@ sulfur_status sulfur_scene_document_load_file(const char *path, const sulfur_sce
     sulfur_scene_document_format format;
     sulfur_status status = select_format(prefix, (size_t)count, path, config, diagnostic, &format);
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = load(NULL, 0U, path, true, format, config, diagnostic, document);
+        sulfur_asset_resource resource = {0};
+        sulfur_asset_location location;
+        if (asset_cache_active() && shared_scene_config(config) &&
+            asset_load_location(path, 256U << 20, NULL, &resource, &location) == SULFUR_STATUS_SUCCESS) {
+            status = load_cached_scene(&resource, path, true, format, config, diagnostic, document);
+            sulfur_asset_resource_release(&resource);
+        } else {
+            status = load(NULL, 0U, path, true, format, config, diagnostic, document);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                (*document)->asset_cache = asset_cache_capture();
+            }
+        }
     }
     finish_diagnostic(diagnostic, status);
     return status;
@@ -637,8 +827,10 @@ sulfur_status sulfur_scene_document_load_location(const char *location, const su
     if (status == SULFUR_STATUS_SUCCESS) {
         const char *source = identity.effective != NULL ? identity.effective :
             identity.resolved != NULL ? identity.resolved : location;
+        const sulfur_asset_resource *previous = asset_cache_set_document_source(&resource);
         status = sulfur_scene_document_load_memory(resource.data, resource.size, source, config,
             diagnostic, document);
+        asset_cache_set_document_source(previous);
     } else if (diagnostic != NULL) {
         diagnostic->kind = SULFUR_SCENE_DOCUMENT_DIAGNOSTIC_RESOURCE;
         diagnostic->status = status;
@@ -1207,12 +1399,19 @@ sulfur_status sulfur_scene_document_runtime_take_load(sulfur_scene_document_runt
     return SULFUR_STATUS_SUCCESS;
 }
 
+static sulfur_status load_inline(void *user)
+{
+    sulfur_scene_document_load *load = user;
+    return load->x3d_api->inline_job_load(load->job, load->config);
+}
+
 sulfur_status sulfur_scene_document_load_run(sulfur_scene_document_load *load)
 {
     if (load == NULL || load->runtime == NULL || load->native_job != NULL || load->finished || load->published) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    load->status = load->x3d_api->inline_job_load(load->job, load->config);
+    sulfur_asset_cache *cache = load->runtime->document->asset_cache;
+    load->status = cache != NULL ? sulfur_asset_cache_run(cache, load_inline, load) : load_inline(load);
     load->finished = true;
     return load->status;
 }
@@ -1221,7 +1420,8 @@ static sulfur_status run_deferred_load(const sulfur_scheduler_native_job *job, v
 {
     sulfur_scene_document_load *load = user;
     (void)job;
-    return load->x3d_api->inline_job_load(load->job, load->config);
+    sulfur_asset_cache *cache = load->runtime->document->asset_cache;
+    return cache != NULL ? sulfur_asset_cache_run(cache, load_inline, load) : load_inline(load);
 }
 
 static void notify_deferred_load(void *user, sulfur_scheduler_native_result result)
@@ -1386,14 +1586,20 @@ void sulfur_scene_document_runtime_destroy(sulfur_scene_document_runtime *runtim
 
 void sulfur_scene_document_destroy(sulfur_scene_document *document)
 {
-    if (document != NULL) {
+    if (document == NULL || atomic_fetch_sub_explicit(&document->references, 1U, memory_order_acq_rel) != 1U) {
+        return;
+    }
+    sulfur_asset_cache_destroy(document->asset_cache);
+    if (document->owner != NULL) {
+        sulfur_scene_document_destroy(document->owner);
+    } else {
         if (document->x3d != NULL) {
             document->x3d_api->destroy(document->x3d);
         }
         sulfur_model_destroy(document->model);
         free(document->source);
-        free(document);
     }
+    free(document);
 }
 
 const sulfur_x3d *sulfur_scene_document_get_x3d(const sulfur_scene_document *document)

@@ -100,7 +100,7 @@ static uint32_t fbx_texture_image(fbx_import *import, uint32_t file_id)
         .max_decoded_bytes = remaining, .max_temporary_bytes = import->config.max_parser_bytes};
     sulfur_image *image = NULL;
     const double start = fbx_time();
-    const sulfur_status status = sulfur_image_decode_memory_with_limits(resource.data, resource.size, &limits, &image);
+    const sulfur_status status = asset_image_decode_memory_resource(&resource, &limits, &image);
     if (import->config.profile != NULL) {
         import->config.profile->texture_seconds += fbx_time() - start;
     }

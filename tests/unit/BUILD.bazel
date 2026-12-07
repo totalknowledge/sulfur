@@ -81,7 +81,7 @@ cc_test(
     name = "http_test",
     srcs = ["http_test.c"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    deps = ["//:sulfur_event", "//:sulfur_network", "//:sulfur_format_x3d_static_scene", "//examples/graphics:x3d_remote", "@cmocka//:cmocka"],
+    deps = ["//:sulfur_event", "//:sulfur_format_asset", "//:sulfur_network", "//:sulfur_format_x3d_static_scene", "//examples/graphics:x3d_remote", "//examples/graphics:gltf_remote", "@cmocka//:cmocka"],
     env = {"NO_PROXY": "127.0.0.1"},
     target_compatible_with = ["@platforms//os:linux"],
 )

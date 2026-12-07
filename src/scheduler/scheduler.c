@@ -456,6 +456,42 @@ sulfur_status sulfur_scheduler_open_device(sulfur_scheduler *scheduler, size_t i
     return sulfur_device_open_scheduled(scheduler->context, index, required, &dev->device);
 }
 
+sulfur_status sulfur_scheduler_place_graphics(sulfur_device_context *context, VkSurfaceKHR surface,
+    sulfur_device **out)
+{
+    sulfur_status last = SULFUR_STATUS_UNSUPPORTED;
+    for (uint32_t preference = 0U; preference < 4U; ++preference) {
+        for (uint32_t i = 0U; i < context->device_count; ++i) {
+            bool cpu = context->devices[i].type == SULFUR_DEVICE_TYPE_CPU;
+            if (cpu != (preference >= 2U)) {
+                continue;
+            }
+            sulfur_device *device = NULL;
+            sulfur_status status = (preference % 2U == 0U) ?
+                sulfur_device_reuse_graphics(context, i, surface, &device) :
+                sulfur_device_open_graphics(context, i, surface, &device);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                *out = device;
+                return SULFUR_STATUS_SUCCESS;
+            }
+            if (status != SULFUR_STATUS_UNSUPPORTED) {
+                last = status;
+            }
+        }
+    }
+    return last;
+}
+
+size_t sulfur_scheduler_graphics_cache_budget(const sulfur_device *device)
+{
+    const size_t maximum = 64U << 20;
+    const uint64_t share = device->info->total_device_local_memory / 16U;
+    if (share == 0) {
+        return 1U;
+    }
+    return share < maximum ? (size_t)share : maximum;
+}
+
 sulfur_status sulfur_scheduler_place_batch(const sulfur_compute_batch *batch, sulfur_device_place_fn place,
     void *user, sulfur_device **device)
 {

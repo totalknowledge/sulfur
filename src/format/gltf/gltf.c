@@ -337,7 +337,7 @@ static sulfur_status load(const void *bytes, size_t size, const char *source, bo
         const size_t retained = config.limits.max_retained_bytes - sizeof(*document);
         const size_t limit = config.limits.max_source_bytes < retained ? config.limits.max_source_bytes : retained;
         if (file) {
-            status = asset_file_resource(open(source, O_RDONLY | O_NONBLOCK | O_CLOEXEC), limit, false,
+            status = asset_file_resource_cached(open(source, O_RDONLY | O_NONBLOCK | O_CLOEXEC), source, limit, false,
                 &document->budget.deadline, &document->source_bytes, &diagnostic->asset);
             if (status != SULFUR_STATUS_SUCCESS) {
                 diagnostic->kind = SULFUR_GLTF_DIAGNOSTIC_RESOURCE;

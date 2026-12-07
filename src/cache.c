@@ -1,5 +1,7 @@
+#define _POSIX_C_SOURCE 200809L
 #include <sulfur/cache.h>
 
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -35,16 +37,20 @@ struct sulfur_cache_entry {
 };
 
 struct sulfur_cache {
+    pthread_mutex_t mutex;
+    pthread_cond_t loaded;
     sulfur_cache_class *classes;
     size_t class_count, class_capacity;
     sulfur_cache_entry **buckets;
     size_t bucket_count, current_count;
     sulfur_cache_entry *entries;
     struct cache_queue idle, ready, pending;
-    size_t budget, bytes, byte_carries, loading;
+    size_t budget, bytes, byte_carries, loading, waiting;
     uint64_t version;
     bool closing, destroying_object;
 };
+
+static thread_local size_t cache_load_depth;
 
 static uint64_t hash_key(uint32_t class_id, const char *key)
 {
@@ -254,11 +260,30 @@ sulfur_status sulfur_cache_create(const sulfur_cache_desc *desc, sulfur_cache **
     if (*out == NULL) {
         return SULFUR_STATUS_ALLOCATION_FAILED;
     }
+    pthread_mutexattr_t attributes;
+    if (pthread_mutexattr_init(&attributes) != 0) {
+        free(*out);
+        *out = NULL;
+        return SULFUR_STATUS_INITIALIZATION_FAILED;
+    }
+    int initialized = pthread_mutexattr_settype(&attributes, PTHREAD_MUTEX_RECURSIVE);
+    if (initialized == 0) {
+        initialized = pthread_mutex_init(&(*out)->mutex, &attributes);
+    }
+    pthread_mutexattr_destroy(&attributes);
+    if (initialized != 0 || pthread_cond_init(&(*out)->loaded, NULL) != 0) {
+        if (initialized == 0) {
+            pthread_mutex_destroy(&(*out)->mutex);
+        }
+        free(*out);
+        *out = NULL;
+        return SULFUR_STATUS_INITIALIZATION_FAILED;
+    }
     (*out)->budget = desc != NULL ? desc->budget_bytes : 0;
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_cache_register_class(sulfur_cache *cache, const sulfur_cache_class *cls, uint32_t *class_id)
+static sulfur_status register_class_locked(sulfur_cache *cache, const sulfur_cache_class *cls, uint32_t *class_id)
 {
     if (cache == NULL || cls == NULL || cls->name == NULL || cls->name[0] == '\0' || cls->load == NULL ||
         cls->destroy == NULL || class_id == NULL) {
@@ -295,7 +320,7 @@ sulfur_status sulfur_cache_register_class(sulfur_cache *cache, const sulfur_cach
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_cache_acquire(sulfur_cache *cache, uint32_t class_id, const char *key, sulfur_cache_entry **out)
+static sulfur_status lookup_locked(sulfur_cache *cache, uint32_t class_id, const char *key, sulfur_cache_entry **out)
 {
     if (out == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -311,7 +336,7 @@ sulfur_status sulfur_cache_acquire(sulfur_cache *cache, uint32_t class_id, const
     sulfur_cache_entry *entry = cache->bucket_count != 0 ? *entry_slot(cache,hash,class_id,key) : NULL;
     if (entry != NULL) {
         if (entry->state == CACHE_LOADING) {
-            return SULFUR_STATUS_INVALID_ARGUMENT;
+            return cache_load_depth != 0 ? SULFUR_STATUS_INVALID_ARGUMENT : SULFUR_STATUS_RESOURCE_BUSY;
         }
         if (entry->references == SIZE_MAX) {
             return SULFUR_STATUS_INVALID_RANGE;
@@ -319,20 +344,39 @@ sulfur_status sulfur_cache_acquire(sulfur_cache *cache, uint32_t class_id, const
         unqueue(entry);
         ++entry->references;
         *out = entry;
-        return SULFUR_STATUS_SUCCESS;
     }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status acquire_locked(sulfur_cache *cache, uint32_t class_id, const char *key, sulfur_cache_entry **out)
+{
+    sulfur_status status;
+    do {
+        status = lookup_locked(cache,class_id,key,out);
+        if (status != SULFUR_STATUS_RESOURCE_BUSY || cache_load_depth != 0 ||
+            cache->destroying_object || cache->closing) {
+            break;
+        }
+        ++cache->waiting;
+        pthread_cond_wait(&cache->loaded, &cache->mutex);
+        --cache->waiting;
+    } while (true);
+    if (status != SULFUR_STATUS_SUCCESS || *out != NULL) {
+        return status;
+    }
+    const uint64_t hash = hash_key(class_id,key);
     if (UINT64_MAX-cache->version <= cache->loading) {
         return SULFUR_STATUS_INVALID_RANGE;
     }
-    sulfur_status status = reserve_bucket(cache);
+    status = reserve_bucket(cache);
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
     const size_t key_size = strlen(key)+1;
-    if (key_size > SIZE_MAX - sizeof(*entry)) {
+    if (key_size > SIZE_MAX - sizeof(sulfur_cache_entry)) {
         return SULFUR_STATUS_INVALID_RANGE;
     }
-    entry = calloc(1,sizeof(*entry)+key_size);
+    sulfur_cache_entry *entry = calloc(1,sizeof(*entry)+key_size);
     if (entry == NULL) {
         return SULFUR_STATUS_ALLOCATION_FAILED;
     }
@@ -353,8 +397,17 @@ sulfur_status sulfur_cache_acquire(sulfur_cache *cache, uint32_t class_id, const
 
     const sulfur_cache_class cls = cache->classes[class_id];
     ++cache->loading;
-    status = cls.load(cls.user,cache,entry,entry->key,&entry->object,&entry->bytes);
+    ++cache_load_depth;
+    void *object = NULL;
+    size_t bytes = 0;
+    pthread_mutex_unlock(&cache->mutex);
+    status = cls.load(cls.user,cache,entry,entry->key,&object,&bytes);
+    pthread_mutex_lock(&cache->mutex);
+    --cache_load_depth;
     --cache->loading;
+    entry->object = object;
+    entry->bytes = bytes;
+    pthread_cond_broadcast(&cache->loaded);
     if (entry->object == NULL) {
         entry->bytes = 0;
         if (status == SULFUR_STATUS_SUCCESS) {
@@ -379,34 +432,58 @@ sulfur_status sulfur_cache_acquire(sulfur_cache *cache, uint32_t class_id, const
 
 void *sulfur_cache_entry_object(const sulfur_cache_entry *entry)
 {
-    return held(entry) ? entry->object : NULL;
+    if (entry == NULL) {
+        return NULL;
+    }
+    sulfur_cache *cache = entry->cache;
+    pthread_mutex_lock(&cache->mutex);
+    void *object = held(entry) ? entry->object : NULL;
+    pthread_mutex_unlock(&cache->mutex);
+    return object;
 }
 
 uint64_t sulfur_cache_entry_version(const sulfur_cache_entry *entry)
 {
-    return held(entry) ? entry->version : 0;
+    if (entry == NULL) {
+        return 0;
+    }
+    sulfur_cache *cache = entry->cache;
+    pthread_mutex_lock(&cache->mutex);
+    const uint64_t version = held(entry) ? entry->version : 0;
+    pthread_mutex_unlock(&cache->mutex);
+    return version;
 }
 
 void sulfur_cache_retain(sulfur_cache_entry *entry)
 {
+    if (entry == NULL) {
+        return;
+    }
+    sulfur_cache *cache = entry->cache;
+    pthread_mutex_lock(&cache->mutex);
     if (held(entry) && entry->references < SIZE_MAX) {
         ++entry->references;
     }
+    pthread_mutex_unlock(&cache->mutex);
 }
 
 void sulfur_cache_release(sulfur_cache_entry *entry)
 {
-    if (entry == NULL || entry->references == 0 || --entry->references != 0) {
+    if (entry == NULL) {
         return;
     }
     sulfur_cache *cache = entry->cache;
-    queue_unreferenced(entry);
-    if (cache->loading == 0 && !cache->destroying_object) {
-        (void)drain(cache,false);
+    pthread_mutex_lock(&cache->mutex);
+    if (entry->references != 0 && --entry->references == 0) {
+        queue_unreferenced(entry);
+        if (cache->loading == 0 && !cache->destroying_object) {
+            (void)drain(cache,false);
+        }
     }
+    pthread_mutex_unlock(&cache->mutex);
 }
 
-sulfur_status sulfur_cache_add_dependency(sulfur_cache_entry *dependent, sulfur_cache_entry *dependency)
+static sulfur_status add_dependency_locked(sulfur_cache_entry *dependent, sulfur_cache_entry *dependency)
 {
     if (dependent == NULL || dependency == NULL || dependent == dependency || dependent->cache != dependency->cache ||
         (dependent->state != CACHE_LOADING && (dependent->state != CACHE_LIVE || dependent->references == 0)) ||
@@ -449,18 +526,8 @@ sulfur_status sulfur_cache_add_dependency(sulfur_cache_entry *dependent, sulfur_
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_cache_invalidate(sulfur_cache *cache, uint32_t class_id, const char *key)
+static void retire_dependents(sulfur_cache_entry *root)
 {
-    if (cache == NULL || class_id >= cache->class_count || key == NULL) {
-        return SULFUR_STATUS_INVALID_ARGUMENT;
-    }
-    sulfur_cache_entry *root = cache->bucket_count != 0 ? *entry_slot(cache,hash_key(class_id,key),class_id,key) : NULL;
-    if (root == NULL) {
-        return SULFUR_STATUS_SUCCESS;
-    }
-    if (cache->closing || cache->loading != 0 || cache->destroying_object) {
-        return SULFUR_STATUS_RESOURCE_BUSY;
-    }
     sulfur_cache_entry *tail = root;
     root->visited = true;
     for (sulfur_cache_entry *entry = root; entry != NULL; entry = entry->walk_next) {
@@ -472,11 +539,26 @@ sulfur_status sulfur_cache_invalidate(sulfur_cache *cache, uint32_t class_id, co
         }
     }
     walk_reset(root);
+}
+
+static sulfur_status invalidate_locked(sulfur_cache *cache, uint32_t class_id, const char *key)
+{
+    if (cache == NULL || class_id >= cache->class_count || key == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_cache_entry *root = cache->bucket_count != 0 ? *entry_slot(cache,hash_key(class_id,key),class_id,key) : NULL;
+    if (root == NULL) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    if (cache->closing || cache->loading != 0 || cache->destroying_object) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    retire_dependents(root);
     const sulfur_status status = drain(cache,false);
     return status == SULFUR_STATUS_RESOURCE_BUSY ? SULFUR_STATUS_SUCCESS : status;
 }
 
-sulfur_status sulfur_cache_collect(sulfur_cache *cache)
+static sulfur_status collect_locked(sulfur_cache *cache)
 {
     if (cache == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -487,11 +569,25 @@ sulfur_status sulfur_cache_collect(sulfur_cache *cache)
     return drain(cache,true);
 }
 
+sulfur_status sulfur_cache_add_dependency(sulfur_cache_entry *dependent, sulfur_cache_entry *dependency)
+{
+    if (dependent == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_cache *cache = dependent->cache;
+    pthread_mutex_lock(&cache->mutex);
+    const sulfur_status status = add_dependency_locked(dependent, dependency);
+    pthread_mutex_unlock(&cache->mutex);
+    return status;
+}
+
 sulfur_status sulfur_cache_get_stats(const sulfur_cache *cache, sulfur_cache_stats *stats)
 {
     if (cache == NULL || stats == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
+    pthread_mutex_t *mutex = &((sulfur_cache *)cache)->mutex;
+    pthread_mutex_lock(mutex);
     *stats = (sulfur_cache_stats){.budget_bytes = cache->budget,
         .retained_bytes = cache->byte_carries != 0 ? SIZE_MAX : cache->bytes,
         .class_count = cache->class_count, .over_budget = over_budget(cache)};
@@ -503,15 +599,16 @@ sulfur_status sulfur_cache_get_stats(const sulfur_cache *cache, sulfur_cache_sta
         stats->stale_entries += entry->state == CACHE_STALE;
         stats->pending_entries += entry->state == CACHE_PENDING;
     }
+    pthread_mutex_unlock(mutex);
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_cache_destroy(sulfur_cache *cache)
+static sulfur_status destroy_locked(sulfur_cache *cache)
 {
     if (cache == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    if (cache->loading != 0 || cache->destroying_object) {
+    if (cache->loading != 0 || cache->waiting != 0 || cache->destroying_object) {
         return SULFUR_STATUS_RESOURCE_BUSY;
     }
     if (!cache->closing) {
@@ -527,7 +624,7 @@ sulfur_status sulfur_cache_destroy(sulfur_cache *cache)
             }
         }
     }
-    (void)sulfur_cache_collect(cache);
+    (void)collect_locked(cache);
     if (cache->entries != NULL) {
         return SULFUR_STATUS_RESOURCE_BUSY;
     }
@@ -536,6 +633,110 @@ sulfur_status sulfur_cache_destroy(sulfur_cache *cache)
     }
     free(cache->classes);
     free(cache->buckets);
-    free(cache);
     return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_cache_register_class(sulfur_cache *cache, const sulfur_cache_class *cls, uint32_t *class_id)
+{
+    if (cache == NULL) {
+        return register_class_locked(cache, cls, class_id);
+    }
+    pthread_mutex_lock(&cache->mutex);
+    const sulfur_status status = register_class_locked(cache, cls, class_id);
+    pthread_mutex_unlock(&cache->mutex);
+    return status;
+}
+
+sulfur_status sulfur_cache_lookup(sulfur_cache *cache, uint32_t class_id, const char *key, sulfur_cache_entry **out)
+{
+    if (cache == NULL) {
+        return lookup_locked(cache, class_id, key, out);
+    }
+    pthread_mutex_lock(&cache->mutex);
+    const sulfur_status status = lookup_locked(cache, class_id, key, out);
+    pthread_mutex_unlock(&cache->mutex);
+    return status;
+}
+
+sulfur_status sulfur_cache_acquire(sulfur_cache *cache, uint32_t class_id, const char *key, sulfur_cache_entry **out)
+{
+    if (cache == NULL) {
+        return acquire_locked(cache, class_id, key, out);
+    }
+    pthread_mutex_lock(&cache->mutex);
+    const sulfur_status status = acquire_locked(cache, class_id, key, out);
+    pthread_mutex_unlock(&cache->mutex);
+    return status;
+}
+
+sulfur_status sulfur_cache_invalidate(sulfur_cache *cache, uint32_t class_id, const char *key)
+{
+    if (cache == NULL) {
+        return invalidate_locked(cache, class_id, key);
+    }
+    pthread_mutex_lock(&cache->mutex);
+    const sulfur_status status = invalidate_locked(cache, class_id, key);
+    pthread_mutex_unlock(&cache->mutex);
+    return status;
+}
+
+sulfur_status sulfur_cache_invalidate_matching(sulfur_cache *cache, uint32_t class_id,
+    sulfur_cache_match_fn matches, void *user, bool match_aliases)
+{
+    if (cache == NULL || matches == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    pthread_mutex_lock(&cache->mutex);
+    sulfur_status status;
+    if (class_id >= cache->class_count) {
+        status = SULFUR_STATUS_INVALID_ARGUMENT;
+    } else if (cache->closing || cache->loading != 0 || cache->destroying_object) {
+        status = SULFUR_STATUS_RESOURCE_BUSY;
+    } else {
+        for (sulfur_cache_entry *entry = cache->entries; entry != NULL; entry = entry->next) {
+            if (entry->state == CACHE_LIVE && entry->class_id == class_id && matches(entry->key, entry->object, user)) {
+                retire_dependents(entry);
+                if (match_aliases) {
+                    for (sulfur_cache_entry *alias = cache->entries; alias != NULL; alias = alias->next) {
+                        if (alias->state == CACHE_LIVE && alias->class_id == class_id && alias->object == entry->object) {
+                            retire_dependents(alias);
+                        }
+                    }
+                }
+            }
+        }
+        status = drain(cache, false);
+        if (status == SULFUR_STATUS_RESOURCE_BUSY) {
+            status = SULFUR_STATUS_SUCCESS;
+        }
+    }
+    pthread_mutex_unlock(&cache->mutex);
+    return status;
+}
+
+sulfur_status sulfur_cache_collect(sulfur_cache *cache)
+{
+    if (cache == NULL) {
+        return collect_locked(cache);
+    }
+    pthread_mutex_lock(&cache->mutex);
+    const sulfur_status status = collect_locked(cache);
+    pthread_mutex_unlock(&cache->mutex);
+    return status;
+}
+
+sulfur_status sulfur_cache_destroy(sulfur_cache *cache)
+{
+    if (cache == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    pthread_mutex_lock(&cache->mutex);
+    const sulfur_status status = destroy_locked(cache);
+    pthread_mutex_unlock(&cache->mutex);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        pthread_cond_destroy(&cache->loaded);
+        pthread_mutex_destroy(&cache->mutex);
+        free(cache);
+    }
+    return status;
 }

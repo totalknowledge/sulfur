@@ -3494,6 +3494,23 @@ static void release_subscene(struct scene_subscene *subscene)
     }
 }
 
+sulfur_status sulfur_scene_retain(const sulfur_scene *scene, sulfur_scene **reference)
+{
+    if (reference == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *reference = NULL;
+    if (scene == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_scene *shared = (sulfur_scene *)scene;
+    if (!retain_scene(shared)) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    *reference = shared;
+    return SULFUR_STATUS_SUCCESS;
+}
+
 void sulfur_scene_destroy(sulfur_scene *scene)
 {
     if (scene != NULL && atomic_fetch_sub_explicit(&scene->references, 1U, memory_order_acq_rel) == 1U) {

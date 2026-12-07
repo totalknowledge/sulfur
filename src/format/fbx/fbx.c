@@ -430,7 +430,7 @@ static sulfur_status fbx_load(fbx_import *import, const void *data, size_t size,
 
 sulfur_status fbx_read(int fd, size_t limit, sulfur_asset_resource *resource)
 {
-    return asset_file_resource(fd,limit,false,NULL,resource,NULL);
+    return asset_file_resource_cached(fd,NULL,limit,false,NULL,resource,NULL);
 }
 
 static fbx_import fbx_init(const sulfur_fbx_config *config, sulfur_fbx_diagnostic *diagnostic, const char *name)

@@ -1,5 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
+#include "examples/graphics/gltf_remote.h"
 #include "examples/graphics/x3d_remote.h"
+#include <sulfur/format/asset.h>
 #include <sulfur/format/x3d_static_scene.h>
 #include <sulfur/event.h>
 #include <sulfur/network.h>
@@ -133,6 +135,9 @@ static void *serve(void *user)
                 "Connection: close\r\n\r\n<X3D>");
         } else if (strncmp(request, "GET /redirect ", 14) == 0) {
             reply(client, "HTTP/1.1 302 Found\r\nLocation: /good\r\nContent-Length: 3\r\nConnection: close\r\n\r\nold");
+        } else if (strncmp(request, "GET /no-store ", 14) == 0) {
+            reply(client, "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\n"
+                "Content-Length: 5\r\nConnection: close\r\n\r\nfresh");
         } else if (strncmp(request, "GET /loop ", 10) == 0) {
             reply(client, "HTTP/1.1 307 Temporary Redirect\r\nLocation: /loop\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
         } else if (strncmp(request, "GET /forbidden ", 15) == 0) {
@@ -188,6 +193,105 @@ static void *serve(void *user)
         } else if (strncmp(request, "GET /sphere.x3d ", sizeof("GET /sphere.x3d ") - 1) == 0) {
             reply_xml(client, "<X3D profile='Immersive' version='4.0'><Scene>"
                 "<Shape><Sphere/></Shape><Inline url='&quot;missing.x3d&quot;'/></Scene></X3D>");
+        } else if (strncmp(request, "GET /gltf/model-index.json ", sizeof("GET /gltf/model-index.json ") - 1) == 0) {
+            static const char index_json[] =
+                "[{\"label\":\"Box Pair\",\"name\":\"BoxPair\",\"tags\":[\"core\",\"variants\"],"
+                "\"variants\":{\"glTF-Binary\":\"BoxPair.glb\",\"glTF\":\"BoxPair.gltf\"}}]";
+            char header[160];
+            snprintf(header, sizeof(header), "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                "Content-Length: %zu\r\nConnection: close\r\n\r\n", sizeof(index_json) - 1U);
+            reply(client, header);
+            reply_bytes(client, index_json, sizeof(index_json) - 1U);
+        } else if (strncmp(request, "GET /gltf/BoxPair/glTF/BoxPair.gltf ",
+                       sizeof("GET /gltf/BoxPair/glTF/BoxPair.gltf ") - 1) == 0) {
+            static const char gltf_json[] =
+                "{\"asset\":{\"version\":\"2.0\",\"generator\":\"Sulfur test\"},"
+                "\"extensionsUsed\":[\"KHR_materials_variants\",\"EXT_demo_optional\"],"
+                "\"extensions\":{\"KHR_materials_variants\":{\"variants\":[{\"name\":\"Warm\"},{\"name\":\"Cool\"}]}},"
+                "\"scene\":0,\"scenes\":[{\"name\":\"First Scene\",\"nodes\":[0]},{\"name\":\"Second Scene\",\"nodes\":[1]}],"
+                "\"nodes\":[{\"name\":\"TriA\",\"mesh\":0},{\"name\":\"TriB\",\"mesh\":0,\"translation\":[1,0,0]}],"
+                "\"meshes\":[{\"name\":\"TriMesh\",\"primitives\":[{\"attributes\":{\"POSITION\":0,\"TEXCOORD_0\":1},"
+                "\"material\":0,\"extensions\":{\"KHR_materials_variants\":{\"mappings\":["
+                "{\"material\":0,\"variants\":[0]},{\"material\":1,\"variants\":[1]}]}}}]}],"
+                "\"materials\":[{\"name\":\"WarmMat\",\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":0}}},"
+                "{\"name\":\"CoolMat\",\"pbrMetallicRoughness\":{\"baseColorFactor\":[0.2,0.5,0.9,1.0]}}],"
+                "\"textures\":[{\"source\":0}],\"images\":[{\"uri\":\"textures/albedo.png\"}],"
+                "\"buffers\":[{\"uri\":\"BoxPair.bin\",\"byteLength\":60}],"
+                "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},"
+                "{\"buffer\":0,\"byteOffset\":36,\"byteLength\":24}],"
+                "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\","
+                "\"min\":[0,0,0],\"max\":[1,1,0]},{\"bufferView\":1,\"componentType\":5126,\"count\":3,\"type\":\"VEC2\"}]}";
+            char header[160];
+            snprintf(header, sizeof(header), "HTTP/1.1 200 OK\r\nContent-Type: model/gltf+json\r\n"
+                "Content-Length: %zu\r\nConnection: close\r\n\r\n", sizeof(gltf_json) - 1U);
+            reply(client, header);
+            reply_bytes(client, gltf_json, sizeof(gltf_json) - 1U);
+        } else if (strncmp(request, "GET /gltf/BoxPair/glTF/BoxPair.bin ",
+                       sizeof("GET /gltf/BoxPair/glTF/BoxPair.bin ") - 1) == 0) {
+            static const float verts[15] = {
+                0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f, 0.f,
+                0.f, 0.f, 1.f, 0.f, 0.f, 1.f,
+            };
+            char header[160];
+            snprintf(header, sizeof(header), "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n"
+                "Content-Length: %zu\r\nConnection: close\r\n\r\n", sizeof(verts));
+            reply(client, header);
+            reply_bytes(client, (const char *)verts, sizeof(verts));
+        } else if (strncmp(request, "GET /gltf/BoxPair/glTF/textures/albedo.png ",
+                       sizeof("GET /gltf/BoxPair/glTF/textures/albedo.png ") - 1) == 0) {
+            static const unsigned char png[] = {
+                0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+                0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+                0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xde, 0x00, 0x00, 0x00,
+                0x0c, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x70, 0x74, 0x72, 0x06,
+                0x00, 0x01, 0x8e, 0x00, 0xc7, 0xa2, 0x27, 0xb5, 0xb9, 0x00, 0x00, 0x00,
+                0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+            };
+            char header[160];
+            snprintf(header, sizeof(header), "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\n"
+                "Content-Length: %zu\r\nConnection: close\r\n\r\n", sizeof(png));
+            reply(client, header);
+            reply_bytes(client, (const char *)png, sizeof(png));
+        } else if (strncmp(request, "GET /gltf/BoxPair/glTF-Binary/BoxPair.glb ",
+                       sizeof("GET /gltf/BoxPair/glTF-Binary/BoxPair.glb ") - 1) == 0) {
+            static const char json[] =
+                "{\"asset\":{\"version\":\"2.0\"},\"scenes\":[{\"nodes\":[0]}],\"nodes\":[{\"mesh\":0}],"
+                "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0}}]}],"
+                "\"buffers\":[{\"byteLength\":36}],\"bufferViews\":[{\"buffer\":0,\"byteLength\":36}],"
+                "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\","
+                "\"min\":[0,0,0],\"max\":[1,1,0]}]}";
+            static const float bin[9] = {0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f, 0.f};
+            const uint32_t raw_json = (uint32_t)(sizeof(json) - 1U);
+            const uint32_t pad_json = (raw_json + 3U) & ~3U;
+            const uint32_t bin_len = (uint32_t)sizeof(bin);
+            const uint32_t total = 12U + 8U + pad_json + 8U + bin_len;
+            unsigned char glb[512];
+            memcpy(glb + 0, "glTF", 4U);
+            const uint32_t header_words[2] = {2U, total};
+            memcpy(glb + 4, header_words, 8U);
+            memcpy(glb + 12, &pad_json, 4U);
+            memcpy(glb + 16, "JSON", 4U);
+            memcpy(glb + 20, json, raw_json);
+            memset(glb + 20 + raw_json, ' ', pad_json - raw_json);
+            memcpy(glb + 20 + pad_json, &bin_len, 4U);
+            memcpy(glb + 24 + pad_json, "BIN\0", 4U);
+            memcpy(glb + 28 + pad_json, bin, bin_len);
+            char header[160];
+            snprintf(header, sizeof(header), "HTTP/1.1 200 OK\r\nContent-Type: model/gltf-binary\r\n"
+                "Content-Length: %u\r\nConnection: close\r\n\r\n", total);
+            reply(client, header);
+            reply_bytes(client, (const char *)glb, total);
+        } else if (strncmp(request, "GET /gltf/unsupported.gltf ",
+                       sizeof("GET /gltf/unsupported.gltf ") - 1) == 0) {
+            static const char bad[] =
+                "{\"asset\":{\"version\":\"2.0\"},"
+                "\"extensionsUsed\":[\"EXT_unknown_required\"],"
+                "\"extensionsRequired\":[\"EXT_unknown_required\"]}";
+            char header[160];
+            snprintf(header, sizeof(header), "HTTP/1.1 200 OK\r\nContent-Type: model/gltf+json\r\n"
+                "Content-Length: %zu\r\nConnection: close\r\n\r\n", sizeof(bad) - 1U);
+            reply(client, header);
+            reply_bytes(client, bad, sizeof(bad) - 1U);
         } else {
             reply(client, "HTTP/1.1 404 Not Found\r\nContent-Length: 7\r\nConnection: close\r\n\r\nmissing");
         }
@@ -583,6 +687,58 @@ static void test_redirects(void **state)
     assert_int_equal(sulfur_http_get("file:///tmp/missing", NULL, &bad), SULFUR_STATUS_INVALID_ARGUMENT);
 }
 
+struct asset_http_read {
+    const char *url;
+    const sulfur_http_config *policy;
+    sulfur_asset_resource resource;
+};
+
+static sulfur_status load_http_asset(void *user)
+{
+    struct asset_http_read *read = user;
+    const sulfur_asset_load_options options = {.http = read->policy};
+    sulfur_asset_location location;
+    return sulfur_asset_resolve(NULL, read->url, 128, &options, &read->resource, &location);
+}
+
+static void test_asset_http_cache(void **state)
+{
+    const server *fixture = *state;
+    char url[96], effective[96], ephemeral[96];
+    snprintf(url, sizeof(url), "http://127.0.0.1:%u/redirect", fixture->port);
+    snprintf(effective, sizeof(effective), "http://127.0.0.1:%u/good", fixture->port);
+    snprintf(ephemeral, sizeof(ephemeral), "http://127.0.0.1:%u/no-store", fixture->port);
+    sulfur_http_config policy;
+    sulfur_http_config_default(&policy);
+    policy.allowed_hosts = (const char *const[]){"127.0.0.1"};
+    policy.allowed_host_count = 1U;
+    sulfur_asset_cache *cache;
+    assert_int_equal(sulfur_asset_cache_create(0, &cache), SULFUR_STATUS_SUCCESS);
+    struct asset_http_read first = {.url = effective, .policy = &policy};
+    struct asset_http_read second = {.url = url, .policy = &policy};
+    assert_int_equal(sulfur_asset_cache_run(cache, load_http_asset, &first), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_asset_cache_run(cache, load_http_asset, &second), SULFUR_STATUS_SUCCESS);
+    assert_ptr_equal(first.resource.data, second.resource.data);
+    sulfur_asset_resource_release(&second.resource);
+    assert_int_equal(sulfur_asset_cache_invalidate(cache, NULL, url), SULFUR_STATUS_SUCCESS);
+    second.url = effective;
+    assert_int_equal(sulfur_asset_cache_run(cache, load_http_asset, &second), SULFUR_STATUS_SUCCESS);
+    assert_ptr_not_equal(first.resource.data, second.resource.data);
+    assert_memory_equal(first.resource.data, "<X3D>", 5);
+    sulfur_asset_resource_release(&first.resource);
+    sulfur_asset_resource_release(&second.resource);
+
+    first.url = ephemeral;
+    second.url = ephemeral;
+    assert_int_equal(sulfur_asset_cache_run(cache, load_http_asset, &first), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_asset_cache_run(cache, load_http_asset, &second), SULFUR_STATUS_SUCCESS);
+    assert_ptr_not_equal(first.resource.data, second.resource.data);
+    assert_memory_equal(first.resource.data, "fresh", 5);
+    sulfur_asset_resource_release(&first.resource);
+    sulfur_asset_resource_release(&second.resource);
+    sulfur_asset_cache_destroy(cache);
+}
+
 static void test_url_resolution(void **state)
 {
     (void)state;
@@ -709,6 +865,91 @@ static void test_x3d_remote_reload(void **state)
     }
 }
 
+static void test_gltf_remote(void **state)
+{
+    const server *local = *state;
+    sulfur_http_config http;
+    gltf_remote_http_config(&http);
+    http.require_https = false;
+    const char *hosts[] = {"127.0.0.1"};
+    http.allowed_hosts = hosts;
+    http.allowed_host_count = 1;
+
+    char index_url[128];
+    snprintf(index_url, sizeof(index_url), "http://127.0.0.1:%u/gltf/model-index.json", local->port);
+    gltf_catalog catalog = {0};
+    char diag[256] = "";
+    assert_int_equal(gltf_catalog_fetch(&http, index_url, NULL, NULL, &catalog, diag), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(catalog.count, 1);
+    assert_true(catalog.from_remote_index);
+    assert_string_equal(catalog.entries[0].name, "BoxPair");
+    assert_int_equal(catalog.entries[0].variant_count, 2);
+    assert_string_equal(catalog.entries[0].variants[0].kind, "glTF");
+    assert_string_equal(catalog.entries[0].variants[1].kind, "glTF-Binary");
+    assert_int_equal(gltf_catalog_find_model(&catalog, "boxpair"), 0);
+    assert_int_equal(gltf_catalog_find_variant(&catalog.entries[0], "glTF-Binary"), 1);
+
+    char gltf_url[256], glb_url[256];
+    assert_true(gltf_catalog_model_url(&catalog, 0, 0, gltf_url, sizeof(gltf_url)));
+    assert_true(gltf_catalog_model_url(&catalog, 0, 1, glb_url, sizeof(glb_url)));
+
+    gltf_remote_scene scene = {.http = http};
+    assert_int_equal(gltf_remote_open(&scene, gltf_url, 0), SULFUR_STATUS_SUCCESS);
+    assert_non_null(scene.document);
+    assert_string_equal(scene.label, "remote glTF");
+    assert_true(scene.metadata.parsed);
+    assert_false(scene.metadata.is_glb);
+    assert_int_equal(scene.metadata.scene_count, 2);
+    assert_string_equal(scene.metadata.scene_names[1], "Second Scene");
+    assert_int_equal(scene.metadata.extensions_used_count, 2);
+    assert_int_equal(scene.metadata.supported_used_count, 1);
+    assert_int_equal(scene.metadata.unsupported_used_count, 1);
+    assert_int_equal(scene.external_requests, 2);
+    const sulfur_scene_asset *asset = sulfur_scene_document_get_scene(scene.document);
+    assert_non_null(asset);
+    assert_int_equal(asset->mesh_count, 1);
+    assert_int_equal(asset->material_image_count, 1);
+    assert_int_equal(asset->material_variant_count, 2);
+
+    const unsigned requests_before_switch = atomic_load(&local->requests);
+    assert_int_equal(gltf_remote_reopen_scene(&scene, 2), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(scene.scene_selection, 2);
+    assert_int_equal(atomic_load(&local->requests), requests_before_switch);
+    assert_true(scene.cache_hits >= 2);
+    gltf_remote_close(&scene);
+    assert_null(scene.document);
+
+    assert_int_equal(gltf_remote_open(&scene, glb_url, 0), SULFUR_STATUS_SUCCESS);
+    assert_string_equal(scene.label, "remote GLB");
+    assert_true(scene.metadata.is_glb);
+    assert_int_equal(scene.external_requests, 0);
+    assert_int_equal(sulfur_scene_document_get_scene(scene.document)->mesh_count, 1);
+    gltf_remote_close(&scene);
+
+    char bad_url[128];
+    snprintf(bad_url, sizeof(bad_url), "http://127.0.0.1:%u/gltf/unsupported.gltf", local->port);
+    assert_int_equal(gltf_remote_open(&scene, bad_url, 0), SULFUR_STATUS_UNSUPPORTED);
+    assert_null(scene.document);
+    assert_true(scene.metadata.parsed);
+    assert_int_equal(scene.metadata.unsupported_required_count, 1);
+    assert_int_equal(scene.diagnostic.kind, SULFUR_SCENE_DOCUMENT_DIAGNOSTIC_UNSUPPORTED);
+    gltf_remote_close(&scene);
+
+    snprintf(bad_url, sizeof(bad_url), "http://127.0.0.1:%u/gltf/missing.gltf", local->port);
+    assert_int_equal(gltf_remote_open(&scene, bad_url, 0), SULFUR_STATUS_TRANSFER_FAILED);
+    assert_string_equal(scene.diagnostic.reason, "HTTP 404");
+    gltf_remote_close(&scene);
+
+    unsigned polls = 0;
+    scene.cancelled = cancel_scene;
+    scene.cancel_user = &polls;
+    snprintf(bad_url, sizeof(bad_url), "http://127.0.0.1:%u/slow", local->port);
+    assert_int_equal(gltf_remote_open(&scene, bad_url, 0), SULFUR_STATUS_RESOURCE_BUSY);
+    gltf_remote_close(&scene);
+
+    gltf_catalog_destroy(&catalog);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -721,8 +962,10 @@ int main(void)
         cmocka_unit_test_setup_teardown(test_limits, server_start, server_stop),
         cmocka_unit_test_setup_teardown(test_cancel, server_start, server_stop),
         cmocka_unit_test_setup_teardown(test_redirects, server_start, server_stop),
+        cmocka_unit_test_setup_teardown(test_asset_http_cache, server_start, server_stop),
         cmocka_unit_test_setup_teardown(test_x3d_remote, server_start, server_stop),
         cmocka_unit_test_setup_teardown(test_x3d_remote_reload, server_start, server_stop),
+        cmocka_unit_test_setup_teardown(test_gltf_remote, server_start, server_stop),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

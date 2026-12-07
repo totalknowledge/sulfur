@@ -87,15 +87,33 @@ static sulfur_status load_consumer_resource(const char *source, const char *url,
     return resource->size <= limit ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_INVALID_RANGE;
 }
 
+static sulfur_status load_consumer_image(void *user)
+{
+    return sulfur_image_load("consumer://fixture/image", NULL, user);
+}
+
+static sulfur_status load_consumer_scene(void *user)
+{
+    return sulfur_scene_load("consumer://fixture/scene", user);
+}
+
 static void check_scene_document(void)
 {
     assert(sulfur_asset_provider_register("consumer", load_consumer_resource, NULL) == SULFUR_STATUS_SUCCESS);
-    sulfur_image *image;
-    assert(sulfur_image_load("consumer://fixture/image", NULL, &image) == SULFUR_STATUS_SUCCESS);
+    sulfur_asset_cache *cache;
+    assert(sulfur_asset_cache_create(0, &cache) == SULFUR_STATUS_SUCCESS);
+    sulfur_image *image, *same_image;
+    assert(sulfur_asset_cache_run(cache, load_consumer_image, &image) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_asset_cache_run(cache, load_consumer_image, &same_image) == SULFUR_STATUS_SUCCESS);
+    assert(image == same_image);
+    sulfur_image_destroy(same_image);
     sulfur_image_destroy(image);
-    sulfur_scene_document *document;
-    assert(sulfur_scene_load("consumer://fixture/scene", &document) ==
-        SULFUR_STATUS_SUCCESS);
+    sulfur_scene_document *document, *same_scene;
+    assert(sulfur_asset_cache_run(cache, load_consumer_scene, &document) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_asset_cache_run(cache, load_consumer_scene, &same_scene) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_scene_document_get_scene(document) == sulfur_scene_document_get_scene(same_scene));
+    sulfur_scene_document_destroy(same_scene);
+    sulfur_asset_cache_destroy(cache);
     assert(sulfur_asset_provider_unregister("consumer") == SULFUR_STATUS_SUCCESS);
     sulfur_scene_document_info info;
     assert(sulfur_scene_document_get_info(document, &info) == SULFUR_STATUS_SUCCESS);

@@ -221,7 +221,8 @@ sulfur_status sulfur_compute_prepare_with_images(sulfur_compute_program *program
         .pCode = program->words,
     };
     VkShaderModule shader = VK_NULL_HANDLE;
-    result = vkCreateShaderModule(device->logical, &shader_info, NULL, &shader);
+    struct sulfur_cache_entry *shader_entry = NULL;
+    result = sulfur_device_acquire_shader(device, &shader_info, &shader, &shader_entry);
     if (result == VK_SUCCESS) {
         const VkComputePipelineCreateInfo pipeline_info = {
             .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
@@ -233,11 +234,11 @@ sulfur_status sulfur_compute_prepare_with_images(sulfur_compute_program *program
             },
             .layout = created->layout,
         };
-        result = vkCreateComputePipelines(device->logical, VK_NULL_HANDLE, 1U,
+        result = vkCreateComputePipelines(device->logical, sulfur_device_pipeline_cache(device), 1U,
                                            &pipeline_info, NULL, &created->handle);
     }
     if (shader != VK_NULL_HANDLE) {
-        vkDestroyShaderModule(device->logical, shader, NULL);
+        sulfur_device_release_shader(device, shader, shader_entry);
     }
     if (result != VK_SUCCESS) {
         (void)sulfur_compute_pipeline_destroy(created);

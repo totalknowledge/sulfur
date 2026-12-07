@@ -170,3 +170,35 @@ cc_binary(
     linkopts = ["-lpthread"],
     visibility = ["//examples:__pkg__", "//tests/integration/graphics:__pkg__"],
 )
+
+cc_library(
+    name = "gltf_remote",
+    srcs = ["gltf_remote.c"],
+    hdrs = ["gltf_remote.h"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    visibility = ["//tests/unit:__pkg__"],
+    deps = ["//:sulfur_format_scene_document", "//:sulfur_network"],
+)
+
+cc_binary(
+    name = "gltf",
+    srcs = ["gltf.c", "gallery_arrows.h"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = [
+        ":gltf_remote",
+        "//:sulfur_animation",
+        "//:sulfur_event",
+        "//:sulfur_format_scene_document",
+        "//:sulfur_format_visual",
+        "//:sulfur_graphics",
+        "//:sulfur_graphics_scene",
+        "//:sulfur_input",
+        "//:sulfur_math_native",
+        "//:sulfur_network",
+        "//:sulfur_ui",
+        "//:sulfur_window",
+        "//tests/integration:visual_options",
+    ],
+    linkopts = ["-lm", "-lpthread"],
+    visibility = ["//examples:__pkg__", "//tests/integration/graphics:__pkg__"],
+)

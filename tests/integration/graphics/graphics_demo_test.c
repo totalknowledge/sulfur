@@ -166,6 +166,37 @@ static int x3d_network(int argc, char **argv, const char *runfiles)
     return 0;
 }
 
+static int gltf_network(int argc, char **argv, const char *runfiles)
+{
+    const char *display = getenv("SULFUR_TEST_WAYLAND_DISPLAY");
+    if (display == NULL) {
+        display = getenv("WAYLAND_DISPLAY");
+    }
+    char demo[PATH_MAX];
+    if (argc != 3 || !example_path(runfiles, argv[2], demo) || !native_environment(display)) {
+        fputs("glTF network integration needs a Wayland display.\n", stderr);
+        return 1;
+    }
+    const char *const models[] = {"DamagedHelmet", "BoxAnimated", "MaterialsVariantsShoe"};
+    for (size_t i = 0; i < sizeof(models) / sizeof(*models); ++i) {
+        FILE *trace = tmpfile();
+        if (trace == NULL) {
+            return 1;
+        }
+        char *args[] = {demo, "--model", (char *)models[i], "--frames", "3", NULL};
+        const bool passed = run_case(demo, args, 0, trace) && submitted_buffers(trace);
+        if (!passed) {
+            print_diagnostics(trace);
+        }
+        fclose(trace);
+        if (!passed) {
+            fprintf(stderr, "Remote glTF model %s failed.\n", models[i]);
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static int visual_suite(int argc, char **argv, const char *runfiles)
 {
     if (unsetenv("WAYLAND_SOCKET") != 0 || unsetenv("DISPLAY") != 0) {
@@ -254,6 +285,9 @@ int main(int argc, char **argv)
     }
     if (strcmp(argv[1], "--x3d-network") == 0) {
         return x3d_network(argc, argv, runfiles);
+    }
+    if (strcmp(argv[1], "--gltf-network") == 0) {
+        return gltf_network(argc, argv, runfiles);
     }
     char demo[PATH_MAX];
     if (argc != 2 || !example_path(runfiles, argv[1], demo)) {

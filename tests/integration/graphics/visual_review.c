@@ -22,6 +22,7 @@ static const char *const reviews[] = {
     "examples/graphics/obj",
     "examples/graphics/fbx",
     "examples/graphics/x3d",
+    "examples/graphics/gltf",
     "examples/graphics/images",
     "examples/graphics/geometry",
     "examples/ui/buttons",

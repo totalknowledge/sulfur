@@ -968,6 +968,17 @@ static sulfur_status read_file(obj_parser *parser, int fd, size_t limit, sulfur_
 {
     const size_t available = parser->config.max_retained_bytes - parser->bytes;
     if (limit > available) limit = available;
+    if (asset_cache_active()) {
+        sulfur_asset_resource cached;
+        sulfur_asset_diagnostic diagnostic = {0};
+        const sulfur_status status = asset_file_resource_cached(fd, NULL, limit, true, NULL, &cached, &diagnostic);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            *resource = (sulfur_obj_resource){cached.data, cached.size, cached.release, cached.user};
+        } else {
+            return fail(parser, status, diagnostic.reason);
+        }
+        return status;
+    }
     void *data;
     size_t size;
     const asset_read_error result = asset_read_file(fd,limit,true,&data,&size);
@@ -1261,8 +1272,10 @@ static sulfur_status load_image(obj_parser *parser, sulfur_mesh_map *map)
     if (limit < 4U || parser->config.max_image_dimension == 0) {
         status = SULFUR_STATUS_INVALID_RANGE;
     } else {
-        status = sulfur_image_decode_memory(resource.data, resource.size,
-            parser->config.max_image_dimension, limit / 4U, &image);
+        const sulfur_asset_resource shared = {resource.data, resource.size, resource.release, resource.user};
+        const sulfur_image_limits limits = {.max_dimension = parser->config.max_image_dimension,
+            .max_pixels = limit / 4U};
+        status = asset_image_decode_memory_resource(&shared, &limits, &image);
     }
     if (profile != NULL) {
         profile->decode_ns += obj_time() - start;
