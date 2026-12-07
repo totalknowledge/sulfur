@@ -108,7 +108,7 @@ cc_test(
     name = "gltf_test",
     srcs = ["gltf_test.c"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    deps = ["//:sulfur_format_asset", "//:sulfur_format_gltf", "//:sulfur_format_model", "@cmocka//:cmocka"],
+    deps = ["//:sulfur_animation", "//:sulfur_format_asset", "//:sulfur_format_gltf", "//:sulfur_format_model", "@cmocka//:cmocka"],
 )
 
 cc_test(

@@ -2,6 +2,7 @@
 #include "dispatch.h"
 
 #include <sulfur/animation.h>
+#include <sulfur/math/arithmetic.h>
 
 #include <float.h>
 #include <math.h>
@@ -51,17 +52,139 @@ static size_t morph_count(const cgltf_mesh *mesh)
     return mesh != NULL && mesh->primitives_count != 0 ? mesh->primitives[0].targets_count : 0;
 }
 
-static size_t animation_channel_width(const cgltf_animation_channel *channel, const uint32_t *definitions,
-    const cgltf_data *data)
+static bool unit_f32(float x)
 {
-    if (channel->target_node == NULL || definitions[channel->target_node - data->nodes] == UINT32_MAX) return 0;
-    const size_t count = channel->target_path == cgltf_animation_path_type_weights ?
-        morph_count(channel->target_node->mesh) : 0;
-    return count != 0 ? count : 1;
+    return x >= 0.f && x <= 1.f;
+}
+
+static bool valid_pointer_keyframe(const cgltf_data *data, const gltf_pointer_target *resolved, sulfur_vec4f value)
+{
+    if (resolved->kind == GLTF_POINTER_CAMERA_PROPERTY) {
+        const bool ortho = data->cameras[resolved->index].type == cgltf_camera_type_orthographic;
+        switch (resolved->appearance_property) {
+        case SULFUR_ANIMATION_CAMERA_FOV: return value.x > 0.f && value.x < SULFUR_MATH_PI_F32;
+        case SULFUR_ANIMATION_CAMERA_ASPECT: return isfinite(value.x) && value.x > 0.f;
+        case SULFUR_ANIMATION_CAMERA_NEAR_PLANE: return isfinite(value.x) && (ortho ? value.x >= 0.f : value.x > 0.f);
+        case SULFUR_ANIMATION_CAMERA_FAR_PLANE: return isfinite(value.x) && value.x > 0.f;
+        case SULFUR_ANIMATION_CAMERA_ORTHOGRAPHIC_MAGNIFICATION_X:
+        case SULFUR_ANIMATION_CAMERA_ORTHOGRAPHIC_MAGNIFICATION_Y:
+            return isfinite(value.x) && value.x != 0.f && fabsf(value.x) <= FLT_MAX * .5f;
+        default: return false;
+        }
+    }
+    if (resolved->kind == GLTF_POINTER_LIGHT_PROPERTY) {
+        switch (resolved->appearance_property) {
+        case SULFUR_ANIMATION_LIGHT_COLOR:
+            return unit_f32(value.x) && unit_f32(value.y) && unit_f32(value.z);
+        case SULFUR_ANIMATION_LIGHT_INTENSITY:
+        case SULFUR_ANIMATION_LIGHT_RANGE:
+            return isfinite(value.x) && value.x >= 0.f;
+        case SULFUR_ANIMATION_LIGHT_INNER_CONE:
+        case SULFUR_ANIMATION_LIGHT_OUTER_CONE:
+            return isfinite(value.x) && value.x >= 0.f && value.x <= SULFUR_MATH_PI_F32 * .5f;
+        default: return false;
+        }
+    }
+    if (resolved->kind == GLTF_POINTER_MATERIAL_PROPERTY) {
+        switch (resolved->appearance_property) {
+        case SULFUR_ANIMATION_MATERIAL_BASE_COLOR:
+            return unit_f32(value.x) && unit_f32(value.y) && unit_f32(value.z) && unit_f32(value.w);
+        case SULFUR_ANIMATION_MATERIAL_EMISSIVE_COLOR:
+        case SULFUR_ANIMATION_MATERIAL_SHEEN_COLOR:
+        case SULFUR_ANIMATION_MATERIAL_ATTENUATION_COLOR:
+            return unit_f32(value.x) && unit_f32(value.y) && unit_f32(value.z);
+        case SULFUR_ANIMATION_MATERIAL_SPECULAR_COLOR:
+            return isfinite(value.x) && value.x >= 0.f && isfinite(value.y) && value.y >= 0.f &&
+                isfinite(value.z) && value.z >= 0.f;
+        case SULFUR_ANIMATION_MATERIAL_METALLIC:
+        case SULFUR_ANIMATION_MATERIAL_ROUGHNESS:
+        case SULFUR_ANIMATION_MATERIAL_SPECULAR_STRENGTH:
+        case SULFUR_ANIMATION_MATERIAL_CLEARCOAT:
+        case SULFUR_ANIMATION_MATERIAL_CLEARCOAT_ROUGHNESS:
+        case SULFUR_ANIMATION_MATERIAL_SHEEN_ROUGHNESS:
+        case SULFUR_ANIMATION_MATERIAL_ANISOTROPY:
+        case SULFUR_ANIMATION_MATERIAL_TRANSMISSION:
+        case SULFUR_ANIMATION_MATERIAL_IRIDESCENCE:
+        case SULFUR_ANIMATION_MATERIAL_OCCLUSION_STRENGTH:
+            return unit_f32(value.x);
+        case SULFUR_ANIMATION_MATERIAL_IOR:
+        case SULFUR_ANIMATION_MATERIAL_IRIDESCENCE_IOR:
+            return isfinite(value.x) && (value.x == 0.f || value.x >= 1.f);
+        case SULFUR_ANIMATION_MATERIAL_EMISSIVE_INTENSITY:
+        case SULFUR_ANIMATION_MATERIAL_THICKNESS:
+        case SULFUR_ANIMATION_MATERIAL_ATTENUATION_DISTANCE:
+        case SULFUR_ANIMATION_MATERIAL_IRIDESCENCE_THICKNESS_MIN:
+        case SULFUR_ANIMATION_MATERIAL_IRIDESCENCE_THICKNESS_MAX:
+        case SULFUR_ANIMATION_MATERIAL_DISPERSION:
+        case SULFUR_ANIMATION_MATERIAL_ALPHA_CUTOFF:
+            return isfinite(value.x) && value.x >= 0.f;
+        case SULFUR_ANIMATION_MATERIAL_NORMAL_STRENGTH:
+        case SULFUR_ANIMATION_MATERIAL_CLEARCOAT_NORMAL_STRENGTH:
+        case SULFUR_ANIMATION_MATERIAL_ANISOTROPY_ROTATION:
+            return isfinite(value.x);
+        default: return false;
+        }
+    }
+    if (resolved->kind == GLTF_POINTER_TEXTURE_TRANSFORM) {
+        return resolved->texture_property == SULFUR_ANIMATION_TEXTURE_ROTATION ?
+            isfinite(value.x) : (isfinite(value.x) && isfinite(value.y));
+    }
+    return true;
+}
+
+static size_t animation_channel_layout(const cgltf_animation_channel *channel, const uint32_t *definitions,
+    const scene_node_entry *order, const uint32_t *camera_indices, const uint32_t *light_indices,
+    const sulfur_gltf_document *document, gltf_pointer_target *resolved, size_t *copies)
+{
+    const cgltf_data *data = document->parsed;
+    *copies = 1U;
+    if (resolved != NULL) *resolved = (gltf_pointer_target){0};
+    if (channel->target_path == cgltf_animation_path_type_pointer) {
+        gltf_pointer_target local;
+        if (gltf_resolve_animation_pointer(data, channel, &local) != SULFUR_STATUS_SUCCESS) return 0U;
+        if (resolved != NULL) *resolved = local;
+        switch (local.kind) {
+        case GLTF_POINTER_NODE_TRANSLATION:
+        case GLTF_POINTER_NODE_ROTATION:
+        case GLTF_POINTER_NODE_SCALE:
+            return definitions[local.index] == UINT32_MAX ? 0U : 1U;
+        case GLTF_POINTER_NODE_WEIGHTS: {
+            if (definitions[local.index] == UINT32_MAX) return 0U;
+            const cgltf_node *node = &data->nodes[local.index];
+            const size_t count = morph_count(node->mesh);
+            if (count == 0U) return 0U;
+            if (node->has_mesh_gpu_instancing) {
+                *copies = order[definitions[local.index]].instance_count;
+            }
+            return count;
+        }
+        case GLTF_POINTER_CAMERA_PROPERTY:
+            return camera_indices != NULL && camera_indices[local.index] != 0U ? 1U : 0U;
+        case GLTF_POINTER_LIGHT_PROPERTY:
+            return light_indices != NULL && light_indices[local.index] != 0U ? 1U : 0U;
+        case GLTF_POINTER_MATERIAL_PROPERTY:
+            return document->images != NULL && local.index < document->images->material_count ? 1U : 0U;
+        case GLTF_POINTER_TEXTURE_TRANSFORM:
+            if (document->images == NULL || local.index >= document->images->material_count) return 0U;
+            *copies = local.has_secondary_texture ? 2U : 1U;
+            return 1U;
+        default: return 0U;
+        }
+    }
+    if (channel->target_node == NULL || definitions[channel->target_node - data->nodes] == UINT32_MAX) return 0U;
+    if (channel->target_path == cgltf_animation_path_type_weights) {
+        const size_t count = morph_count(channel->target_node->mesh);
+        if (count != 0U && channel->target_node->has_mesh_gpu_instancing) {
+            *copies = order[definitions[channel->target_node - data->nodes]].instance_count;
+        }
+        return count != 0U ? count : 1U;
+    }
+    return 1U;
 }
 
 static sulfur_status read_animation_channel(const scene_storage *storage, const cgltf_animation_channel *channel,
-    uint32_t definition, size_t width, sulfur_animation_clip *clip, sulfur_animation_track *tracks)
+    const gltf_pointer_target *resolved, uint32_t target_index, size_t width, sulfur_animation_clip *clip,
+    sulfur_animation_track *tracks)
 {
     const cgltf_animation_sampler *sampler = channel->sampler;
     const cgltf_accessor *input = sampler->input, *output = sampler->output;
@@ -69,19 +192,55 @@ static sulfur_status read_animation_channel(const scene_storage *storage, const 
     const sulfur_animation_interpolation mode = cubic ? SULFUR_ANIMATION_CUBIC :
         sampler->interpolation == cgltf_interpolation_type_step ? SULFUR_ANIMATION_STEP : SULFUR_ANIMATION_LINEAR;
     sulfur_animation_target target;
-    switch (channel->target_path) {
-    case cgltf_animation_path_type_translation: target = SULFUR_ANIMATION_TRANSLATION; break;
-    case cgltf_animation_path_type_scale: target = SULFUR_ANIMATION_SCALE; break;
-    case cgltf_animation_path_type_rotation: target = SULFUR_ANIMATION_ROTATION; break;
-    case cgltf_animation_path_type_weights:
-        if (morph_count(channel->target_node->mesh) == 0) return SULFUR_STATUS_INVALID_ARGUMENT;
-        target = SULFUR_ANIMATION_MORPH;
-        break;
-    default: return SULFUR_STATUS_UNSUPPORTED;
+    sulfur_animation_appearance_target appearance_target = SULFUR_ANIMATION_SHARED_MATERIAL;
+    sulfur_animation_appearance_property appearance_property = SULFUR_ANIMATION_MATERIAL_COLOR;
+    sulfur_animation_texture_binding texture_binding = SULFUR_ANIMATION_TEXTURE_DIFFUSE;
+    sulfur_animation_texture_property texture_property = SULFUR_ANIMATION_TEXTURE_OFFSET;
+    const bool pointer = resolved != NULL && resolved->kind != GLTF_POINTER_NONE;
+    if (pointer) {
+        switch (resolved->kind) {
+        case GLTF_POINTER_NODE_TRANSLATION: target = SULFUR_ANIMATION_TRANSLATION; break;
+        case GLTF_POINTER_NODE_ROTATION: target = SULFUR_ANIMATION_ROTATION; break;
+        case GLTF_POINTER_NODE_SCALE: target = SULFUR_ANIMATION_SCALE; break;
+        case GLTF_POINTER_NODE_WEIGHTS: target = SULFUR_ANIMATION_MORPH; break;
+        case GLTF_POINTER_CAMERA_PROPERTY:
+            target = SULFUR_ANIMATION_APPEARANCE;
+            appearance_target = SULFUR_ANIMATION_SHARED_CAMERA;
+            appearance_property = resolved->appearance_property;
+            break;
+        case GLTF_POINTER_LIGHT_PROPERTY:
+            target = SULFUR_ANIMATION_APPEARANCE;
+            appearance_target = SULFUR_ANIMATION_SHARED_LIGHT;
+            appearance_property = resolved->appearance_property;
+            break;
+        case GLTF_POINTER_MATERIAL_PROPERTY:
+            target = SULFUR_ANIMATION_APPEARANCE;
+            appearance_target = SULFUR_ANIMATION_SHARED_MATERIAL;
+            appearance_property = resolved->appearance_property;
+            break;
+        case GLTF_POINTER_TEXTURE_TRANSFORM:
+            target = SULFUR_ANIMATION_TEXTURE_TRANSFORM;
+            appearance_target = SULFUR_ANIMATION_SHARED_MATERIAL;
+            texture_binding = resolved->texture_binding;
+            texture_property = resolved->texture_property;
+            break;
+        default: return SULFUR_STATUS_UNSUPPORTED;
+        }
+    } else {
+        switch (channel->target_path) {
+        case cgltf_animation_path_type_translation: target = SULFUR_ANIMATION_TRANSLATION; break;
+        case cgltf_animation_path_type_scale: target = SULFUR_ANIMATION_SCALE; break;
+        case cgltf_animation_path_type_rotation: target = SULFUR_ANIMATION_ROTATION; break;
+        case cgltf_animation_path_type_weights:
+            if (morph_count(channel->target_node->mesh) == 0) return SULFUR_STATUS_INVALID_ARGUMENT;
+            target = SULFUR_ANIMATION_MORPH;
+            break;
+        default: return SULFUR_STATUS_UNSUPPORTED;
+        }
     }
     const size_t parts = cubic ? 3 : 1;
     if (input->count < (cubic ? 2U : 1U) || input->count > UINT32_MAX ||
-        (target != SULFUR_ANIMATION_MORPH && channel->target_node->has_matrix) ||
+        (!pointer && target != SULFUR_ANIMATION_MORPH && channel->target_node->has_matrix) ||
         output->count % parts != 0 || output->count / parts % width != 0 ||
         output->count / parts / width != input->count) return SULFUR_STATUS_INVALID_ARGUMENT;
     void *memory;
@@ -89,8 +248,13 @@ static sulfur_status read_animation_channel(const scene_storage *storage, const 
     if (status != SULFUR_STATUS_SUCCESS) return status;
     sulfur_animation_key *keys = memory;
     for (size_t i = 0; i < width; ++i) {
-        tracks[i] = (sulfur_animation_track){.target = target, .index = definition, .channel = (uint32_t)i,
-            .keys = keys + i * input->count, .key_count = (uint32_t)input->count, .scope = SULFUR_ANIMATION_DEFINITION};
+        tracks[i] = (sulfur_animation_track){
+            .target = target, .index = target_index, .channel = (uint32_t)i,
+            .keys = keys + i * input->count, .key_count = (uint32_t)input->count,
+            .scope = SULFUR_ANIMATION_DEFINITION,
+            .appearance_target = appearance_target, .appearance_property = appearance_property,
+            .texture_binding = texture_binding, .texture_property = texture_property,
+        };
     }
     float previous = -1;
     const size_t components = cgltf_num_components(output->type);
@@ -109,6 +273,9 @@ static sulfur_status read_animation_channel(const scene_storage *storage, const 
                 status = read_floats(storage->document, output, (i * parts + part) * width + j, 1,
                     value, components);
                 if (status != SULFUR_STATUS_SUCCESS) return status;
+                for (size_t c = 0; c < components; ++c) {
+                    if (!isfinite(value[c])) return SULFUR_STATUS_INVALID_ARGUMENT;
+                }
                 *destination[cubic ? part : 1] = (sulfur_vec4f){value[0], value[1], value[2], value[3]};
             }
             if (target == SULFUR_ANIMATION_ROTATION) {
@@ -117,6 +284,8 @@ static sulfur_status read_animation_channel(const scene_storage *storage, const 
                     (sulfur_quatf){key->value.x, key->value.y, key->value.z, key->value.w}, &rotation);
                 if (status != SULFUR_STATUS_SUCCESS) return status;
                 key->value = (sulfur_vec4f){rotation.x, rotation.y, rotation.z, rotation.w};
+            } else if (pointer && !valid_pointer_keyframe(storage->document->parsed, resolved, key->value)) {
+                return SULFUR_STATUS_INVALID_ARGUMENT;
             }
             if (j % 1024 == 0) {
                 status = gltf_checkpoint(storage->document, storage->diagnostic);
@@ -129,7 +298,7 @@ static sulfur_status read_animation_channel(const scene_storage *storage, const 
 }
 
 static sulfur_status add_animations(const scene_storage *storage, const uint32_t *definitions,
-    const scene_node_entry *order)
+    const scene_node_entry *order, const uint32_t *camera_indices, const uint32_t *light_indices)
 {
     const cgltf_data *data = storage->document->parsed;
     if (data->animations_count > UINT32_MAX) return SULFUR_STATUS_INVALID_RANGE;
@@ -140,12 +309,9 @@ static sulfur_status add_animations(const scene_storage *storage, const uint32_t
         size_t track_count = 0;
         for (size_t j = 0; j < source->channels_count; ++j) {
             const cgltf_animation_channel *channel = &source->channels[j];
-            const size_t width = animation_channel_width(channel, definitions, data);
             size_t copies = 1;
-            if (width != 0 && channel->target_path == cgltf_animation_path_type_weights &&
-                channel->target_node->has_mesh_gpu_instancing) {
-                copies = order[definitions[channel->target_node - data->nodes]].instance_count;
-            }
+            const size_t width = animation_channel_layout(channel, definitions, order, camera_indices, light_indices,
+                storage->document, NULL, &copies);
             if (copies != 0 && width > (UINT32_MAX - track_count) / copies) return SULFUR_STATUS_INVALID_RANGE;
             track_count += width * copies;
             if (j % 1024 == 0) {
@@ -174,25 +340,49 @@ static sulfur_status add_animations(const scene_storage *storage, const uint32_t
         clip->track_count = (uint32_t)track_count;
         for (size_t j = 0; j < source->channels_count; ++j) {
             const cgltf_animation_channel *channel = &source->channels[j];
-            const size_t width = animation_channel_width(channel, definitions, data);
+            gltf_pointer_target resolved;
+            size_t copies = 1;
+            const size_t width = animation_channel_layout(channel, definitions, order, camera_indices, light_indices,
+                storage->document, &resolved, &copies);
             if (width == 0) continue;
-            uint32_t definition = definitions[channel->target_node - data->nodes], copies = 1;
-            if (channel->target_path == cgltf_animation_path_type_weights && channel->target_node->has_mesh_gpu_instancing) {
-                copies = order[definition].instance_count;
-                definition = order[definition].first_instance;
+            uint32_t target_index = 0U;
+            if (resolved.kind == GLTF_POINTER_NONE) {
+                target_index = definitions[channel->target_node - data->nodes];
+                if (channel->target_path == cgltf_animation_path_type_weights &&
+                    channel->target_node->has_mesh_gpu_instancing) {
+                    target_index = order[target_index].first_instance;
+                }
+            } else if (resolved.kind <= GLTF_POINTER_NODE_WEIGHTS) {
+                target_index = definitions[resolved.index];
+                if (resolved.kind == GLTF_POINTER_NODE_WEIGHTS && data->nodes[resolved.index].has_mesh_gpu_instancing) {
+                    target_index = order[target_index].first_instance;
+                }
+            } else if (resolved.kind == GLTF_POINTER_CAMERA_PROPERTY) {
+                target_index = camera_indices[resolved.index] - 1U;
+            } else if (resolved.kind == GLTF_POINTER_LIGHT_PROPERTY) {
+                target_index = light_indices[resolved.index] - 1U;
+            } else {
+                target_index = (uint32_t)resolved.index;
             }
-            status = read_animation_channel(storage, channel, definition, width, clip, tracks);
+            status = read_animation_channel(storage, channel, resolved.kind != GLTF_POINTER_NONE ? &resolved : NULL,
+                target_index, width, clip, tracks);
             if (status != SULFUR_STATUS_SUCCESS) {
                 if (storage->diagnostic->asset.status != SULFUR_STATUS_SUCCESS) return status;
                 return gltf_failure(storage->diagnostic, SULFUR_GLTF_DIAGNOSTIC_CONVERSION, i,
-                    "animations.channels", status == SULFUR_STATUS_INVALID_RANGE ? SULFUR_ASSET_AGGREGATE_LIMIT :
+                    resolved.kind != GLTF_POINTER_NONE ? "KHR_animation_pointer" : "animations.channels",
+                    status == SULFUR_STATUS_INVALID_RANGE ? SULFUR_ASSET_AGGREGATE_LIMIT :
                     SULFUR_ASSET_FAILURE_NONE, status, "Cannot convert animation channel to a Scene track");
             }
-            for (uint32_t instance = 1; instance < copies; ++instance) {
-                sulfur_animation_track *copy = tracks + (size_t)instance * width;
-                memcpy(copy, tracks, width * sizeof(*copy));
-                for (size_t weight = 0; weight < width; ++weight) {
-                    copy[weight].index += instance;
+            if (resolved.kind == GLTF_POINTER_TEXTURE_TRANSFORM && resolved.has_secondary_texture) {
+                tracks[1] = tracks[0];
+                tracks[1].texture_binding = resolved.secondary_texture_binding;
+            } else {
+                for (size_t instance = 1; instance < copies; ++instance) {
+                    sulfur_animation_track *copy = tracks + instance * width;
+                    memcpy(copy, tracks, width * sizeof(*copy));
+                    for (size_t weight = 0; weight < width; ++weight) {
+                        copy[weight].index += (uint32_t)instance;
+                    }
                 }
             }
             tracks += width * copies;
@@ -833,6 +1023,7 @@ static void release_sources(void *owned)
 
 static sulfur_status retain_sources(sulfur_scene *scene, const sulfur_gltf_document *document,
     size_t selection, const scene_node_entry *order, size_t count, const uint32_t *definitions,
+    const uint32_t *camera_indices, const uint32_t *light_indices,
     size_t retained, sulfur_gltf_diagnostic *diagnostic, const sulfur_gltf_scene_sources **out)
 {
     const cgltf_data *data = document->parsed;
@@ -846,8 +1037,9 @@ static sulfur_status retain_sources(sulfur_scene *scene, const sulfur_gltf_docum
     for (size_t i = 0; i < data->animations_count; ++i) {
         const cgltf_animation *animation = &data->animations[i];
         for (size_t j = 0; j < animation->channels_count; ++j) {
-            const cgltf_node *target = animation->channels[j].target_node;
-            if (target != NULL && definitions[target - data->nodes] != UINT32_MAX) {
+            size_t copies = 1U;
+            if (animation_channel_layout(&animation->channels[j], definitions, order, camera_indices, light_indices,
+                document, NULL, &copies) != 0U) {
                 if (channels == channel_limit) {
                     return SULFUR_STATUS_INVALID_RANGE;
                 }
@@ -880,8 +1072,9 @@ static sulfur_status retain_sources(sulfur_scene *scene, const sulfur_gltf_docum
     for (size_t i = 0; i < data->animations_count && channel < channels; ++i) {
         const cgltf_animation *animation = &data->animations[i];
         for (size_t j = 0; j < animation->channels_count; ++j) {
-            const cgltf_node *target = animation->channels[j].target_node;
-            if (target == NULL || definitions[target - data->nodes] == UINT32_MAX) {
+            size_t copies = 1U;
+            if (animation_channel_layout(&animation->channels[j], definitions, order, camera_indices, light_indices,
+                document, NULL, &copies) == 0U) {
                 continue;
             }
             sulfur_gltf_scene_source_channel *source = &tables->channels[channel];
@@ -1111,10 +1304,13 @@ static sulfur_status build_scene(const sulfur_gltf_document *document, size_t se
                 status, "Cannot publish material variant bindings for the selected Scene");
         }
     }
-    if (status == SULFUR_STATUS_SUCCESS) status = add_animations(&storage, definitions, order);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = add_animations(&storage, definitions, order, camera_indices, light_indices);
+    }
     const sulfur_gltf_scene_sources *metadata = NULL;
     if (status == SULFUR_STATUS_SUCCESS && sources != NULL) {
-        status = retain_sources(scene, document, selection, order, count, definitions, retained, diagnostic, &metadata);
+        status = retain_sources(scene, document, selection, order, count, definitions, camera_indices, light_indices,
+            retained, diagnostic, &metadata);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         status = gltf_checkpoint(document, diagnostic);

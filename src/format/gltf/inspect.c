@@ -48,7 +48,8 @@ void gltf_inspect(sulfur_gltf_document *document, sulfur_gltf_format format)
                 strcmp(extension, "KHR_materials_volume") == 0 ||
                 strcmp(extension, "KHR_materials_iridescence") == 0 ||
                 strcmp(extension, "KHR_materials_dispersion") == 0 ||
-                strcmp(extension, "KHR_materials_variants") == 0) {
+                strcmp(extension, "KHR_materials_variants") == 0 ||
+                strcmp(extension, "KHR_animation_pointer") == 0) {
                 continue;
             }
             gltf_failure(&document->warning, SULFUR_GLTF_DIAGNOSTIC_EXTENSION, i,
@@ -215,6 +216,7 @@ sulfur_status sulfur_gltf_get_animation_channel(const sulfur_gltf_document *docu
     case cgltf_animation_path_type_rotation: path = SULFUR_GLTF_ROTATION; break;
     case cgltf_animation_path_type_scale: path = SULFUR_GLTF_SCALE; break;
     case cgltf_animation_path_type_weights: path = SULFUR_GLTF_WEIGHTS; break;
+    case cgltf_animation_path_type_pointer: path = SULFUR_GLTF_POINTER; break;
     default: return SULFUR_STATUS_UNSUPPORTED;
     }
     if (source->sampler == NULL || source->sampler->input == NULL || source->sampler->output == NULL) {

@@ -1,6 +1,7 @@
 #ifndef SULFUR_GLTF_INTERNAL_H
 #define SULFUR_GLTF_INTERNAL_H
 
+#include <sulfur/animation.h>
 #include <sulfur/format/gltf.h>
 
 #include <cgltf.h>
@@ -77,6 +78,32 @@ sulfur_gltf_component_type gltf_component(cgltf_component_type type);
 sulfur_status gltf_node_transform(const cgltf_node *source, sulfur_scene_node *node);
 void gltf_inspect(sulfur_gltf_document *document, sulfur_gltf_format format);
 
+typedef enum gltf_pointer_kind {
+    GLTF_POINTER_NONE,
+    GLTF_POINTER_NODE_TRANSLATION,
+    GLTF_POINTER_NODE_ROTATION,
+    GLTF_POINTER_NODE_SCALE,
+    GLTF_POINTER_NODE_WEIGHTS,
+    GLTF_POINTER_CAMERA_PROPERTY,
+    GLTF_POINTER_LIGHT_PROPERTY,
+    GLTF_POINTER_MATERIAL_PROPERTY,
+    GLTF_POINTER_TEXTURE_TRANSFORM,
+} gltf_pointer_kind;
+
+typedef struct gltf_pointer_target {
+    gltf_pointer_kind kind;
+    size_t index;
+    cgltf_type expected_type;
+    sulfur_animation_appearance_property appearance_property;
+    sulfur_animation_texture_binding texture_binding;
+    sulfur_animation_texture_binding secondary_texture_binding;
+    bool has_secondary_texture;
+    sulfur_animation_texture_property texture_property;
+} gltf_pointer_target;
+
+bool gltf_channel_has_pointer_extension(const cgltf_animation_channel *channel);
+sulfur_status gltf_resolve_animation_pointer(const cgltf_data *data, const cgltf_animation_channel *channel,
+    gltf_pointer_target *target);
 bool gltf_json_valid(const void *data, size_t size, const asset_deadline *deadline);
 
 #endif

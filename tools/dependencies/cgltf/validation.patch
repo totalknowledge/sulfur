@@ -1,6 +1,14 @@
 --- a/cgltf.h
 +++ b/cgltf.h
-@@ -477,1 +477,1 @@
+@@ -226,6 +226,7 @@
+ 	cgltf_animation_path_type_translation,
+ 	cgltf_animation_path_type_rotation,
+ 	cgltf_animation_path_type_scale,
+ 	cgltf_animation_path_type_weights,
++	cgltf_animation_path_type_pointer,
+ 	cgltf_animation_path_type_max_enum
+ } cgltf_animation_path_type;
+@@ -477,1 +478,1 @@
 -	cgltf_float ior;
 +	double ior;
 @@ -596,0 +597,2 @@
@@ -342,7 +350,17 @@
  			}
  			out_buffer_view->type = (cgltf_buffer_view_type)type;
  			++i;
-@@ -6686,4 +6822,0 @@
+@@ -6062,5 +6199,9 @@
+ 					else if (cgltf_json_strcmp(tokens+i, json_chunk, "weights") == 0)
+ 					{
+ 						out_channel->target_path = cgltf_animation_path_type_weights;
+ 					}
++					else if (cgltf_json_strcmp(tokens+i, json_chunk, "pointer") == 0)
++					{
++						out_channel->target_path = cgltf_animation_path_type_pointer;
++					}
+ 					++i;
+@@ -6686,4 +6827,0 @@
 -				for (cgltf_size m = 0; m < data->meshes[i].primitives[j].draco_mesh_compression.attributes_count; ++m)
 -				{
 -					CGLTF_PTRFIXUP_REQ(data->meshes[i].primitives[j].draco_mesh_compression.attributes[m].data, data->accessors, data->accessors_count);

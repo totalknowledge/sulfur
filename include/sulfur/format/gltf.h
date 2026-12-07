@@ -127,6 +127,7 @@ typedef enum sulfur_gltf_animation_path {
     SULFUR_GLTF_ROTATION,
     SULFUR_GLTF_SCALE,
     SULFUR_GLTF_WEIGHTS,
+    SULFUR_GLTF_POINTER,
 } sulfur_gltf_animation_path;
 
 typedef struct sulfur_gltf_animation_channel {

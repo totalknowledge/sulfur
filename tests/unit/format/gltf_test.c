@@ -1,4 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
+#include <sulfur/animation.h>
 #include <sulfur/format/image.h>
 #include <sulfur/format/gltf.h>
 #include <sulfur/format/model.h>
@@ -1394,6 +1395,361 @@ static void test_asset_url_alternatives(void **state)
     assert_int_equal(sulfur_asset_transfer_scope_begin(&scope,1,&allowed),SULFUR_STATUS_INVALID_RANGE);
 }
 
+static void append_f32(uint8_t *buffer, size_t *offset, const float *values, size_t count)
+{
+    memcpy(buffer + *offset, values, count * sizeof(float));
+    *offset += count * sizeof(float);
+}
+
+static void test_animation_pointers(void **state)
+{
+    (void)state;
+    const struct {
+        const char *pointer;
+        const char *type;
+        unsigned components;
+        float a[4], b[4];
+    } channels[] = {
+        {"/nodes/0/translation", "VEC3", 3, {0, 0, 0, 0}, {2, 4, 6, 0}},
+        {"/nodes/0/rotation", "VEC4", 4, {0, 0, 0, 1}, {0, 1, 0, 0}},
+        {"/nodes/0/scale", "VEC3", 3, {1, 1, 1, 0}, {3, 3, 3, 0}},
+        {"/nodes/0/weights", "SCALAR", 1, {0, 0, 0, 0}, {.8f, 0, 0, 0}},
+        {"/cameras/0/perspective/yfov", "SCALAR", 1, {.6f, 0, 0, 0}, {1.4f, 0, 0, 0}},
+        {"/cameras/0/perspective/znear", "SCALAR", 1, {.1f, 0, 0, 0}, {2.f, 0, 0, 0}},
+        {"/cameras/0/perspective/zfar", "SCALAR", 1, {1.f, 0, 0, 0}, {10.f, 0, 0, 0}},
+        {"/cameras/0/perspective/aspectRatio", "SCALAR", 1, {1.f, 0, 0, 0}, {2.f, 0, 0, 0}},
+        {"/cameras/1/orthographic/xmag", "SCALAR", 1, {1.f, 0, 0, 0}, {-3.f, 0, 0, 0}},
+        {"/cameras/1/orthographic/ymag", "SCALAR", 1, {2.f, 0, 0, 0}, {4.f, 0, 0, 0}},
+        {"/cameras/1/orthographic/znear", "SCALAR", 1, {0.f, 0, 0, 0}, {1.f, 0, 0, 0}},
+        {"/cameras/1/orthographic/zfar", "SCALAR", 1, {5.f, 0, 0, 0}, {25.f, 0, 0, 0}},
+        {"/extensions/KHR_lights_punctual/lights/0/color", "VEC3", 3, {.2f, .4f, .6f, 0}, {.8f, .6f, .4f, 0}},
+        {"/extensions/KHR_lights_punctual/lights/0/intensity", "SCALAR", 1, {2.f, 0, 0, 0}, {10.f, 0, 0, 0}},
+        {"/extensions/KHR_lights_punctual/lights/0/range", "SCALAR", 1, {5.f, 0, 0, 0}, {15.f, 0, 0, 0}},
+        {"/extensions/KHR_lights_punctual/lights/0/spot/innerConeAngle", "SCALAR", 1, {.1f, 0, 0, 0}, {.5f, 0, 0, 0}},
+        {"/extensions/KHR_lights_punctual/lights/0/spot/outerConeAngle", "SCALAR", 1, {.2f, 0, 0, 0}, {.7f, 0, 0, 0}},
+        {"/materials/0/pbrMetallicRoughness/baseColorFactor", "VEC4", 4, {.2f, .4f, .6f, .8f}, {.6f, .8f, 1.f, .4f}},
+        {"/materials/0/pbrMetallicRoughness/metallicFactor", "SCALAR", 1, {.2f, 0, 0, 0}, {.8f, 0, 0, 0}},
+        {"/materials/0/pbrMetallicRoughness/roughnessFactor", "SCALAR", 1, {.3f, 0, 0, 0}, {.9f, 0, 0, 0}},
+        {"/materials/0/emissiveFactor", "VEC3", 3, {.1f, .2f, .3f, 0}, {.5f, .6f, .7f, 0}},
+        {"/materials/0/alphaCutoff", "SCALAR", 1, {.2f, 0, 0, 0}, {.8f, 0, 0, 0}},
+        {"/materials/0/normalTexture/scale", "SCALAR", 1, {.4f, 0, 0, 0}, {1.2f, 0, 0, 0}},
+        {"/materials/0/occlusionTexture/strength", "SCALAR", 1, {.2f, 0, 0, 0}, {.6f, 0, 0, 0}},
+        {"/materials/0/extensions/KHR_materials_emissive_strength/emissiveStrength", "SCALAR", 1, {1.f, 0, 0, 0}, {5.f, 0, 0, 0}},
+        {"/materials/0/extensions/KHR_materials_ior/ior", "SCALAR", 1, {1.5f, 0, 0, 0}, {2.5f, 0, 0, 0}},
+        {"/materials/0/extensions/KHR_materials_specular/specularFactor", "SCALAR", 1, {.2f, 0, 0, 0}, {.8f, 0, 0, 0}},
+        {"/materials/0/extensions/KHR_materials_specular/specularColorFactor", "VEC3", 3, {.2f, .4f, .6f, 0}, {.6f, .8f, 1.f, 0}},
+        {"/materials/0/extensions/KHR_materials_clearcoat/clearcoatFactor", "SCALAR", 1, {.2f, 0, 0, 0}, {.6f, 0, 0, 0}},
+        {"/materials/0/extensions/KHR_materials_clearcoat/clearcoatRoughnessFactor", "SCALAR", 1, {.1f, 0, 0, 0}, {.5f, 0, 0, 0}},
+        {"/materials/0/extensions/KHR_materials_clearcoat/clearcoatNormalTexture/scale", "SCALAR", 1, {.5f, 0, 0, 0}, {1.5f, 0, 0, 0}},
+        {"/materials/0/extensions/KHR_materials_sheen/sheenColorFactor", "VEC3", 3, {.2f, .1f, .4f, 0}, {.6f, .5f, .8f, 0}},
+        {"/materials/0/extensions/KHR_materials_sheen/sheenRoughnessFactor", "SCALAR", 1, {.3f, 0, 0, 0}, {.7f, 0, 0, 0}},
+        {"/materials/0/extensions/KHR_materials_anisotropy/anisotropyStrength", "SCALAR", 1, {.2f, 0, 0, 0}, {.8f, 0, 0, 0}},
+        {"/materials/0/extensions/KHR_materials_anisotropy/anisotropyRotation", "SCALAR", 1, {.5f, 0, 0, 0}, {1.5f, 0, 0, 0}},
+        {"/materials/0/extensions/KHR_materials_transmission/transmissionFactor", "SCALAR", 1, {.1f, 0, 0, 0}, {.9f, 0, 0, 0}},
+        {"/materials/0/extensions/KHR_materials_volume/thicknessFactor", "SCALAR", 1, {.5f, 0, 0, 0}, {2.5f, 0, 0, 0}},
+        {"/materials/0/extensions/KHR_materials_volume/attenuationDistance", "SCALAR", 1, {2.f, 0, 0, 0}, {6.f, 0, 0, 0}},
+        {"/materials/0/extensions/KHR_materials_volume/attenuationColor", "VEC3", 3, {.2f, .4f, .6f, 0}, {.8f, .6f, .4f, 0}},
+        {"/materials/0/extensions/KHR_materials_iridescence/iridescenceFactor", "SCALAR", 1, {.2f, 0, 0, 0}, {.8f, 0, 0, 0}},
+        {"/materials/0/extensions/KHR_materials_iridescence/iridescenceIor", "SCALAR", 1, {1.2f, 0, 0, 0}, {1.8f, 0, 0, 0}},
+        {"/materials/0/extensions/KHR_materials_iridescence/iridescenceThicknessMinimum", "SCALAR", 1, {100.f, 0, 0, 0}, {200.f, 0, 0, 0}},
+        {"/materials/0/extensions/KHR_materials_iridescence/iridescenceThicknessMaximum", "SCALAR", 1, {400.f, 0, 0, 0}, {600.f, 0, 0, 0}},
+        {"/materials/0/extensions/KHR_materials_dispersion/dispersion", "SCALAR", 1, {.1f, 0, 0, 0}, {.5f, 0, 0, 0}},
+        {"/materials/0/pbrMetallicRoughness/baseColorTexture/extensions/KHR_texture_transform/offset", "VEC2", 2, {.1f, .2f, 0, 0}, {.5f, .6f, 0, 0}},
+        {"/materials/0/pbrMetallicRoughness/baseColorTexture/extensions/KHR_texture_transform/scale", "VEC2", 2, {1.f, 2.f, 0, 0}, {3.f, 4.f, 0, 0}},
+        {"/materials/0/pbrMetallicRoughness/baseColorTexture/extensions/KHR_texture_transform/rotation", "SCALAR", 1, {.2f, 0, 0, 0}, {.8f, 0, 0, 0}},
+        {"/materials/0/pbrMetallicRoughness/metallicRoughnessTexture/extensions/KHR_texture_transform/rotation", "SCALAR", 1, {.1f, 0, 0, 0}, {.9f, 0, 0, 0}},
+        {"/materials/0/normalTexture/extensions/KHR_texture_transform/offset", "VEC2", 2, {.2f, .3f, 0, 0}, {.6f, .7f, 0, 0}},
+        {"/materials/0/occlusionTexture/extensions/KHR_texture_transform/scale", "VEC2", 2, {2.f, 2.f, 0, 0}, {4.f, 4.f, 0, 0}},
+        {"/materials/0/emissiveTexture/extensions/KHR_texture_transform/rotation", "SCALAR", 1, {.4f, 0, 0, 0}, {1.2f, 0, 0, 0}},
+        {"/materials/0/extensions/KHR_materials_clearcoat/clearcoatTexture/extensions/KHR_texture_transform/rotation", "SCALAR", 1, {.3f, 0, 0, 0}, {.7f, 0, 0, 0}},
+        {"/materials/0/extensions/KHR_materials_iridescence/iridescenceThicknessTexture/extensions/KHR_texture_transform/offset", "VEC2", 2, {.5f, .25f, 0, 0}, {.9f, .75f, 0, 0}},
+    };
+    const size_t channel_count = sizeof(channels) / sizeof(channels[0]);
+    uint8_t binary[4096] = {0};
+    size_t bin_size = 0;
+    const float positions[] = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+    const float normals[] = {0, 0, 1, 0, 0, 1, 0, 0, 1};
+    const float uvs[] = {0, 0, 1, 0, 0, 1};
+    const float tangents[] = {1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1};
+    const float morph_delta[] = {0, 1, 0, 0, 1, 0, 0, 1, 0};
+    const float times[] = {0.f, 1.f};
+    const size_t pos_off = bin_size; append_f32(binary, &bin_size, positions, 9);
+    const size_t norm_off = bin_size; append_f32(binary, &bin_size, normals, 9);
+    const size_t uv_off = bin_size; append_f32(binary, &bin_size, uvs, 6);
+    const size_t tan_off = bin_size; append_f32(binary, &bin_size, tangents, 12);
+    const size_t morph_off = bin_size; append_f32(binary, &bin_size, morph_delta, 9);
+    const size_t time_off = bin_size; append_f32(binary, &bin_size, times, 2);
+    size_t out_offsets[64];
+    for (size_t i = 0; i < channel_count; ++i) {
+        out_offsets[i] = bin_size;
+        append_f32(binary, &bin_size, channels[i].a, channels[i].components);
+        append_f32(binary, &bin_size, channels[i].b, channels[i].components);
+    }
+
+    char *json = malloc(32768);
+    assert_non_null(json);
+    size_t used = (size_t)snprintf(json, 32768,
+        "{\"asset\":{\"version\":\"2.0\"},"
+        "\"extensionsUsed\":[\"KHR_animation_pointer\",\"KHR_lights_punctual\",\"KHR_texture_transform\","
+        "\"KHR_materials_emissive_strength\",\"KHR_materials_ior\",\"KHR_materials_specular\","
+        "\"KHR_materials_clearcoat\",\"KHR_materials_sheen\",\"KHR_materials_anisotropy\","
+        "\"KHR_materials_transmission\",\"KHR_materials_volume\",\"KHR_materials_iridescence\","
+        "\"KHR_materials_dispersion\"],"
+        "\"extensionsRequired\":[\"KHR_animation_pointer\",\"KHR_lights_punctual\",\"KHR_texture_transform\"],"
+        "\"buffers\":[{\"uri\":\"data.bin\",\"byteLength\":%zu}],"
+        "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":%zu}],"
+        "\"accessors\":["
+        "{\"bufferView\":0,\"byteOffset\":%zu,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\",\"min\":[0,0,0],\"max\":[1,1,0]},"
+        "{\"bufferView\":0,\"byteOffset\":%zu,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},"
+        "{\"bufferView\":0,\"byteOffset\":%zu,\"componentType\":5126,\"count\":3,\"type\":\"VEC2\"},"
+        "{\"bufferView\":0,\"byteOffset\":%zu,\"componentType\":5126,\"count\":3,\"type\":\"VEC4\"},"
+        "{\"bufferView\":0,\"byteOffset\":%zu,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\",\"min\":[0,1,0],\"max\":[0,1,0]},"
+        "{\"bufferView\":0,\"byteOffset\":%zu,\"componentType\":5126,\"count\":2,\"type\":\"SCALAR\",\"min\":[0],\"max\":[1]}",
+        bin_size, bin_size, pos_off, norm_off, uv_off, tan_off, morph_off, time_off);
+    for (size_t i = 0; i < channel_count; ++i) {
+        used += (size_t)snprintf(json + used, 32768 - used,
+            ",{\"bufferView\":0,\"byteOffset\":%zu,\"componentType\":5126,\"count\":2,\"type\":\"%s\"}",
+            out_offsets[i], channels[i].type);
+    }
+    used += (size_t)snprintf(json + used, 32768 - used,
+        "],"
+        "\"images\":[{\"uri\":\"data:image/png;base64,"
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNocPjvAAAFAwIA7risDgAAAABJRU5ErkJggg==\"}],"
+        "\"textures\":[{\"source\":0}],"
+        "\"materials\":[{\"alphaMode\":\"MASK\","
+        "\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":0},\"metallicRoughnessTexture\":{\"index\":0}},"
+        "\"normalTexture\":{\"index\":0},\"occlusionTexture\":{\"index\":0},\"emissiveTexture\":{\"index\":0},"
+        "\"extensions\":{"
+        "\"KHR_materials_emissive_strength\":{\"emissiveStrength\":1},"
+        "\"KHR_materials_ior\":{\"ior\":1.5},"
+        "\"KHR_materials_specular\":{\"specularTexture\":{\"index\":0},\"specularColorTexture\":{\"index\":0}},"
+        "\"KHR_materials_clearcoat\":{\"clearcoatTexture\":{\"index\":0},\"clearcoatRoughnessTexture\":{\"index\":0},\"clearcoatNormalTexture\":{\"index\":0}},"
+        "\"KHR_materials_sheen\":{\"sheenColorTexture\":{\"index\":0},\"sheenRoughnessTexture\":{\"index\":0}},"
+        "\"KHR_materials_anisotropy\":{\"anisotropyTexture\":{\"index\":0}},"
+        "\"KHR_materials_transmission\":{\"transmissionFactor\":0.1,\"transmissionTexture\":{\"index\":0}},"
+        "\"KHR_materials_volume\":{\"thicknessFactor\":0.5,\"attenuationDistance\":2,\"thicknessTexture\":{\"index\":0}},"
+        "\"KHR_materials_iridescence\":{\"iridescenceTexture\":{\"index\":0},\"iridescenceThicknessTexture\":{\"index\":0}},"
+        "\"KHR_materials_dispersion\":{\"dispersion\":0.1}}}],"
+        "\"cameras\":["
+        "{\"type\":\"perspective\",\"perspective\":{\"yfov\":0.6,\"znear\":0.1,\"zfar\":1,\"aspectRatio\":1}},"
+        "{\"type\":\"orthographic\",\"orthographic\":{\"xmag\":1,\"ymag\":2,\"znear\":0,\"zfar\":5}}],"
+        "\"extensions\":{\"KHR_lights_punctual\":{\"lights\":[{\"type\":\"spot\",\"intensity\":2,\"range\":5,"
+        "\"spot\":{\"innerConeAngle\":0.1,\"outerConeAngle\":0.2}}]}},"
+        "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1,\"TEXCOORD_0\":2,\"TANGENT\":3},"
+        "\"targets\":[{\"POSITION\":4}],\"material\":0}]}],"
+        "\"nodes\":[{\"mesh\":0,\"camera\":0,\"extensions\":{\"KHR_lights_punctual\":{\"light\":0}}},{\"camera\":1}],"
+        "\"scenes\":[{\"nodes\":[0,1]}],"
+        "\"animations\":[{\"name\":\"AllPointers\",\"samplers\":[");
+    for (size_t i = 0; i < channel_count; ++i) {
+        used += (size_t)snprintf(json + used, 32768 - used,
+            "%s{\"input\":5,\"output\":%zu,\"interpolation\":\"LINEAR\"}", i == 0 ? "" : ",", 6 + i);
+    }
+    used += (size_t)snprintf(json + used, 32768 - used, "],\"channels\":[");
+    for (size_t i = 0; i < channel_count; ++i) {
+        used += (size_t)snprintf(json + used, 32768 - used,
+            "%s{\"sampler\":%zu,\"target\":{\"path\":\"pointer\",\"extensions\":{\"KHR_animation_pointer\":{\"pointer\":\"%s\"}}}}",
+            i == 0 ? "" : ",", i, channels[i].pointer);
+    }
+    used += (size_t)snprintf(json + used, 32768 - used, "]}]}");
+    assert_true(used < 32768);
+
+    fixture buffer = {.data = binary, .size = bin_size};
+    sulfur_gltf_config config = {.resolve_relative = resolve, .resolve_user = &buffer};
+    sulfur_gltf_diagnostic diagnostic;
+    sulfur_gltf_document *document = NULL;
+    assert_int_equal(load(json, &config, &diagnostic, &document), SUCCESS);
+    free(json);
+    assert_int_equal(sulfur_gltf_document_validate(document, &diagnostic), SUCCESS);
+
+    sulfur_gltf_animation_channel info;
+    assert_int_equal(sulfur_gltf_get_animation_channel(document, 0, 4, &info), SUCCESS);
+    assert_int_equal(info.path, SULFUR_GLTF_POINTER);
+    assert_int_equal(info.node, SULFUR_GLTF_NO_INDEX);
+
+    sulfur_scene *scene = NULL;
+    const sulfur_gltf_scene_sources *sources = NULL;
+    assert_int_equal(sulfur_gltf_build_scene_with_sources(document, 0, &diagnostic, &scene, &sources), SUCCESS);
+    assert_non_null(sources);
+    assert_int_equal(sources->channel_count, channel_count);
+    sulfur_gltf_document_destroy(document);
+
+    const sulfur_scene_asset *asset = sulfur_scene_get_asset(scene);
+    assert_int_equal(asset->clip_count, 1U);
+    assert_int_equal(asset->clips[0].track_count, channel_count + 1U);
+
+    sulfur_scene_instance *first, *second;
+    assert_int_equal(sulfur_scene_instance_create(asset, &first), SUCCESS);
+    assert_int_equal(sulfur_scene_instance_create(asset, &second), SUCCESS);
+    const sulfur_animation_sample s_full = {.clip = &asset->clips[0], .time = 1.0};
+    const sulfur_animation_sample s_mid = {.clip = &asset->clips[0], .time = .5};
+    assert_int_equal(sulfur_animation_apply(first, &s_full, NULL, 0.f), SUCCESS);
+    assert_int_equal(sulfur_animation_apply(second, &s_mid, NULL, 0.f), SUCCESS);
+
+    sulfur_mat4d world;
+    assert_int_equal(sulfur_scene_instance_get_world_f64(first, 0U, &world, NULL), SUCCESS);
+    assert_float_equal((float)world.m[3], 2.f, 1e-5f);
+    assert_float_equal((float)world.m[7], 4.f, 1e-5f);
+    assert_float_equal((float)world.m[11], 6.f, 1e-5f);
+    float morph = 0.f;
+    assert_int_equal(sulfur_scene_instance_get_morph(first, 0U, 0U, &morph), SUCCESS);
+    assert_float_equal(morph, .8f, 1e-6f);
+
+    sulfur_scene_camera_pose pose;
+    assert_int_equal(sulfur_scene_instance_camera_pose(first, 0U, 1.f, &pose), SUCCESS);
+    assert_float_equal(pose.vertical_fov, 1.4f, 1e-6f);
+    assert_float_equal(pose.near_plane, 2.f, 1e-6f);
+    assert_float_equal(pose.far_plane, 10.f, 1e-6f);
+    assert_float_equal(pose.aspect, 2.f, 1e-6f);
+    assert_int_equal(sulfur_scene_instance_camera_pose(first, 1U, 1.f, &pose), SUCCESS);
+    assert_true(pose.orthographic && pose.orthographic_flip_x && !pose.orthographic_flip_y);
+    assert_float_equal(pose.orthographic_size.x, 6.f, 1e-6f);
+    assert_float_equal(pose.orthographic_size.y, 8.f, 1e-6f);
+    assert_float_equal(pose.near_plane, 1.f, 1e-6f);
+    assert_float_equal(pose.far_plane, 25.f, 1e-6f);
+
+    const sulfur_scene_light *light = NULL;
+    assert_int_equal(sulfur_scene_instance_get_light(first, 0U, &light), SUCCESS);
+    assert_float_equal(light->color.x, .8f, 1e-6f);
+    assert_float_equal(light->intensity, 10.f, 1e-6f);
+    assert_float_equal(light->range, 15.f, 1e-6f);
+    assert_float_equal(light->inner_cone, .5f, 1e-6f);
+    assert_float_equal(light->outer_cone, .7f, 1e-6f);
+
+    const sulfur_mesh_material *m = NULL;
+    assert_int_equal(sulfur_scene_instance_get_shared_material(first, 0U, &m), SUCCESS);
+    assert_float_equal(m->diffuse.x, .6f, 1e-6f);
+    assert_float_equal(m->opacity, .4f, 1e-6f);
+    assert_float_equal(m->pbr.metallic, .8f, 1e-6f);
+    assert_float_equal(m->pbr.roughness, .9f, 1e-6f);
+    assert_float_equal(m->emissive.z, .7f, 1e-6f);
+    assert_float_equal(m->alpha_cutoff, .8f, 1e-6f);
+    assert_float_equal(m->pbr.normal_strength, 1.2f, 1e-6f);
+    assert_float_equal(m->pbr.occlusion_map.value_gain, .6f, 1e-6f);
+    assert_float_equal(m->pbr.occlusion_map.value_base, .4f, 1e-6f);
+    assert_float_equal(m->pbr.emissive_intensity, 5.f, 1e-6f);
+    assert_float_equal(m->pbr.layers.optics.ior, 2.5f, 1e-6f);
+    assert_float_equal(m->pbr.layers.specular_strength, .8f, 1e-6f);
+    assert_float_equal(m->pbr.layers.specular_color.z, 1.f, 1e-6f);
+    assert_float_equal(m->pbr.layers.clearcoat, .6f, 1e-6f);
+    assert_float_equal(m->pbr.layers.clearcoat_roughness, .5f, 1e-6f);
+    assert_float_equal(m->pbr.layers.clearcoat_normal_strength, 1.5f, 1e-6f);
+    assert_float_equal(m->pbr.layers.sheen_color.z, .8f, 1e-6f);
+    assert_float_equal(m->pbr.layers.sheen_roughness, .7f, 1e-6f);
+    assert_float_equal(m->pbr.layers.anisotropy, .8f, 1e-6f);
+    assert_float_equal(m->pbr.layers.anisotropy_rotation, 1.5f, 1e-6f);
+    assert_float_equal(m->pbr.layers.optics.transmission, .9f, 1e-6f);
+    assert_float_equal(m->pbr.layers.optics.thickness, 2.5f, 1e-6f);
+    assert_float_equal(m->pbr.layers.optics.attenuation_distance, 6.f, 1e-6f);
+    assert_float_equal(m->pbr.layers.optics.attenuation_color.x, .8f, 1e-6f);
+    assert_float_equal(m->pbr.layers.optics.iridescence, .8f, 1e-6f);
+    assert_float_equal(m->pbr.layers.optics.iridescence_ior, 1.8f, 1e-6f);
+    assert_float_equal(m->pbr.layers.optics.iridescence_thickness_min_nm, 200.f, 1e-6f);
+    assert_float_equal(m->pbr.layers.optics.iridescence_thickness_max_nm, 600.f, 1e-6f);
+    assert_float_equal(m->pbr.layers.optics.dispersion, .5f, 1e-6f);
+    assert_float_equal(m->diffuse_map.offset.x, .5f, 1e-6f);
+    assert_float_equal(m->diffuse_map.scale.y, 4.f, 1e-6f);
+    assert_float_equal(m->diffuse_map.rotation, .8f, 1e-6f);
+    assert_float_equal(m->pbr.metallic_map.rotation, .9f, 1e-6f);
+    assert_float_equal(m->pbr.roughness_map.rotation, .9f, 1e-6f);
+    assert_float_equal(m->pbr.normal_map.offset.y, .7f, 1e-6f);
+    assert_float_equal(m->pbr.occlusion_map.scale.x, 4.f, 1e-6f);
+    assert_float_equal(m->pbr.emissive_map.rotation, 1.2f, 1e-6f);
+    assert_float_equal(m->pbr.layer_maps[SULFUR_PBR_CLEARCOAT].rotation, .7f, 1e-6f);
+    assert_float_equal(m->pbr.layer_maps[SULFUR_PBR_IRIDESCENCE_THICKNESS].offset.x, .9f, 1e-6f);
+
+    assert_int_equal(sulfur_scene_instance_get_shared_material(second, 0U, &m), SUCCESS);
+    assert_float_equal(m->pbr.metallic, .5f, 1e-6f);
+    assert_float_equal(m->pbr.layers.optics.ior, 2.f, 1e-6f);
+    assert_float_equal(m->diffuse_map.rotation, .5f, 1e-6f);
+    assert_int_equal(sulfur_scene_instance_get_light(second, 0U, &light), SUCCESS);
+    assert_float_equal(light->intensity, 6.f, 1e-6f);
+    assert_int_equal(sulfur_scene_instance_camera_pose(second, 0U, 1.f, &pose), SUCCESS);
+    assert_float_equal(pose.vertical_fov, 1.f, 1e-6f);
+
+    sulfur_scene_instance_destroy(second);
+    sulfur_scene_instance_destroy(first);
+    sulfur_scene_destroy(scene);
+}
+
+static void test_animation_pointer_validation(void **state)
+{
+    (void)state;
+    const float data[] = {0.f, 1.f, .5f, .5f, 0.f, 1.f, 2.f, 0.f, 1.f, 2.f};
+    fixture buffer = {.data = (const uint8_t *)data, .size = sizeof(data)};
+    sulfur_gltf_config config = {.resolve_relative = resolve, .resolve_user = &buffer};
+    const char template[] =
+        "{\"asset\":{\"version\":\"2.0\"},"
+        "\"extensionsUsed\":[\"KHR_animation_pointer\",\"KHR_lights_punctual\",\"KHR_materials_unlit\",\"KHR_texture_transform\"],"
+        "\"buffers\":[{\"uri\":\"a.bin\",\"byteLength\":40}],"
+        "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":40}],"
+        "\"accessors\":["
+        "{\"bufferView\":0,\"byteOffset\":0,\"componentType\":5126,\"count\":2,\"type\":\"SCALAR\",\"min\":[0],\"max\":[1]},"
+        "{\"bufferView\":0,\"byteOffset\":8,\"componentType\":5126,\"count\":2,\"type\":\"SCALAR\"},"
+        "{\"bufferView\":0,\"byteOffset\":16,\"componentType\":5126,\"count\":2,\"type\":\"VEC3\"}],"
+        "\"materials\":[{},{\"extensions\":{\"KHR_materials_unlit\":{}}}],"
+        "\"cameras\":[{\"type\":\"perspective\",\"perspective\":{\"yfov\":0.7,\"znear\":0.1,\"zfar\":10}},"
+        "{\"type\":\"orthographic\",\"orthographic\":{\"xmag\":1,\"ymag\":1,\"znear\":0,\"zfar\":10}}],"
+        "\"extensions\":{\"KHR_lights_punctual\":{\"lights\":[{\"type\":\"directional\"},{\"type\":\"point\"}]}},"
+        "\"nodes\":[{\"matrix\":[1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]}],"
+        "\"scenes\":[{\"nodes\":[0]}],"
+        "\"animations\":[{\"samplers\":[{\"input\":0,\"output\":%u}],\"channels\":[{\"sampler\":0,\"target\":%s}]}]}";
+    const struct {
+        unsigned output;
+        const char *target;
+        sulfur_status expected;
+    } cases[] = {
+        {1, "{\"path\":\"pointer\",\"extensions\":{\"KHR_animation_pointer\":{\"pointer\":\"materials/0/alphaCutoff\"}}}", SULFUR_STATUS_INVALID_ARGUMENT},
+        {1, "{\"path\":\"pointer\",\"extensions\":{\"KHR_animation_pointer\":{\"pointer\":\"/materials/01/alphaCutoff\"}}}", SULFUR_STATUS_INVALID_ARGUMENT},
+        {1, "{\"path\":\"pointer\",\"extensions\":{\"KHR_animation_pointer\":{\"pointer\":\"/materials/0/alpha~2Cutoff\"}}}", SULFUR_STATUS_INVALID_ARGUMENT},
+        {1, "{\"path\":\"pointer\",\"extensions\":{\"KHR_animation_pointer\":{}}}", SULFUR_STATUS_INVALID_ARGUMENT},
+        {1, "{\"path\":\"pointer\",\"extensions\":{\"KHR_animation_pointer\":{\"pointer\":123}}}", SULFUR_STATUS_INVALID_ARGUMENT},
+        {1, "{\"path\":\"pointer\",\"node\":0,\"extensions\":{\"KHR_animation_pointer\":{\"pointer\":\"/materials/0/alphaCutoff\"}}}", SULFUR_STATUS_INVALID_ARGUMENT},
+        {1, "{\"path\":\"pointer\"}", SULFUR_STATUS_INVALID_ARGUMENT},
+        {1, "{\"path\":\"translation\",\"extensions\":{\"KHR_animation_pointer\":{\"pointer\":\"/materials/0/alphaCutoff\"}}}", SULFUR_STATUS_INVALID_ARGUMENT},
+        {1, "{\"path\":\"pointer\",\"extensions\":{\"KHR_animation_pointer\":{\"pointer\":\"/materials/9/alphaCutoff\"}}}", SULFUR_STATUS_INVALID_ARGUMENT},
+        {1, "{\"path\":\"pointer\",\"extensions\":{\"KHR_animation_pointer\":{\"pointer\":\"/materials/1/pbrMetallicRoughness/metallicFactor\"}}}", SULFUR_STATUS_INVALID_ARGUMENT},
+        {1, "{\"path\":\"pointer\",\"extensions\":{\"KHR_animation_pointer\":{\"pointer\":\"/materials/0/normalTexture/scale\"}}}", SULFUR_STATUS_INVALID_ARGUMENT},
+        {1, "{\"path\":\"pointer\",\"extensions\":{\"KHR_animation_pointer\":{\"pointer\":\"/materials/0/pbrMetallicRoughness/baseColorTexture/extensions/KHR_texture_transform/rotation\"}}}", SULFUR_STATUS_INVALID_ARGUMENT},
+        {1, "{\"path\":\"pointer\",\"extensions\":{\"KHR_animation_pointer\":{\"pointer\":\"/cameras/0/orthographic/xmag\"}}}", SULFUR_STATUS_INVALID_ARGUMENT},
+        {1, "{\"path\":\"pointer\",\"extensions\":{\"KHR_animation_pointer\":{\"pointer\":\"/cameras/1/perspective/yfov\"}}}", SULFUR_STATUS_INVALID_ARGUMENT},
+        {1, "{\"path\":\"pointer\",\"extensions\":{\"KHR_animation_pointer\":{\"pointer\":\"/extensions/KHR_lights_punctual/lights/0/range\"}}}", SULFUR_STATUS_INVALID_ARGUMENT},
+        {1, "{\"path\":\"pointer\",\"extensions\":{\"KHR_animation_pointer\":{\"pointer\":\"/extensions/KHR_lights_punctual/lights/1/spot/innerConeAngle\"}}}", SULFUR_STATUS_INVALID_ARGUMENT},
+        {2, "{\"path\":\"pointer\",\"extensions\":{\"KHR_animation_pointer\":{\"pointer\":\"/nodes/0/translation\"}}}", SULFUR_STATUS_INVALID_ARGUMENT},
+        {2, "{\"path\":\"pointer\",\"extensions\":{\"KHR_animation_pointer\":{\"pointer\":\"/materials/0/alphaCutoff\"}}}", SULFUR_STATUS_INVALID_ARGUMENT},
+        {1, "{\"path\":\"pointer\",\"extensions\":{\"KHR_animation_pointer\":{\"pointer\":\"/materials/0/name\"}}}", SULFUR_STATUS_UNSUPPORTED},
+    };
+    char json[2048];
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        snprintf(json, sizeof(json), template, cases[i].output, cases[i].target);
+        sulfur_gltf_diagnostic diagnostic;
+        sulfur_gltf_document *document = NULL;
+        assert_int_equal(load(json, &config, &diagnostic, &document), cases[i].expected);
+        assert_null(document);
+    }
+
+    const float bad_keys[] = {0.f, 1.f, .5f, 1.5f};
+    fixture bad_buf = {.data = (const uint8_t *)bad_keys, .size = sizeof(bad_keys)};
+    sulfur_gltf_config bad_cfg = {.resolve_relative = resolve, .resolve_user = &bad_buf};
+    const char bad_json[] =
+        "{\"asset\":{\"version\":\"2.0\"},\"extensionsUsed\":[\"KHR_animation_pointer\"],"
+        "\"buffers\":[{\"uri\":\"b.bin\",\"byteLength\":16}],"
+        "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":16}],"
+        "\"accessors\":["
+        "{\"bufferView\":0,\"byteOffset\":0,\"componentType\":5126,\"count\":2,\"type\":\"SCALAR\",\"min\":[0],\"max\":[1]},"
+        "{\"bufferView\":0,\"byteOffset\":8,\"componentType\":5126,\"count\":2,\"type\":\"SCALAR\"}],"
+        "\"materials\":[{}],\"nodes\":[{}],\"scenes\":[{\"nodes\":[0]}],"
+        "\"animations\":[{\"samplers\":[{\"input\":0,\"output\":1}],\"channels\":[{\"sampler\":0,"
+        "\"target\":{\"path\":\"pointer\",\"extensions\":{\"KHR_animation_pointer\":"
+        "{\"pointer\":\"/materials/0/pbrMetallicRoughness/metallicFactor\"}}}}]}]}";
+    sulfur_gltf_diagnostic diagnostic;
+    sulfur_gltf_document *document = NULL;
+    assert_int_equal(load(bad_json, &bad_cfg, &diagnostic, &document), SUCCESS);
+    sulfur_scene *scene = NULL;
+    assert_int_equal(sulfur_gltf_build_scene(document, 0, &diagnostic, &scene), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_null(scene);
+    sulfur_gltf_document_destroy(document);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {cmocka_unit_test(test_asset), cmocka_unit_test(test_asset_transfer_budget), cmocka_unit_test(test_asset_url_alternatives), cmocka_unit_test(test_resolver),
@@ -1406,6 +1762,8 @@ int main(void)
         cmocka_unit_test(test_optical_materials),
         cmocka_unit_test(test_webp_texture_sources),
         cmocka_unit_test(test_basis_texture_sources),
-        cmocka_unit_test(test_draco_geometry)};
+        cmocka_unit_test(test_draco_geometry),
+        cmocka_unit_test(test_animation_pointers),
+        cmocka_unit_test(test_animation_pointer_validation)};
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

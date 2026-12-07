@@ -13,6 +13,8 @@ typedef enum sulfur_animation_target {
     SULFUR_ANIMATION_SCALE,
     SULFUR_ANIMATION_SCALAR,
     SULFUR_ANIMATION_MORPH,
+    SULFUR_ANIMATION_APPEARANCE,
+    SULFUR_ANIMATION_TEXTURE_TRANSFORM,
 } sulfur_animation_target;
 
 typedef struct sulfur_animation_interpolator sulfur_animation_interpolator;
@@ -115,6 +117,10 @@ typedef enum sulfur_animation_appearance_property {
     SULFUR_ANIMATION_MATERIAL_ALPHA_CUTOFF,
     SULFUR_ANIMATION_MATERIAL_DIFFUSE_UV_ROTATION,
     SULFUR_ANIMATION_MATERIAL_DIFFUSE_UV_CENTER,
+    SULFUR_ANIMATION_CAMERA_ASPECT,
+    SULFUR_ANIMATION_LIGHT_INNER_CONE,
+    SULFUR_ANIMATION_LIGHT_OUTER_CONE,
+    SULFUR_ANIMATION_MATERIAL_BASE_COLOR,
 } sulfur_animation_appearance_property;
 
 typedef enum sulfur_animation_texture_binding {
@@ -174,6 +180,10 @@ typedef struct sulfur_animation_track {
     const sulfur_animation_key *keys;
     uint32_t key_count;
     sulfur_animation_target_scope scope;
+    sulfur_animation_appearance_target appearance_target;
+    sulfur_animation_appearance_property appearance_property;
+    sulfur_animation_texture_binding texture_binding;
+    sulfur_animation_texture_property texture_property;
 } sulfur_animation_track;
 
 struct sulfur_animation_clip {

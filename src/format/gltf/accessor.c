@@ -159,11 +159,39 @@ static sulfur_status validate_usage(const sulfur_gltf_document *document, sulfur
             if (channel->sampler == NULL) {
                 return invalid_accessor(diagnostic, SULFUR_GLTF_NO_INDEX, "Missing animation channel sampler");
             }
+            const cgltf_accessor *input = channel->sampler->input;
+            const cgltf_accessor *a = channel->sampler->output;
+            const cgltf_animation_path_type path = channel->target_path;
+            const bool has_pointer = gltf_channel_has_pointer_extension(channel);
+            if (path == cgltf_animation_path_type_pointer || has_pointer) {
+                gltf_pointer_target resolved;
+                const sulfur_status status = gltf_resolve_animation_pointer(data, channel, &resolved);
+                if (status != SULFUR_STATUS_SUCCESS) {
+                    return gltf_failure(diagnostic, SULFUR_GLTF_DIAGNOSTIC_EXTENSION, i, "KHR_animation_pointer",
+                        SULFUR_ASSET_FAILURE_NONE, status, status == SULFUR_STATUS_UNSUPPORTED ?
+                            "Animation pointer targets an unsupported property" :
+                            "Invalid KHR_animation_pointer target or property");
+                }
+                const bool quantizable = resolved.kind == GLTF_POINTER_NODE_ROTATION ||
+                    resolved.kind == GLTF_POINTER_NODE_WEIGHTS;
+                const bool small_integer = a->component_type == cgltf_component_type_r_8 ||
+                    a->component_type == cgltf_component_type_r_8u || a->component_type == cgltf_component_type_r_16 ||
+                    a->component_type == cgltf_component_type_r_16u;
+                const size_t width = resolved.kind == GLTF_POINTER_NODE_WEIGHTS ?
+                    data->nodes[resolved.index].mesh->primitives[0].targets_count : 1U;
+                const size_t parts = channel->sampler->interpolation == cgltf_interpolation_type_cubic_spline ? 3U : 1U;
+                if (input->count < (parts == 3U ? 2U : 1U) || a->type != resolved.expected_type ||
+                    (a->component_type != cgltf_component_type_r_32f && !(quantizable && small_integer && a->normalized)) ||
+                    a->count % parts != 0 || (a->count / parts) % width != 0 ||
+                    a->count / parts / width != input->count) {
+                    return invalid_accessor(diagnostic, (size_t)(a - data->accessors),
+                        "Invalid KHR_animation_pointer output accessor");
+                }
+                continue;
+            }
             if (channel->target_node == NULL) {
                 continue;
             }
-            const cgltf_accessor *a = channel->sampler->output;
-            const cgltf_animation_path_type path = channel->target_path;
             const cgltf_type type = path == cgltf_animation_path_type_rotation ? cgltf_type_vec4 :
                 path == cgltf_animation_path_type_weights ? cgltf_type_scalar : cgltf_type_vec3;
             const bool quantizable = path == cgltf_animation_path_type_rotation || path == cgltf_animation_path_type_weights;
