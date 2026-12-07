@@ -150,15 +150,13 @@ bulk IOR also determines the normal-incidence dielectric reflectance. An
 explicit zero glTF IOR keeps the glTF compatibility behavior described above.
 
 The Graphics Mesh and Scene renderers draw opaque and masked surfaces first.
-The renderer orders consecutive transmissive and alpha-blended material draws
-per pixel. A depth pass records the nearest contributing fragment
-of each draw, with separate back and front faces for double-sided glass.
-The renderer sorts those depths back to front, and each layer samples the
-accumulated color from earlier layers. Multiple fragments with the same
-face orientation in a single draw still share one depth entry. The depth buffer
-for ordering is subject to the device storage-buffer range and target memory
-budget. Direct Graphics commands preserve explicit compositing and callback
-boundaries.
+The renderer orders fragments from consecutive transmissive and alpha-blended
+material draws per pixel. Depth peeling selects the farthest remaining depth
+at each pixel until no layers remain, including intersecting faces within one
+mesh section. Each layer samples the accumulated color from earlier layers.
+Fragments at the same depth share that layer. The working buffers are subject
+to the device storage-buffer range and target memory budget. Direct Graphics
+commands preserve explicit compositing and callback boundaries.
 
 Vulkan uses a floating-point background for transmission. Single-view captures
 using built-in draws can widen to include the projected bounds of off-viewport
@@ -173,8 +171,7 @@ a floating-point working target and present the composition once. Native draw
 callbacks are called once and receive the render pass and attachment formats
 of the working target. Managed shaders write to the same working target. On
 standard targets this path applies the first transmissive draw's exposure and
-tone map at presentation. Frames using background replay apply exposure and
-tone mapping at each transmissive draw.
+tone map at presentation.
 
 Graphics selects a layout that fits the device's limits. With 16 samplers and
 sampled images, materials can combine optical maps with other PBR layer maps.

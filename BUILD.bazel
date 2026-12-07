@@ -1415,25 +1415,20 @@ genrule(
     cmd = "xxd -i -n sulfur_graphics_material_pack_spirv $(location :graphics_material_pack_spv) | sed -e 's/^unsigned char/alignas(4) static const unsigned char/' -e '/^unsigned int /d' > $@",
 )
 
-[
-    rule
-    for mode in ["depth", "sort"]
-    for rule in [
-        genrule(
-            name = "graphics_optical_%s_spv" % mode,
-            srcs = ["src/graphics/draw.frag"],
-            outs = ["src/graphics/optical_%s.comp.spv" % mode],
-            tools = ["@vulkan_sdk_tools//:bin/glslc", "@vulkan_sdk_tools//:bin/spirv-val"],
-            cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 -fshader-stage=compute -DSULFUR_OPTICAL_%s $(location src/graphics/draw.frag) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@" % mode.upper(),
-        ),
-        genrule(
-            name = "graphics_optical_%s_embed" % mode,
-            srcs = [":graphics_optical_%s_spv" % mode],
-            outs = ["src/graphics/optical_%s_spirv.h" % mode],
-            cmd = "xxd -i -n sulfur_graphics_optical_%s_spirv $(location :graphics_optical_%s_spv) | sed -e 's/^unsigned char/alignas(4) static const unsigned char/' -e '/^unsigned int /d' > $@" % (mode, mode),
-        ),
-    ]
-]
+genrule(
+    name = "graphics_optical_depth_spv",
+    srcs = ["src/graphics/draw.frag"],
+    outs = ["src/graphics/optical_depth.comp.spv"],
+    tools = ["@vulkan_sdk_tools//:bin/glslc", "@vulkan_sdk_tools//:bin/spirv-val"],
+    cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 -fshader-stage=compute -DSULFUR_OPTICAL_DEPTH $(location src/graphics/draw.frag) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@",
+)
+
+genrule(
+    name = "graphics_optical_depth_embed",
+    srcs = [":graphics_optical_depth_spv"],
+    outs = ["src/graphics/optical_depth_spirv.h"],
+    cmd = "xxd -i -n sulfur_graphics_optical_depth_spirv $(location :graphics_optical_depth_spv) | sed -e 's/^unsigned char/alignas(4) static const unsigned char/' -e '/^unsigned int /d' > $@",
+)
 
 genrule(
     name = "graphics_composite_frag_embed",
@@ -1660,7 +1655,6 @@ cc_library(
         ":graphics_material_environment_lighting_packed_frag_embed",
         ":graphics_material_pack_embed",
         ":graphics_optical_depth_embed",
-        ":graphics_optical_sort_embed",
         ":graphics_material_lighting_optical_compact_vert_embed",
         ":graphics_material_lighting_optical_compact_frag_embed",
         ":graphics_material_environment_lighting_optical_compact_frag_embed",

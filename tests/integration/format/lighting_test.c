@@ -1124,6 +1124,67 @@ static void test_optical_intersection(void **state)
     }
 }
 
+static void test_optical_single_section_intersection(void **state)
+{
+    const struct fixture *fixture = *state;
+    const sulfur_vec3f joined[] = {
+        {-1,-1,.2f}, {1,-1,.8f}, {1,1,.8f}, {-1,1,.2f},
+        {-1,-1,.8f}, {1,-1,.2f}, {1,1,.2f}, {-1,1,.8f},
+    };
+    const sulfur_vec3f normals[] = {
+        {0,0,1}, {0,0,1}, {0,0,1}, {0,0,1}, {0,0,1}, {0,0,1}, {0,0,1}, {0,0,1},
+    };
+    const sulfur_vec4f colors[] = {
+        {1,.5f,1,1}, {1,.5f,1,1}, {1,.5f,1,1}, {1,.5f,1,1},
+        {.5f,1,1,1}, {.5f,1,1,1}, {.5f,1,1,1}, {.5f,1,1,1},
+    };
+    const uint32_t indices[][12] = {
+        {0,1,2,0,2,3,4,5,6,4,6,7}, {4,5,6,4,6,7,0,1,2,0,2,3},
+    };
+    const sulfur_mesh_section section = {.topology = SULFUR_MESH_TRIANGLES, .index_count = 12U, .material = 0U,
+        .vertex_color_linear = true};
+    sulfur_mesh_material glass = sulfur_mesh_material_default(SULFUR_SHADING_PBR);
+    glass.color_encoding = SULFUR_COLOR_LINEAR;
+    glass.diffuse = (sulfur_vec3f){1,1,1};
+    glass.emissive = (sulfur_vec3f){.25f,.25f,0};
+    glass.pbr.roughness = 0.f;
+    glass.pbr.layers.optics.transmission = 1.f;
+    const sulfur_mat4f identity = sulfur_mat4f_identity();
+    const sulfur_graphics_mesh_draw draw = {.model = identity, .view = identity, .projection = identity,
+        .depth = {.test = true, .write = true, .clockwise_front = true}};
+    for (size_t frame = 0U; frame < 4U; ++frame) {
+        sulfur_vec3f positions[sizeof(joined) / sizeof(joined[0])];
+        memcpy(positions, joined, sizeof(positions));
+        if (frame >= 2U) {
+            for (size_t i = 0U; i < sizeof(positions) / sizeof(positions[0]); ++i) {
+                positions[i].z = .4f + (positions[i].z - .5f) * .00001f;
+            }
+        }
+        const size_t order = frame % 2U;
+        const sulfur_mesh_asset source = {.positions = positions, .normals = normals, .colors = colors,
+            .indices = indices[order], .vertex_count = 8U, .index_count = 12U,
+            .sections = &section, .section_count = 1U, .materials = &glass, .material_count = 1U,
+            .bounds.box = {{-1,-1,.2f},{1,1,.8f}}};
+        sulfur_graphics_mesh *mesh;
+        assert_int_equal(sulfur_graphics_mesh_create(fixture->context, &source, &mesh), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_graphics_begin(fixture->target, SIDE, SIDE, 1U), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_graphics_clear(fixture->target, (sulfur_graphics_color){0,0,1,1}), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_graphics_draw_mesh(fixture->target, mesh, &draw), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_graphics_end(fixture->target), SULFUR_STATUS_SUCCESS);
+        float pixels[SIDE * SIDE * 4U];
+        assert_int_equal(sulfur_graphics_target_read_rgba32f(fixture->target, pixels, SIDE * SIDE * 4U), SULFUR_STATUS_SUCCESS);
+        const float *left = pixels + 4U * ((SIDE / 2U) * SIDE + SIDE / 4U);
+        const float *right = pixels + 4U * ((SIDE / 2U) * SIDE + 3U * SIDE / 4U);
+        assert_float_equal(left[0], .49f, .002f);
+        assert_float_equal(left[1], .37f, .002f);
+        assert_float_equal(right[0], .37f, .002f);
+        assert_float_equal(right[1], .49f, .002f);
+        assert_float_equal(left[2], .96f * .96f, .002f);
+        assert_float_equal(right[2], .96f * .96f, .002f);
+        assert_int_equal(sulfur_graphics_mesh_destroy(mesh), SULFUR_STATUS_SUCCESS);
+    }
+}
+
 static void test_optical_double_sided_shell(void **state)
 {
     const struct fixture *fixture = *state;
@@ -3807,6 +3868,7 @@ int main(int argc, char **argv)
         cmocka_unit_test_setup_teardown(test_optical_native_radiance,setup,teardown),
         cmocka_unit_test_setup_teardown(test_optical_layered_refraction,setup,teardown),
         cmocka_unit_test_setup_teardown(test_optical_intersection,setup,teardown),
+        cmocka_unit_test_setup_teardown(test_optical_single_section_intersection,setup,teardown),
         cmocka_unit_test_setup_teardown(test_optical_double_sided_shell,setup,teardown),
         cmocka_unit_test_setup_teardown(test_optical_sky_fallback,setup,teardown),
         cmocka_unit_test_setup_teardown(test_optical_pane_background,setup,teardown),

@@ -1,44 +1,40 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 
-#if defined(SULFUR_OPTICAL_DEPTH) || defined(SULFUR_OPTICAL_SORT)
+#if defined(SULFUR_OPTICAL_DEPTH)
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(set = 0, binding = 0) uniform sampler2D depth_image;
 layout(std430, set = 0, binding = 1) buffer OpticalDepths {
+    uvec2 extent;
     uvec2 optical_depths[];
 };
 layout(push_constant) uniform OpticalDepthPass {
     uint width;
     uint height;
-    uint count;
-    uint index;
+    uint chunk;
 } order;
 
 void main()
 {
     uvec2 pixel = gl_GlobalInvocationID.xy;
     if (pixel.x >= order.width || pixel.y >= order.height) return;
-    uint pixels = order.width * order.height;
-    uint first = 1u + pixel.y * order.width + pixel.x;
-#ifdef SULFUR_OPTICAL_DEPTH
     vec4 packed = texelFetch(depth_image, ivec2(pixel), 0);
-    uvec3 bits = uvec3(packed.xyz);
-    uint depth = bits.x | (bits.y << 11u) | (bits.z << 22u);
-    optical_depths[first + order.index * pixels] = uvec2(depth, packed.a != 0.0 ? order.index : 0xffffffffu);
-    if (first == 1u && order.index == 0u) optical_depths[0] = uvec2(order.width, order.height);
-#else
-    for (uint i = 1u; i < order.count; ++i) {
-        uvec2 value = optical_depths[first + i * pixels];
-        uint j = i;
-        while (j != 0u) {
-            uvec2 previous = optical_depths[first + (j - 1u) * pixels];
-            if (previous.y != 0xffffffffu && (value.y == 0xffffffffu || previous.x >= value.x)) break;
-            optical_depths[first + j * pixels] = previous;
-            --j;
-        }
-        optical_depths[first + j * pixels] = value;
+    uint index = pixel.y * order.width + pixel.x;
+    uint depth = 0xffffffffu;
+    if (packed.a != 0.0) {
+        uvec3 bits = uvec3(packed.xyz);
+        depth = bits.x | (bits.y << 11u) | (bits.z << 22u);
     }
-#endif
+    if (order.chunk == 0u) {
+        optical_depths[index].x = depth;
+    } else if (order.chunk == 1u) {
+        optical_depths[index].y = depth;
+    } else if (order.chunk == 2u) {
+        optical_depths[index].y |= depth;
+    } else {
+        optical_depths[index].x = optical_depths[index].y | depth;
+    }
+    if (all(equal(pixel, uvec2(0u)))) extent = uvec2(order.width, order.height);
 }
 #elif defined(SULFUR_PACK_MATERIAL_MAP)
 layout(local_size_x = 8, local_size_y = 8) in;
@@ -188,6 +184,7 @@ layout(push_constant) uniform MaterialParameters {
 
 #ifndef SULFUR_SHADOW
 layout(std430, set = 0, binding = 26) readonly buffer OpticalOrder {
+    uvec2 optical_extent;
     uvec2 optical_order[];
 };
 #endif
@@ -903,17 +900,35 @@ void main()
     }
     if (parameters.optical_order_key != 0u) {
         if (alpha == 0.0) discard;
-        if (parameters.optical_order_key == 0xffffffffu) {
-            uint depth = floatBitsToUint(gl_FragCoord.z);
-            output_color = vec4(uvec3(depth & 2047u, (depth >> 11u) & 2047u, depth >> 22u), 1.0);
+        if (parameters.optical_order_key == 2u) {
+            output_color = vec4(0.0);
             return;
         }
-        uvec2 size = optical_order[0];
+        uint depth = floatBitsToUint(gl_FragCoord.z == 0.0 ? 0.0 : gl_FragCoord.z);
         uvec2 pixel = uvec2(gl_FragCoord.xy);
-        uint stride = size.x * size.y;
-        uint entry = 1u + pixel.y * size.x + pixel.x + (parameters.optical_order_key - 1u) * stride;
-        uvec2 visible = optical_order[entry];
-        if (visible.y != parameters.optical_order_index || visible.x != floatBitsToUint(gl_FragCoord.z)) discard;
+        if (parameters.optical_order_key == 0xffffffffu) {
+            bool continued = (parameters.optical_order_index & 1u) != 0u;
+            uint chunk = parameters.optical_order_index >> 1u;
+            if (continued || chunk >= 2u) {
+                uvec2 selected = optical_order[pixel.y * optical_extent.x + pixel.x];
+                uint previous = selected.x;
+                if (continued && (previous == 0xffffffffu || depth >= previous)) discard;
+                if (chunk >= 2u) {
+                    uint shift = chunk == 2u ? 22u : 11u;
+                    if ((depth >> shift) != (selected.y >> shift)) discard;
+                }
+            }
+            uvec3 bits = uvec3(depth & 2047u, (depth >> 11u) & 2047u, depth >> 22u);
+            if (chunk != 0u) {
+                uint component = 3u - chunk;
+                uint value = bits[component];
+                bits = uvec3(0u);
+                bits[component] = value;
+            }
+            output_color = vec4(bits, 1.0);
+            return;
+        }
+        if (optical_order[pixel.y * optical_extent.x + pixel.x].x != depth) discard;
     }
     bool linear_factors = (flags.w & (1u << 14u)) != 0u;
     vec3 base_color = mapped && (flags.w & (1u << 15u)) != 0u ? sampled_diffuse.rgb :

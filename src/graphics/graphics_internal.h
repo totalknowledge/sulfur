@@ -60,7 +60,7 @@ struct sulfur_graphics_context {
     VkDescriptorSetLayout material_pack_layout;
     VkPipelineLayout material_pack_pipeline_layout;
     VkPipeline material_pack_pipeline;
-    VkPipeline optical_depth_pipeline, optical_sort_pipeline;
+    VkPipeline optical_depth_pipeline;
     struct sulfur_graphics_environment_backend *environment_backend;
     struct graphics_sampler_cache *material_samplers;
     uint32_t material_sampler_count;
@@ -273,7 +273,7 @@ struct sulfur_graphics_draw {
     bool visualize_normals;
     bool use_material;
     enum graphics_material_layout material_layout;
-    bool transmission, blended_material, optical_two_sided, environment_background;
+    bool transmission, blended_material, environment_background;
     VkSampler material_samplers[SULFUR_GRAPHICS_MATERIAL_SAMPLING_COUNT];
     uint32_t material_data_maps;
     uint32_t packed_material_offset;
@@ -424,13 +424,13 @@ struct sulfur_graphics_target {
     struct sulfur_graphics_target *transmission_target;
     uint32_t transmission_padding[2];
     float transmission_projection_scale;
-    bool linear_transmission;
     bool linear_optical_frame;
     const struct sulfur_graphics_target *optical_source;
     struct sulfur_graphics_target *optical_visibility;
     sulfur_buffer *optical_order;
     VkDescriptorPool optical_order_pool;
     VkDescriptorSet optical_order_set;
+    VkQueryPool optical_peel_query;
     uint32_t optical_order_key, optical_order_index;
     bool transfer_source;
     VkPipelineLayout pipeline_layout;

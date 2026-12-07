@@ -1382,6 +1382,7 @@ static bool test_execution_optimization_regressions(void)
     if (gin == NULL || gout == NULL) {
         ok = false;
     } else {
+        sulfur_scheduler_observe_native(ctx->policy, SULFUR_MATH_CLASS_CONVOLUTION, false, 1e6, .125, 1);
         for (size_t i = 0U; i < (size_t)gw * gh; ++i) {
             gin[i] = (float)(i & 255U) * 0.01f;
         }
