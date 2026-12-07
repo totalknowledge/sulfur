@@ -45,6 +45,8 @@ sulfur_status sulfur_scene_audio_set_zones(sulfur_scene_audio *bridge, const sul
 sulfur_status sulfur_scene_audio_set_loudspeaker_distance(sulfur_scene_audio *bridge, double meters);
 sulfur_status sulfur_scene_audio_listener(const sulfur_scene_audio *bridge, const sulfur_scene_camera_pose *pose,
                                           sulfur_audio_listener *listener);
+sulfur_status sulfur_scene_audio_occurrence_listener(const sulfur_scene_audio *bridge, uint32_t occurrence,
+    sulfur_audio_listener *listener);
 
 #ifdef __cplusplus
 }

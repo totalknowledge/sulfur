@@ -673,11 +673,20 @@ is borrowed until the next step or body removal.
 
 ### Scene and authored physics
 
+Use the body setters to change mass and inertia, motion, material, filters,
+triggers or shapes on an existing body. Shape replacement is validated before
+publication and preserves the body handle and its joints. Applications with a
+seconds-based clock can use `sulfur_physics_world_step_seconds`.
+
 Link `//:sulfur_scene_physics` or `sulfur-scene-physics` when using a
 Scene instance. Bind a body to an occurrence with a single transform
 authority. For a scene-driven kinematic body, evaluate animation, then
 call `sulfur_scene_physics_pull` before stepping. After stepping, call
 `sulfur_scene_physics_push` and evaluate Scene before rendering.
+Use `sulfur_scene_physics_bind_instance` to bind the application-defined root
+placement. Pass `sulfur_scene_document_runtime_evaluate_instance` to
+`sulfur_scene_physics_pull_evaluated` to evaluate a document before sampling its
+kinematic placements. The last argument is the document runtime.
 A physics-driven occurrence claims its evaluated world transform, so
 authored local and animation updates resume control when the binding is
 released. Scene retains its parent-child hierarchy and geometry
@@ -806,6 +815,16 @@ Each channel accepts one outstanding request and retains at most one 64 KiB repl
 A successful submit starts a persistent request budget. The host or watchdog can observe a valid final reply and end the request deadline while the reply waits for the application. Broker traffic cannot extend that deadline. Each broker attempt is charged before authorization. Broker requests, broker responses and final replies draw on the same byte allowance, including serialized console and event payloads. Successful traffic updates cumulative usage telemetry. Sustained buckets refill from the host monotonic clock up to a fixed burst. A quota violation stops the worker. A protected host watchdog samples kernel process CPU time across runtime threads and kills via pidfd even when the application has stopped polling. It checks wall deadlines against the same monotonic clock. CPU measurement can overshoot by the CPU consumed between samples. The process-wide persistent limits allow 64 live workers and share buckets of 16,384 calls at 8,192/s, 64 MiB at 16 MiB/s, and 2 CPU-seconds at one CPU-second/s.
 
 Link `//:sulfur_embed_sandbox` to submit Embed requests and receive typed values and diagnostics asynchronously. Pass the absolute path to the dedicated worker executable to `sulfur_sandbox_create`. Submit after the worker enters the idle state. Use `sulfur_sandbox_attach` with the application Event Loop, or poll the worker's descriptor directly. Ready callbacks run on the Event Loop owner thread. `sulfur_sandbox_close` starts graceful close from idle or reply state. Continue polling to observe and reap the exit, then destroy the handle. Destroy also supports immediate cancellation and reaping. Destroy or detach workers before destroying the borrowed Event Loop. Output owned by Embed can outlive the worker. A raw sandbox reply is borrowed until the next operation that changes its storage.
+
+`sulfur_embed_get_binding_capabilities` reports the types and optional argument support of the active adapter. A typed signature's `optional_count` applies to its trailing parameters. The callback receives the supplied argument count and may receive null for an explicitly omitted optional value. Use `sulfur_embed_sandbox_broker_add_typed` to give the broker the same signature as an isolated worker.
+
+WebAssembly imports pass arrays, maps and contiguous typed buffers as a guest pointer and a byte count. Use `sulfur_embed_value_encode` and `sulfur_embed_value_decode` for the portable representation. A structured return takes a guest output pointer and capacity after the input operands and returns the byte count. Each optional operand is preceded by an i32 presence flag. Guest memory ranges are checked and decoded values own a copy. Typed buffers include element type, byte order and shape. Decoded buffers are read-only.
+
+Java uses `Object[]` for arrays, `Map<String, Object>` for maps, and
+`SulfurJavaBridge.TypedBuffer` for buffers. The last type exposes the
+element type, shape and a read-only, byte-order-aware `ByteBuffer`.
+
+The sandbox transport accepts source and artifact requests up to 16 MiB, including encoding overhead. The worker memory policy and adapter limits still apply. Replies and broker calls use the 65,536-byte packet limit. For QuickJS bytecode and CPython code artifacts, compute the policy name with `sulfur_embed_sandbox_artifact_policy_name` and add an exact module grant for the approved bytes. Submit the artifact with `SULFUR_EMBED_LOAD_ARTIFACT` to the matching worker.
 
 | API inventory | Visibility and owner | SDK library |
 | --- | --- | --- |
@@ -2456,6 +2475,8 @@ Run the bounded CPU cascade benchmark with
 
 ### Runtime Inline loading
 
+Scene document hosts can take deferred loads with `sulfur_scene_document_runtime_take_load` and submit them with `sulfur_scene_document_load_submit` or `sulfur_scene_document_load_submit_notify`. Poll the load or query `sulfur_scene_document_runtime_get_state` for evaluation and load deadlines and script and audio capabilities. Publish completed loads with `sulfur_scene_document_runtime_complete_load` on the Runtime owner thread, then destroy the load handle. Completion callbacks run on the Scheduler worker thread. A blocking native join waits for both the job and its completion callback.
+
 Use `sulfur_x3d_runtime_send` for the scalar Inline fields and
 `sulfur_x3d_runtime_send_strings` for URL lists. An application checks
 `sulfur_x3d_runtime_inline_deadline`, takes a job on the Scene owner thread with
@@ -3450,6 +3471,8 @@ Position mapping, local displacement and velocity, unit direction, normal, and l
 
 ### Scene assets and frames
 
+Use `sulfur_scene_instance_set_axes` to choose the axes and meters per unit for an instance. Scene evaluates the authored transforms under that conversion and then applies the application-defined root. Read the root with `sulfur_scene_instance_get_root_f64` and the presented convention with `sulfur_scene_instance_get_axes`. For assets without declared axes, Scene uses +X, +Y and +Z.
+
 Build a native asset with `sulfur_scene_create`. Add mesh, camera and light resources, then create definitions with `sulfur_scene_add_definition`. A definition owns its name and material-index array. Its address stays stable across insertions and authoring edits. Names and material-index arrays returned through a definition are borrowed until the next edit or removal. Mesh arrays, decoded images, coordinate systems, frames and callback contexts remain borrowed from their resource owners.
 
 Use `sulfur_scene_add_definition_child` to connect definitions in a directed acyclic graph. Duplicate edges are distinct uses. `sulfur_scene_instantiate` expands the graph into parent-first occurrence slots under the requested parent. Late edges expand only branches of existing occurrences that reference the edited definition. Removing an edge removes its expanded branches, and removing an occurrence removes its subtree. A definition with remaining references returns `SULFUR_STATUS_RESOURCE_BUSY` on removal. Native definition, edge and occurrence IDs are local and never recycled. A removed occurrence leaves a slot that can be checked with `sulfur_scene_occurrence_exists`. Expansion defaults to a depth of 256 and 1,048,576 occurrence slots, including removed slots. Set different limits before adding definitions. Invalid relationships and allocation failures leave the authored hierarchy usable.
@@ -3599,6 +3622,8 @@ Device IDs increase for the lifetime of an Input context and do not silently ref
 Input contexts and their state operations belong to the thread that created them. Create and use the attached Event Loop on that same thread. The caller owns the Event context and Event Loop; detach and destroy Input before destroying either. Duplicate attachments return `SULFUR_STATUS_RESOURCE_BUSY`; detaching an unattached Input context returns `SULFUR_STATUS_INVALID_ARGUMENT`. Input events are queued into the shared Event context. On queue saturation, Input retains state, records dropped event counts, and schedules retry with bounded Event Loop timer backoff. `sulfur_input_get_diagnostics` also reports timer registration failures. A later `SULFUR_INPUT_EVENTS_LOST` event reports the gap before `SULFUR_INPUT_STATE_SYNCHRONIZED`; subscribers should query current state after synchronization. Lost text, gestures, and relative movement cannot be reconstructed. Event `monotonic_ns` uses `CLOCK_MONOTONIC` unless the publisher provides a timestamp. `native_timestamp` is supplied by the source and its clock domain is source-specific; sequence numbers describe publication order in one Input context, not exact chronology across devices.
 
 For native input, attach the Window context to the shared Event Loop, then call `sulfur_window_attach_input` with a borrowed Input context. Windowing registers the compositor's keyboard, pointer, and touch capabilities and publishes events with the matching `sulfur_window_info.id`. Pointer and touch coordinates are logical content coordinates. Windowing uses libxkbcommon to interpret the compositor's keymap for modifiers and repeat. Building Windowing requires the libxkbcommon development headers and library. Destroy the Window context or detach Input before destroying the borrowed Input context.
+
+Register pane input handlers with `sulfur_pane_set_input_handler` and pass Input events to `sulfur_pane_route_input`. Use the default pane as the root to reach all panes in a native window. Handlers receive pane-local coordinates and can consume events or request pointer capture on press. Focused panes receive keyboard and text events. Use `sulfur_scene_document_runtime_input` in the handler to pass input to a scene document with the application's simulation time and the pane viewport.
 
 Runtime applications can obtain the existing loop with `sulfur_runtime_get_event_loop`, attach Input to it, and subscribe with `sulfur_runtime_on`. Input needs no Runtime hooks. In on-demand mode, a subscriber may call `sulfur_runtime_request_render` during Dispatch; Runtime evaluates that request before Prepare and renders in the same tick. A request made during Render remains pending for the next eligible tick.
 
@@ -3941,11 +3966,14 @@ A sound runs on a caller timeline of frames at its sample rate, normally the
 timeline of the playback stream it feeds. `sulfur_audio_sound_start`,
 `sulfur_audio_sound_stop`, `sulfur_audio_sound_pause` and
 `sulfur_audio_sound_resume` take timeline frames, so changes are
-sample-accurate. Start restarts from source frame 0 and clears the stop,
+sample-accurate. Start uses source frame 0 or the position set by a seek while stopped and clears the stop,
 pause and resume; a stop at or before the start cancels it; a resume
 continues at the paused position. Frames already rendered take effect at the
 next window. `sulfur_audio_sound_set_looping` loops resource sounds and
 `sulfur_audio_sound_set_gain` sets a linear gain.
+
+`sulfur_audio_sound_seek` moves a decoded sound to a source frame and resets
+resampling history while preserving its scheduled playback state.
 
 A sound plays at its source's sample rate until
 `sulfur_audio_sound_set_sample_rate` moves its timeline to another rate, such
@@ -4812,6 +4840,13 @@ adds it to the renderer; `sulfur_scene_audio_detach` and destroying the bridge
 remove it again. The caller keeps the sound, element, renderer and instance
 alive while they are attached. `sulfur_scene_audio_set_emitter` replaces an
 emitter's description.
+
+Use `sulfur_scene_audio_occurrence_listener` to resolve a listener from an
+evaluated occurrence. A runtime host can attach a renderer with
+`sulfur_scene_document_runtime_set_audio` and detach it by passing null.
+Renderer gain buses group element gains within one renderer. Use
+`sulfur_audio_renderer_service_stream` with a stream destination to fill its
+playback queue to a target depth.
 
 `sulfur_scene_audio_update` runs on the control thread after the Scene
 instance is updated. It sets the renderer's listener and, for every emitter,

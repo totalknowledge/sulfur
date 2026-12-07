@@ -88,13 +88,18 @@ static void test_x3d_document(void **state)
     sulfur_scene_document_runtime *runtime;
     assert_int_equal(sulfur_scene_document_runtime_create(document, instance, NULL, &runtime), SUCCESS);
     assert_non_null(sulfur_scene_document_runtime_get_x3d(runtime));
+    sulfur_scene_document_runtime_state runtime_state;
+    assert_int_equal(sulfur_scene_document_runtime_get_state(runtime, .016, &runtime_state), SUCCESS);
+    assert_true(runtime_state.evaluation_deadline == 0);
     assert_int_equal(sulfur_scene_document_runtime_step(runtime, 0., 1.f), SUCCESS);
     assert_int_equal(sulfur_scene_document_runtime_step(runtime, .25, 1.f), SUCCESS);
+    assert_int_equal(sulfur_scene_document_runtime_get_state(runtime, .016, &runtime_state), SUCCESS);
+    assert_true(runtime_state.evaluation_deadline > .25 && runtime_state.evaluation_deadline <= .266);
     sulfur_aabbd early, late;
     bool found;
     assert_int_equal(sulfur_scene_instance_visible_bounds(instance, &early, &found), SUCCESS);
     assert_true(found);
-    assert_int_equal(sulfur_scene_document_runtime_step(runtime, .75, 1.f), SUCCESS);
+    assert_int_equal(sulfur_scene_document_runtime_evaluate_instance(runtime, instance, .75), SUCCESS);
     assert_int_equal(sulfur_scene_instance_visible_bounds(instance, &late, &found), SUCCESS);
     assert_true(late.min.x > early.min.x + 1.);
     assert_int_equal(sulfur_scene_document_runtime_step(runtime, .5, 1.f), SULFUR_STATUS_INVALID_ARGUMENT);
@@ -140,6 +145,103 @@ static void test_x3d_default_viewpoint(void **state)
     sulfur_scene_camera_pose pose;
     assert_int_equal(sulfur_scene_instance_camera_pose(instance, camera, 1.f, &pose), SUCCESS);
     assert_true(fabs(pose.pivot.x - 60.) < 1e-9 && fabs(pose.pivot.y - 40.) < 1e-9);
+    sulfur_scene_instance_destroy(instance);
+    sulfur_scene_document_destroy(document);
+}
+
+static sulfur_status resolve_deferred(const char *source, const char *reference, size_t limit, void *user,
+    sulfur_asset_resource *resource, sulfur_asset_location *location)
+{
+    (void)source;
+    (void)user;
+    const static char child[] = "<X3D profile='Immersive' version='3.3'><Scene><Shape><Box/></Shape></Scene></X3D>";
+    if (strcmp(reference, "child.x3d") != 0 || limit < sizeof(child) - 1) return SULFUR_STATUS_TRANSFER_FAILED;
+    *resource = (sulfur_asset_resource){.data = child, .size = sizeof(child) - 1};
+    location->effective = "memory://deferred/child.x3d";
+    return SUCCESS;
+}
+
+static void notify_load(void *user)
+{
+    bool *notified = user;
+    *notified = true;
+}
+
+static void test_deferred_document_load(void **state)
+{
+    (void)state;
+    const char xml[] = "<X3D profile='Immersive' version='3.3'><Scene>"
+        "<Inline DEF='Portal' load='false' url='&quot;child.x3d&quot;'/></Scene></X3D>";
+    const sulfur_scene_document_config config = {.resolver.relative = resolve_deferred};
+    sulfur_scene_document *document;
+    sulfur_scene_instance *instance;
+    sulfur_scene_document_runtime *runtime;
+    assert_int_equal(sulfur_scene_document_load_memory(xml, sizeof(xml) - 1, "memory://deferred/root.x3d",
+        &config, NULL, &document), SUCCESS);
+    assert_int_equal(sulfur_scene_document_instance_create(document, &instance), SUCCESS);
+    assert_int_equal(sulfur_scene_document_runtime_create(document, instance, NULL, &runtime), SUCCESS);
+    assert_int_equal(sulfur_scene_document_runtime_step(runtime, 0, 1), SUCCESS);
+    sulfur_x3d_runtime *x3d = sulfur_scene_document_runtime_get_x3d(runtime);
+    sulfur_x3d_inline_info inline_info;
+    assert_int_equal(sulfur_x3d_runtime_get_inline(x3d, 0, &inline_info), SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_send(x3d, inline_info.node.scope, inline_info.node.source_node, "set_load",
+        SULFUR_X3D_SFBOOL, (const double[]){1}, 1), SUCCESS);
+    sulfur_scene_document_load *load;
+    assert_int_equal(sulfur_scene_document_runtime_take_load(runtime, 0, &load), SUCCESS);
+    assert_non_null(load);
+    bool notified = false;
+    assert_int_equal(sulfur_scene_document_load_submit_notify(load, notify_load, &notified), SUCCESS);
+    sulfur_status loaded;
+    assert_int_equal(sulfur_scene_document_load_join(load, &loaded), SUCCESS);
+    assert_int_equal(loaded, SUCCESS);
+    assert_true(notified);
+    sulfur_scene_document_runtime_state runtime_state;
+    assert_int_equal(sulfur_scene_document_runtime_get_state(runtime, .016, &runtime_state), SUCCESS);
+    assert_true(runtime_state.evaluation_deadline == 0);
+    assert_int_equal(sulfur_scene_document_runtime_complete_load(runtime, load, 0), SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_get_inline(x3d, 0, &inline_info), SUCCESS);
+    assert_true(inline_info.loaded);
+    sulfur_scene_document_load_destroy(load);
+    sulfur_scene_document_runtime_destroy(runtime);
+    sulfur_scene_instance_destroy(instance);
+    sulfur_scene_document_destroy(document);
+}
+
+static void test_document_audio_attachment(void **state)
+{
+    (void)state;
+    const char xml[] = "<X3D profile='Full' version='4.0'><Scene><AudioDestination>"
+        "<BufferAudioSource sampleRate='48000' numberOfChannels='1' buffer='0.25 0.5 0.75 1' loop='true'/>"
+        "</AudioDestination><Script url='&quot;ecmascript:function initialize() {}&quot;'/></Scene></X3D>";
+    sulfur_scene_document *document;
+    sulfur_scene_instance *instance;
+    sulfur_scene_document_runtime *runtime;
+    assert_int_equal(sulfur_scene_document_load_memory(xml, sizeof(xml) - 1, "attach.x3d", NULL, NULL, &document), SUCCESS);
+    assert_int_equal(sulfur_scene_document_instance_create(document, &instance), SUCCESS);
+    assert_int_equal(sulfur_scene_document_runtime_create(document, instance, NULL, &runtime), SUCCESS);
+    assert_int_equal(sulfur_scene_document_runtime_step(runtime, 0, 1), SUCCESS);
+    sulfur_scene_document_runtime_state runtime_state;
+    assert_int_equal(sulfur_scene_document_runtime_get_state(runtime, .016, &runtime_state), SUCCESS);
+    assert_true(runtime_state.has_audio);
+    assert_true(runtime_state.has_scripts);
+    sulfur_audio_layout layout;
+    sulfur_audio_renderer *renderer;
+    assert_int_equal(sulfur_audio_layout_get_standard(SULFUR_AUDIO_LAYOUT_STEREO, &layout), SUCCESS);
+    assert_int_equal(sulfur_audio_renderer_create(&layout, 48000, 4, &renderer), SUCCESS);
+    assert_int_equal(sulfur_scene_document_runtime_set_audio(runtime, renderer, 48000), SUCCESS);
+    size_t count;
+    assert_int_equal(sulfur_audio_renderer_element_count(renderer, &count), SUCCESS);
+    assert_int_equal(count, 1);
+    assert_int_equal(sulfur_scene_document_runtime_set_audio(runtime, NULL, 0), SUCCESS);
+    assert_int_equal(sulfur_audio_renderer_element_count(renderer, &count), SUCCESS);
+    assert_int_equal(count, 0);
+    assert_int_equal(sulfur_scene_document_runtime_step(runtime, .5, 1), SUCCESS);
+    assert_int_equal(sulfur_scene_document_runtime_set_audio(runtime, renderer, 48000), SUCCESS);
+    assert_int_equal(sulfur_audio_renderer_element_count(renderer, &count), SUCCESS);
+    assert_int_equal(count, 1);
+    assert_int_equal(sulfur_scene_document_runtime_step(runtime, .4, 1), SULFUR_STATUS_INVALID_ARGUMENT);
+    sulfur_scene_document_runtime_destroy(runtime);
+    sulfur_audio_renderer_destroy(renderer);
     sulfur_scene_instance_destroy(instance);
     sulfur_scene_document_destroy(document);
 }
@@ -579,6 +681,8 @@ int main(void)
         cmocka_unit_test(test_identify),
         cmocka_unit_test(test_x3d_document),
         cmocka_unit_test(test_x3d_default_viewpoint),
+        cmocka_unit_test(test_deferred_document_load),
+        cmocka_unit_test(test_document_audio_attachment),
         cmocka_unit_test(test_obj_document),
         cmocka_unit_test(test_gltf_document),
         cmocka_unit_test(test_simultaneous_animations),

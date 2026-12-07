@@ -212,7 +212,7 @@ struct sulfur_x3d {
     uint32_t document_index, mesh_offset, material_offset, camera_offset, light_offset;
     uint32_t default_view, inline_count;
     bool default_headlight, canonical_source, bindings_published;
-    bool inline_geometry_bound;
+    bool inline_geometry_bound, has_scripts;
     struct x3d_mesh *meshes;
     sulfur_x3d_scene_info info;
     size_t diagnostic_capacity;
@@ -8966,8 +8966,9 @@ static sulfur_status prepare_routes(struct composition *composition, const struc
         const bool displacer = strcmp(source->type,"HAnimDisplacer") == 0 && scene_statement(scope->document,source);
         const bool motion = strcmp(source->type,"HAnimMotion") == 0 && scene_statement(scope->document,source);
         const bool utility = event_utility(source->type) && scene_statement(scope->document,source);
-        const bool script = composition->config->enable_scripts && strcmp(source->type,"Script") == 0 &&
-            scene_statement(scope->document,source);
+        const bool script_node = strcmp(source->type,"Script") == 0 && scene_statement(scope->document,source);
+        root->has_scripts |= script_node;
+        const bool script = composition->config->enable_scripts && script_node;
         const struct x3d_mesh *geometry = scope->model->bindings[i].geometry;
         const bool indexed = geometry != NULL && (geometry->script_geometry || geometry->animated_polygon) &&
             geometry->geometry_source == i;
@@ -10263,7 +10264,7 @@ struct x3d_runtime_audio {
     struct x3d_audio_output outputs[X3D_AUDIO_LISTENER_LIMIT];
     size_t output_count, voice_capacity;
     sulfur_audio_renderer_group *renderers;
-    bool capacity_reported;
+    bool capacity_reported, resuming;
     size_t delay_bytes;
 };
 
@@ -14095,6 +14096,23 @@ static void release_voices(sulfur_x3d_runtime *runtime)
     runtime->voices_prepared = false;
 }
 
+static void release_audio_output(sulfur_x3d_runtime *runtime)
+{
+    struct x3d_runtime_audio *audio = runtime->audio;
+    sulfur_audio_renderer_group_destroy(audio->renderers);
+    for (size_t i = 0; i < audio->output_count; ++i) {
+        sulfur_scene_audio_destroy(audio->outputs[i].bridge);
+        (void)sulfur_audio_renderer_set_output_gain(audio->outputs[i].renderer,1.f);
+        if (audio->outputs[i].motion_owned)
+            (void)sulfur_audio_renderer_disable_motion(audio->outputs[i].renderer);
+        if (audio->outputs[i].reverb_owned)
+            (void)sulfur_audio_renderer_set_reverb(audio->outputs[i].renderer,NULL);
+    }
+    sulfur_scene_acoustic_geometry_destroy(audio->acoustics);
+    free(audio);
+    runtime->audio = NULL;
+}
+
 void sulfur_x3d_runtime_destroy(sulfur_x3d_runtime *runtime)
 {
     if (runtime != NULL) {
@@ -14147,18 +14165,7 @@ void sulfur_x3d_runtime_destroy(sulfur_x3d_runtime *runtime)
         free(runtime->sounds);
         free(runtime->clips);
         if (runtime->root == runtime && runtime->audio != NULL) {
-            struct x3d_runtime_audio *audio = runtime->audio;
-            sulfur_audio_renderer_group_destroy(audio->renderers);
-            for (size_t i = 0; i < audio->output_count; ++i) {
-                sulfur_scene_audio_destroy(audio->outputs[i].bridge);
-                (void)sulfur_audio_renderer_set_output_gain(audio->outputs[i].renderer,1.f);
-                if (audio->outputs[i].motion_owned)
-                    (void)sulfur_audio_renderer_disable_motion(audio->outputs[i].renderer);
-                if (audio->outputs[i].reverb_owned)
-                    (void)sulfur_audio_renderer_set_reverb(audio->outputs[i].renderer,NULL);
-            }
-            sulfur_scene_acoustic_geometry_destroy(runtime->audio->acoustics);
-            free(runtime->audio);
+            release_audio_output(runtime);
         }
         if (runtime->root == runtime) sulfur_event_context_destroy(runtime->events);
         free(runtime->fields);
@@ -16060,6 +16067,35 @@ double sulfur_x3d_runtime_inline_deadline(const sulfur_x3d_runtime *runtime)
     return next;
 }
 
+static void service_requirements(const sulfur_x3d_runtime *runtime, sulfur_scene_document_runtime_state *state)
+{
+    if (runtime == NULL) return;
+    state->has_audio |= runtime->model->audio_clip_count != 0 || runtime->model->sound_count != 0;
+    state->has_scripts |= runtime->model->has_scripts;
+    for (uint32_t i = 0; i < runtime->inline_count && !(state->has_scripts && state->has_audio); ++i) {
+        service_requirements(runtime->nodes[runtime->inline_nodes[i]].inline_state->mounted,state);
+    }
+}
+
+static bool runtime_evaluated_at(const sulfur_x3d_runtime *runtime,double time)
+{
+    return runtime->initialized && runtime->time >= time && !runtime->script_preparing_step &&
+        !sulfur_x3d_runtime_scripts_pending(runtime);
+}
+
+static void runtime_services(const sulfur_x3d_runtime *runtime,double sample_period,
+    sulfur_scene_document_runtime_state *state)
+{
+    service_requirements(runtime,state);
+    state->load_deadline = sulfur_x3d_runtime_inline_deadline(runtime);
+    state->evaluation_deadline = fmin(sulfur_time_sensors_deadline(runtime->instance,sample_period),
+        sulfur_x3d_runtime_motion_deadline(runtime));
+    if (!runtime->initialized || sulfur_x3d_runtime_scripts_pending(runtime) ||
+        sulfur_x3d_runtime_scripts_initializing(runtime)) {
+        state->evaluation_deadline = runtime->time;
+    }
+}
+
 void sulfur_x3d_inline_job_cancel(sulfur_x3d_inline_job *job)
 {
     if (job != NULL) atomic_store_explicit(&job->cancelled,true,memory_order_release);
@@ -16665,11 +16701,11 @@ static sulfur_status feed_voice(struct x3d_runtime_voice *voice,bool loop)
     return status;
 }
 
-static sulfur_status restart_streamed_voice(struct x3d_runtime_voice *voice)
+static sulfur_status restart_streamed_voice(struct x3d_runtime_voice *voice,uint64_t frame)
 {
     sulfur_audio_source *stream = NULL;
     sulfur_status status = sulfur_audio_sound_get_stream(voice->sound,&stream);
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_audio_decoder_seek(voice->decoder,0);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_audio_decoder_seek(voice->decoder,frame);
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_audio_source_stream_clear(stream);
     return status;
 }
@@ -17394,14 +17430,51 @@ static sulfur_status prepare_voices(sulfur_x3d_runtime *runtime,const sulfur_aud
     return result;
 }
 
+static uint64_t resumed_clip_frame(const struct x3d_audio_clip *clip,const struct x3d_runtime_clip *playback,
+    uint32_t rate,uint64_t length,double elapsed)
+{
+    const double pitch = clip->kind == AUDIO_BUFFER ? playback->pitch * exp2(playback->detune / 1200.) : playback->pitch;
+    const long double advanced = (long double)elapsed * rate * fabs(pitch);
+    if (!isfinite(advanced) || advanced < 0 || length == 0) return 0;
+    uint64_t first = clip->loop_first < length ? clip->loop_first : 0;
+    uint64_t end = clip->loop_end > first && clip->loop_end <= length ? clip->loop_end : length;
+    if (pitch < 0) {
+        const uint64_t reversed = length - end;
+        end = length - first;
+        first = reversed;
+    }
+    const long double position = playback->loop && advanced >= end ?
+        first + fmodl(advanced - end,end - first) : fminl(advanced,length);
+    return pitch < 0 && position < length ? length - 1 - (uint64_t)position : (uint64_t)position;
+}
+
 static sulfur_status step_audio_input(sulfur_x3d_runtime *runtime,struct x3d_runtime_voice *voice,double time,uint64_t frame)
 {
     sulfur_time_sensor_state state;
     sulfur_status status = sulfur_time_sensor_get(runtime->instance,voice->sensor,&state);
     if (status != SULFUR_STATUS_SUCCESS) return status;
-    if (state.active && !voice->active && voice->decoder != NULL) status = restart_streamed_voice(voice);
-    if (status == SULFUR_STATUS_SUCCESS && state.active != voice->active)
-        status = state.active ? sulfur_audio_sound_start(voice->sound,frame) : sulfur_audio_sound_stop(voice->sound,frame);
+    if (state.active && !voice->active) {
+        const struct x3d_audio_clip *clip = runtime_audio_clip(runtime,voice->clip);
+        const struct x3d_runtime_clip *playback = &runtime->clips[voice->clip];
+        const bool resume = runtime->root->audio->resuming && state.elapsed > 0 && clip->kind <= AUDIO_BUFFER;
+        if (voice->decoder != NULL) {
+            const uint32_t rate = voice->decoded_format.sample_rate;
+            const long double duration = (long double)clip->duration * rate;
+            const uint64_t length = duration > 0 && duration < UINT64_MAX ? (uint64_t)duration : 0;
+            const uint64_t offset = resume ? resumed_clip_frame(clip,playback,rate,length,state.elapsed) : 0;
+            status = restart_streamed_voice(voice,offset);
+        } else if (resume && clip->resource != NULL) {
+            sulfur_audio_buffer_view source;
+            status = sulfur_audio_resource_get_view(clip->resource,&source);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                const uint64_t offset = resumed_clip_frame(clip,playback,source.format.sample_rate,source.frames,state.elapsed);
+                status = sulfur_audio_sound_seek(voice->sound,offset);
+            }
+        }
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_audio_sound_start(voice->sound,frame);
+    } else if (!state.active && voice->active) {
+        status = sulfur_audio_sound_stop(voice->sound,frame);
+    }
     const bool paused = state.active && state.paused;
     if (status == SULFUR_STATUS_SUCCESS && paused != voice->paused)
         status = paused ? sulfur_audio_sound_pause(voice->sound,frame) : sulfur_audio_sound_resume(voice->sound,frame);
@@ -17518,7 +17591,9 @@ static sulfur_status update_voices(sulfur_x3d_runtime *runtime,double time,const
                     status = sulfur_audio_renderer_get_motion(target->renderer,&motion,&enabled);
                     if (status == SULFUR_STATUS_SUCCESS && !enabled) {
                         motion = sulfur_audio_motion_default();
-                        motion.speed_of_sound /= sulfur_scene_instance_get_asset(runtime->instance)->unit_meters;
+                        double units = 1;
+                        (void)sulfur_scene_instance_get_axes(runtime->instance,NULL,&units);
+                        motion.speed_of_sound /= units;
                         status = sulfur_audio_renderer_enable_motion(target->renderer,&motion);
                         target->motion_owned = status == SULFUR_STATUS_SUCCESS;
                     }
@@ -17724,6 +17799,28 @@ bool sulfur_x3d_runtime_take_anchor(sulfur_x3d_runtime *runtime,sulfur_x3d_ancho
     return true;
 }
 
+static void release_voice_tree(sulfur_x3d_runtime *runtime)
+{
+    if (runtime == NULL) return;
+    release_voices(runtime);
+    for (uint32_t i = 0; i < runtime->inline_count; ++i) {
+        const struct x3d_runtime_inline *state = runtime->nodes[runtime->inline_nodes[i]].inline_state;
+        release_voice_tree(state->mounted);
+        release_voice_tree(state->retiring);
+    }
+}
+
+static sulfur_status runtime_disable_audio(sulfur_x3d_runtime *runtime)
+{
+    if (runtime == NULL || runtime->root != runtime) return SULFUR_STATUS_INVALID_ARGUMENT;
+    if (runtime->stepping) return SULFUR_STATUS_RESOURCE_BUSY;
+    if (runtime->audio != NULL) {
+        release_voice_tree(runtime);
+        release_audio_output(runtime);
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
 sulfur_status sulfur_x3d_runtime_enable_audio(sulfur_x3d_runtime *runtime,const sulfur_x3d_audio_config *config)
 {
     if (runtime == NULL || runtime->root != runtime || runtime->audio != NULL || runtime->stepping || config == NULL ||
@@ -17746,7 +17843,13 @@ sulfur_status sulfur_x3d_runtime_enable_audio(sulfur_x3d_runtime *runtime,const 
     audio->outputs[0] = (struct x3d_audio_output){.bridge = audio->bridge,.renderer = config->renderer};
     audio->output_count = 1;
     runtime->audio = audio;
-    return runtime->initialized ? update_audio(runtime) : SULFUR_STATUS_SUCCESS;
+    if (runtime->initialized) {
+        audio->resuming = true;
+        status = update_audio(runtime);
+        audio->resuming = false;
+        if (status != SULFUR_STATUS_SUCCESS) (void)runtime_disable_audio(runtime);
+    }
+    return status;
 }
 
 sulfur_status sulfur_x3d_runtime_add_audio_listener(sulfur_x3d_runtime *runtime,sulfur_x3d_node_ref listener,
@@ -18469,6 +18572,9 @@ const sulfur_x3d_scene_document_api *sulfur_x3d_scene_document_adapter(void)
         .runtime_destroy = sulfur_x3d_runtime_destroy,
         .runtime_diagnostics = sulfur_x3d_runtime_diagnostics,
         .runtime_enable_audio = sulfur_x3d_runtime_enable_audio,
+        .runtime_disable_audio = runtime_disable_audio,
+        .runtime_services = runtime_services,
+        .runtime_evaluated_at = runtime_evaluated_at,
         .runtime_enable_scripts_with_permission = sulfur_x3d_runtime_enable_scripts_with_permission,
         .runtime_inline_deadline = sulfur_x3d_runtime_inline_deadline,
         .runtime_key_input = sulfur_x3d_runtime_key_input,

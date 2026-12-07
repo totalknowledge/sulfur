@@ -7,6 +7,8 @@
 #include <cmocka.h>
 
 #include "scheduler/scheduler_internal.h"
+#include <sulfur/scheduler_native.h>
+#include <threads.h>
 
 static sulfur_status partition(void *user, uint64_t first, uint32_t count, void *push,
                                uint32_t size, uint32_t workgroups[3])
@@ -851,6 +853,61 @@ static void test_native_worker_pool_behavior(void **state)
     sulfur_native_pool_destroy(pool);
 }
 
+struct async_job_test {
+    mtx_t mutex;
+    cnd_t changed;
+    bool unblock;
+    size_t runs, completions;
+};
+
+static sulfur_status async_execute(const sulfur_scheduler_native_job *job, void *user)
+{
+    (void)job;
+    struct async_job_test *test = user;
+    mtx_lock(&test->mutex);
+    ++test->runs;
+    while (!test->unblock) cnd_wait(&test->changed, &test->mutex);
+    mtx_unlock(&test->mutex);
+    return SULFUR_STATUS_INVALID_RANGE;
+}
+
+static void async_complete(void *user, sulfur_scheduler_native_result result)
+{
+    (void)result;
+    struct async_job_test *test = user;
+    ++test->completions;
+}
+
+static void test_native_jobs(void **state)
+{
+    (void)state;
+    struct async_job_test test = {0};
+    sulfur_scheduler_native_job *first, *second;
+    assert_int_equal(mtx_init(&test.mutex, mtx_plain), thrd_success);
+    assert_int_equal(cnd_init(&test.changed), thrd_success);
+    assert_int_equal(sulfur_scheduler_submit_native(async_execute, &test, async_complete, &first), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scheduler_submit_native(async_execute, &test, async_complete, &second), SULFUR_STATUS_SUCCESS);
+    assert_false(sulfur_scheduler_native_job_poll(first, NULL));
+    sulfur_scheduler_native_job_cancel(second);
+    mtx_lock(&test.mutex);
+    test.unblock = true;
+    cnd_signal(&test.changed);
+    mtx_unlock(&test.mutex);
+    sulfur_scheduler_native_result result;
+    assert_int_equal(sulfur_scheduler_native_job_join(first, &result), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(result.status, SULFUR_STATUS_INVALID_RANGE);
+    assert_false(result.cancelled);
+    assert_int_equal(sulfur_scheduler_native_job_join(second, &result), SULFUR_STATUS_SUCCESS);
+    assert_true(result.cancelled);
+    assert_true(sulfur_scheduler_native_job_poll(second, NULL));
+    assert_int_equal(test.runs, 1);
+    assert_int_equal(test.completions, 2);
+    sulfur_scheduler_native_job_release(first);
+    sulfur_scheduler_native_job_release(second);
+    cnd_destroy(&test.changed);
+    mtx_destroy(&test.mutex);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -871,6 +928,7 @@ int main(void)
         cmocka_unit_test(test_alternating_workloads_and_program_identity),
         cmocka_unit_test(test_resident_selector_element_count_and_device_cap),
         cmocka_unit_test(test_native_worker_pool_behavior),
+        cmocka_unit_test(test_native_jobs),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

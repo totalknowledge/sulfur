@@ -1280,7 +1280,8 @@ const sulfur_embed_adapter *sulfur_embed_python_adapter(void)
             ~SULFUR_EMBED_SUPPORTS(SULFUR_EMBED_PROCESS_TASKS)) |
             SULFUR_EMBED_MULTIPLE_CONTEXTS | SULFUR_EMBED_INTERRUPTIBLE | SULFUR_EMBED_REENTRANT |
             SULFUR_EMBED_TIME_LIMIT | SULFUR_EMBED_ISOLATED_CONTEXTS | SULFUR_EMBED_CONCURRENT_CONTEXTS |
-            SULFUR_EMBED_THREAD_HANDOFF,
+            SULFUR_EMBED_THREAD_HANDOFF | SULFUR_EMBED_TYPED_ARRAYS | SULFUR_EMBED_TYPED_MAPS |
+            SULFUR_EMBED_TYPED_BUFFERS | SULFUR_EMBED_TYPED_OPTIONALS | SULFUR_EMBED_TYPED_CALLABLES,
         .create = create, .initialize = initialize, .destroy = destroy, .execute = execute,
         .interrupt = interrupt, .native = native, .acquire_thread = acquire_thread, .release_thread = release_thread,
     };

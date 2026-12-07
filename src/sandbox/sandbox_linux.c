@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/resource.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -488,9 +489,30 @@ sulfur_sandbox_state sulfur_sandbox_poll(sulfur_sandbox *sandbox)
     return sandbox->state;
 }
 
+static int stage_payload(const void *request, size_t size)
+{
+    const int fd = memfd_create("sulfur-sandbox-request", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+    if (fd < 0) return -1;
+    const unsigned char *data = request;
+    for (size_t done = 0; done < size;) {
+        const ssize_t written = write(fd, data + done, size - done);
+        if (written < 0 && errno == EINTR) continue;
+        if (written <= 0) {
+            close(fd);
+            return -1;
+        }
+        done += (size_t)written;
+    }
+    if (fcntl(fd, F_ADD_SEALS, F_SEAL_SEAL | F_SEAL_WRITE | F_SEAL_GROW | F_SEAL_SHRINK) < 0) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
 sulfur_status sulfur_sandbox_submit(sulfur_sandbox *sandbox, const void *request, size_t size)
 {
-    if (sandbox == NULL || (request == NULL && size != 0) || size > SULFUR_SANDBOX_PACKET_BYTES) {
+    if (sandbox == NULL || (request == NULL && size != 0) || size > SULFUR_SANDBOX_REQUEST_BYTES) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     if (sandbox->state != SULFUR_SANDBOX_IDLE) {
@@ -499,15 +521,21 @@ sulfur_status sulfur_sandbox_submit(sulfur_sandbox *sandbox, const void *request
     if (!sandbox->budget.reserved && sandbox->sequence == UINT32_MAX) {
         return SULFUR_STATUS_INVALID_RANGE;
     }
+    const bool external = size > SULFUR_SANDBOX_PACKET_BYTES;
+    if (external && size > sandbox->policy->limits.memory_bytes / 2) return SULFUR_STATUS_INVALID_RANGE;
+    const int fd = external ? stage_payload(request, size) : -1;
+    if (external && fd < 0) return SULFUR_STATUS_TRANSFER_FAILED;
     sandbox_packet *packet = &sandbox->packet;
-    packet->type = SANDBOX_PACKET_REQUEST;
+    packet->type = external ? SANDBOX_PACKET_REQUEST_PAYLOAD : SANDBOX_PACKET_REQUEST;
     packet->size = size;
     packet->sequence = sandbox->sequence + 1;
     packet->status = 0;
-    if (size != 0) {
+    packet->payload_fd = fd;
+    if (size != 0 && !external) {
         memmove(packet->data, request, size);
     }
     const int error = sandbox_budget_submit(&sandbox->budget, sandbox->socket, packet);
+    if (fd >= 0) close(fd);
     if (error != 0) {
         if (error == ECANCELED) {
             stop(sandbox, SULFUR_SANDBOX_LIMITS, 0);

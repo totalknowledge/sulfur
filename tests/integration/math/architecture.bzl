@@ -39,7 +39,7 @@ def _assert_architecture(ctx):
         if dep not in [ctx.attr.audio.label, ctx.attr.core.label, ctx.attr.status.label, ctx.attr.ed25519.label] and dep.name != "sulfur_audio_headers":
             fail("Audio depends on %s" % dep)
     for dep in _dependencies(ctx.attr.scheduler_native):
-        if dep != ctx.attr.scheduler_native.label:
+        if dep not in [ctx.attr.scheduler_native.label, ctx.attr.status.label]:
             fail("Native Scheduler depends on %s" % dep)
     for target in [ctx.attr.appearance, ctx.attr.mesh_types]:
         for dep in _dependencies(target):

@@ -1,4 +1,5 @@
 #include <sulfur/embed/sandbox.h>
+#include <sulfur/math/hash.h>
 
 #include <stdio.h>
 #include <string.h>
@@ -7,6 +8,26 @@ static sulfur_embed_value string(const char *value)
 {
     return value == NULL ? (sulfur_embed_value){0} :
         (sulfur_embed_value){.kind = SULFUR_EMBED_STRING, .as.string = {value, strlen(value)}};
+}
+
+sulfur_status sulfur_embed_sandbox_artifact_policy_name(const void *artifact, size_t size,
+    char name[SULFUR_EMBED_ARTIFACT_POLICY_NAME_BYTES])
+{
+    if (artifact == NULL || size == 0 || name == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    if (size > SULFUR_SANDBOX_REQUEST_BYTES) return SULFUR_STATUS_INVALID_RANGE;
+    sulfur_sha256_digest digest;
+    const sulfur_status status = sulfur_sha256_single(artifact, size, &digest);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    static const char prefix[] = "artifact.sha256.";
+    static const char hex[] = "0123456789abcdef";
+    memcpy(name, prefix, sizeof(prefix) - 1);
+    size_t offset = sizeof(prefix) - 1;
+    for (size_t i = 0; i < sizeof(digest.bytes); ++i) {
+        name[offset++] = hex[digest.bytes[i] >> 4];
+        name[offset++] = hex[digest.bytes[i] & 15];
+    }
+    name[offset] = '\0';
+    return SULFUR_STATUS_SUCCESS;
 }
 
 static sulfur_status export_binding(sulfur_sandbox *sandbox, const sulfur_embed_request *request,
@@ -39,7 +60,7 @@ sulfur_status sulfur_embed_sandbox_submit_request(sulfur_sandbox *sandbox, const
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     sulfur_embed_value fields[4] = {{.kind = SULFUR_EMBED_U64, .as.u64 = request->operation}};
-    sulfur_embed_value types[33];
+    sulfur_embed_value types[33], binding_space[2];
     switch (request->operation) {
     case SULFUR_EMBED_EVALUATE:
         if (request->as.evaluate.source == NULL) {
@@ -59,13 +80,17 @@ sulfur_status sulfur_embed_sandbox_submit_request(sulfur_sandbox *sandbox, const
         fields[2] = (sulfur_embed_value){.kind = SULFUR_EMBED_STRING,
             .as.string = {request->as.module.source, request->as.module.size}};
         break;
-    case SULFUR_EMBED_LOAD_ARTIFACT:
-        if (request->as.artifact.data == NULL || request->as.artifact.size == 0) {
-            return SULFUR_STATUS_INVALID_ARGUMENT;
-        }
+    case SULFUR_EMBED_LOAD_ARTIFACT: {
+        char name[SULFUR_EMBED_ARTIFACT_POLICY_NAME_BYTES];
+        const sulfur_status status = sulfur_embed_sandbox_artifact_policy_name(
+            request->as.artifact.data, request->as.artifact.size, name);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        fields[1] = (sulfur_embed_value){.kind = SULFUR_EMBED_BOOL,
+            .as.boolean = sulfur_sandbox_allows(sandbox, SULFUR_EXECUTION_MODULE, name, 0)};
         fields[2] = (sulfur_embed_value){.kind = SULFUR_EMBED_BYTES,
             .as.bytes = {request->as.artifact.data, request->as.artifact.size}};
         break;
+    }
     case SULFUR_EMBED_CALL:
         if (request->as.call.name == NULL || *request->as.call.name == '\0' || request->as.call.callable != NULL) {
             return SULFUR_STATUS_UNSUPPORTED;
@@ -84,7 +109,7 @@ sulfur_status sulfur_embed_sandbox_submit_request(sulfur_sandbox *sandbox, const
     case SULFUR_EMBED_REGISTER_TYPED_BINDING: {
         const sulfur_embed_binding *binding = request->as.typed_binding.binding;
         const sulfur_embed_signature *signature = request->as.typed_binding.signature;
-        if (binding == NULL || signature == NULL || signature->count > 32 ||
+        if (binding == NULL || signature == NULL || signature->count > 32 || signature->optional_count > signature->count ||
             (signature->count != 0 && signature->parameters == NULL)) return SULFUR_STATUS_INVALID_ARGUMENT;
         if (binding->space != NULL && !sulfur_sandbox_allows(sandbox, SULFUR_EXECUTION_MODULE,
             binding->space, 0)) return SULFUR_STATUS_UNSUPPORTED;
@@ -93,9 +118,14 @@ sulfur_status sulfur_embed_sandbox_submit_request(sulfur_sandbox *sandbox, const
         if (status != SULFUR_STATUS_SUCCESS) return status;
         for (size_t i = 0; i <= signature->count; ++i) {
             const sulfur_embed_value_kind kind = i == 0 ? signature->result : signature->parameters[i - 1];
-            if ((unsigned)kind > SULFUR_EMBED_BYTES || (i != 0 && kind == SULFUR_EMBED_NULL))
+            if ((unsigned)kind > SULFUR_EMBED_BUFFER || (i != 0 && kind == SULFUR_EMBED_NULL))
                 return SULFUR_STATUS_UNSUPPORTED;
             types[i] = (sulfur_embed_value){.kind = SULFUR_EMBED_U64, .as.u64 = kind};
+        }
+        if (signature->optional_count != 0) {
+            binding_space[0] = fields[1];
+            binding_space[1] = (sulfur_embed_value){.kind = SULFUR_EMBED_U64, .as.u64 = signature->optional_count};
+            fields[1] = (sulfur_embed_value){.kind = SULFUR_EMBED_ARRAY, .as.array = {binding_space, 2}};
         }
         fields[3] = (sulfur_embed_value){.kind = SULFUR_EMBED_ARRAY, .as.array = {types, signature->count + 1}};
         break;

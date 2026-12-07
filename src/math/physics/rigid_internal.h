@@ -28,9 +28,9 @@ typedef struct rigid_body {
     rigid_shape *shapes;
     uint32_t shape_count;
     sulfur_physics_material material;
-    sulfur_vec3d inverse_inertia, inertia, force, torque;
+    sulfur_vec3d inverse_inertia, inertia, specified_inertia, force, torque;
     sulfur_physics_pose target;
-    double inverse_mass, radius, quiet_time, target_remaining;
+    double mass, inverse_mass, radius, quiet_time, target_remaining;
     uint64_t layers, mask;
     bool trigger, continuous, allow_sleep;
 } rigid_body;

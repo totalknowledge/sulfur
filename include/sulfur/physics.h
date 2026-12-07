@@ -167,6 +167,7 @@ const sulfur_event_type *sulfur_physics_collision_event_type(void);
 const sulfur_event_type *sulfur_physics_contact_event_type(void);
 const sulfur_event_type *sulfur_physics_trigger_event_type(void);
 sulfur_status sulfur_physics_world_step(sulfur_physics_world *world, double elapsed, uint32_t *steps);
+sulfur_status sulfur_physics_world_step_seconds(sulfur_physics_world *world, double elapsed_seconds, uint32_t *steps);
 sulfur_status sulfur_physics_world_get_contacts(const sulfur_physics_world *world,
     const sulfur_physics_manifold **manifolds, size_t *count);
 
@@ -176,6 +177,16 @@ sulfur_status sulfur_physics_body_add(sulfur_physics_world *world,
 sulfur_status sulfur_physics_body_remove(sulfur_physics_world *world, sulfur_physics_body body);
 sulfur_status sulfur_physics_body_get(const sulfur_physics_world *world, sulfur_physics_body body,
     sulfur_physics_body_state *state);
+sulfur_status sulfur_physics_body_set_mass(sulfur_physics_world *world, sulfur_physics_body body,
+    double mass, sulfur_vec3d inertia);
+sulfur_status sulfur_physics_body_set_motion(sulfur_physics_world *world, sulfur_physics_body body,
+    sulfur_physics_motion motion);
+sulfur_status sulfur_physics_body_set_material(sulfur_physics_world *world, sulfur_physics_body body,
+    sulfur_physics_material material);
+sulfur_status sulfur_physics_body_set_collision(sulfur_physics_world *world, sulfur_physics_body body,
+    uint64_t layers, uint64_t mask, bool trigger);
+sulfur_status sulfur_physics_body_set_shapes(sulfur_physics_world *world, sulfur_physics_body body,
+    const sulfur_physics_shape *shapes, uint32_t shape_count);
 sulfur_status sulfur_physics_body_set_pose(sulfur_physics_world *world, sulfur_physics_body body,
     sulfur_physics_pose pose);
 sulfur_status sulfur_physics_body_set_kinematic_target(sulfur_physics_world *world,

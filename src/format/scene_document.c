@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include <sulfur/format/scene_document.h>
 #include <sulfur/animation.h>
+#include <sulfur/scheduler_native.h>
 #include "asset_io_internal.h"
 #define SULFUR_X3D_SCENE_DOCUMENT
 #include "x3d/fields_internal.h"
@@ -38,15 +39,25 @@ struct sulfur_scene_document_runtime {
     sulfur_x3d_runtime *x3d;
     struct scene_animation_playback *animations;
     sulfur_animation_layer *layers;
+    sulfur_scene_document_load *loads;
     uint32_t animation_count;
     bool layered;
-    double time;
+    bool evaluation_pending;
+    double time, start_time;
+    float aspect;
 };
 
 struct sulfur_scene_document_load {
+    sulfur_scene_document_runtime *runtime;
+    sulfur_scene_document_load *next;
     sulfur_x3d_inline_job *job;
     const sulfur_x3d_scene_document_api *x3d_api;
     const sulfur_x3d_config *config;
+    sulfur_scheduler_native_job *native_job;
+    sulfur_scene_document_load_notify_fn notify;
+    void *notify_user;
+    bool finished, published;
+    sulfur_status status;
 };
 
 extern const sulfur_x3d_scene_document_api *sulfur_x3d_scene_document_adapter(void) __attribute__((weak));
@@ -846,7 +857,8 @@ sulfur_status sulfur_scene_document_runtime_create_with_script_permissions(const
         return SULFUR_STATUS_ALLOCATION_FAILED;
     }
     *runtime = (sulfur_scene_document_runtime){.document = document, .instance = instance,
-        .animation_count = sulfur_scene_instance_get_source_asset(instance)->clip_count, .time = config->start_time};
+        .animation_count = sulfur_scene_instance_get_source_asset(instance)->clip_count, .time = config->start_time,
+        .start_time = config->start_time, .aspect = 1.f, .evaluation_pending = true};
     if (runtime->animation_count != 0U) {
         runtime->animations = calloc(runtime->animation_count, sizeof(*runtime->animations));
         runtime->layers = calloc(runtime->animation_count, sizeof(*runtime->layers));
@@ -866,9 +878,7 @@ sulfur_status sulfur_scene_document_runtime_create_with_script_permissions(const
                 permissions != NULL ? permissions->allow_script : NULL, permissions != NULL ? permissions->user : NULL);
         }
         if (status == SULFUR_STATUS_SUCCESS && config->audio_renderer != NULL) {
-            const sulfur_x3d_audio_config audio = {.renderer = config->audio_renderer,
-                .sample_rate = config->audio_sample_rate, .time_origin = config->start_time};
-            status = runtime->document->x3d_api->runtime_enable_audio(runtime->x3d, &audio);
+            status = sulfur_scene_document_runtime_set_audio(runtime, config->audio_renderer, config->audio_sample_rate);
         }
     }
     if (status == SULFUR_STATUS_SUCCESS && config->animation != SULFUR_SCENE_DOCUMENT_NONE) {
@@ -891,7 +901,7 @@ sulfur_status sulfur_scene_document_runtime_create(const sulfur_scene_document *
 
 sulfur_status sulfur_scene_document_runtime_step(sulfur_scene_document_runtime *runtime, double time, float aspect)
 {
-    if (runtime == NULL || !isfinite(time) || time < runtime->time || !(aspect > 0.f)) {
+    if (runtime == NULL || !isfinite(time) || time < runtime->time || !isfinite(aspect) || !(aspect > 0.f)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     sulfur_status status = evaluate_animations(runtime, time - runtime->time);
@@ -899,8 +909,76 @@ sulfur_status sulfur_scene_document_runtime_step(sulfur_scene_document_runtime *
         return status;
     }
     runtime->time = time;
-    return runtime->x3d != NULL ? runtime->document->x3d_api->runtime_step(runtime->x3d, time, aspect) :
+    runtime->aspect = aspect;
+    status = runtime->x3d != NULL ? runtime->document->x3d_api->runtime_step(runtime->x3d, time, aspect) :
         sulfur_scene_instance_update_at(runtime->instance, time);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        runtime->evaluation_pending = false;
+    }
+    return status;
+}
+
+sulfur_status sulfur_scene_document_runtime_evaluate_instance(void *user, sulfur_scene_instance *instance, double time)
+{
+    sulfur_scene_document_runtime *runtime = user;
+    if (runtime == NULL || runtime->instance != instance) return SULFUR_STATUS_INVALID_ARGUMENT;
+    const sulfur_status status = sulfur_scene_document_runtime_step(runtime, time, runtime->aspect);
+    if (status == SULFUR_STATUS_SUCCESS && runtime->x3d != NULL &&
+        !runtime->document->x3d_api->runtime_evaluated_at(runtime->x3d, time)) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    return status;
+}
+
+sulfur_status sulfur_scene_document_runtime_get_state(const sulfur_scene_document_runtime *runtime,
+    double sample_period, sulfur_scene_document_runtime_state *state)
+{
+    if (runtime == NULL || state == NULL || !isfinite(sample_period) || sample_period <= 0) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *state = (sulfur_scene_document_runtime_state){.evaluation_deadline = INFINITY, .load_deadline = INFINITY};
+    if (runtime->x3d != NULL) {
+        runtime->document->x3d_api->runtime_services(runtime->x3d, sample_period, state);
+    }
+    for (uint32_t i = 0; i < runtime->animation_count; ++i) {
+        const struct scene_animation_playback *animation = &runtime->animations[i];
+        const sulfur_animation_clip *clip = &sulfur_scene_instance_get_source_asset(runtime->instance)->clips[i];
+        const double speed = animation->playback.speed;
+        if (animation->weight > 0 && !animation->playback.paused && clip->end > clip->start && speed != 0 &&
+            (animation->playback.loop ||
+                (speed > 0 ? animation->playback.time < clip->end : animation->playback.time > clip->start))) {
+            state->evaluation_deadline = fmin(state->evaluation_deadline, runtime->time + sample_period);
+            break;
+        }
+    }
+    if (runtime->evaluation_pending) {
+        state->evaluation_deadline = runtime->time;
+    }
+    for (const sulfur_scene_document_load *load = runtime->loads; load != NULL; load = load->next) {
+        if (!load->published && (load->finished || sulfur_scheduler_native_job_poll(load->native_job, NULL))) {
+            state->evaluation_deadline = runtime->time;
+            break;
+        }
+    }
+    state->evaluation_deadline = fmax(state->evaluation_deadline, runtime->time);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_scene_document_runtime_set_audio(sulfur_scene_document_runtime *runtime,
+    sulfur_audio_renderer *renderer, uint32_t sample_rate)
+{
+    if (runtime == NULL || (renderer != NULL && sample_rate == 0)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (runtime->x3d == NULL) {
+        return renderer == NULL ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_UNSUPPORTED;
+    }
+    if (renderer == NULL) {
+        return runtime->document->x3d_api->runtime_disable_audio(runtime->x3d);
+    }
+    const sulfur_x3d_audio_config audio = {.renderer = renderer, .sample_rate = sample_rate,
+        .time_origin = runtime->start_time};
+    return runtime->document->x3d_api->runtime_enable_audio(runtime->x3d, &audio);
 }
 
 sulfur_status sulfur_scene_document_runtime_play_animation(sulfur_scene_document_runtime *runtime, uint32_t animation,
@@ -1062,6 +1140,42 @@ sulfur_status sulfur_scene_document_runtime_cancel_input(sulfur_scene_document_r
     return runtime->x3d != NULL ? runtime->document->x3d_api->runtime_cancel_input(runtime->x3d, time) : SULFUR_STATUS_SUCCESS;
 }
 
+sulfur_status sulfur_scene_document_runtime_input(sulfur_scene_document_runtime *runtime, double time,
+    sulfur_scene_viewport viewport, const sulfur_input_event *event, bool *consumed, bool *capture)
+{
+    if (runtime == NULL || event == NULL || consumed == NULL || capture == NULL || !isfinite(time)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *consumed = *capture = false;
+    sulfur_scene_document_pointer_phase phase;
+    switch (event->kind) {
+    case SULFUR_INPUT_POINTER_ENTERED:
+    case SULFUR_INPUT_POINTER_MOVED:
+        phase = SULFUR_SCENE_DOCUMENT_POINTER_MOVE;
+        break;
+    case SULFUR_INPUT_BUTTON_PRESSED:
+        phase = SULFUR_SCENE_DOCUMENT_POINTER_PRESS;
+        break;
+    case SULFUR_INPUT_BUTTON_RELEASED:
+        phase = SULFUR_SCENE_DOCUMENT_POINTER_RELEASE;
+        break;
+    case SULFUR_INPUT_POINTER_LEFT:
+        phase = SULFUR_SCENE_DOCUMENT_POINTER_LEAVE;
+        break;
+    case SULFUR_INPUT_FOCUS_CHANGED:
+        return event->focused ? SULFUR_STATUS_SUCCESS : sulfur_scene_document_runtime_cancel_input(runtime, time);
+    case SULFUR_INPUT_EVENTS_LOST:
+    case SULFUR_INPUT_DEVICE_DISCONNECTED:
+        return sulfur_scene_document_runtime_cancel_input(runtime, time);
+    default:
+        return sulfur_scene_document_runtime_key(runtime, time, event, consumed);
+    }
+    const sulfur_status status = sulfur_scene_document_runtime_pointer(runtime, time, viewport,
+        (sulfur_vec2d){event->x, event->y}, phase, consumed);
+    *capture = *consumed && phase == SULFUR_SCENE_DOCUMENT_POINTER_PRESS;
+    return status;
+}
+
 sulfur_status sulfur_scene_document_runtime_take_load(sulfur_scene_document_runtime *runtime, double time,
     sulfur_scene_document_load **load)
 {
@@ -1086,34 +1200,135 @@ sulfur_status sulfur_scene_document_runtime_take_load(sulfur_scene_document_runt
         free(taken);
         return status == SULFUR_STATUS_RESOURCE_BUSY ? SULFUR_STATUS_SUCCESS : status;
     }
+    taken->runtime = runtime;
+    taken->next = runtime->loads;
+    runtime->loads = taken;
     *load = taken;
     return SULFUR_STATUS_SUCCESS;
 }
 
 sulfur_status sulfur_scene_document_load_run(sulfur_scene_document_load *load)
 {
-    return load != NULL ? load->x3d_api->inline_job_load(load->job, load->config) : SULFUR_STATUS_INVALID_ARGUMENT;
+    if (load == NULL || load->runtime == NULL || load->native_job != NULL || load->finished || load->published) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    load->status = load->x3d_api->inline_job_load(load->job, load->config);
+    load->finished = true;
+    return load->status;
+}
+
+static sulfur_status run_deferred_load(const sulfur_scheduler_native_job *job, void *user)
+{
+    sulfur_scene_document_load *load = user;
+    (void)job;
+    return load->x3d_api->inline_job_load(load->job, load->config);
+}
+
+static void notify_deferred_load(void *user, sulfur_scheduler_native_result result)
+{
+    sulfur_scene_document_load *load = user;
+    (void)result;
+    load->notify(load->notify_user);
+}
+
+sulfur_status sulfur_scene_document_load_submit_notify(sulfur_scene_document_load *load,
+    sulfur_scene_document_load_notify_fn notify, void *user)
+{
+    if (load == NULL || load->runtime == NULL || load->finished || load->published || load->native_job != NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    load->notify = notify;
+    load->notify_user = user;
+    return sulfur_scheduler_submit_native(run_deferred_load, load, notify != NULL ? notify_deferred_load : NULL,
+        &load->native_job);
+}
+
+sulfur_status sulfur_scene_document_load_submit(sulfur_scene_document_load *load)
+{
+    return sulfur_scene_document_load_submit_notify(load, NULL, NULL);
+}
+
+bool sulfur_scene_document_load_poll(sulfur_scene_document_load *load, sulfur_status *status)
+{
+    if (load == NULL) {
+        return false;
+    }
+    if (load->native_job != NULL) {
+        sulfur_scheduler_native_result result;
+        if (!sulfur_scheduler_native_job_poll(load->native_job, &result)) {
+            return false;
+        }
+        if (result.cancelled) {
+            load->x3d_api->inline_job_cancel(load->job);
+        }
+        load->status = result.cancelled ? SULFUR_STATUS_RESOURCE_BUSY : result.status;
+        load->finished = true;
+    }
+    if (load->finished && status != NULL) {
+        *status = load->status;
+    }
+    return load->finished;
+}
+
+sulfur_status sulfur_scene_document_load_join(sulfur_scene_document_load *load, sulfur_status *status)
+{
+    if (load == NULL || (!load->finished && load->native_job == NULL)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (load->native_job != NULL) {
+        const sulfur_status joined = sulfur_scheduler_native_job_join(load->native_job, NULL);
+        if (joined != SULFUR_STATUS_SUCCESS) return joined;
+    }
+    (void)sulfur_scene_document_load_poll(load, status);
+    return SULFUR_STATUS_SUCCESS;
 }
 
 void sulfur_scene_document_load_cancel(sulfur_scene_document_load *load)
 {
     if (load != NULL) {
         load->x3d_api->inline_job_cancel(load->job);
+        sulfur_scheduler_native_job_cancel(load->native_job);
     }
 }
 
 sulfur_status sulfur_scene_document_runtime_complete_load(sulfur_scene_document_runtime *runtime,
     sulfur_scene_document_load *load, double time)
 {
-    if (runtime == NULL || load == NULL || runtime->x3d == NULL) {
+    if (runtime == NULL || load == NULL || runtime->x3d == NULL || load->runtime != runtime || load->published) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    return runtime->document->x3d_api->runtime_complete_inline(runtime->x3d, load->job, time);
+    if (load->native_job != NULL && !sulfur_scene_document_load_poll(load, NULL)) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    const sulfur_status status = runtime->document->x3d_api->runtime_complete_inline(runtime->x3d, load->job, time);
+    load->published = status != SULFUR_STATUS_INVALID_ARGUMENT;
+    if (status == SULFUR_STATUS_SUCCESS) {
+        runtime->evaluation_pending = true;
+    }
+    return status;
+}
+
+static void finish_load_job(sulfur_scene_document_load *load)
+{
+    if (load->native_job != NULL) {
+        if (!sulfur_scene_document_load_poll(load, NULL)) {
+            sulfur_scene_document_load_cancel(load);
+        }
+        (void)sulfur_scene_document_load_join(load, NULL);
+        sulfur_scheduler_native_job_release(load->native_job);
+        load->native_job = NULL;
+    }
 }
 
 void sulfur_scene_document_load_destroy(sulfur_scene_document_load *load)
 {
     if (load != NULL) {
+        if (load->runtime != NULL) {
+            sulfur_scene_document_load **link = &load->runtime->loads;
+            while (*link != load) link = &(*link)->next;
+            *link = load->next;
+        }
+        finish_load_job(load);
         load->x3d_api->inline_job_destroy(load->job);
         free(load);
     }
@@ -1153,6 +1368,12 @@ sulfur_status sulfur_scene_document_runtime_get_diagnostic(const sulfur_scene_do
 void sulfur_scene_document_runtime_destroy(sulfur_scene_document_runtime *runtime)
 {
     if (runtime != NULL) {
+        while (runtime->loads != NULL) {
+            sulfur_scene_document_load *load = runtime->loads;
+            runtime->loads = load->next;
+            finish_load_job(load);
+            load->runtime = NULL;
+        }
         if (runtime->x3d != NULL) {
             runtime->document->x3d_api->runtime_shutdown_scripts(runtime->x3d);
             runtime->document->x3d_api->runtime_destroy(runtime->x3d);

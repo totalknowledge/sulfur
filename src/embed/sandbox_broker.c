@@ -14,7 +14,7 @@ typedef struct broker_binding {
     char name[MAX_BROKER_NAME + 1];
     sulfur_embed_native_fn call;
     void *user;
-    size_t count;
+    size_t count, optional_count;
     sulfur_embed_value_kind result, arguments[MAX_BROKER_ARGS];
 } broker_binding;
 
@@ -65,14 +65,14 @@ sulfur_status sulfur_embed_sandbox_broker_create(const sulfur_execution_policy *
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_embed_sandbox_broker_add(sulfur_embed_sandbox_broker *broker,
+static sulfur_status add_binding(sulfur_embed_sandbox_broker *broker,
     const sulfur_embed_binding *binding, const sulfur_embed_value_kind *arguments, size_t count,
-    sulfur_embed_value_kind result)
+    sulfur_embed_value_kind result, size_t optional_count)
 {
     if (broker == NULL || binding == NULL || binding->kind != SULFUR_EMBED_BIND_FUNCTION ||
         binding->as.function.call == NULL || binding->name == NULL || *binding->name == '\0' ||
-        count > MAX_BROKER_ARGS || (count != 0 && arguments == NULL) ||
-        ((unsigned)result > SULFUR_EMBED_MAP && result != SULFUR_EMBED_SANDBOX_ANY_VALUE)) {
+        count > MAX_BROKER_ARGS || optional_count > count || (count != 0 && arguments == NULL) ||
+        ((unsigned)result > SULFUR_EMBED_BUFFER && result != SULFUR_EMBED_SANDBOX_ANY_VALUE)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     const size_t name_size = strlen(binding->name);
@@ -82,12 +82,12 @@ sulfur_status sulfur_embed_sandbox_broker_add(sulfur_embed_sandbox_broker *broke
         return SULFUR_STATUS_INVALID_RANGE;
     }
     for (size_t i = 0; i < count; ++i) {
-        if ((unsigned)arguments[i] > SULFUR_EMBED_MAP) {
+        if ((unsigned)arguments[i] > SULFUR_EMBED_BUFFER) {
             return SULFUR_STATUS_INVALID_ARGUMENT;
         }
     }
     broker_binding entry = {.call = binding->as.function.call, .user = binding->as.function.user,
-        .count = count, .result = result};
+        .count = count, .optional_count = optional_count, .result = result};
     if (count != 0) {
         memcpy(entry.arguments, arguments, count * sizeof(*arguments));
     }
@@ -112,6 +112,21 @@ sulfur_status sulfur_embed_sandbox_broker_add(sulfur_embed_sandbox_broker *broke
     broker->bindings = bindings;
     bindings[broker->binding_count++] = entry;
     return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_embed_sandbox_broker_add(sulfur_embed_sandbox_broker *broker,
+    const sulfur_embed_binding *binding, const sulfur_embed_value_kind *arguments, size_t count,
+    sulfur_embed_value_kind result)
+{
+    return add_binding(broker, binding, arguments, count, result, 0);
+}
+
+sulfur_status sulfur_embed_sandbox_broker_add_typed(sulfur_embed_sandbox_broker *broker,
+    const sulfur_embed_binding *binding, const sulfur_embed_signature *signature)
+{
+    const sulfur_status status = sulfur_embed_typed_binding_validate(signature);
+    return status == SULFUR_STATUS_SUCCESS ? add_binding(broker, binding, signature->parameters,
+        signature->count, signature->result, signature->optional_count) : status;
 }
 
 sulfur_status sulfur_embed_sandbox_broker_remove(sulfur_embed_sandbox_broker *broker, const char *name)
@@ -143,19 +158,22 @@ static sulfur_status invoke(sulfur_embed_sandbox_broker *broker, const sulfur_em
         return SULFUR_STATUS_UNSUPPORTED;
     }
     const broker_binding binding = *selected;
-    if (args->as.array.count != binding.count) {
+    const size_t count = args->as.array.count;
+    const size_t required = binding.count - binding.optional_count;
+    if (count < required || count > binding.count) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    for (size_t i = 0; i < binding.count; ++i) {
-        if (args->as.array.items[i].kind != binding.arguments[i]) {
+    for (size_t i = 0; i < count; ++i) {
+        if (args->as.array.items[i].kind != binding.arguments[i] &&
+            (i < required || args->as.array.items[i].kind != SULFUR_EMBED_NULL)) {
             return SULFUR_STATUS_INVALID_ARGUMENT;
         }
     }
     sulfur_embed_diagnostic diagnostic = {0};
-    const sulfur_status status = binding.call(NULL, NULL, args->as.array.items, binding.count, result,
+    const sulfur_status status = binding.call(NULL, NULL, args->as.array.items, count, result,
         &diagnostic, binding.user);
     const bool valid = binding.result == SULFUR_EMBED_SANDBOX_ANY_VALUE ?
-        (unsigned)result->kind <= SULFUR_EMBED_MAP : result->kind == binding.result;
+        (unsigned)result->kind <= SULFUR_EMBED_BUFFER : result->kind == binding.result;
     return status == SULFUR_STATUS_SUCCESS && !valid ? SULFUR_STATUS_INVALID_PROGRAM : status;
 }
 

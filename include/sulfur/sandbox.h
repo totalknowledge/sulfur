@@ -9,6 +9,7 @@ extern "C" {
 #endif
 
 #define SULFUR_SANDBOX_PACKET_BYTES 65536U
+#define SULFUR_SANDBOX_REQUEST_BYTES (16U * 1024U * 1024U)
 
 typedef struct sulfur_sandbox sulfur_sandbox;
 typedef struct sulfur_sandbox_worker sulfur_sandbox_worker;

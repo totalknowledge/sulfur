@@ -36,7 +36,7 @@ genrule(
     name = "webassembly_typed_workload",
     srcs = ["workload.c"],
     outs = ["typed_workload.wasm"],
-    cmd = "clang --target=wasm32 -DSULFUR_TYPED_WORKLOAD -O2 -nostdlib -Wl,--no-entry,--export=convert,--export=again,--max-memory=1048576 $< -o $@",
+    cmd = "clang --target=wasm32 -DSULFUR_TYPED_WORKLOAD -O2 -nostdlib -Wl,--no-entry,--export=convert,--export=again,--export=portable,--max-memory=1048576 $< -o $@",
     target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
     visibility = ["//tests/integration/embed:__pkg__"],
 )

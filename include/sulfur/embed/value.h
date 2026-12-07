@@ -53,6 +53,7 @@ typedef enum sulfur_embed_byte_order {
 } sulfur_embed_byte_order;
 
 #define SULFUR_EMBED_MAX_DIMENSIONS 32U
+#define SULFUR_EMBED_PORTABLE_MAX_BYTES (16U * 1024U * 1024U)
 
 typedef struct sulfur_embed_buffer {
     void *data;
@@ -107,6 +108,8 @@ sulfur_status sulfur_embed_value_runtime_object(sulfur_embed_context *context,
 sulfur_status sulfur_embed_value_to_i64(const sulfur_embed_value *value, int64_t *number);
 sulfur_status sulfur_embed_value_to_u64(const sulfur_embed_value *value, uint64_t *number);
 sulfur_status sulfur_embed_value_to_f64(const sulfur_embed_value *value, double *number);
+sulfur_status sulfur_embed_value_encode(const sulfur_embed_value *value, void *data, size_t capacity, size_t *size);
+sulfur_status sulfur_embed_value_decode(const void *data, size_t size, sulfur_embed_value *value);
 
 #ifdef __cplusplus
 }

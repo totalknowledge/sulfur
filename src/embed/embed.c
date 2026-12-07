@@ -394,6 +394,17 @@ static sulfur_status check_request(const sulfur_embed_context *context,
         if (binding == NULL || binding->kind != SULFUR_EMBED_BIND_FUNCTION) return SULFUR_STATUS_INVALID_ARGUMENT;
         const sulfur_status status = sulfur_embed_typed_binding_validate(signature);
         if (status != SULFUR_STATUS_SUCCESS) return status;
+        sulfur_embed_binding_capabilities capabilities;
+        (void)sulfur_embed_get_binding_capabilities(context, &capabilities);
+        if ((capabilities.results & SULFUR_EMBED_TYPE(signature->result)) == 0 ||
+            (signature->optional_count != 0 && !capabilities.optional_arguments)) {
+            return SULFUR_STATUS_UNSUPPORTED;
+        }
+        for (size_t i = 0; i < signature->count; ++i) {
+            if ((capabilities.parameters & SULFUR_EMBED_TYPE(signature->parameters[i])) == 0) {
+                return SULFUR_STATUS_UNSUPPORTED;
+            }
+        }
         const sulfur_embed_request bindings = {.operation = SULFUR_EMBED_REGISTER_BINDINGS,
             .as.bind = {binding, 1}};
         return check_bindings(&bindings, &context->config, diagnostic);

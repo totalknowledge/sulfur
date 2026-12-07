@@ -349,6 +349,9 @@ sulfur_status sulfur_scene_instance_create(const sulfur_scene_asset *asset, sulf
 void sulfur_scene_instance_destroy(sulfur_scene_instance *instance);
 void sulfur_scene_instance_reset(sulfur_scene_instance *instance);
 sulfur_status sulfur_scene_instance_set_root(sulfur_scene_instance *instance, sulfur_mat4f transform);
+sulfur_status sulfur_scene_instance_set_axes(sulfur_scene_instance *instance, sulfur_scene_axes axes, double unit_meters);
+sulfur_status sulfur_scene_instance_get_axes(const sulfur_scene_instance *instance, sulfur_scene_axes *axes,
+    double *unit_meters);
 sulfur_status sulfur_scene_instance_set_local(sulfur_scene_instance *instance, uint32_t node, sulfur_mat4f transform);
 sulfur_status sulfur_scene_instance_update(sulfur_scene_instance *instance);
 sulfur_status sulfur_scene_instance_get_node(const sulfur_scene_instance *instance, uint32_t node,
@@ -663,6 +666,7 @@ sulfur_status sulfur_scene_instance_get_local_f64(const sulfur_scene_instance *i
 sulfur_status sulfur_scene_instance_set_external_world(sulfur_scene_instance *instance, uint32_t occurrence,
     const void *authority, const sulfur_mat4d *transform);
 sulfur_status sulfur_scene_instance_set_root_f64(sulfur_scene_instance *instance, sulfur_mat4d transform);
+sulfur_status sulfur_scene_instance_get_root_f64(const sulfur_scene_instance *instance, sulfur_mat4d *transform);
 sulfur_status sulfur_scene_instance_set_parent(sulfur_scene_instance *instance, uint32_t node, uint32_t parent);
 sulfur_status sulfur_scene_instance_set_visible(sulfur_scene_instance *instance, uint32_t node, bool visible);
 sulfur_status sulfur_scene_instance_set_hidden(sulfur_scene_instance *instance, uint32_t node, bool hidden);

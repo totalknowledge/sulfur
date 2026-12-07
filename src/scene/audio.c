@@ -363,9 +363,8 @@ sulfur_status sulfur_scene_audio_listener(const sulfur_scene_audio *bridge, cons
     if (bridge == NULL || pose == NULL || listener == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    const sulfur_scene_asset *asset = sulfur_scene_instance_get_asset(bridge->instance);
-    double unit_meters = asset != NULL && isfinite(asset->unit_meters) && asset->unit_meters > 0.0 ? asset->unit_meters
-                                                                                                    : 1.0;
+    double unit_meters = 1.0;
+    (void)sulfur_scene_instance_get_axes(bridge->instance, NULL, &unit_meters);
     sulfur_audio_listener located = {
         .position = pose->origin,
         .orientation = pose->orientation,
@@ -376,4 +375,20 @@ sulfur_status sulfur_scene_audio_listener(const sulfur_scene_audio *bridge, cons
         *listener = located;
     }
     return status;
+}
+
+sulfur_status sulfur_scene_audio_occurrence_listener(const sulfur_scene_audio *bridge, uint32_t occurrence,
+    sulfur_audio_listener *listener)
+{
+    if (bridge == NULL || listener == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_mat4d world;
+    sulfur_scene_camera_pose pose;
+    sulfur_status status = sulfur_scene_instance_get_world_f64(bridge->instance, occurrence, &world, NULL);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        pose.origin = (sulfur_vec3d){world.m[3], world.m[7], world.m[11]};
+        status = sulfur_scene_instance_get_world_rotation(bridge->instance, occurrence, &pose.orientation);
+    }
+    return status == SULFUR_STATUS_SUCCESS ? sulfur_scene_audio_listener(bridge, &pose, listener) : status;
 }

@@ -341,6 +341,75 @@ static void scrollbar_geometry_drag_and_events(void **state)
     cleanup(&test);
 }
 
+struct input_record {
+    unsigned presses, releases, commits, focus_losses;
+    double x;
+};
+
+static sulfur_status record_pane_input(sulfur_pane *pane, const sulfur_input_event *event,
+    sulfur_layout_rect viewport, sulfur_pane_input_result *result, void *user)
+{
+    (void)pane;
+    (void)viewport;
+    struct input_record *record = user;
+    if (event->kind == SULFUR_INPUT_BUTTON_PRESSED) {
+        ++record->presses;
+        record->x = event->x;
+        result->capture = true;
+    } else if (event->kind == SULFUR_INPUT_BUTTON_RELEASED) {
+        ++record->releases;
+    } else if (event->kind == SULFUR_INPUT_TEXT_COMMITTED) {
+        ++record->commits;
+    } else if (event->kind == SULFUR_INPUT_FOCUS_CHANGED && !event->focused) {
+        ++record->focus_losses;
+    }
+    result->consumed = true;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static void pane_input_follows_stacking_and_capture(void **state)
+{
+    (void)state;
+    sulfur_pane *root = pane(), *first = pane(), *second = pane();
+    const sulfur_layout_item item = {.absolute = true, .width = {SULFUR_LAYOUT_SIZE_FIXED, 30},
+        .height = {SULFUR_LAYOUT_SIZE_FIXED, 30}, .x = 10, .y = 10};
+    assert_int_equal(sulfur_pane_insert_pane(root, first, 0, &item), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_pane_insert_pane(root, second, 1, &item), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_pane_arrange(root, (sulfur_layout_rect){0, 0, 100, 100}), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_pane_set_stacking_order(first, 2), SULFUR_STATUS_SUCCESS);
+    struct input_record lower = {0}, upper = {0};
+    assert_int_equal(sulfur_pane_set_input_handler(first, record_pane_input, &upper), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_pane_set_input_handler(second, record_pane_input, &lower), SULFUR_STATUS_SUCCESS);
+    sulfur_input_event event = {.kind = SULFUR_INPUT_POINTER_MOVED, .x = 15, .y = 15, .device_id = 1};
+    bool consumed;
+    assert_int_equal(sulfur_pane_route_input(root, &event, &consumed), SULFUR_STATUS_SUCCESS);
+    event.kind = SULFUR_INPUT_BUTTON_PRESSED;
+    assert_int_equal(sulfur_pane_route_input(root, &event, &consumed), SULFUR_STATUS_SUCCESS);
+    assert_true(consumed);
+    assert_int_equal(upper.presses, 1);
+    assert_true(upper.x == 5);
+    event.kind = SULFUR_INPUT_POINTER_MOVED;
+    event.x = 80;
+    assert_int_equal(sulfur_pane_route_input(root, &event, &consumed), SULFUR_STATUS_SUCCESS);
+    event.kind = SULFUR_INPUT_BUTTON_RELEASED;
+    assert_int_equal(sulfur_pane_route_input(root, &event, &consumed), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(upper.releases, 1);
+    event.kind = SULFUR_INPUT_TEXT_COMMITTED;
+    assert_int_equal(sulfur_pane_route_input(root, &event, &consumed), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(upper.commits, 1);
+    assert_int_equal(sulfur_pane_set_visible(first, false), SULFUR_STATUS_SUCCESS);
+    event.kind = SULFUR_INPUT_POINTER_MOVED;
+    event.x = 15;
+    assert_int_equal(sulfur_pane_route_input(root, &event, &consumed), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(upper.focus_losses, 1);
+    event.kind = SULFUR_INPUT_BUTTON_PRESSED;
+    assert_int_equal(sulfur_pane_route_input(root, &event, &consumed), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(lower.presses, 1);
+    sulfur_pane_destroy(root);
+    sulfur_pane_destroy(first);
+    sulfur_pane_destroy(second);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -349,6 +418,7 @@ int main(void)
         cmocka_unit_test(splitter_constraints_preview_and_removal),
         cmocka_unit_test(splitter_touch_keyboard_and_reorder),
         cmocka_unit_test(scrollbar_geometry_drag_and_events),
+        cmocka_unit_test(pane_input_follows_stacking_and_capture),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

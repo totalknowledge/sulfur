@@ -1145,6 +1145,46 @@ static void test_runtime_hierarchy_allocation_failure(void **state)
 }
 #endif
 
+static void test_instance_convention(void **state)
+{
+    (void)state;
+    sulfur_scene_node nodes[] = {sulfur_scene_node_default(), sulfur_scene_node_default()};
+    nodes[0].local = sulfur_transform_translation_f32((sulfur_vec3f){1, 2, 3});
+    nodes[1].parent = 0;
+    nodes[1].local = sulfur_transform_translation_f32((sulfur_vec3f){0, 1, 0});
+    const sulfur_scene_axes authored = {
+        SULFUR_SCENE_AXIS_POSITIVE_X, SULFUR_SCENE_AXIS_POSITIVE_Y, SULFUR_SCENE_AXIS_POSITIVE_Z};
+    const sulfur_scene_axes target = {
+        SULFUR_SCENE_AXIS_POSITIVE_X, SULFUR_SCENE_AXIS_POSITIVE_Z, SULFUR_SCENE_AXIS_POSITIVE_Y};
+    const sulfur_scene_asset asset = {.nodes = nodes, .node_count = 2, .axes = authored, .unit_meters = 0.5};
+    sulfur_scene_instance *first, *second;
+    assert_int_equal(sulfur_scene_instance_create(&asset, &first), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_create(&asset, &second), SULFUR_STATUS_SUCCESS);
+    const sulfur_mat4d placement = sulfur_transform_translation_f64((sulfur_vec3d){10, 20, 30});
+    assert_int_equal(sulfur_scene_instance_set_root_f64(first, placement), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_set_axes(first, target, 0.25), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_update(first), SULFUR_STATUS_SUCCESS);
+    sulfur_mat4d matrix;
+    assert_int_equal(sulfur_scene_instance_get_root_f64(first, &matrix), SULFUR_STATUS_SUCCESS);
+    assert_memory_equal(matrix.m, placement.m, sizeof(matrix.m));
+    assert_int_equal(sulfur_scene_instance_get_world_f64(first, 1, &matrix, NULL), SULFUR_STATUS_SUCCESS);
+    assert_true(matrix.m[3] == 12 && matrix.m[7] == 26 && matrix.m[11] == 36);
+    sulfur_scene_axes actual;
+    double units;
+    assert_int_equal(sulfur_scene_instance_get_axes(first, &actual, &units), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(actual.up, target.up);
+    assert_true(units == 0.25);
+    assert_int_equal(sulfur_scene_instance_get_axes(second, &actual, &units), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(actual.up, authored.up);
+    assert_true(units == 0.5);
+    assert_int_equal(sulfur_scene_instance_set_axes(first, authored, 0.5), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_update(first), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_get_world_f64(first, 1, &matrix, NULL), SULFUR_STATUS_SUCCESS);
+    assert_true(matrix.m[3] == 11 && matrix.m[7] == 23 && matrix.m[11] == 33);
+    sulfur_scene_instance_destroy(second);
+    sulfur_scene_instance_destroy(first);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -1156,6 +1196,7 @@ int main(void)
         cmocka_unit_test(test_shared_appearance), cmocka_unit_test(test_native_scene), cmocka_unit_test(test_definition_ownership),
         cmocka_unit_test(test_shared_hierarchy), cmocka_unit_test(test_definition_state), cmocka_unit_test(test_definition_copy),
         cmocka_unit_test(test_definition_resources), cmocka_unit_test(test_frames_and_precision),
+        cmocka_unit_test(test_instance_convention),
 #ifdef __linux__
         cmocka_unit_test(test_allocation_failure), cmocka_unit_test(test_failed_expansion),
         cmocka_unit_test(test_runtime_hierarchy_allocation_failure),

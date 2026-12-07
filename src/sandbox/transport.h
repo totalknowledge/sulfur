@@ -12,16 +12,19 @@ enum sandbox_packet_type {
     SANDBOX_PACKET_REPLY,
     SANDBOX_PACKET_CALL,
     SANDBOX_PACKET_RETURN,
+    SANDBOX_PACKET_REQUEST_PAYLOAD,
 };
 
 typedef struct sandbox_packet {
     unsigned char data[SULFUR_SANDBOX_PACKET_BYTES];
     uint32_t type, sequence, status;
     size_t size;
+    int payload_fd;
 } sandbox_packet;
 
 int sandbox_packet_send(int fd, const sandbox_packet *packet, int flags);
 int sandbox_packet_receive(int fd, sandbox_packet *packet, int flags);
+int sandbox_request_receive(int fd, sandbox_packet *packet, size_t maximum, int payload_fd, void **payload);
 bool sandbox_packet_ends_phase(const sandbox_packet *packet, sulfur_sandbox_state state, uint32_t sequence);
 
 #endif

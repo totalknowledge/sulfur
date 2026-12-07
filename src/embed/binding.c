@@ -10,19 +10,42 @@ struct sulfur_embed_typed_binding {
     sulfur_embed_typed_binding *next;
     sulfur_embed_native_fn call;
     void *user;
-    size_t count;
+    size_t count, optional_count;
     sulfur_embed_value_kind result;
     sulfur_embed_value_kind parameters[];
 };
 
 static bool supported_type(sulfur_embed_value_kind kind)
 {
-    return (kind >= SULFUR_EMBED_BOOL && kind <= SULFUR_EMBED_BYTES) || kind == SULFUR_EMBED_CALLABLE;
+    return (kind >= SULFUR_EMBED_BOOL && kind <= SULFUR_EMBED_BUFFER) || kind == SULFUR_EMBED_CALLABLE;
+}
+
+sulfur_status sulfur_embed_get_binding_capabilities(const sulfur_embed_context *context,
+    sulfur_embed_binding_capabilities *capabilities)
+{
+    if (context == NULL || capabilities == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    *capabilities = (sulfur_embed_binding_capabilities){0};
+    const uint64_t supported = context->adapter->capabilities;
+    if ((supported & (SULFUR_EMBED_SUPPORTS(SULFUR_EMBED_REGISTER_BINDINGS) |
+        SULFUR_EMBED_SUPPORTS(SULFUR_EMBED_REGISTER_TYPED_BINDING))) == 0) return SULFUR_STATUS_SUCCESS;
+    uint64_t values = 0;
+    for (unsigned kind = SULFUR_EMBED_BOOL; kind <= SULFUR_EMBED_BYTES; ++kind) {
+        values |= SULFUR_EMBED_TYPE(kind);
+    }
+    if ((supported & SULFUR_EMBED_TYPED_ARRAYS) != 0) values |= SULFUR_EMBED_TYPE(SULFUR_EMBED_ARRAY);
+    if ((supported & SULFUR_EMBED_TYPED_MAPS) != 0) values |= SULFUR_EMBED_TYPE(SULFUR_EMBED_MAP);
+    if ((supported & SULFUR_EMBED_TYPED_BUFFERS) != 0) values |= SULFUR_EMBED_TYPE(SULFUR_EMBED_BUFFER);
+    if ((supported & SULFUR_EMBED_TYPED_CALLABLES) != 0) values |= SULFUR_EMBED_TYPE(SULFUR_EMBED_CALLABLE);
+    capabilities->parameters = values;
+    capabilities->results = values | SULFUR_EMBED_TYPE(SULFUR_EMBED_NULL);
+    capabilities->optional_arguments = (supported & SULFUR_EMBED_TYPED_OPTIONALS) != 0;
+    return SULFUR_STATUS_SUCCESS;
 }
 
 sulfur_status sulfur_embed_typed_binding_validate(const sulfur_embed_signature *signature)
 {
-    if (signature == NULL || (signature->count != 0 && signature->parameters == NULL) ||
+    if (signature == NULL || signature->optional_count > signature->count ||
+        (signature->count != 0 && signature->parameters == NULL) ||
         (signature->result != SULFUR_EMBED_NULL && !supported_type(signature->result))) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
@@ -41,8 +64,14 @@ static sulfur_status marshal_typed_value(const sulfur_embed_value *value, sulfur
 {
     if (value->kind == kind) {
         if ((kind == SULFUR_EMBED_BYTES && value->as.bytes.size != 0 && value->as.bytes.data == NULL) ||
-            (kind == SULFUR_EMBED_STRING && value->as.string.size != 0 && value->as.string.data == NULL)) {
+            (kind == SULFUR_EMBED_STRING && value->as.string.size != 0 && value->as.string.data == NULL) ||
+            (kind == SULFUR_EMBED_ARRAY && value->as.array.count != 0 && value->as.array.items == NULL) ||
+            (kind == SULFUR_EMBED_MAP && value->as.map.count != 0 && value->as.map.items == NULL)) {
             return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        if (kind == SULFUR_EMBED_BUFFER) {
+            const sulfur_status status = sulfur_embed_buffer_validate(&value->as.buffer);
+            if (status != SULFUR_STATUS_SUCCESS) return status;
         }
         *typed = *value;
         return SULFUR_STATUS_SUCCESS;
@@ -76,13 +105,19 @@ static sulfur_status call_typed_binding(sulfur_embed_context *context, void *obj
     sulfur_embed_diagnostic *diagnostic, void *user)
 {
     const sulfur_embed_typed_binding *binding = user;
-    if (count != binding->count) {
-        snprintf(diagnostic->message, sizeof(diagnostic->message), "Native binding expects %zu arguments", binding->count);
+    const size_t required = binding->count - binding->optional_count;
+    if (count < required || count > binding->count) {
+        snprintf(diagnostic->message, sizeof(diagnostic->message), "Native binding expects %zu through %zu arguments",
+            required, binding->count);
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     sulfur_embed_value *typed = count == 0 ? NULL : malloc(count * sizeof(*typed));
     if (count != 0 && typed == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
     for (size_t i = 0; i < count; ++i) {
+        if (i >= required && arguments[i].kind == SULFUR_EMBED_NULL) {
+            typed[i] = (sulfur_embed_value){0};
+            continue;
+        }
         const sulfur_status status = marshal_typed_value(&arguments[i], binding->parameters[i], &typed[i]);
         if (status != SULFUR_STATUS_SUCCESS) {
             snprintf(diagnostic->message, sizeof(diagnostic->message), "Native binding argument %zu has the wrong type or range", i + 1);
@@ -113,7 +148,7 @@ sulfur_status sulfur_embed_typed_binding_register(sulfur_embed_context *context,
     sulfur_embed_typed_binding *registration = malloc(sizeof(*registration) + size);
     if (registration == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
     *registration = (sulfur_embed_typed_binding){.call = binding.as.function.call, .user = binding.as.function.user,
-        .count = signature->count, .result = signature->result};
+        .count = signature->count, .optional_count = signature->optional_count, .result = signature->result};
     if (size != 0) memcpy(registration->parameters, signature->parameters, size);
     binding.as.function.call = call_typed_binding;
     binding.as.function.user = registration;

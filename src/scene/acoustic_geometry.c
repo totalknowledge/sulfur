@@ -132,8 +132,9 @@ sulfur_status sulfur_scene_acoustic_geometry_get_material(const sulfur_scene_aco
 
 static double meters_per_unit(const sulfur_scene_acoustic_geometry *geometry)
 {
-    const sulfur_scene_asset *asset = sulfur_scene_instance_get_asset(geometry->instance);
-    return asset != NULL && isfinite(asset->unit_meters) && asset->unit_meters > 0.0 ? asset->unit_meters : 1.0;
+    double units = 1.0;
+    (void)sulfur_scene_instance_get_axes(geometry->instance, NULL, &units);
+    return units;
 }
 
 static bool finite_point(sulfur_vec3d point)

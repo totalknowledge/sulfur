@@ -177,7 +177,7 @@ static int landlock(bool runtime_threads)
     return error;
 }
 
-static int syscall_filter(bool runtime_threads, int read_fd)
+static int syscall_filter(bool runtime_threads, int read_fd, int payload_fd)
 {
     scmp_filter_ctx filter = seccomp_init(SCMP_ACT_ERRNO(EPERM));
     if (filter == NULL) {
@@ -205,6 +205,14 @@ static int syscall_filter(bool runtime_threads, int read_fd)
     if (error == 0 && read_fd >= 0) {
         error = seccomp_rule_add(filter, SCMP_ACT_ALLOW, SCMP_SYS(pread64), 1,
             SCMP_A0(SCMP_CMP_EQ, (uint64_t)read_fd, 0));
+    }
+    if (error == 0) {
+        error = seccomp_rule_add(filter, SCMP_ACT_ALLOW, SCMP_SYS(pread64), 1,
+            SCMP_A0(SCMP_CMP_EQ, (uint64_t)payload_fd, 0));
+    }
+    if (error == 0) {
+        error = seccomp_rule_add(filter, SCMP_ACT_ALLOW, SCMP_SYS(close), 1,
+            SCMP_A0(SCMP_CMP_EQ, (uint64_t)payload_fd, 0));
     }
     if (error == 0) {
         error = seccomp_rule_add(filter, SCMP_ACT_ALLOW, SCMP_SYS(sendmsg), 1,
@@ -359,7 +367,8 @@ static int run_worker(int argc, char **argv, sulfur_sandbox_setup_fn setup,
     if (setrlimit(RLIMIT_NOFILE, &file_limit) != 0) {
         return fail(&reply, SULFUR_SANDBOX_LIMITS, errno);
     }
-    error = syscall_filter(runtime_threads, retained);
+    const int payload_fd = retained == 0 ? 1 : 0;
+    error = syscall_filter(runtime_threads, retained, payload_fd);
     if (error != 0) {
         return fail(&reply, SULFUR_SANDBOX_SECCOMP, error);
     }
@@ -370,12 +379,14 @@ static int run_worker(int argc, char **argv, sulfur_sandbox_setup_fn setup,
     sandbox_packet request;
     sulfur_sandbox_worker worker = {.output = output, .persistent = persistent};
     while (persistent || reply.sequence < UINT32_MAX) {
-        error = sandbox_packet_receive(SANDBOX_WORKER_FD, &request, 0);
+        void *payload;
+        error = sandbox_request_receive(SANDBOX_WORKER_FD, &request, (size_t)memory / 2, payload_fd, &payload);
         if (error == EPIPE || error == ECONNRESET) {
             return EXIT_SUCCESS;
         }
         if (error != 0 || request.type != SANDBOX_PACKET_REQUEST || request.status != 0 ||
             request.sequence != reply.sequence + 1U) {
+            free(payload);
             return fail(&reply, SULFUR_SANDBOX_PROTOCOL, EPROTO);
         }
         reply.sequence = request.sequence;
@@ -387,7 +398,9 @@ static int run_worker(int argc, char **argv, sulfur_sandbox_setup_fn setup,
         }
         const size_t capacity = !persistent && worker.output < sizeof(reply.data) ?
             (size_t)worker.output : sizeof(reply.data);
-        reply.status = handle(&worker, request.data, request.size, reply.data, capacity, &reply.size, user);
+        reply.status = handle(&worker, payload != NULL ? payload : request.data, request.size,
+            reply.data, capacity, &reply.size, user);
+        free(payload);
         if (reply.size > capacity || reply.size > worker.output) {
             if (persistent) {
                 return output_failed(&reply, reply.size);

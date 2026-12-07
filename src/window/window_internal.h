@@ -2,6 +2,7 @@
 #define SULFUR_WINDOW_INTERNAL_H
 
 #include <sulfur/window.h>
+#include <sulfur/input.h>
 
 #include <stddef.h>
 #include <stdatomic.h>
@@ -63,6 +64,14 @@ typedef struct sulfur_pane_decoration_ops {
         double offset_x, double offset_y);
 } sulfur_pane_decoration_ops;
 
+typedef struct sulfur_pane_input_state {
+    uint64_t focus, hover, capture, last_input_ns;
+    sulfur_input_device_id capture_device, pointer_device;
+    size_t capture_button;
+    double x, y;
+    bool pointer_known, routing;
+} sulfur_pane_input_state;
+
 void sulfur_pane_attach_decoration(sulfur_pane *pane, const sulfur_pane_decoration_ops *ops, void *decoration);
 void sulfur_pane_set_tab_inactive(sulfur_pane *pane, bool inactive);
 sulfur_status sulfur_pane_arrange_decoration_child(sulfur_pane *pane, sulfur_layout_rect bounds);
@@ -76,6 +85,9 @@ void sulfur_window_pane_cursor(sulfur_pane *pane, bool horizontal, bool active);
 
 struct sulfur_pane {
     sulfur_pane_lifetime *lifetime;
+    sulfur_pane_input_fn input;
+    void *input_user;
+    sulfur_pane_input_state input_state;
     bool appearance_shadow;
     sulfur_window *window;
     sulfur_pane *parent;

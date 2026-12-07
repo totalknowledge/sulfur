@@ -219,7 +219,7 @@ SDK_LIBRARIES = {
     },
     "embed": {
         "owners": [":sulfur_embed", ":sulfur_embed_sandbox", ":sulfur_embed_runtime", ":sulfur_sandbox"],
-        "requires": ["network", "core"],
+        "requires": ["math", "network", "core"],
         "linkopts": ["-ldl", "-lseccomp", "-pthread"],
         "symbol": "sulfur_embed_registry_create",
     },

@@ -7,8 +7,11 @@ import java.lang.reflect.Modifier;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.CharBuffer;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.function.Function;
 import java.util.zip.ZipInputStream;
 
@@ -23,6 +26,43 @@ public final class SulfurJavaBridge extends ClassLoader {
     }
 
     public static native Object call(String name, Object[] args);
+
+    public static final class TypedBuffer {
+        private final byte[] encoded;
+
+        public TypedBuffer(byte[] encoded) {
+            if (encoded.length < 8 || encoded[0] != 9 || Byte.toUnsignedInt(encoded[1]) > 9 ||
+                    (encoded[2] != 1 && encoded[2] != 2) || Byte.toUnsignedInt(encoded[3]) > 32 ||
+                    encoded.length < 8 + 8 * Byte.toUnsignedInt(encoded[3])) {
+                throw new IllegalArgumentException("Invalid portable typed buffer");
+            }
+            this.encoded = encoded.clone();
+        }
+
+        public int element() {
+            return Byte.toUnsignedInt(encoded[1]);
+        }
+
+        public long[] shape() {
+            ByteBuffer metadata = ByteBuffer.wrap(encoded).order(ByteOrder.LITTLE_ENDIAN);
+            long[] dimensions = new long[Byte.toUnsignedInt(metadata.get(3))];
+            metadata.position(4);
+            for (int i = 0; i < dimensions.length; ++i) {
+                dimensions[i] = metadata.getLong();
+            }
+            return dimensions;
+        }
+
+        public ByteBuffer data() {
+            int offset = 4 + 8 * Byte.toUnsignedInt(encoded[3]) + 4;
+            return ByteBuffer.wrap(encoded, offset, encoded.length - offset).slice().asReadOnlyBuffer()
+                .order(encoded[2] == 1 ? ByteOrder.LITTLE_ENDIAN : ByteOrder.BIG_ENDIAN);
+        }
+
+        public byte[] encoded() {
+            return encoded.clone();
+        }
+    }
 
     public static String decode(byte[] bytes) throws Exception {
         return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
@@ -51,10 +91,30 @@ public final class SulfurJavaBridge extends ClassLoader {
         return items;
     }
 
+    public static Map<String, Object> createMap() {
+        return new LinkedHashMap<>();
+    }
+
+    public static Object[] mapEntries(Map<?, ?> map, int limit) {
+        if (map.size() > limit) {
+            throw new IllegalArgumentException("Java map exceeds transfer limit");
+        }
+        Object[] items = new Object[2 * map.size()];
+        int index = 0;
+        for (Map.Entry<?, ?> entry : map.entrySet()) {
+            if (!(entry.getKey() instanceof String key)) {
+                throw new IllegalArgumentException("Java map keys must be strings");
+            }
+            items[index++] = key;
+            items[index++] = entry.getValue();
+        }
+        return items;
+    }
+
     public static Object normalize(Object value) {
         if (value == null || value instanceof Boolean || value instanceof Long || value instanceof Double ||
                 value instanceof String || value instanceof byte[] || value instanceof Object[] ||
-                value instanceof Function<?, ?>) {
+                value instanceof Function<?, ?> || value instanceof Map<?, ?> || value instanceof TypedBuffer) {
             return value;
         }
         if (value instanceof Byte || value instanceof Short || value instanceof Integer) {
@@ -85,6 +145,10 @@ public final class SulfurJavaBridge extends ClassLoader {
         decode(encode("Sulfur"));
         normalize(unsignedLong(-1));
         unpack(new long[] {1});
+        Map<String, Object> map = createMap();
+        map.put("Sulfur", 1);
+        mapEntries(map, 1);
+        new TypedBuffer(new byte[] {9, 1, 1, 0, 1, 0, 0, 0, 0}).data();
         try (ZipInputStream archive = new ZipInputStream(new ByteArrayInputStream(new byte[0]))) {
             archive.getNextEntry();
         }

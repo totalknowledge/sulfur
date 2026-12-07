@@ -165,8 +165,9 @@ sulfur_status sulfur_scene_acoustic_zones_remove(sulfur_scene_acoustic_zones *zo
 
 static double meters_per_unit(const sulfur_scene_acoustic_zones *zones)
 {
-    const sulfur_scene_asset *asset = sulfur_scene_instance_get_asset(zones->instance);
-    return asset != NULL && isfinite(asset->unit_meters) && asset->unit_meters > 0.0 ? asset->unit_meters : 1.0;
+    double units = 1.0;
+    (void)sulfur_scene_instance_get_axes(zones->instance, NULL, &units);
+    return units;
 }
 
 static float zone_presence(const sulfur_scene_acoustic_zones *zones, const sulfur_scene_acoustic_zone *zone,

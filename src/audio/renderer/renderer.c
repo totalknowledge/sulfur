@@ -13,6 +13,7 @@
 
 typedef struct rendered_element {
     sulfur_audio_element *element;
+    sulfur_audio_gain_bus *bus;
     sulfur_audio_layout input_layout;
     float previous_gain;
     float previous_speaker_gains[SULFUR_AUDIO_MAX_CHANNELS];
@@ -28,11 +29,17 @@ typedef struct rendered_element {
     biquad_history band_history[SULFUR_AUDIO_ACOUSTIC_BANDS];
 } rendered_element;
 
+struct sulfur_audio_gain_bus {
+    sulfur_audio_gain_bus *next;
+    float gain;
+};
+
 struct sulfur_audio_renderer {
     sulfur_audio_layout layout;
     sulfur_audio_listener listener;
     uint32_t sample_rate;
     rendered_element *elements;
+    sulfur_audio_gain_bus *buses;
     size_t element_count;
     size_t element_capacity;
     float *input_samples;
@@ -87,6 +94,11 @@ void sulfur_audio_renderer_destroy(sulfur_audio_renderer *renderer)
         return;
     }
     sulfur_audio_renderer_disable_motion(renderer);
+    while (renderer->buses != NULL) {
+        sulfur_audio_gain_bus *bus = renderer->buses;
+        renderer->buses = bus->next;
+        free(bus);
+    }
     for (size_t index = 0; index < renderer->element_count; ++index)
         motion_line_destroy(&renderer->elements[index].reflection);
     sulfur_audio_reverb_destroy(renderer->reverb);
@@ -311,6 +323,73 @@ sulfur_status sulfur_audio_renderer_remove(sulfur_audio_renderer *renderer, sulf
                     (renderer->element_count - index - 1U) * sizeof(renderer->elements[0]));
             renderer->element_count--;
             renderer->elements[renderer->element_count].motion = released;
+            return SULFUR_STATUS_SUCCESS;
+        }
+    }
+    return SULFUR_STATUS_INVALID_ARGUMENT;
+}
+
+static sulfur_audio_gain_bus **find_gain_bus(sulfur_audio_renderer *renderer, const sulfur_audio_gain_bus *bus)
+{
+    sulfur_audio_gain_bus **link = &renderer->buses;
+    while (*link != NULL && *link != bus) {
+        link = &(*link)->next;
+    }
+    return link;
+}
+
+sulfur_status sulfur_audio_renderer_create_gain_bus(sulfur_audio_renderer *renderer, sulfur_audio_gain_bus **bus)
+{
+    if (renderer == NULL || bus == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *bus = malloc(sizeof(**bus));
+    if (*bus == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    **bus = (sulfur_audio_gain_bus){.next = renderer->buses, .gain = 1.0f};
+    renderer->buses = *bus;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_audio_renderer_remove_gain_bus(sulfur_audio_renderer *renderer, sulfur_audio_gain_bus *bus)
+{
+    if (renderer == NULL || bus == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_audio_gain_bus **link = find_gain_bus(renderer, bus);
+    if (*link == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    for (size_t i = 0; i < renderer->element_count; ++i) {
+        if (renderer->elements[i].bus == bus) {
+            renderer->elements[i].bus = NULL;
+        }
+    }
+    *link = bus->next;
+    free(bus);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_audio_renderer_set_gain_bus_gain(sulfur_audio_renderer *renderer, sulfur_audio_gain_bus *bus,
+    float gain)
+{
+    if (renderer == NULL || bus == NULL || !isfinite(gain) || gain < 0 || *find_gain_bus(renderer, bus) == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    bus->gain = gain;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_audio_renderer_set_element_gain_bus(sulfur_audio_renderer *renderer, sulfur_audio_element *element,
+    sulfur_audio_gain_bus *bus)
+{
+    if (renderer == NULL || element == NULL || (bus != NULL && *find_gain_bus(renderer, bus) == NULL)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    for (size_t i = 0; i < renderer->element_count; ++i) {
+        if (renderer->elements[i].element == element) {
+            renderer->elements[i].bus = bus;
             return SULFUR_STATUS_SUCCESS;
         }
     }
@@ -653,6 +732,9 @@ static void spatialize_element(sulfur_audio_renderer *renderer, rendered_element
     float gain = 1.0f;
     sulfur_audio_element_get_sound(rendered->element, &sound);
     sulfur_audio_element_get_gain(rendered->element, &gain);
+    if (rendered->bus != NULL) {
+        gain *= rendered->bus->gain;
+    }
     sulfur_audio_buffer_view input = *fetched;
     sulfur_audio_element_kind kind;
     sulfur_audio_element_get_kind(rendered->element, &kind);

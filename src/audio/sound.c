@@ -53,6 +53,7 @@ struct sulfur_audio_sound {
     sound_automation spatial_automation;
     float gain;
     bool looping, reverse, hold_playhead;
+    bool seek_on_start;
     bool started;
     bool ended;
     bool has_stop;
@@ -603,7 +604,8 @@ sulfur_status sulfur_audio_sound_start(sulfur_audio_sound *sound, uint64_t frame
     if (sound == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    sulfur_status status = sulfur_audio_source_seek(sound->source, 0U);
+    const uint64_t position = sound->seek_on_start ? sound->position : 0U;
+    sulfur_status status = sulfur_audio_source_seek(sound->source, position);
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
@@ -613,9 +615,10 @@ sulfur_status sulfur_audio_sound_start(sulfur_audio_sound *sound, uint64_t frame
     sound->has_pause = false;
     sound->has_resume = false;
     sound->start_frame = effective_frame(sound, frame);
-    sound->position = 0U;
-    sound->played = 0U;
-    sound->resampled_source_frames = 0.0;
+    sound->position = position;
+    sound->played = position;
+    sound->resampled_source_frames = (double)position;
+    sound->seek_on_start = false;
     sound->resampling = false;
     sound->start_announced = false;
     sound->pause_announced = false;
@@ -640,6 +643,29 @@ sulfur_status sulfur_audio_sound_stop(sulfur_audio_sound *sound, uint64_t frame)
         sound->stop_frame = frame;
     }
     return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_audio_sound_seek(sulfur_audio_sound *sound, uint64_t source_frame)
+{
+    if (sound == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (sound->streamed || sound->length == 0) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    if (source_frame > sound->length) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    const uint64_t position = sound->reverse && source_frame < sound->length ?
+        sound->length - 1 - source_frame : source_frame;
+    const sulfur_status status = sulfur_audio_source_seek(sound->source, position);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        sound->seek_on_start = !sound->started || sound->ended || (sound->has_stop && sound->next >= sound->stop_frame);
+        sound->position = sound->played = position;
+        sound->resampled_source_frames = (double)position;
+        clear_resampler_input(sound);
+    }
+    return status;
 }
 
 sulfur_status sulfur_audio_sound_pause(sulfur_audio_sound *sound, uint64_t frame)

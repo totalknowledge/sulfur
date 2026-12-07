@@ -31,9 +31,9 @@ typedef struct java_state {
     JavaVM *vm;
     JNIEnv *jni;
     jclass bridge, object_class, array_class, bytes_class, bool_class, int_class, real_class, text_class;
-    jclass function_class, unsigned_class;
+    jclass function_class, unsigned_class, map_class, typed_buffer;
     jmethodID create_loader, load, invoke, decode, encode, normalize;
-    jmethodID apply, new_unsigned, unsigned_value;
+    jmethodID apply, new_unsigned, unsigned_value, create_map, map_entries, map_put, create_buffer, buffer_encoded;
     jmethodID bool_value, int_value, real_value, new_bool, new_int, new_real;
     jobject loader;
     java_binding *bindings;
@@ -212,6 +212,21 @@ static sulfur_status to_java(java_state *state, const sulfur_embed_value *value,
     case SULFUR_EMBED_BYTES:
         object = to_bytes(jni, value->as.bytes.data, value->as.bytes.size);
         break;
+    case SULFUR_EMBED_BUFFER: {
+        size_t size;
+        sulfur_status status = sulfur_embed_value_encode(value, NULL, 0, &size);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        if (size > JAVA_MAX_BYTES) return SULFUR_STATUS_INVALID_RANGE;
+        void *bytes = malloc(size);
+        if (bytes == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+        status = sulfur_embed_value_encode(value, bytes, size, &size);
+        jbyteArray data = status == SULFUR_STATUS_SUCCESS ? to_bytes(jni, bytes, size) : NULL;
+        free(bytes);
+        if (data == NULL) return status == SULFUR_STATUS_SUCCESS ? SULFUR_STATUS_INVALID_PROGRAM : status;
+        object = (*jni)->NewObject(jni, state->typed_buffer, state->create_buffer, data);
+        (*jni)->DeleteLocalRef(jni, data);
+        break;
+    }
     case SULFUR_EMBED_CALLABLE: {
         const java_reference *reference = sulfur_embed_value_owner_data(value, state->context, release_reference);
         if (reference == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -242,6 +257,33 @@ static sulfur_status to_java(java_state *state, const sulfur_embed_value *value,
             }
         }
         object = array;
+        break;
+    }
+    case SULFUR_EMBED_MAP: {
+        const size_t count = value->as.map.count;
+        if (count > *remaining || (count != 0 && value->as.map.items == NULL)) {
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+        object = (*jni)->CallStaticObjectMethod(jni, state->bridge, state->create_map);
+        if (object == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+        for (size_t i = 0; i < count; ++i) {
+            const sulfur_embed_pair *pair = &value->as.map.items[i];
+            jstring key = to_string(state, pair->key, pair->key_size);
+            jobject item = NULL;
+            sulfur_status status = key != NULL ? to_java(state, &pair->value, depth + 1, remaining, &item) :
+                SULFUR_STATUS_INVALID_ARGUMENT;
+            if (status == SULFUR_STATUS_SUCCESS) {
+                jobject previous = (*jni)->CallObjectMethod(jni, object, state->map_put, key, item);
+                (*jni)->DeleteLocalRef(jni, previous);
+                if ((*jni)->ExceptionCheck(jni)) status = SULFUR_STATUS_INVALID_PROGRAM;
+            }
+            (*jni)->DeleteLocalRef(jni, key);
+            (*jni)->DeleteLocalRef(jni, item);
+            if (status != SULFUR_STATUS_SUCCESS) {
+                (*jni)->DeleteLocalRef(jni, object);
+                return status;
+            }
+        }
         break;
     }
     default:
@@ -282,6 +324,42 @@ static sulfur_status from_array(java_state *state, jobjectArray array, unsigned 
     return status;
 }
 
+static sulfur_status from_map(java_state *state, jobject map, unsigned depth, size_t *remaining,
+    sulfur_embed_value *value)
+{
+    JNIEnv *jni = state->jni;
+    jobjectArray array = (*jni)->CallStaticObjectMethod(jni, state->bridge, state->map_entries, map, (jint)*remaining);
+    if (array == NULL) return SULFUR_STATUS_INVALID_PROGRAM;
+    const jsize count = (*jni)->GetArrayLength(jni, array) / 2;
+    sulfur_embed_pair *pairs = calloc(count != 0 ? (size_t)count : 1, sizeof(*pairs));
+    sulfur_embed_value *keys = calloc(count != 0 ? (size_t)count : 1, sizeof(*keys));
+    sulfur_status status = pairs != NULL && keys != NULL ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_ALLOCATION_FAILED;
+    for (jsize i = 0; i < count && status == SULFUR_STATUS_SUCCESS; ++i) {
+        jstring key = (*jni)->GetObjectArrayElement(jni, array, 2 * i);
+        jobject item = (*jni)->GetObjectArrayElement(jni, array, 2 * i + 1);
+        status = from_string(state, key, &keys[i]);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            pairs[i].key = keys[i].as.string.data;
+            pairs[i].key_size = keys[i].as.string.size;
+            status = from_java(state, item, depth + 1, remaining, &pairs[i].value);
+        }
+        (*jni)->DeleteLocalRef(jni, item);
+        (*jni)->DeleteLocalRef(jni, key);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        const sulfur_embed_value borrowed = {.kind = SULFUR_EMBED_MAP, .as.map = {pairs, (size_t)count}};
+        status = sulfur_embed_value_retain(&borrowed, value);
+    }
+    for (jsize i = 0; i < count && pairs != NULL && keys != NULL; ++i) {
+        sulfur_embed_value_release(&keys[i]);
+        sulfur_embed_value_release(&pairs[i].value);
+    }
+    free(keys);
+    free(pairs);
+    (*jni)->DeleteLocalRef(jni, array);
+    return status;
+}
+
 static sulfur_status from_java(java_state *state, jobject raw, unsigned depth, size_t *remaining, sulfur_embed_value *value)
 {
     if (depth >= JAVA_MAX_DEPTH || *remaining == 0) {
@@ -313,8 +391,23 @@ static sulfur_status from_java(java_state *state, jobject raw, unsigned depth, s
         status = from_string(state, object, value);
     } else if ((*jni)->IsInstanceOf(jni, object, state->bytes_class)) {
         status = from_bytes(jni, object, false, value);
+    } else if ((*jni)->IsInstanceOf(jni, object, state->typed_buffer)) {
+        jbyteArray data = (*jni)->CallObjectMethod(jni, object, state->buffer_encoded);
+        sulfur_embed_value encoded = {0};
+        status = from_bytes(jni, data, false, &encoded);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_embed_value_decode(encoded.as.bytes.data, encoded.as.bytes.size, value);
+        }
+        if (status == SULFUR_STATUS_SUCCESS && value->kind != SULFUR_EMBED_BUFFER) {
+            sulfur_embed_value_release(value);
+            status = SULFUR_STATUS_INVALID_PROGRAM;
+        }
+        sulfur_embed_value_release(&encoded);
+        (*jni)->DeleteLocalRef(jni, data);
     } else if ((*jni)->IsInstanceOf(jni, object, state->array_class)) {
         status = from_array(state, object, depth, remaining, value);
+    } else if ((*jni)->IsInstanceOf(jni, object, state->map_class)) {
+        status = from_map(state, object, depth, remaining, value);
     } else if ((*jni)->IsInstanceOf(jni, object, state->function_class)) {
         status = retain_callback(state, object, value);
     } else {
@@ -382,6 +475,13 @@ static bool initialize_bridge(java_state *state)
         jclass local = (*jni)->DefineClass(jni, "SulfurJavaBridge", NULL, (const jbyte *)sulfur_java_bridge,
             (jsize)sulfur_java_bridge_len);
         if (local == NULL) return false;
+        jclass buffer = (*jni)->DefineClass(jni, "SulfurJavaBridge$TypedBuffer", NULL, (const jbyte *)sulfur_java_typed_buffer,
+            (jsize)sulfur_java_typed_buffer_len);
+        if (buffer == NULL) {
+            (*jni)->DeleteLocalRef(jni, local);
+            return false;
+        }
+        (*jni)->DeleteLocalRef(jni, buffer);
         process_bridge = (*jni)->NewGlobalRef(jni, local);
         (*jni)->DeleteLocalRef(jni, local);
     }
@@ -406,9 +506,12 @@ static bool initialize_bridge(java_state *state)
     state->text_class = retain_class(jni, "java/lang/String");
     state->function_class = retain_class(jni, "java/util/function/Function");
     state->unsigned_class = retain_class(jni, "java/math/BigInteger");
+    state->map_class = retain_class(jni, "java/util/Map");
+    state->typed_buffer = retain_class(jni, "SulfurJavaBridge$TypedBuffer");
     if (state->object_class == NULL || state->array_class == NULL || state->bytes_class == NULL ||
         state->bool_class == NULL || state->int_class == NULL || state->real_class == NULL || state->text_class == NULL ||
-        state->function_class == NULL || state->unsigned_class == NULL) {
+        state->function_class == NULL || state->unsigned_class == NULL || state->map_class == NULL ||
+        state->typed_buffer == NULL) {
         return false;
     }
     state->create_loader = (*jni)->GetMethodID(jni, state->bridge, "<init>", "()V");
@@ -418,6 +521,12 @@ static bool initialize_bridge(java_state *state)
     state->decode = (*jni)->GetStaticMethodID(jni, state->bridge, "decode", "([B)Ljava/lang/String;");
     state->encode = (*jni)->GetStaticMethodID(jni, state->bridge, "encode", "(Ljava/lang/String;)[B");
     state->normalize = (*jni)->GetStaticMethodID(jni, state->bridge, "normalize", "(Ljava/lang/Object;)Ljava/lang/Object;");
+    state->create_map = (*jni)->GetStaticMethodID(jni, state->bridge, "createMap", "()Ljava/util/Map;");
+    state->map_entries = (*jni)->GetStaticMethodID(jni, state->bridge, "mapEntries", "(Ljava/util/Map;I)[Ljava/lang/Object;");
+    state->map_put = (*jni)->GetMethodID(jni, state->map_class, "put",
+        "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;");
+    state->create_buffer = (*jni)->GetMethodID(jni, state->typed_buffer, "<init>", "([B)V");
+    state->buffer_encoded = (*jni)->GetMethodID(jni, state->typed_buffer, "encoded", "()[B");
     state->apply = (*jni)->GetMethodID(jni, state->function_class, "apply", "(Ljava/lang/Object;)Ljava/lang/Object;");
     state->new_unsigned = (*jni)->GetStaticMethodID(jni, state->bridge, "unsignedLong", "(J)Ljava/math/BigInteger;");
     state->unsigned_value = (*jni)->GetMethodID(jni, state->unsigned_class, "longValue", "()J");
@@ -430,6 +539,8 @@ static bool initialize_bridge(java_state *state)
     jmethodID warm = (*jni)->GetStaticMethodID(jni, state->bridge, "warm", "()V");
     if (state->create_loader == NULL || state->load == NULL || state->invoke == NULL || state->decode == NULL ||
         state->encode == NULL || state->normalize == NULL || state->apply == NULL || state->new_unsigned == NULL ||
+        state->create_map == NULL || state->map_entries == NULL || state->map_put == NULL ||
+        state->create_buffer == NULL || state->buffer_encoded == NULL ||
         state->unsigned_value == NULL || state->bool_value == NULL || state->int_value == NULL ||
         state->real_value == NULL || state->new_bool == NULL || state->new_int == NULL || state->new_real == NULL || warm == NULL) {
         return false;
@@ -639,7 +750,7 @@ static void destroy(void *user)
     if (jni != NULL) {
         const jobject references[] = {state->loader, state->bridge, state->object_class, state->array_class,
             state->bytes_class, state->bool_class, state->int_class, state->real_class, state->text_class,
-            state->function_class, state->unsigned_class};
+            state->function_class, state->unsigned_class, state->map_class, state->typed_buffer};
         for (size_t i = 0; i < sizeof(references) / sizeof(references[0]); ++i) {
             (*jni)->DeleteGlobalRef(jni, references[i]);
         }
@@ -663,7 +774,9 @@ static const sulfur_embed_adapter adapter = {
     .abi_version = SULFUR_EMBED_ABI_VERSION, .struct_size = sizeof(adapter), .name = "java", .version = "25.0.5.1+2",
     .capabilities = SULFUR_EMBED_SUPPORTS(SULFUR_EMBED_LOAD_ARTIFACT) | SULFUR_EMBED_SUPPORTS(SULFUR_EMBED_CALL) |
         SULFUR_EMBED_SUPPORTS(SULFUR_EMBED_REGISTER_BINDINGS) | SULFUR_EMBED_MULTIPLE_CONTEXTS |
-        SULFUR_EMBED_CONCURRENT_CONTEXTS | SULFUR_EMBED_THREAD_HANDOFF | SULFUR_EMBED_REENTRANT,
+        SULFUR_EMBED_CONCURRENT_CONTEXTS | SULFUR_EMBED_THREAD_HANDOFF | SULFUR_EMBED_REENTRANT |
+        SULFUR_EMBED_TYPED_ARRAYS | SULFUR_EMBED_TYPED_MAPS | SULFUR_EMBED_TYPED_BUFFERS |
+        SULFUR_EMBED_TYPED_OPTIONALS | SULFUR_EMBED_TYPED_CALLABLES,
     .create = create, .initialize = initialize, .destroy = destroy, .execute = execute,
     .acquire_thread = acquire_thread,
 };

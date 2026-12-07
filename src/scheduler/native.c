@@ -3,6 +3,7 @@
 #include "native_internal.h"
 
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <unistd.h>
 
@@ -20,6 +21,22 @@ struct sulfur_native_pool {
     uint64_t current_total;
     uint32_t current_workers;
     uint32_t active_workers;
+    pthread_t job_thread;
+    bool job_thread_started, jobs_shutdown;
+    sulfur_scheduler_native_job *jobs, *last_job;
+};
+
+struct sulfur_scheduler_native_job {
+    sulfur_scheduler_native_job *next;
+    pthread_mutex_t mutex;
+    pthread_cond_t completed;
+    atomic_uint references;
+    atomic_bool cancelled;
+    sulfur_scheduler_native_job_fn execute;
+    sulfur_scheduler_native_complete_fn complete;
+    void *user;
+    sulfur_scheduler_native_result result;
+    bool finishing, done;
 };
 
 typedef struct native_pool_worker_arg {
@@ -28,6 +45,7 @@ typedef struct native_pool_worker_arg {
 } native_pool_worker_arg;
 
 static _Thread_local bool native_pool_active;
+static _Thread_local bool native_job_worker;
 static pthread_mutex_t host_workers = PTHREAD_MUTEX_INITIALIZER;
 
 void sulfur_scheduler_host_workers_acquire(void)
@@ -89,6 +107,53 @@ static void *native_pool_worker_main(void *raw)
         }
         pthread_mutex_unlock(&pool->mutex);
     }
+    return NULL;
+}
+
+static void *native_job_worker_main(void *raw)
+{
+    sulfur_native_pool *pool = raw;
+    native_job_worker = true;
+    pthread_mutex_lock(&pool->mutex);
+    for (;;) {
+        while (!pool->jobs_shutdown && pool->jobs == NULL) {
+            pthread_cond_wait(&pool->work_cv, &pool->mutex);
+        }
+        sulfur_scheduler_native_job *job = pool->jobs;
+        if (job == NULL) {
+            break;
+        }
+        pool->jobs = job->next;
+        if (pool->jobs == NULL) {
+            pool->last_job = NULL;
+        }
+        const bool shutdown = pool->jobs_shutdown;
+        pthread_mutex_unlock(&pool->mutex);
+
+        sulfur_scheduler_native_result result = {.status = SULFUR_STATUS_SUCCESS};
+        if (shutdown) {
+            sulfur_scheduler_native_job_cancel(job);
+        }
+        if (!sulfur_scheduler_native_job_cancelled(job)) {
+            result.status = job->execute(job, job->user);
+        }
+        pthread_mutex_lock(&job->mutex);
+        result.cancelled = sulfur_scheduler_native_job_cancelled(job);
+        job->result = result;
+        job->finishing = true;
+        pthread_mutex_unlock(&job->mutex);
+        if (job->complete != NULL) {
+            job->complete(job->user, result);
+        }
+        pthread_mutex_lock(&job->mutex);
+        job->done = true;
+        pthread_cond_broadcast(&job->completed);
+        pthread_mutex_unlock(&job->mutex);
+        sulfur_scheduler_native_job_release(job);
+
+        pthread_mutex_lock(&pool->mutex);
+    }
+    pthread_mutex_unlock(&pool->mutex);
     return NULL;
 }
 
@@ -159,6 +224,13 @@ void sulfur_native_pool_destroy(sulfur_native_pool *pool)
 {
     if (pool == NULL) {
         return;
+    }
+    if (pool->job_thread_started) {
+        pthread_mutex_lock(&pool->mutex);
+        pool->jobs_shutdown = true;
+        pthread_cond_broadcast(&pool->work_cv);
+        pthread_mutex_unlock(&pool->mutex);
+        pthread_join(pool->job_thread, NULL);
     }
     if (pool->threads != NULL) {
         pthread_mutex_lock(&pool->mutex);
@@ -276,4 +348,113 @@ uint32_t sulfur_scheduler_run_native(uint64_t elements, double work_estimate,
     sulfur_native_pool *pool = elements > 1 && work_estimate > 16384.0 && execute != NULL
         ? sulfur_scheduler_native_shared_pool() : NULL;
     return sulfur_scheduler_native_for(pool, elements, work_estimate, execute, user);
+}
+
+sulfur_status sulfur_scheduler_submit_native(sulfur_scheduler_native_job_fn execute, void *user,
+    sulfur_scheduler_native_complete_fn complete, sulfur_scheduler_native_job **output)
+{
+    if (output == NULL || execute == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *output = NULL;
+    sulfur_native_pool *pool = sulfur_scheduler_native_shared_pool();
+    if (pool == NULL) {
+        return SULFUR_STATUS_INITIALIZATION_FAILED;
+    }
+    sulfur_scheduler_native_job *job = calloc(1, sizeof(*job));
+    if (job == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    if (pthread_mutex_init(&job->mutex, NULL) != 0) {
+        free(job);
+        return SULFUR_STATUS_INITIALIZATION_FAILED;
+    }
+    if (pthread_cond_init(&job->completed, NULL) != 0) {
+        pthread_mutex_destroy(&job->mutex);
+        free(job);
+        return SULFUR_STATUS_INITIALIZATION_FAILED;
+    }
+    atomic_init(&job->references, 1);
+    atomic_init(&job->cancelled, false);
+    job->execute = execute;
+    job->complete = complete;
+    job->user = user;
+    pthread_mutex_lock(&pool->mutex);
+    if (pool->jobs_shutdown || (!pool->job_thread_started &&
+        pthread_create(&pool->job_thread, NULL, native_job_worker_main, pool) != 0)) {
+        pthread_mutex_unlock(&pool->mutex);
+        sulfur_scheduler_native_job_release(job);
+        return SULFUR_STATUS_INITIALIZATION_FAILED;
+    }
+    pool->job_thread_started = true;
+    atomic_fetch_add_explicit(&job->references, 1, memory_order_relaxed);
+    if (pool->last_job == NULL) {
+        pool->jobs = job;
+    } else {
+        pool->last_job->next = job;
+    }
+    pool->last_job = job;
+    *output = job;
+    pthread_cond_broadcast(&pool->work_cv);
+    pthread_mutex_unlock(&pool->mutex);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+bool sulfur_scheduler_native_job_cancelled(const sulfur_scheduler_native_job *job)
+{
+    return job != NULL && atomic_load_explicit(&job->cancelled, memory_order_acquire);
+}
+
+void sulfur_scheduler_native_job_cancel(sulfur_scheduler_native_job *job)
+{
+    if (job != NULL) {
+        pthread_mutex_lock(&job->mutex);
+        if (!job->finishing) {
+            atomic_store_explicit(&job->cancelled, true, memory_order_release);
+        }
+        pthread_mutex_unlock(&job->mutex);
+    }
+}
+
+bool sulfur_scheduler_native_job_poll(sulfur_scheduler_native_job *job, sulfur_scheduler_native_result *result)
+{
+    if (job == NULL) {
+        return false;
+    }
+    pthread_mutex_lock(&job->mutex);
+    const bool ready = job->finishing;
+    if (ready && result != NULL) {
+        *result = job->result;
+    }
+    pthread_mutex_unlock(&job->mutex);
+    return ready;
+}
+
+sulfur_status sulfur_scheduler_native_job_join(sulfur_scheduler_native_job *job, sulfur_scheduler_native_result *result)
+{
+    if (job == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    pthread_mutex_lock(&job->mutex);
+    if (native_job_worker && !job->done) {
+        pthread_mutex_unlock(&job->mutex);
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    while (!job->done) {
+        pthread_cond_wait(&job->completed, &job->mutex);
+    }
+    if (result != NULL) {
+        *result = job->result;
+    }
+    pthread_mutex_unlock(&job->mutex);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+void sulfur_scheduler_native_job_release(sulfur_scheduler_native_job *job)
+{
+    if (job != NULL && atomic_fetch_sub_explicit(&job->references, 1, memory_order_acq_rel) == 1) {
+        pthread_cond_destroy(&job->completed);
+        pthread_mutex_destroy(&job->mutex);
+        free(job);
+    }
 }

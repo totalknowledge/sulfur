@@ -21,7 +21,7 @@ struct sulfur_scene_physics {
     size_t count, capacity;
 };
 
-static int signed_axis(sulfur_scene_axis axis, int fallback)
+static int signed_axis(sulfur_scene_axis axis)
 {
     switch (axis) {
     case SULFUR_SCENE_AXIS_POSITIVE_X: return 1;
@@ -30,20 +30,20 @@ static int signed_axis(sulfur_scene_axis axis, int fallback)
     case SULFUR_SCENE_AXIS_NEGATIVE_Y: return -2;
     case SULFUR_SCENE_AXIS_POSITIVE_Z: return 3;
     case SULFUR_SCENE_AXIS_NEGATIVE_Z: return -3;
-    default: return fallback;
+    default: return 0;
     }
 }
 
 static sulfur_status conversion(const sulfur_scene_physics *bridge, const sulfur_scene_instance *instance,
     sulfur_mat4d *to_physics, sulfur_mat4d *to_scene)
 {
-    const sulfur_scene_asset *asset = sulfur_scene_instance_get_asset(instance);
-    if (asset == NULL) {
-        return SULFUR_STATUS_INVALID_ARGUMENT;
+    sulfur_scene_axes convention;
+    double meters;
+    const sulfur_status described = sulfur_scene_instance_get_axes(instance, &convention, &meters);
+    if (described != SULFUR_STATUS_SUCCESS) {
+        return described;
     }
-    const int axes[] = {signed_axis(asset->axes.right, 1), signed_axis(asset->axes.up, 2),
-        signed_axis(asset->axes.front, 3)};
-    const double meters = asset->unit_meters > 0 ? asset->unit_meters : 1;
+    const int axes[] = {signed_axis(convention.right), signed_axis(convention.up), signed_axis(convention.front)};
     const sulfur_status status = sulfur_coordinate_axes_transform_f64(axes, bridge->config.axes,
         meters / bridge->config.meters_per_unit, to_physics);
     return status == SULFUR_STATUS_SUCCESS ? sulfur_transform_inverse_f64(*to_physics, to_scene) : status;
@@ -105,7 +105,8 @@ static sulfur_status push_binding(const sulfur_scene_physics *bridge, const scen
         const sulfur_mat4d converted = sulfur_mat4d_mul(binding->to_scene,
             sulfur_mat4d_mul(physics, binding->to_physics));
         const sulfur_mat4d world = sulfur_mat4d_mul(converted, sulfur_transform_scale_f64(binding->scale));
-        status = sulfur_scene_instance_set_external_world(binding->instance, binding->occurrence, bridge, &world);
+        status = binding->occurrence == UINT32_MAX ? sulfur_scene_instance_set_root_f64(binding->instance, world) :
+            sulfur_scene_instance_set_external_world(binding->instance, binding->occurrence, bridge, &world);
     }
     return status;
 }
@@ -135,13 +136,19 @@ void sulfur_scene_physics_destroy(sulfur_scene_physics *bridge)
     if (bridge != NULL) {
         while (bridge->count != 0) {
             const scene_physics_binding binding = bridge->bindings[--bridge->count];
-            if (binding.authority == SULFUR_SCENE_PHYSICS_BODY_DRIVES_OCCURRENCE) {
+            if (binding.authority == SULFUR_SCENE_PHYSICS_BODY_DRIVES_OCCURRENCE && binding.occurrence != UINT32_MAX) {
                 (void)sulfur_scene_instance_set_external_world(binding.instance, binding.occurrence, bridge, NULL);
             }
         }
         free(bridge->bindings);
         free(bridge);
     }
+}
+
+static sulfur_status binding_world(const scene_physics_binding *binding, sulfur_mat4d *world, sulfur_mat4d *geometry_world)
+{
+    return binding->occurrence == UINT32_MAX ? sulfur_scene_instance_get_root_f64(binding->instance, world) :
+        sulfur_scene_instance_get_world_f64(binding->instance, binding->occurrence, world, geometry_world);
 }
 
 static sulfur_status read_occurrence(const sulfur_scene_physics *bridge, scene_physics_binding *binding,
@@ -152,7 +159,7 @@ static sulfur_status read_occurrence(const sulfur_scene_physics *bridge, scene_p
         status = sulfur_scene_instance_update(binding->instance);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_scene_instance_get_world_f64(binding->instance, binding->occurrence, world, geometry_world);
+        status = binding_world(binding, world, geometry_world);
     }
     return status;
 }
@@ -161,7 +168,7 @@ sulfur_status sulfur_scene_physics_body_add(sulfur_scene_physics *bridge, sulfur
     uint32_t occurrence, const sulfur_physics_body_desc *desc, sulfur_scene_physics_geometry geometry,
     sulfur_physics_body *body)
 {
-    if (bridge == NULL || instance == NULL || desc == NULL || body == NULL ||
+    if (bridge == NULL || instance == NULL || occurrence == UINT32_MAX || desc == NULL || body == NULL ||
         geometry < SULFUR_SCENE_PHYSICS_EXPLICIT_SHAPES || geometry > SULFUR_SCENE_PHYSICS_MESH_TRIANGLES) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
@@ -262,7 +269,7 @@ sulfur_status sulfur_scene_physics_body_add(sulfur_scene_physics *bridge, sulfur
     return status;
 }
 
-sulfur_status sulfur_scene_physics_bind(sulfur_scene_physics *bridge, sulfur_scene_instance *instance,
+static sulfur_status bind(sulfur_scene_physics *bridge, sulfur_scene_instance *instance,
     uint32_t occurrence, sulfur_physics_body body, sulfur_scene_physics_authority authority)
 {
     if (bridge == NULL || instance == NULL || (authority != SULFUR_SCENE_PHYSICS_BODY_DRIVES_OCCURRENCE &&
@@ -314,6 +321,19 @@ sulfur_status sulfur_scene_physics_bind(sulfur_scene_physics *bridge, sulfur_sce
     return status;
 }
 
+sulfur_status sulfur_scene_physics_bind(sulfur_scene_physics *bridge, sulfur_scene_instance *instance,
+    uint32_t occurrence, sulfur_physics_body body, sulfur_scene_physics_authority authority)
+{
+    return occurrence != UINT32_MAX ? bind(bridge, instance, occurrence, body, authority) :
+        SULFUR_STATUS_INVALID_ARGUMENT;
+}
+
+sulfur_status sulfur_scene_physics_bind_instance(sulfur_scene_physics *bridge, sulfur_scene_instance *instance,
+    sulfur_physics_body body, sulfur_scene_physics_authority authority)
+{
+    return bind(bridge, instance, UINT32_MAX, body, authority);
+}
+
 sulfur_status sulfur_scene_physics_unbind(sulfur_scene_physics *bridge, sulfur_physics_body body)
 {
     if (bridge == NULL || body == 0) {
@@ -323,7 +343,7 @@ sulfur_status sulfur_scene_physics_unbind(sulfur_scene_physics *bridge, sulfur_p
         const scene_physics_binding binding = bridge->bindings[i];
         if (binding.body == body) {
             sulfur_status status = SULFUR_STATUS_SUCCESS;
-            if (binding.authority == SULFUR_SCENE_PHYSICS_BODY_DRIVES_OCCURRENCE) {
+            if (binding.authority == SULFUR_SCENE_PHYSICS_BODY_DRIVES_OCCURRENCE && binding.occurrence != UINT32_MAX) {
                 status = sulfur_scene_instance_set_external_world(binding.instance, binding.occurrence, bridge, NULL);
             }
             if (status == SULFUR_STATUS_SUCCESS ||
@@ -338,18 +358,43 @@ sulfur_status sulfur_scene_physics_unbind(sulfur_scene_physics *bridge, sulfur_p
     return SULFUR_STATUS_INVALID_ARGUMENT;
 }
 
-sulfur_status sulfur_scene_physics_pull(sulfur_scene_physics *bridge, double scene_time, double duration)
+sulfur_status sulfur_scene_physics_pull_evaluated(sulfur_scene_physics *bridge, double scene_time, double duration,
+    sulfur_scene_physics_evaluate_fn evaluate, void *user)
 {
     if (bridge == NULL || !isfinite(scene_time) || !isfinite(duration) || duration <= 0) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
+    if (evaluate != NULL) {
+        for (size_t i = 0; i < bridge->count; ++i) {
+            const scene_physics_binding *binding = &bridge->bindings[i];
+            if (binding->authority != SULFUR_SCENE_PHYSICS_OCCURRENCE_DRIVES_KINEMATIC) {
+                continue;
+            }
+            size_t earlier = 0;
+            for (; earlier < i; ++earlier) {
+                if (bridge->bindings[earlier].instance == binding->instance &&
+                    bridge->bindings[earlier].authority == SULFUR_SCENE_PHYSICS_OCCURRENCE_DRIVES_KINEMATIC) {
+                    break;
+                }
+            }
+            if (earlier == i) {
+                const sulfur_status status = evaluate(user, binding->instance, scene_time);
+                if (status != SULFUR_STATUS_SUCCESS) {
+                    return status;
+                }
+            }
+        }
+    }
     for (size_t i = 0; i < bridge->count; ++i) {
-        const scene_physics_binding *binding = &bridge->bindings[i];
+        scene_physics_binding *binding = &bridge->bindings[i];
         if (binding->authority == SULFUR_SCENE_PHYSICS_OCCURRENCE_DRIVES_KINEMATIC) {
-            sulfur_status status = sulfur_scene_instance_update_at(binding->instance, scene_time);
+            sulfur_status status = conversion(bridge, binding->instance, &binding->to_physics, &binding->to_scene);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                status = sulfur_scene_instance_update_at(binding->instance, scene_time);
+            }
             sulfur_mat4d world;
             if (status == SULFUR_STATUS_SUCCESS) {
-                status = sulfur_scene_instance_get_world_f64(binding->instance, binding->occurrence, &world, NULL);
+                status = binding_world(binding, &world, NULL);
             }
             sulfur_physics_pose pose;
             sulfur_vec3d scale;
@@ -367,15 +412,23 @@ sulfur_status sulfur_scene_physics_pull(sulfur_scene_physics *bridge, double sce
     return SULFUR_STATUS_SUCCESS;
 }
 
+sulfur_status sulfur_scene_physics_pull(sulfur_scene_physics *bridge, double scene_time, double duration)
+{
+    return sulfur_scene_physics_pull_evaluated(bridge, scene_time, duration, NULL, NULL);
+}
+
 sulfur_status sulfur_scene_physics_push(sulfur_scene_physics *bridge)
 {
     if (bridge == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     for (size_t i = 0; i < bridge->count; ++i) {
-        const scene_physics_binding *binding = &bridge->bindings[i];
+        scene_physics_binding *binding = &bridge->bindings[i];
         if (binding->authority == SULFUR_SCENE_PHYSICS_BODY_DRIVES_OCCURRENCE) {
-            const sulfur_status status = push_binding(bridge, binding);
+            sulfur_status status = conversion(bridge, binding->instance, &binding->to_physics, &binding->to_scene);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                status = push_binding(bridge, binding);
+            }
             if (status != SULFUR_STATUS_SUCCESS) {
                 return status;
             }

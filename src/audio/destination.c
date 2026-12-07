@@ -18,6 +18,8 @@ struct sulfur_audio_destination {
     sulfur_audio_buffer *block;
     sulfur_audio_buffer_view block_view;
     uint64_t next_frame;
+    uint64_t pending_frame;
+    size_t pending_offset, pending_frames;
 };
 
 static sulfur_status create_destination(destination_kind kind, const sulfur_audio_format *format,
@@ -137,24 +139,21 @@ sulfur_status sulfur_audio_destination_writable(const sulfur_audio_destination *
     return SULFUR_STATUS_SUCCESS;
 }
 
-static sulfur_status deliver_block(sulfur_audio_destination *destination, uint64_t frame,
-                                   const sulfur_audio_buffer_view *block)
+static sulfur_status render_block(sulfur_audio_mixer *mixer, sulfur_audio_renderer *renderer, uint64_t frame,
+    const sulfur_audio_buffer_view *block, bool accelerate)
 {
-    if (destination->kind == DESTINATION_CALLBACK) {
-        return destination->write(destination->user, frame, block);
-    }
-    size_t written = 0U;
-    return sulfur_audio_stream_write_at(destination->stream, block, frame, &written);
+    return mixer != NULL ? sulfur_audio_mix_block(mixer, frame, block, accelerate) :
+        sulfur_audio_renderer_render(renderer, frame, block);
 }
 
-static sulfur_status render_to(sulfur_audio_mixer *mixer, sulfur_audio_destination *destination,
-                                size_t max_frames, size_t native_below_frames, bool service,
-                                size_t *frames_rendered)
+static sulfur_status render_to(sulfur_audio_mixer *mixer, sulfur_audio_renderer *renderer,
+    sulfur_audio_destination *destination, size_t max_frames, size_t native_below_frames, bool service,
+    size_t *frames_rendered)
 {
     if (frames_rendered != NULL) {
         *frames_rendered = 0U;
     }
-    if (mixer == NULL || destination == NULL || frames_rendered == NULL) {
+    if ((mixer == NULL && renderer == NULL) || destination == NULL || frames_rendered == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     uint64_t frame = 0U;
@@ -182,32 +181,61 @@ static sulfur_status render_to(sulfur_audio_mixer *mixer, sulfur_audio_destinati
         sulfur_audio_buffer_view part;
         status = sulfur_audio_buffer_view_slice(&destination->target, (size_t)frame, frames, &part);
         if (status == SULFUR_STATUS_SUCCESS && frames > 0U) {
-            status = sulfur_audio_mixer_render(mixer, frame, &part);
+            status = render_block(mixer, renderer, frame, &part, true);
         }
-        destination->next_frame += frames;
-        *frames_rendered = frames;
+        if (status == SULFUR_STATUS_SUCCESS) {
+            destination->next_frame += frames;
+            *frames_rendered = frames;
+        }
         return status;
     }
     size_t done = 0U;
     while (done < frames && status == SULFUR_STATUS_SUCCESS) {
         uint64_t block_frame = frame + done;
         if (service) {
-            sulfur_audio_playback_queue(destination->stream, &block_frame, &queued, &writable);
+            status = sulfur_audio_playback_queue(destination->stream, &block_frame, &queued, &writable);
+            if (status != SULFUR_STATUS_SUCCESS || writable == 0) {
+                break;
+            }
         }
-        size_t block_frames = frames - done < destination->block_view.frames ? frames - done
-                                                                              : destination->block_view.frames;
+        size_t block_frames = frames - done < writable ? frames - done : writable;
+        if (block_frames > destination->block_view.frames) {
+            block_frames = destination->block_view.frames;
+        }
         sulfur_audio_buffer_view block;
-        sulfur_audio_buffer_view_slice(&destination->block_view, 0U, block_frames, &block);
-        status = sulfur_audio_mix_block(mixer, block_frame, &block, !service || queued >= native_below_frames);
-        if (status == SULFUR_STATUS_UNSUPPORTED || status == SULFUR_STATUS_INVALID_ARGUMENT ||
-            status == SULFUR_STATUS_INVALID_RANGE) {
-            break;
+        if (destination->pending_frames == 0) {
+            sulfur_audio_buffer_view_slice(&destination->block_view, 0U, block_frames, &block);
+            status = render_block(mixer, renderer, block_frame, &block, !service || queued >= native_below_frames);
+            if (status == SULFUR_STATUS_UNSUPPORTED || status == SULFUR_STATUS_INVALID_ARGUMENT ||
+                status == SULFUR_STATUS_INVALID_RANGE) {
+                break;
+            }
+            if (destination->kind == DESTINATION_CALLBACK) {
+                const sulfur_status delivered = destination->write(destination->user, block_frame, &block);
+                if (status == SULFUR_STATUS_SUCCESS) {
+                    status = delivered;
+                }
+                done += block_frames;
+                continue;
+            }
+            destination->pending_frame = block_frame;
+            destination->pending_offset = 0;
+            destination->pending_frames = block_frames;
         }
-        sulfur_status delivered = deliver_block(destination, block_frame, &block);
+        const size_t to_write = block_frames < destination->pending_frames ? block_frames : destination->pending_frames;
+        sulfur_audio_buffer_view_slice(&destination->block_view, destination->pending_offset, to_write, &block);
+        size_t written = 0;
+        const sulfur_status delivered = sulfur_audio_stream_write_at(destination->stream, &block,
+            destination->pending_frame + destination->pending_offset, &written);
         if (status == SULFUR_STATUS_SUCCESS) {
             status = delivered;
         }
-        done += block_frames;
+        done += written;
+        destination->pending_offset += written;
+        destination->pending_frames -= written;
+        if (written < to_write) {
+            break;
+        }
     }
     destination->next_frame = frame + done;
     *frames_rendered = done;
@@ -217,12 +245,24 @@ static sulfur_status render_to(sulfur_audio_mixer *mixer, sulfur_audio_destinati
 sulfur_status sulfur_audio_mixer_render_to(sulfur_audio_mixer *mixer, sulfur_audio_destination *destination,
                                            size_t max_frames, size_t *frames_rendered)
 {
-    return render_to(mixer, destination, max_frames, 0U, false, frames_rendered);
+    return render_to(mixer, NULL, destination, max_frames, 0U, false, frames_rendered);
 }
 
 sulfur_status sulfur_audio_mixer_service_stream(sulfur_audio_mixer *mixer, sulfur_audio_destination *destination,
                                                 size_t target_frames, size_t native_below_frames,
                                                 size_t *frames_rendered)
 {
-    return render_to(mixer, destination, target_frames, native_below_frames, true, frames_rendered);
+    return render_to(mixer, NULL, destination, target_frames, native_below_frames, true, frames_rendered);
+}
+
+sulfur_status sulfur_audio_renderer_render_to(sulfur_audio_renderer *renderer, sulfur_audio_destination *destination,
+    size_t max_frames, size_t *frames_rendered)
+{
+    return render_to(NULL, renderer, destination, max_frames, 0U, false, frames_rendered);
+}
+
+sulfur_status sulfur_audio_renderer_service_stream(sulfur_audio_renderer *renderer, sulfur_audio_destination *destination,
+    size_t target_frames, size_t *frames_rendered)
+{
+    return render_to(NULL, renderer, destination, target_frames, 0U, true, frames_rendered);
 }

@@ -44,7 +44,19 @@ struct sulfur_embed_signature {
     const sulfur_embed_value_kind *parameters;
     size_t count;
     sulfur_embed_value_kind result;
+    size_t optional_count;
 };
+
+typedef struct sulfur_embed_binding_capabilities {
+    uint64_t parameters;
+    uint64_t results;
+    bool optional_arguments;
+} sulfur_embed_binding_capabilities;
+
+#define SULFUR_EMBED_TYPE(kind) (UINT64_C(1) << (kind))
+
+sulfur_status sulfur_embed_get_binding_capabilities(const sulfur_embed_context *context,
+    sulfur_embed_binding_capabilities *capabilities);
 
 struct sulfur_embed_binding {
     const char *space;

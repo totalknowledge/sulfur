@@ -25,7 +25,7 @@ typedef struct wasm_import_binding {
     NativeSymbol symbol;
     char signature[WASM_ARGUMENT_LIMIT + 4];
     sulfur_embed_value_kind parameters[WASM_ARGUMENT_LIMIT], result;
-    size_t parameter_count;
+    size_t parameter_count, optional_count;
     bool typed;
     char *module, *name;
 } wasm_import_binding;
@@ -512,7 +512,9 @@ static const sulfur_embed_adapter adapter = {
         SULFUR_EMBED_SUPPORTS(SULFUR_EMBED_REGISTER_TYPED_BINDING) |
         SULFUR_EMBED_INTERRUPTIBLE | SULFUR_EMBED_MEMORY_LIMIT | SULFUR_EMBED_ISOLATED_CONTEXTS |
         SULFUR_EMBED_MULTIPLE_CONTEXTS | SULFUR_EMBED_CONCURRENT_CONTEXTS | SULFUR_EMBED_THREAD_HANDOFF |
-        SULFUR_EMBED_MODULE_POLICY | SULFUR_EMBED_POLICY_ARTIFACTS | SULFUR_EMBED_RESTRICTED_EXECUTION,
+        SULFUR_EMBED_MODULE_POLICY | SULFUR_EMBED_POLICY_ARTIFACTS | SULFUR_EMBED_RESTRICTED_EXECUTION |
+        SULFUR_EMBED_TYPED_ARRAYS | SULFUR_EMBED_TYPED_MAPS | SULFUR_EMBED_TYPED_BUFFERS |
+        SULFUR_EMBED_TYPED_OPTIONALS | SULFUR_EMBED_TYPED_CALLABLES,
     .create = create, .initialize = initialize, .destroy = destroy, .execute = execute, .interrupt = interrupt,
     .native = native, .acquire_thread = acquire_thread,
 };
@@ -533,9 +535,15 @@ static unsigned signature_kind(char code)
     }
 }
 
+static bool structured_kind(sulfur_embed_value_kind kind)
+{
+    return kind == SULFUR_EMBED_ARRAY || kind == SULFUR_EMBED_MAP || kind == SULFUR_EMBED_BUFFER;
+}
+
 static bool span_kind(sulfur_embed_value_kind kind)
 {
-    return kind == SULFUR_EMBED_STRING || kind == SULFUR_EMBED_BYTES || kind == SULFUR_EMBED_CALLABLE;
+    return kind == SULFUR_EMBED_STRING || kind == SULFUR_EMBED_BYTES || kind == SULFUR_EMBED_CALLABLE ||
+        structured_kind(kind);
 }
 
 static char typed_operand(sulfur_embed_value_kind kind)
@@ -578,6 +586,12 @@ static sulfur_status typed_argument(const wasm_import_binding *binding, wasm_mod
     }
     const uint32_t size = (uint32_t)slots[1];
     const char *bytes = size == 0 ? "" : guest_span(instance, (uint32_t)slots[0], size);
+    if (structured_kind(kind)) {
+        *value = (sulfur_embed_value){0};
+        const sulfur_status status = sulfur_embed_value_decode(bytes, size, value);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        return value->kind == kind ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_INVALID_ARGUMENT;
+    }
     if (bytes == NULL || (kind != SULFUR_EMBED_BYTES && !wasm_check_utf8_str((const uint8_t *)bytes, size))) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
@@ -621,6 +635,18 @@ static sulfur_status typed_result(const wasm_import_binding *binding, wasm_modul
         return SULFUR_STATUS_SUCCESS;
     }
     if (result->kind != kind) return SULFUR_STATUS_INVALID_ARGUMENT;
+    const uint32_t capacity = (uint32_t)slots[consumed + 1];
+    if (structured_kind(kind)) {
+        size_t size;
+        sulfur_status status = sulfur_embed_value_encode(result, NULL, 0, &size);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        if (size > capacity) return SULFUR_STATUS_INVALID_RANGE;
+        void *target = guest_span(instance, (uint32_t)slots[consumed], (uint32_t)size);
+        if (target == NULL) return SULFUR_STATUS_INVALID_RANGE;
+        status = sulfur_embed_value_encode(result, target, size, &size);
+        if (status == SULFUR_STATUS_SUCCESS) slots[0] = size;
+        return status;
+    }
     const void *data;
     size_t bytes;
     if (kind == SULFUR_EMBED_STRING) {
@@ -634,7 +660,6 @@ static sulfur_status typed_result(const wasm_import_binding *binding, wasm_modul
         if (data == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
         bytes = strlen(data);
     }
-    const uint32_t capacity = (uint32_t)slots[consumed + 1];
     if (bytes > capacity || (bytes != 0 && data == NULL)) return SULFUR_STATUS_INVALID_RANGE;
     if (kind == SULFUR_EMBED_STRING && bytes != 0 && !wasm_check_utf8_str(data, (uint32_t)bytes)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -658,10 +683,20 @@ static void invoke_import(wasm_exec_env_t environment, uint64_t *values)
     size_t count = 0;
     size_t consumed = 0;
     if (binding->typed) {
+        const size_t required = binding->parameter_count - binding->optional_count;
         for (; count < binding->parameter_count && status == SULFUR_STATUS_SUCCESS; ++count) {
             const sulfur_embed_value_kind kind = binding->parameters[count];
-            status = typed_argument(binding, instance, kind, values + consumed, &arguments[count]);
+            bool present = true;
+            if (count >= required) {
+                const uint32_t flag = (uint32_t)values[consumed++];
+                if (flag > 1) status = SULFUR_STATUS_INVALID_ARGUMENT;
+                present = flag == 1;
+            }
+            if (present) status = typed_argument(binding, instance, kind, values + consumed, &arguments[count]);
             consumed += span_kind(kind) ? 2U : 1U;
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            while (count > required && arguments[count - 1].kind == SULFUR_EMBED_NULL) --count;
         }
     } else {
         while (binding->signature[count + 1] != ')') {
@@ -740,6 +775,7 @@ static sulfur_status register_import(wasm_state *state, const sulfur_embed_bindi
     if (typed != NULL) {
         entry->typed = true;
         entry->parameter_count = typed->count;
+        entry->optional_count = typed->optional_count;
         entry->result = typed->result;
         if (typed->count != 0) memcpy(entry->parameters, typed->parameters, typed->count * sizeof(*entry->parameters));
     }
@@ -762,8 +798,10 @@ static sulfur_status register_typed(wasm_state *state, const sulfur_embed_bindin
         const sulfur_embed_value_kind kind = signature->parameters[i];
         const char operand = typed_operand(kind);
         const size_t width = span_kind(kind) ? 2 : 1;
+        const bool optional = i >= signature->count - signature->optional_count;
         if (operand == '\0') return SULFUR_STATUS_UNSUPPORTED;
-        if (width > WASM_ARGUMENT_LIMIT - slots) return SULFUR_STATUS_INVALID_RANGE;
+        if (width + optional > WASM_ARGUMENT_LIMIT - slots) return SULFUR_STATUS_INVALID_RANGE;
+        if (optional) lowered[++slots] = 'i';
         lowered[++slots] = operand;
         if (width == 2) lowered[++slots] = 'i';
     }

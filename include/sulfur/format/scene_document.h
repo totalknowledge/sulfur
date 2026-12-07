@@ -19,6 +19,7 @@ extern "C" {
 typedef struct sulfur_scene_document sulfur_scene_document;
 typedef struct sulfur_scene_document_runtime sulfur_scene_document_runtime;
 typedef struct sulfur_scene_document_load sulfur_scene_document_load;
+typedef void (*sulfur_scene_document_load_notify_fn)(void *user);
 
 typedef enum sulfur_scene_document_format {
     SULFUR_SCENE_DOCUMENT_AUTO,
@@ -108,6 +109,13 @@ typedef struct sulfur_scene_document_runtime_config {
     uint32_t audio_sample_rate;
 } sulfur_scene_document_runtime_config;
 
+typedef struct sulfur_scene_document_runtime_state {
+    double evaluation_deadline;
+    double load_deadline;
+    bool has_scripts;
+    bool has_audio;
+} sulfur_scene_document_runtime_state;
+
 typedef struct sulfur_scene_document_script_permissions {
     bool (*allow_script)(const char *document_origin, const char *resource_origin, void *user);
     void *user;
@@ -147,6 +155,11 @@ sulfur_status sulfur_scene_document_runtime_create_with_script_permissions(const
     sulfur_scene_instance *instance, const sulfur_scene_document_runtime_config *config,
     const sulfur_scene_document_script_permissions *permissions, sulfur_scene_document_runtime **runtime);
 sulfur_status sulfur_scene_document_runtime_step(sulfur_scene_document_runtime *runtime, double time, float aspect);
+sulfur_status sulfur_scene_document_runtime_evaluate_instance(void *runtime, sulfur_scene_instance *instance, double time);
+sulfur_status sulfur_scene_document_runtime_get_state(const sulfur_scene_document_runtime *runtime,
+    double sample_period, sulfur_scene_document_runtime_state *state);
+sulfur_status sulfur_scene_document_runtime_set_audio(sulfur_scene_document_runtime *runtime,
+    sulfur_audio_renderer *renderer, uint32_t sample_rate);
 sulfur_status sulfur_scene_document_runtime_play_animation(sulfur_scene_document_runtime *runtime, uint32_t animation,
     const sulfur_animation_playback *playback);
 sulfur_status sulfur_scene_document_runtime_set_animation(sulfur_scene_document_runtime *runtime, uint32_t animation,
@@ -163,10 +176,17 @@ sulfur_status sulfur_scene_document_runtime_pointer(sulfur_scene_document_runtim
 sulfur_status sulfur_scene_document_runtime_key(sulfur_scene_document_runtime *runtime, double time,
     const sulfur_input_event *event, bool *consumed);
 sulfur_status sulfur_scene_document_runtime_cancel_input(sulfur_scene_document_runtime *runtime, double time);
+sulfur_status sulfur_scene_document_runtime_input(sulfur_scene_document_runtime *runtime, double time,
+    sulfur_scene_viewport viewport, const sulfur_input_event *event, bool *consumed, bool *capture);
 
 sulfur_status sulfur_scene_document_runtime_take_load(sulfur_scene_document_runtime *runtime, double time,
     sulfur_scene_document_load **load);
 sulfur_status sulfur_scene_document_load_run(sulfur_scene_document_load *load);
+sulfur_status sulfur_scene_document_load_submit(sulfur_scene_document_load *load);
+sulfur_status sulfur_scene_document_load_submit_notify(sulfur_scene_document_load *load,
+    sulfur_scene_document_load_notify_fn notify, void *user);
+bool sulfur_scene_document_load_poll(sulfur_scene_document_load *load, sulfur_status *status);
+sulfur_status sulfur_scene_document_load_join(sulfur_scene_document_load *load, sulfur_status *status);
 void sulfur_scene_document_load_cancel(sulfur_scene_document_load *load);
 sulfur_status sulfur_scene_document_runtime_complete_load(sulfur_scene_document_runtime *runtime,
     sulfur_scene_document_load *load, double time);

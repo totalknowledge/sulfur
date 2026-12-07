@@ -81,7 +81,10 @@ static int setup(const sulfur_execution_limits *limits, void *user)
     config.adapter_config = &sulfur_embed_java_worker_thread;
 #else
     static const sulfur_embed_javascript_config runtime_config = {.stack_limit_bytes = 256U << 10};
-    const sulfur_embed_adapter *adapter = sulfur_embed_javascript_adapter();
+    static sulfur_embed_adapter isolated;
+    isolated = *sulfur_embed_javascript_adapter();
+    isolated.capabilities |= SULFUR_EMBED_POLICY_ARTIFACTS;
+    const sulfur_embed_adapter *adapter = &isolated;
     config.allow_module = allow_module;
     config.policy_user = state;
     config.memory_limit_bytes = limits->memory_bytes / 2;
@@ -115,10 +118,17 @@ static sulfur_status broker_call(sulfur_embed_context *context, void *object, co
 
 static sulfur_status export_binding(script_worker *state, const sulfur_embed_value *fields, bool typed)
 {
-    if (!name_valid(&fields[1]) || !name_valid(&fields[2]) || fields[2].as.string.size == 0) {
+    const sulfur_embed_value *space = &fields[1];
+    size_t optional_count = 0;
+    if (typed && space->kind == SULFUR_EMBED_ARRAY && space->as.array.count == 2) {
+        space = space->as.array.items;
+        if (space[1].kind != SULFUR_EMBED_U64 || space[1].as.u64 > 32) return SULFUR_STATUS_INVALID_PROGRAM;
+        optional_count = space[1].as.u64;
+    }
+    if (!name_valid(space) || !name_valid(&fields[2]) || fields[2].as.string.size == 0) {
         return SULFUR_STATUS_INVALID_PROGRAM;
     }
-    const size_t space_size = fields[1].as.string.size;
+    const size_t space_size = space->as.string.size;
     const size_t name_size = fields[2].as.string.size;
     const size_t length = space_size + (space_size != 0) + name_size;
     if (length >= 256) {
@@ -130,9 +140,9 @@ static sulfur_status export_binding(script_worker *state, const sulfur_embed_val
     }
     endpoint->state = state;
     endpoint->space_size = space_size;
-    snprintf(endpoint->name, length + 1, "%s%s%s", fields[1].as.string.data,
+    snprintf(endpoint->name, length + 1, "%s%s%s", space->as.string.data,
         space_size != 0 ? "." : "", fields[2].as.string.data);
-    const sulfur_embed_binding binding = {.space = space_size != 0 ? fields[1].as.string.data : NULL,
+    const sulfur_embed_binding binding = {.space = space_size != 0 ? space->as.string.data : NULL,
         .name = fields[2].as.string.data, .kind = SULFUR_EMBED_BIND_FUNCTION,
         .as.function = {.call = broker_call, .user = endpoint}};
     sulfur_status status = SULFUR_STATUS_INVALID_ARGUMENT;
@@ -143,13 +153,14 @@ static sulfur_status export_binding(script_worker *state, const sulfur_embed_val
             sulfur_embed_value_kind types[33];
             size_t i = 0;
             for (; i < count; ++i) {
-                if (values[i].kind != SULFUR_EMBED_U64 || values[i].as.u64 > SULFUR_EMBED_BYTES ||
+                if (values[i].kind != SULFUR_EMBED_U64 || values[i].as.u64 > SULFUR_EMBED_BUFFER ||
                     (i != 0 && values[i].as.u64 == SULFUR_EMBED_NULL)) break;
                 types[i] = values[i].as.u64;
             }
             if (i == count)
                 status = sulfur_embed_register_typed_binding(state->context, &binding,
-                    &(sulfur_embed_signature){types + 1, count - 1, types[0]});
+                    &(sulfur_embed_signature){.parameters = types + 1, .count = count - 1,
+                        .result = types[0], .optional_count = optional_count});
         }
     } else {
 #ifdef SULFUR_SANDBOX_WEBASSEMBLY
@@ -190,7 +201,8 @@ static sulfur_status load_module(script_worker *state, const sulfur_embed_reques
     return status;
 }
 
-static sulfur_status execute(script_worker *state, const sulfur_embed_value *input, sulfur_embed_value *value)
+static sulfur_status execute(script_worker *state, const sulfur_embed_value *input, sulfur_embed_value *value,
+    sulfur_embed_diagnostic *diagnostic)
 {
     if (input->kind != SULFUR_EMBED_ARRAY || input->as.array.count != 4) {
         return SULFUR_STATUS_INVALID_PROGRAM;
@@ -220,15 +232,21 @@ static sulfur_status execute(script_worker *state, const sulfur_embed_value *inp
         request.as.module.source = fields[2].as.string.data;
         request.as.module.size = fields[2].as.string.size;
         return load_module(state, &request);
-#if defined(SULFUR_SANDBOX_WEBASSEMBLY) || defined(SULFUR_SANDBOX_JAVA)
     case SULFUR_EMBED_LOAD_ARTIFACT:
         if (fields[2].kind != SULFUR_EMBED_BYTES || fields[2].as.bytes.size == 0) {
+            diagnostic->kind = SULFUR_EMBED_ERROR_CONVERSION;
             return SULFUR_STATUS_INVALID_PROGRAM;
         }
+#if !defined(SULFUR_SANDBOX_WEBASSEMBLY) && !defined(SULFUR_SANDBOX_JAVA)
+        if (fields[1].kind != SULFUR_EMBED_BOOL || !fields[1].as.boolean) {
+            diagnostic->kind = SULFUR_EMBED_ERROR_POLICY;
+            strcpy(diagnostic->message, "Artifact digest was not approved by the execution policy");
+            return SULFUR_STATUS_UNSUPPORTED;
+        }
+#endif
         request.as.artifact.data = fields[2].as.bytes.data;
         request.as.artifact.size = fields[2].as.bytes.size;
         break;
-#endif
     case SULFUR_EMBED_REGISTER_BINDINGS:
     case SULFUR_EMBED_REGISTER_TYPED_BINDING:
         return export_binding(state, fields, request.operation == SULFUR_EMBED_REGISTER_TYPED_BINDING);
@@ -276,17 +294,19 @@ static sulfur_status handle(sulfur_sandbox_worker *worker, const void *request, 
     }
     script_worker *state = user;
     sulfur_embed_value input = {0}, result = {0};
-    sulfur_status status = sulfur_embed_sandbox_decode(request, request_size, &input);
+    sulfur_status status = sulfur_embed_value_decode(request, request_size, &input);
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
     state->active = worker;
-    status = execute(state, &input, &result);
-    state->active = NULL;
     sulfur_embed_diagnostic diagnostic = {0};
+    status = execute(state, &input, &result, &diagnostic);
+    state->active = NULL;
     if (status != SULFUR_STATUS_SUCCESS) {
-        diagnostic = *sulfur_embed_last_diagnostic(state->context);
-    } else if (result.kind > SULFUR_EMBED_MAP) {
+        if (diagnostic.kind == SULFUR_EMBED_ERROR_NONE) {
+            diagnostic = *sulfur_embed_last_diagnostic(state->context);
+        }
+    } else if (result.kind > SULFUR_EMBED_BUFFER) {
         sulfur_embed_value_release(&result);
         status = SULFUR_STATUS_UNSUPPORTED;
         diagnostic.kind = SULFUR_EMBED_ERROR_CONVERSION;

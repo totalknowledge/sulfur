@@ -244,11 +244,62 @@ static void authored_physics(void)
     sulfur_scene_document_destroy(document);
 }
 
+static void host_mutation_and_seconds(void)
+{
+    sulfur_physics_world_config config = sulfur_physics_world_defaults(SULFUR_PHYSICS_3D);
+    config.seconds_per_unit = 2;
+    config.fixed_step = 0;
+    config.gravity = (sulfur_vec3d){0};
+    sulfur_physics_world *world = world_create(config);
+    sulfur_physics_body_desc description = sulfur_physics_body_defaults(SULFUR_PHYSICS_DYNAMIC);
+    sulfur_physics_shape shape = {.kind = SULFUR_PHYSICS_SPHERE, .radius = 0.5};
+    description.shapes = &shape;
+    description.shape_count = 1;
+    sulfur_physics_body body;
+    assert(sulfur_physics_body_add(world, &description, &body) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_physics_body_set_mass(world, body, 2, (sulfur_vec3d){1, 1, 1}) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_physics_body_set_material(world, body, (sulfur_physics_material){.friction = .25}) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_physics_body_set_collision(world, body, 2, UINT64_MAX, false) == SULFUR_STATUS_SUCCESS);
+    shape.radius = 1.5;
+    assert(sulfur_physics_body_set_shapes(world, body, &shape, 1) == SULFUR_STATUS_SUCCESS);
+    shape.radius = -1;
+    assert(sulfur_physics_body_set_shapes(world, body, &shape, 1) == SULFUR_STATUS_INVALID_ARGUMENT);
+    assert(sulfur_physics_body_add_impulse(world, body, (sulfur_vec3d){4, 0, 0}, (sulfur_vec3d){0}) ==
+        SULFUR_STATUS_SUCCESS);
+    assert(sulfur_physics_world_step_seconds(world, 0.5, NULL) == SULFUR_STATUS_SUCCESS);
+    sulfur_physics_body_state body_state;
+    assert(sulfur_physics_body_get(world, body, &body_state) == SULFUR_STATUS_SUCCESS);
+    assert(fabs(body_state.pose.position.x - 0.5) < 1e-10);
+    assert(sulfur_physics_body_set_motion(world, body, SULFUR_PHYSICS_STATIC) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_physics_body_get(world, body, &body_state) == SULFUR_STATUS_SUCCESS);
+    assert(body_state.motion == SULFUR_PHYSICS_STATIC);
+    assert(fabs(body_state.pose.position.x - 0.5) < 1e-10);
+    sulfur_scene_node node = sulfur_scene_node_default();
+    const sulfur_scene_asset asset = {.nodes = &node, .node_count = 1};
+    sulfur_scene_instance *instance;
+    sulfur_scene_physics *bridge;
+    assert(sulfur_scene_instance_create(&asset, &instance) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_scene_instance_set_axes(instance, (sulfur_scene_axes){
+        SULFUR_SCENE_AXIS_POSITIVE_Y, SULFUR_SCENE_AXIS_POSITIVE_X, SULFUR_SCENE_AXIS_POSITIVE_Z}, .5) ==
+        SULFUR_STATUS_SUCCESS);
+    assert(sulfur_scene_physics_create(world, &bridge) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_scene_physics_bind_instance(bridge, instance, body, SULFUR_SCENE_PHYSICS_BODY_DRIVES_OCCURRENCE) ==
+        SULFUR_STATUS_SUCCESS);
+    sulfur_mat4d root;
+    assert(sulfur_scene_instance_get_root_f64(instance, &root) == SULFUR_STATUS_SUCCESS);
+    assert(fabs(root.m[7] - 1) < 1e-10);
+    assert(sulfur_scene_physics_unbind(bridge, body) == SULFUR_STATUS_SUCCESS);
+    sulfur_scene_physics_destroy(bridge);
+    sulfur_scene_instance_destroy(instance);
+    sulfur_physics_world_destroy(world);
+}
+
 int main(void)
 {
     events_and_ccd();
     scene_bridge();
     derived_geometry();
     authored_physics();
+    host_mutation_and_seconds();
     return 0;
 }

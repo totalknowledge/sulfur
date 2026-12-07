@@ -24,6 +24,9 @@ sulfur_status sulfur_embed_sandbox_submit(sulfur_sandbox *sandbox, const sulfur_
 sulfur_status sulfur_embed_sandbox_take_reply(sulfur_sandbox *sandbox, sulfur_status *operation,
     sulfur_embed_value *value);
 sulfur_status sulfur_embed_sandbox_submit_request(sulfur_sandbox *sandbox, const sulfur_embed_request *request);
+#define SULFUR_EMBED_ARTIFACT_POLICY_NAME_BYTES (sizeof("artifact.sha256.") + 64U)
+sulfur_status sulfur_embed_sandbox_artifact_policy_name(const void *artifact, size_t size,
+    char name[SULFUR_EMBED_ARTIFACT_POLICY_NAME_BYTES]);
 sulfur_status sulfur_embed_sandbox_export_wasm_import(sulfur_sandbox *sandbox,
     const sulfur_embed_binding *binding, const char *signature);
 sulfur_status sulfur_embed_sandbox_take_execution(sulfur_sandbox *sandbox, sulfur_status *operation,
@@ -35,6 +38,8 @@ sulfur_status sulfur_embed_sandbox_broker_create(const sulfur_execution_policy *
 sulfur_status sulfur_embed_sandbox_broker_add(sulfur_embed_sandbox_broker *broker,
     const sulfur_embed_binding *binding, const sulfur_embed_value_kind *arguments, size_t count,
     sulfur_embed_value_kind result);
+sulfur_status sulfur_embed_sandbox_broker_add_typed(sulfur_embed_sandbox_broker *broker,
+    const sulfur_embed_binding *binding, const sulfur_embed_signature *signature);
 sulfur_status sulfur_embed_sandbox_broker_remove(sulfur_embed_sandbox_broker *broker, const char *name);
 sulfur_status sulfur_embed_sandbox_broker_handle(const void *request, size_t request_size, void *reply,
     size_t reply_capacity, size_t *reply_size, void *broker);

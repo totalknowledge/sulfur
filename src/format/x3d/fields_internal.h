@@ -77,6 +77,10 @@ typedef struct sulfur_x3d_scene_document_api {
     typeof(sulfur_x3d_select_viewpoint_at) *select_viewpoint_at;
     sulfur_status (*visit_physics)(const sulfur_x3d *model,
         const sulfur_scene_document_physics_visitor *visitor, sulfur_x3d_document_diagnostic *diagnostic);
+    sulfur_status (*runtime_disable_audio)(sulfur_x3d_runtime *runtime);
+    void (*runtime_services)(const sulfur_x3d_runtime *runtime, double sample_period,
+        sulfur_scene_document_runtime_state *state);
+    bool (*runtime_evaluated_at)(const sulfur_x3d_runtime *runtime, double time);
 } sulfur_x3d_scene_document_api;
 
 const sulfur_x3d_scene_document_api *sulfur_x3d_scene_document_adapter(void);

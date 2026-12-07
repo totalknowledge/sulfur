@@ -17,6 +17,7 @@ typedef struct sulfur_window_context sulfur_window_context;
 typedef struct sulfur_window sulfur_window;
 typedef struct sulfur_pane sulfur_pane;
 typedef struct sulfur_ui_control sulfur_ui_control;
+typedef struct sulfur_input_event sulfur_input_event;
 typedef struct sulfur_graphics_context sulfur_graphics_context;
 typedef struct sulfur_graphics_target sulfur_graphics_target;
 typedef struct sulfur_graphics_texture sulfur_graphics_texture;
@@ -162,6 +163,18 @@ typedef struct sulfur_pane_child {
     sulfur_ui_control *control;
     sulfur_layout_item item;
 } sulfur_pane_child;
+
+typedef struct sulfur_pane_input_result {
+    bool consumed;
+    bool capture;
+} sulfur_pane_input_result;
+
+typedef sulfur_status (*sulfur_pane_input_fn)(sulfur_pane *pane, const sulfur_input_event *event,
+    sulfur_layout_rect viewport, sulfur_pane_input_result *result, void *user);
+
+sulfur_status sulfur_pane_set_input_handler(sulfur_pane *pane, sulfur_pane_input_fn handler, void *user);
+sulfur_status sulfur_pane_focus_input(sulfur_pane *root, sulfur_pane *pane);
+sulfur_status sulfur_pane_route_input(sulfur_pane *root, const sulfur_input_event *event, bool *consumed);
 
 sulfur_layout_insets sulfur_layout_insets_uniform(double size);
 sulfur_layout_insets sulfur_layout_insets_axes(double horizontal, double vertical);

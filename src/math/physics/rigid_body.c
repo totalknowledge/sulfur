@@ -102,13 +102,18 @@ static uint64_t object_id(uint32_t slot)
     return generation <= UINT32_MAX ? (generation << 32) | ((uint64_t)slot + 1) : 0;
 }
 
-static void free_body(rigid_body *body)
+static void free_shapes(rigid_body *body)
 {
     for (uint32_t i = 0; i < body->shape_count; ++i) {
         free(body->shapes[i].vertices);
         free(body->shapes[i].indices);
     }
     free(body->shapes);
+}
+
+static void free_body(rigid_body *body)
+{
+    free_shapes(body);
     *body = (rigid_body){0};
 }
 
@@ -305,6 +310,63 @@ static sulfur_vec3d estimated_inertia(const rigid_body *body, double mass, unsig
         mass * (x * x + y * y) / 3};
 }
 
+static bool valid_material(sulfur_physics_material material)
+{
+    return nonnegative(material.friction) && nonnegative(material.restitution) && material.restitution <= 1 &&
+        nonnegative(material.linear_damping) && nonnegative(material.angular_damping);
+}
+
+static bool valid_mass(double mass, sulfur_vec3d inertia)
+{
+    return positive(mass) && nonnegative(inertia.x) && nonnegative(inertia.y) && nonnegative(inertia.z);
+}
+
+static sulfur_status update_mass(const sulfur_physics_world *world, rigid_body *body)
+{
+    body->inverse_mass = 0;
+    body->inverse_inertia = body->inertia = (sulfur_vec3d){0};
+    if (body->state.motion != SULFUR_PHYSICS_DYNAMIC) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    const double mass = body->mass;
+    const sulfur_vec3d specified = body->specified_inertia;
+    if (!valid_mass(mass, specified)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const sulfur_vec3d estimate = estimated_inertia(body, mass, dimensions(world));
+    body->inertia = (sulfur_vec3d){specified.x > 0 ? specified.x : estimate.x,
+        specified.y > 0 ? specified.y : estimate.y, specified.z > 0 ? specified.z : estimate.z};
+    body->inverse_mass = 1 / mass;
+    body->inverse_inertia = planar(world, (sulfur_vec3d){
+        body->inertia.x > 0 ? 1 / body->inertia.x : 0, body->inertia.y > 0 ? 1 / body->inertia.y : 0,
+        body->inertia.z > 0 ? 1 / body->inertia.z : 0}, true);
+    return sulfur_rigid_finite(body->inertia) && sulfur_rigid_finite(body->inverse_inertia) &&
+        positive(body->inverse_mass) ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_INVALID_RANGE;
+}
+
+static sulfur_status copy_shapes(const sulfur_physics_world *world, rigid_body *body,
+    const sulfur_physics_shape *shapes, uint32_t count)
+{
+    if (shapes == NULL || count == 0 || SIZE_MAX / count < sizeof(rigid_shape)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    body->shapes = calloc(count, sizeof(*body->shapes));
+    if (body->shapes == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    body->shape_count = count;
+    body->radius = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        const sulfur_status status = sulfur_rigid_shape_copy(&shapes[i], dimensions(world),
+            body->state.motion, &body->shapes[i]);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+        body->radius = fmax(body->radius, body->shapes[i].radius);
+    }
+    return update_mass(world, body);
+}
+
 sulfur_status sulfur_physics_body_add(sulfur_physics_world *world,
     const sulfur_physics_body_desc *desc, sulfur_physics_body *id)
 {
@@ -312,11 +374,8 @@ sulfur_status sulfur_physics_body_add(sulfur_physics_world *world,
         desc->shape_count == 0 || SIZE_MAX / desc->shape_count < sizeof(rigid_shape) ||
         desc->motion < SULFUR_PHYSICS_STATIC || desc->motion > SULFUR_PHYSICS_KINEMATIC ||
         !world_vector(world, desc->linear_velocity, false) || !world_vector(world, desc->angular_velocity, true) ||
-        !nonnegative(desc->material.friction) || !nonnegative(desc->material.restitution) ||
-        desc->material.restitution > 1 || !nonnegative(desc->material.linear_damping) ||
-        !nonnegative(desc->material.angular_damping) ||
-        (desc->motion == SULFUR_PHYSICS_DYNAMIC && (!positive(desc->mass) ||
-            !nonnegative(desc->inertia.x) || !nonnegative(desc->inertia.y) || !nonnegative(desc->inertia.z)))) {
+        !valid_material(desc->material) ||
+        (desc->motion == SULFUR_PHYSICS_DYNAMIC && !valid_mass(desc->mass, desc->inertia))) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     if (world->busy) {
@@ -325,41 +384,19 @@ sulfur_status sulfur_physics_body_add(sulfur_physics_world *world,
     *id = 0;
     rigid_body body = {.state = {.motion = desc->motion, .pose = desc->pose},
         .material = desc->material, .layers = desc->layers, .mask = desc->mask, .trigger = desc->trigger,
+        .mass = desc->mass, .specified_inertia = desc->inertia,
         .continuous = desc->continuous, .allow_sleep = desc->allow_sleep};
     sulfur_status status = sulfur_rigid_pose(&body.state.pose, dimensions(world));
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = copy_shapes(world, &body, desc->shapes, desc->shape_count);
+    }
     if (status != SULFUR_STATUS_SUCCESS) {
+        free_body(&body);
         return status;
-    }
-    body.shapes = calloc(desc->shape_count, sizeof(*body.shapes));
-    if (body.shapes == NULL) {
-        return SULFUR_STATUS_ALLOCATION_FAILED;
-    }
-    body.shape_count = desc->shape_count;
-    for (uint32_t i = 0; i < body.shape_count; ++i) {
-        status = sulfur_rigid_shape_copy(&desc->shapes[i], dimensions(world), desc->motion, &body.shapes[i]);
-        if (status != SULFUR_STATUS_SUCCESS) {
-            free_body(&body);
-            return status;
-        }
-        body.radius = fmax(body.radius, body.shapes[i].radius);
     }
     if (desc->motion != SULFUR_PHYSICS_STATIC) {
         body.state.linear_velocity = desc->linear_velocity;
         body.state.angular_velocity = desc->angular_velocity;
-    }
-    if (desc->motion == SULFUR_PHYSICS_DYNAMIC) {
-        const sulfur_vec3d estimate = estimated_inertia(&body, desc->mass, dimensions(world));
-        body.inertia = (sulfur_vec3d){desc->inertia.x > 0 ? desc->inertia.x : estimate.x,
-            desc->inertia.y > 0 ? desc->inertia.y : estimate.y, desc->inertia.z > 0 ? desc->inertia.z : estimate.z};
-        body.inverse_mass = 1 / desc->mass;
-        body.inverse_inertia = planar(world, (sulfur_vec3d){
-            body.inertia.x > 0 ? 1 / body.inertia.x : 0, body.inertia.y > 0 ? 1 / body.inertia.y : 0,
-            body.inertia.z > 0 ? 1 / body.inertia.z : 0}, true);
-        if (!sulfur_rigid_finite(body.inertia) || !sulfur_rigid_finite(body.inverse_inertia) ||
-            !positive(body.inverse_mass)) {
-            free_body(&body);
-            return SULFUR_STATUS_INVALID_RANGE;
-        }
     }
     uint32_t slot = 0;
     rigid_body *bodies = world->bodies.data;
@@ -394,6 +431,116 @@ static sulfur_status emit(sulfur_physics_world *world, sulfur_physics_phase phas
     const sulfur_status status = sulfur_event_emit(world->events, &collision_event, &event);
     const sulfur_status contact = sulfur_event_emit(world->events, &contact_event, &event);
     return status != SULFUR_STATUS_SUCCESS ? status : contact;
+}
+
+sulfur_status sulfur_physics_body_set_mass(sulfur_physics_world *world, sulfur_physics_body id,
+    double mass, sulfur_vec3d inertia)
+{
+    rigid_body *body = world != NULL ? body_at(world, id) : NULL;
+    if (body == NULL || !valid_mass(mass, inertia)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (world->busy) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    rigid_body next = *body;
+    next.mass = mass;
+    next.specified_inertia = inertia;
+    const sulfur_status status = update_mass(world, &next);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        *body = next;
+        wake(body);
+    }
+    return status;
+}
+
+sulfur_status sulfur_physics_body_set_motion(sulfur_physics_world *world, sulfur_physics_body id,
+    sulfur_physics_motion motion)
+{
+    rigid_body *body = world != NULL ? body_at(world, id) : NULL;
+    if (body == NULL || motion < SULFUR_PHYSICS_STATIC || motion > SULFUR_PHYSICS_KINEMATIC) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (world->busy) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    if (body->state.motion == motion) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    for (uint32_t i = 0; i < body->shape_count; ++i) {
+        sulfur_physics_shape shape = body->shapes[i].description;
+        const sulfur_status status = sulfur_rigid_shape_validate(&shape, dimensions(world), motion);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+    }
+    rigid_body next = *body;
+    next.state.motion = motion;
+    const sulfur_status status = update_mass(world, &next);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        next.target_remaining = 0;
+        if (motion == SULFUR_PHYSICS_STATIC) {
+            sleep_body(&next);
+        }
+        *body = next;
+        wake(body);
+    }
+    return status;
+}
+
+sulfur_status sulfur_physics_body_set_material(sulfur_physics_world *world, sulfur_physics_body id,
+    sulfur_physics_material material)
+{
+    rigid_body *body = world != NULL ? body_at(world, id) : NULL;
+    if (body == NULL || !valid_material(material)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (world->busy) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    body->material = material;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_physics_body_set_collision(sulfur_physics_world *world, sulfur_physics_body id,
+    uint64_t layers, uint64_t mask, bool trigger)
+{
+    rigid_body *body = world != NULL ? body_at(world, id) : NULL;
+    if (body == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (world->busy) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    body->layers = layers;
+    body->mask = mask;
+    body->trigger = trigger;
+    wake(body);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_physics_body_set_shapes(sulfur_physics_world *world, sulfur_physics_body id,
+    const sulfur_physics_shape *shapes, uint32_t shape_count)
+{
+    rigid_body *body = world != NULL ? body_at(world, id) : NULL;
+    if (body == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (world->busy) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    rigid_body next = *body;
+    next.shapes = NULL;
+    next.shape_count = 0;
+    const sulfur_status status = copy_shapes(world, &next, shapes, shape_count);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        free_shapes(body);
+        *body = next;
+        wake(body);
+    } else {
+        free_shapes(&next);
+    }
+    return status;
 }
 
 sulfur_status sulfur_physics_body_remove(sulfur_physics_world *world, sulfur_physics_body id)
@@ -1392,7 +1539,7 @@ static sulfur_status send_transitions(sulfur_physics_world *world)
         const int order = before == world->previous_count ? 1 : after == world->contact_count ? -1 :
             compare_manifold(&previous[before], &contacts[after]);
         sulfur_status emitted;
-        if (order < 0) {
+        if (order < 0 || (order == 0 && previous[before].trigger != contacts[after].trigger)) {
             const sulfur_physics_manifold *ended = &previous[before++];
             if (!ended->trigger) {
                 rigid_body *a = body_at(world, ended->a), *b = body_at(world, ended->b);
@@ -1488,6 +1635,18 @@ sulfur_status sulfur_physics_world_step(sulfur_physics_world *world, double elap
     }
     world->busy = false;
     return status;
+}
+
+sulfur_status sulfur_physics_world_step_seconds(sulfur_physics_world *world, double elapsed_seconds, uint32_t *steps)
+{
+    if (world == NULL || !nonnegative(elapsed_seconds)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const double elapsed = elapsed_seconds / world->config.seconds_per_unit;
+    if (!isfinite(elapsed) || (elapsed == 0 && elapsed_seconds > 0)) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    return sulfur_physics_world_step(world, elapsed, steps);
 }
 
 static bool query_match(const rigid_body *body, const sulfur_physics_query_filter *filter)

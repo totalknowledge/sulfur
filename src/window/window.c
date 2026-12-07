@@ -1612,7 +1612,7 @@ bool sulfur_pane_layout_contains(const sulfur_pane *pane, double x, double y)
         x < clip.x + clip.width && y < clip.y + clip.height;
 }
 
-static sulfur_pane *scroll_target(sulfur_pane *pane, double x, double y)
+static sulfur_pane *pane_at(sulfur_pane *pane, double x, double y, bool scrolling)
 {
     if (!sulfur_pane_layout_contains(pane, x, y)) {
         return NULL;
@@ -1624,16 +1624,23 @@ static sulfur_pane *scroll_target(sulfur_pane *pane, double x, double y)
         if (child == NULL || (branch != NULL && child->stacking_order <= branch->stacking_order)) {
             continue;
         }
-        sulfur_pane *candidate = scroll_target(child, x, y);
+        sulfur_pane *candidate = pane_at(child, x, y, scrolling);
         if (candidate != NULL) {
             target = candidate;
             branch = child;
         }
     }
-    if (target == NULL && pane->layout.overflow == SULFUR_LAYOUT_SCROLL) {
+    const sulfur_layout_rect bounds = layout_bounds(pane);
+    const bool inside = x >= bounds.x && x < bounds.x + bounds.width && y >= bounds.y && y < bounds.y + bounds.height;
+    if (target == NULL && (scrolling ? pane->layout.overflow == SULFUR_LAYOUT_SCROLL : pane->input != NULL && inside)) {
         target = pane;
     }
     return target;
+}
+
+static sulfur_pane *scroll_target(sulfur_pane *pane, double x, double y)
+{
+    return pane_at(pane, x, y, true);
 }
 
 sulfur_status sulfur_pane_scroll_at(sulfur_pane *pane, double x, double y,
@@ -1652,6 +1659,220 @@ sulfur_status sulfur_pane_scroll_at(sulfur_pane *pane, double x, double y,
             *handled |= sulfur_pane_scroll_by(target, true, dy) != dy;
         }
     }
+    return status;
+}
+
+static sulfur_pane *find_input_pane(sulfur_pane *pane, uint64_t id)
+{
+    if (id == 0 || pane->id == id) return id == 0 ? NULL : pane;
+    for (size_t i = 0; i < pane->child_count; ++i) {
+        sulfur_pane *child = pane->children[i].child.pane;
+        if (child != NULL) {
+            sulfur_pane *found = find_input_pane(child, id);
+            if (found != NULL) return found;
+        }
+    }
+    return NULL;
+}
+
+static sulfur_pane *input_target(sulfur_pane *root, uint64_t id)
+{
+    sulfur_window *window = root->window;
+    if (window == NULL || window->default_pane != root) return find_input_pane(root, id);
+    for (size_t i = 0; i < window->pane_count; ++i) {
+        sulfur_pane *pane = window->panes[i];
+        if (pane->parent == NULL) {
+            sulfur_pane *found = find_input_pane(pane, id);
+            if (found != NULL) return found;
+        }
+    }
+    return NULL;
+}
+
+static sulfur_status dispatch_pane_input(sulfur_pane *pane, const sulfur_input_event *event,
+    sulfur_pane_input_result *result)
+{
+    *result = (sulfur_pane_input_result){0};
+    if (pane == NULL || pane->input == NULL) return SULFUR_STATUS_SUCCESS;
+    const sulfur_layout_rect bounds = layout_bounds(pane);
+    sulfur_input_event local = *event;
+    local.x -= bounds.x;
+    local.y -= bounds.y;
+    return pane->input(pane, &local, (sulfur_layout_rect){0, 0, bounds.width, bounds.height}, result, pane->input_user);
+}
+
+sulfur_status sulfur_pane_set_input_handler(sulfur_pane *pane, sulfur_pane_input_fn handler, void *user)
+{
+    if (pane == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    pane->input = handler;
+    pane->input_user = user;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status set_pane_focus(sulfur_pane *root, uint64_t focus, const sulfur_input_event *event)
+{
+    sulfur_pane_input_state *state = &root->input_state;
+    if (state->focus == focus) return SULFUR_STATUS_SUCCESS;
+    const uint64_t old = state->focus;
+    state->focus = focus;
+    if (state->capture == old) state->capture = 0;
+    sulfur_input_event change = {.kind = SULFUR_INPUT_FOCUS_CHANGED, .window_id = event->window_id,
+        .monotonic_ns = event->monotonic_ns};
+    sulfur_pane_input_result result;
+    const sulfur_status status = dispatch_pane_input(input_target(root, old), &change, &result);
+    change.focused = true;
+    const sulfur_status gained = dispatch_pane_input(input_target(root, focus), &change, &result);
+    return status == SULFUR_STATUS_SUCCESS ? gained : status;
+}
+
+sulfur_status sulfur_pane_focus_input(sulfur_pane *root, sulfur_pane *pane)
+{
+    if (root == NULL || root->parent != NULL || (pane != NULL &&
+        (input_target(root, pane->id) != pane || pane->input == NULL || !sulfur_pane_layout_visible(pane)))) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (root->input_state.routing) return SULFUR_STATUS_RESOURCE_BUSY;
+    root->input_state.routing = true;
+    const sulfur_input_event event = {.window_id = root->window != NULL ? root->window->confirmed.id : 0,
+        .monotonic_ns = root->input_state.last_input_ns};
+    const sulfur_status status = set_pane_focus(root, pane != NULL ? pane->id : 0, &event);
+    root->input_state.routing = false;
+    return status;
+}
+
+static sulfur_status pane_pointer_target(sulfur_pane *root, double x, double y, sulfur_pane **target)
+{
+    *target = NULL;
+    sulfur_window *window = root->window;
+    if (window == NULL || window->default_pane != root) {
+        const sulfur_status status = sulfur_pane_resolve_layout(root);
+        if (status == SULFUR_STATUS_SUCCESS) *target = pane_at(root, x, y, false);
+        return status;
+    }
+    sulfur_pane *branch = NULL;
+    for (size_t i = window->pane_count; i > 0; --i) {
+        sulfur_pane *pane = window->panes[i - 1];
+        if (pane->parent != NULL || (branch != NULL && pane->stacking_order <= branch->stacking_order)) continue;
+        const sulfur_status status = sulfur_pane_resolve_layout(pane);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        sulfur_pane *candidate = pane_at(pane, x, y, false);
+        if (candidate != NULL) {
+            branch = pane;
+            *target = candidate;
+        }
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status route_pane_input(sulfur_pane *root, const sulfur_input_event *event, bool *consumed)
+{
+    sulfur_pane_input_state *state = &root->input_state;
+    sulfur_pane *focus = input_target(root, state->focus);
+    sulfur_pane *capture = input_target(root, state->capture);
+    const sulfur_input_event_kind kind = event->kind;
+    const bool lost = kind == SULFUR_INPUT_EVENTS_LOST || (kind == SULFUR_INPUT_FOCUS_CHANGED && !event->focused);
+    const bool disconnected = kind == SULFUR_INPUT_DEVICE_DISCONNECTED;
+    sulfur_pane_input_result result;
+    if (state->focus != 0 && (lost || focus == NULL || focus->input == NULL || !sulfur_pane_layout_visible(focus))) {
+        const sulfur_status status = set_pane_focus(root, 0, event);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        focus = NULL;
+    }
+    if (state->capture != 0 && (lost || capture == NULL || capture->input == NULL ||
+        !sulfur_pane_layout_visible(capture) || (disconnected && event->device_id == state->capture_device))) {
+        state->capture = 0;
+        const sulfur_input_event cancel = {.kind = SULFUR_INPUT_FOCUS_CHANGED, .window_id = event->window_id,
+            .monotonic_ns = event->monotonic_ns};
+        const sulfur_status status = dispatch_pane_input(capture, &cancel, &result);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+    }
+    if (lost || disconnected || kind == SULFUR_INPUT_POINTER_LEFT) {
+        if (!disconnected || state->pointer_device == event->device_id) {
+            state->pointer_known = false;
+            if (kind == SULFUR_INPUT_POINTER_LEFT && state->capture != 0) return SULFUR_STATUS_SUCCESS;
+            sulfur_pane *hover = input_target(root, state->hover);
+            state->hover = 0;
+            sulfur_input_event leave = *event;
+            leave.kind = SULFUR_INPUT_POINTER_LEFT;
+            leave.x = state->x;
+            leave.y = state->y;
+            return dispatch_pane_input(hover, &leave, &result);
+        }
+        return SULFUR_STATUS_SUCCESS;
+    }
+
+    const bool moving = kind == SULFUR_INPUT_POINTER_MOVED || kind == SULFUR_INPUT_POINTER_ENTERED;
+    const bool press = kind == SULFUR_INPUT_BUTTON_PRESSED;
+    const bool release = kind == SULFUR_INPUT_BUTTON_RELEASED;
+    const bool point = moving || press || release || kind == SULFUR_INPUT_SCROLLED;
+    sulfur_input_event routed = *event;
+    sulfur_pane *target = focus;
+    if (moving) {
+        if (!isfinite(event->x) || !isfinite(event->y)) return SULFUR_STATUS_INVALID_ARGUMENT;
+        state->x = event->x;
+        state->y = event->y;
+        state->pointer_device = event->device_id;
+        state->pointer_known = true;
+    }
+    const bool captured = state->capture != 0 && event->device_id == state->capture_device;
+    if (point && (captured || (state->pointer_known && event->device_id == state->pointer_device))) {
+        routed.x = state->x;
+        routed.y = state->y;
+        target = captured ? capture : NULL;
+        if (!captured) {
+            const sulfur_status status = pane_pointer_target(root, routed.x, routed.y, &target);
+            if (status != SULFUR_STATUS_SUCCESS) return status;
+        }
+        if (moving) {
+            const uint64_t hover = target != NULL ? target->id : 0;
+            if (hover != state->hover) {
+                sulfur_input_event leave = routed;
+                leave.kind = SULFUR_INPUT_POINTER_LEFT;
+                const sulfur_status status = dispatch_pane_input(input_target(root, state->hover), &leave, &result);
+                if (status != SULFUR_STATUS_SUCCESS) return status;
+                target = input_target(root, hover);
+                state->hover = target != NULL ? hover : 0;
+            }
+        }
+        if (captured && release && state->capture_button == event->control_index) state->capture = 0;
+    } else if (point) {
+        return SULFUR_STATUS_SUCCESS;
+    } else if (kind != SULFUR_INPUT_KEY_PRESSED && kind != SULFUR_INPUT_KEY_RELEASED &&
+        kind != SULFUR_INPUT_KEY_REPEATED && kind != SULFUR_INPUT_MODIFIERS_CHANGED &&
+        kind != SULFUR_INPUT_TEXT_COMMITTED && kind != SULFUR_INPUT_TEXT_PREEDIT) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    const uint64_t id = target != NULL ? target->id : 0;
+    const sulfur_status status = dispatch_pane_input(target, &routed, &result);
+    *consumed = result.consumed || (point && captured) || (press && result.capture);
+    if (status == SULFUR_STATUS_SUCCESS && press && (result.consumed || result.capture)) {
+        sulfur_pane *pane = input_target(root, id);
+        if (pane != NULL && pane->input != NULL && sulfur_pane_layout_visible(pane)) {
+            const sulfur_status focused = set_pane_focus(root, id, event);
+            if (focused != SULFUR_STATUS_SUCCESS) return focused;
+            if (result.capture) {
+                state->capture = id;
+                state->capture_device = event->device_id;
+                state->capture_button = event->control_index;
+            }
+        }
+    }
+    return status;
+}
+
+sulfur_status sulfur_pane_route_input(sulfur_pane *root, const sulfur_input_event *event, bool *consumed)
+{
+    if (root == NULL || root->parent != NULL || consumed == NULL || event == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    *consumed = false;
+    if (root->input_state.routing) return SULFUR_STATUS_RESOURCE_BUSY;
+    if (root->window != NULL && event->window_id != root->window->confirmed.id &&
+        event->kind != SULFUR_INPUT_DEVICE_DISCONNECTED && event->kind != SULFUR_INPUT_EVENTS_LOST) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    root->input_state.routing = true;
+    root->input_state.last_input_ns = event->monotonic_ns;
+    const sulfur_status status = route_pane_input(root, event, consumed);
+    root->input_state.routing = false;
     return status;
 }
 
