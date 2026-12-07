@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -135,6 +136,100 @@ static bool native_environment(const char *display)
         setenv("WAYLAND_DEBUG", "client", 1) == 0;
 }
 
+static bool write_x3d_fixture(const char *path, const char *body)
+{
+    FILE *file = fopen(path, "w");
+    if (file == NULL) {
+        return false;
+    }
+    const bool written = fprintf(file, "<X3D profile='Immersive' version='4.0'><Scene>%s</Scene></X3D>", body) > 0;
+    return fclose(file) == 0 && written;
+}
+
+static bool x3d_diagnostics(char *demo)
+{
+    const char *temporary = getenv("TEST_TMPDIR");
+    char directory[PATH_MAX], previous[PATH_MAX];
+    if (temporary == NULL || getcwd(previous, sizeof(previous)) == NULL) {
+        return false;
+    }
+    const int length = snprintf(directory, sizeof(directory), "%s/x3d-diagnostics.XXXXXX", temporary);
+    if (length < 0 || (size_t)length >= sizeof(directory) || mkdtemp(directory) == NULL) {
+        return false;
+    }
+    if (chdir(directory) != 0) {
+        rmdir(directory);
+        return false;
+    }
+    const char *fixture = "examples/graphics/elevation_grid/SulfurElevationGrid.x3d";
+    const char *child = "examples/graphics/elevation_grid/child.x3d";
+    const char *legacy = "examples/graphics/elevation_grid/legacy.wrl";
+    bool passed = mkdir("examples", 0700) == 0 && mkdir("examples/graphics", 0700) == 0 &&
+        mkdir("examples/graphics/elevation_grid", 0700) == 0 && write_x3d_fixture(child, "<Shape><Box/></Shape>");
+    if (passed) {
+        FILE *file = fopen(legacy, "w");
+        passed = file != NULL;
+        if (file != NULL) {
+            const bool written = fputs("#VRML V2.0 utf8\nShape { geometry Box {} }\n", file) >= 0;
+            passed = fclose(file) == 0 && written;
+        }
+    }
+#define BOX "<Shape><Box/></Shape>"
+#define MISSING "<Shape><Appearance><ImageTexture url='\"missing.png\"'/></Appearance><Box/></Shape>"
+#define FALLBACK "<Inline url='\"legacy.wrl\" \"child.x3d\"'/>"
+#define INLINE_SCRIPT(url) BOX "<Inline DEF='Target' url='\"child.x3d\"'/>" \
+    "<Script DEF='DiagnosticScript'><field name='selection' type='MFString' accessType='outputOnly'/>" \
+    "<![CDATA[ecmascript:function initialize() { selection = new MFString(\"" url "\"); }]]></Script>" \
+    "<ROUTE fromNode='DiagnosticScript' fromField='selection' toNode='Target' toField='set_url'/>"
+    const struct { const char *body, *summary; bool live; } cases[] = {
+        {NULL, "Resource load failed", false},
+        {"", "Parsed only · 0 warnings · 0 unsupported · 0 retrieval failures", false},
+        {BOX, "Supported · 0 warnings · 0 unsupported · 0 retrieval failures", false},
+        {MISSING, "Retrieval incomplete · 0 warnings · 0 unsupported · 1 retrieval failure", false},
+        {FALLBACK, "Supported · 1 warning · 0 unsupported · 0 retrieval failures", false},
+        {MISSING MISSING FALLBACK "<FutureNode/>", "Partially supported · 1 warning · 1 unsupported · 2 retrieval failures", false},
+        {BOX "<Script><![CDATA[ecmascript:function initialize() { throw new Error('fixture'); }]]></Script>",
+            "Supported · 1 warning · 0 unsupported · 0 retrieval failures", true},
+        {INLINE_SCRIPT("missing.x3d"), "Retrieval incomplete · 0 warnings · 0 unsupported · 1 retrieval failure", true},
+        {INLINE_SCRIPT("legacy.wrl"), "Partially supported · 0 warnings · 1 unsupported · 0 retrieval failures", true},
+    };
+#undef BOX
+#undef MISSING
+#undef FALLBACK
+#undef INLINE_SCRIPT
+    for (size_t i = 0; passed && i < sizeof(cases) / sizeof(*cases); ++i) {
+        FILE *trace = tmpfile();
+        if (trace == NULL) {
+            passed = false;
+            break;
+        }
+        const bool missing = cases[i].body == NULL;
+        char *args[] = {demo, "--scene", "60", "--frames", cases[i].live ? "20" : "2", "--no-audio", NULL};
+        passed = (missing || write_x3d_fixture(fixture, cases[i].body)) &&
+            case_exit_status(demo, args, trace, missing ? STDERR_FILENO : STDOUT_FILENO) == (missing ? 1 : 0);
+        rewind(trace);
+        char line[4096];
+        bool matched = false;
+        while (!matched && fgets(line, sizeof(line), trace) != NULL) {
+            matched = strstr(line, cases[i].summary) != NULL;
+        }
+        if (!passed || !matched) {
+            print_diagnostics(trace);
+            fprintf(stderr, "Expected X3D diagnostic summary: %s\n", cases[i].summary);
+        }
+        passed = passed && matched;
+        fclose(trace);
+    }
+    unlink(fixture);
+    unlink(child);
+    unlink(legacy);
+    rmdir("examples/graphics/elevation_grid");
+    rmdir("examples/graphics");
+    rmdir("examples");
+    const bool restored = chdir(previous) == 0;
+    return rmdir(directory) == 0 && restored && passed;
+}
+
 static int x3d_network(int argc, char **argv, const char *runfiles)
 {
     const char *display = getenv("SULFUR_TEST_WAYLAND_DISPLAY");
@@ -144,6 +239,9 @@ static int x3d_network(int argc, char **argv, const char *runfiles)
     char demo[PATH_MAX];
     if (argc != 3 || !example_path(runfiles, argv[2], demo) || !native_environment(display)) {
         fputs("X3D network integration needs a Wayland display.\n", stderr);
+        return 1;
+    }
+    if (unsetenv("WAYLAND_DEBUG") != 0 || !x3d_diagnostics(demo) || setenv("WAYLAND_DEBUG", "client", 1) != 0) {
         return 1;
     }
     const char *const scenes[] = {"3", "33", "56"};

@@ -316,6 +316,11 @@ struct gallery_inline_load {
 
 enum { GALLERY_AUDIO_RATE = 48000, GALLERY_AUDIO_BLOCK = 480, GALLERY_AUDIO_QUEUE = 9600 };
 
+struct gallery_diagnostics {
+    size_t warnings, unsupported, retrieval_failures, unclassified;
+    bool retrieval_incomplete;
+};
+
 typedef struct gallery {
     sulfur_window *window;
     sulfur_ui_context *ui;
@@ -333,7 +338,9 @@ typedef struct gallery {
     double script_console_time;
     bool script_initializing, disable_scripts, render_blocked;
     uint64_t diagnostic_revision;
-    size_t logged_diagnostics, scene_warnings, runtime_warnings, runtime_unsupported;
+    size_t logged_diagnostics;
+    struct gallery_diagnostics composition_diagnostics, runtime_diagnostics;
+    bool report_summary;
     sulfur_x3d_document_diagnostic render_issue;
     sulfur_ui_button *buttons[BUTTON_COUNT];
     sulfur_x3d_runtime *runtime;
@@ -409,7 +416,8 @@ static const char *diagnostic_category(sulfur_x3d_diagnostic_kind kind)
 
 static bool same_diagnostic_group(const sulfur_x3d_document_diagnostic *a, const sulfur_x3d_document_diagnostic *b)
 {
-    return a->kind == b->kind && strcmp(a->node, b->node) == 0 && strcmp(a->field, b->field) == 0 &&
+    return a->kind == b->kind && a->recovered == b->recovered &&
+        strcmp(a->node, b->node) == 0 && strcmp(a->field, b->field) == 0 &&
         strcmp(a->reason, b->reason) == 0 && (a->kind != SULFUR_X3D_DIAGNOSTIC_IO ||
             strcmp(a->effective_url,b->effective_url) == 0);
 }
@@ -425,8 +433,9 @@ static void log_diagnostics(const sulfur_x3d_scene_info *scene)
         for (size_t j = i + 1; j < scene->diagnostic_count; ++j) {
             if (same_diagnostic_group(entry, &scene->diagnostics[j])) occurrences += scene->diagnostics[j].occurrences;
         }
-        fprintf(stderr, "X3D diagnostic [%s] ×%zu %s%s%s%s%s · %s (%s:%zu:%zu)%s%s\n",
-            diagnostic_category(entry->kind), occurrences, entry->node, entry->def[0] ? " DEF " : "", entry->def,
+        fprintf(stderr, "X3D diagnostic [%s%s] ×%zu %s%s%s%s%s · %s (%s:%zu:%zu)%s%s\n",
+            entry->recovered ? "Fallback · " : "", diagnostic_category(entry->kind), occurrences,
+            entry->node, entry->def[0] ? " DEF " : "", entry->def,
             entry->field[0] ? "." : "", entry->field, entry->reason,
             entry->source[0] ? entry->source : "unknown source", entry->line, entry->column,
             strcmp(entry->effective_url,entry->source) != 0 && entry->effective_url[0] ? " · " : "",
@@ -446,29 +455,70 @@ static void note(gallery *state, bool error, const char *format, ...)
     state->redraw = true;
 }
 
+static void count_diagnostic(struct gallery_diagnostics *totals, const sulfur_x3d_document_diagnostic *entry,
+    const sulfur_scene_document_diagnostic *diagnostic)
+{
+    if (entry->kind == SULFUR_X3D_DIAGNOSTIC_IO) {
+        totals->retrieval_failures += entry->occurrences;
+        totals->retrieval_incomplete |= !entry->recovered;
+    } else if (diagnostic->kind == SULFUR_SCENE_DOCUMENT_DIAGNOSTIC_UNSUPPORTED && !entry->recovered) {
+        totals->unsupported += entry->occurrences;
+    } else {
+        totals->warnings += entry->occurrences;
+    }
+}
+
+static void diagnostic_summary(const gallery *state, char *message, size_t capacity)
+{
+    const struct gallery_diagnostics *composition = &state->composition_diagnostics;
+    const struct gallery_diagnostics *runtime = &state->runtime_diagnostics;
+    const size_t warnings = composition->warnings + runtime->warnings;
+    const size_t unsupported = composition->unsupported + runtime->unsupported;
+    const size_t retrieval_failures = composition->retrieval_failures + runtime->retrieval_failures;
+    const size_t unclassified = composition->unclassified + runtime->unclassified;
+    const char *milestone = "Supported";
+    if (state->render_blocked) {
+        milestone = "Rendering failed";
+    } else if (unsupported != 0) {
+        milestone = "Partially supported";
+    } else if (composition->retrieval_incomplete || runtime->retrieval_incomplete) {
+        milestone = "Retrieval incomplete";
+    } else if (unclassified != 0) {
+        milestone = "Diagnostics incomplete";
+    } else if (state->renderer == NULL) {
+        milestone = "Parsed only";
+    }
+    const int written = snprintf(message, capacity, "%s · %zu %s · %zu unsupported · %zu retrieval %s",
+        milestone, warnings, warnings == 1 ? "warning" : "warnings", unsupported,
+        retrieval_failures, retrieval_failures == 1 ? "failure" : "failures");
+    if (unclassified != 0 && written >= 0 && (size_t)written < capacity) {
+        snprintf(message + written, capacity - (size_t)written, " · %zu unclassified", unclassified);
+    }
+}
+
 static void poll_runtime_diagnostics(gallery *state)
 {
     if (!state->scene_current) return;
     uint64_t revision;
-    const size_t count = sulfur_scene_document_runtime_diagnostic_count(state->document_runtime, &revision);
+    size_t count, omitted;
     const sulfur_x3d_document_diagnostic *diagnostics =
-        sulfur_x3d_runtime_diagnostics(state->runtime, NULL, NULL, NULL);
+        sulfur_x3d_runtime_diagnostics(state->runtime, &count, &omitted, &revision);
     if (revision == state->diagnostic_revision) return;
     state->diagnostic_revision = revision;
-    state->runtime_warnings = state->runtime_unsupported = 0;
+    state->runtime_diagnostics = (struct gallery_diagnostics){.unclassified = omitted};
     for (size_t i = 0; i < count; ++i) {
         sulfur_scene_document_diagnostic diagnostic;
         if (sulfur_scene_document_runtime_get_diagnostic(state->document_runtime, i, &diagnostic) == SULFUR_STATUS_SUCCESS) {
-            if (!diagnostic.recovered && diagnostic.kind == SULFUR_SCENE_DOCUMENT_DIAGNOSTIC_UNSUPPORTED)
-                state->runtime_unsupported += diagnostics[i].occurrences;
-            else
-                state->runtime_warnings += diagnostics[i].occurrences;
+            count_diagnostic(&state->runtime_diagnostics, &diagnostics[i], &diagnostic);
+        } else {
+            state->runtime_diagnostics.unclassified += diagnostics[i].occurrences;
         }
     }
     for (size_t i = state->logged_diagnostics; i < count; ++i) {
         const sulfur_x3d_document_diagnostic *entry = &diagnostics[i];
-        fprintf(stderr,"X3D runtime [%s] %s%s%s%s%s · %s (%s:%zu:%zu, %s)\n",
-            diagnostic_category(entry->kind),entry->node,entry->def[0] ? " DEF " : "",entry->def,
+        fprintf(stderr,"X3D runtime [%s%s] ×%zu %s%s%s%s%s · %s (%s:%zu:%zu, %s)\n",
+            entry->recovered ? "Fallback · " : "",diagnostic_category(entry->kind),entry->occurrences,
+            entry->node,entry->def[0] ? " DEF " : "",entry->def,
             entry->field[0] ? "." : "",entry->field,
             entry->reason,entry->source,entry->line,entry->column,entry->effective_url);
         if (entry->has_timestamp)
@@ -476,6 +526,7 @@ static void poll_runtime_diagnostics(gallery *state)
         if (entry->stack[0] != '\0') fprintf(stderr,"%s\n",entry->stack);
     }
     state->redraw = true;
+    state->report_summary = true;
     state->logged_diagnostics = count;
 }
 
@@ -777,7 +828,7 @@ static void print_script_console(double time,const char *text,void *user)
     fprintf(stderr,"X3D Script console [%.6f] %s\n",time,message);
 }
 
-static bool show_document(gallery *state, sulfur_scene_document *loaded, const char *source)
+static bool show_document(gallery *state, sulfur_scene_document *loaded)
 {
     sulfur_scene_instance *instance = NULL;
     sulfur_scene_document_runtime *document_runtime = NULL;
@@ -851,7 +902,7 @@ static bool show_document(gallery *state, sulfur_scene_document *loaded, const c
     state->script_console[0] = '\0';
     state->diagnostic_revision = 0;
     state->logged_diagnostics = 0;
-    state->runtime_warnings = state->runtime_unsupported = 0;
+    state->runtime_diagnostics = (struct gallery_diagnostics){0};
     state->script_initializing = sulfur_x3d_runtime_scripts_initializing(runtime);
     sulfur_x3d_runtime_trace(runtime,renderer == NULL);
     state->renderer = renderer;
@@ -873,32 +924,35 @@ static bool show_document(gallery *state, sulfur_scene_document *loaded, const c
     state->switch_rotation = 0;
     if (state->script_initializing || sensor_count != 0 || sulfur_x3d_runtime_sensor_count(runtime) != 0 ||
         sulfur_x3d_runtime_inline_count(runtime) != 0 || sulfur_x3d_runtime_motion_count(runtime) != 0) tick_sensors(state);
-    const sulfur_x3d_info *parsed = sulfur_x3d_get_info(document);
     const sulfur_x3d_scene_info *scene = sulfur_x3d_get_scene_info(model);
-    size_t warnings = 0;
-    for (size_t i = 0; i < info.diagnostic_count; ++i) {
+    struct gallery_diagnostics totals = {.unclassified = scene->dropped_diagnostic_count};
+    for (size_t i = 0; i < scene->diagnostic_count; ++i) {
         sulfur_scene_document_diagnostic diagnostic;
-        if (sulfur_scene_document_get_diagnostic(loaded, i, &diagnostic) == SULFUR_STATUS_SUCCESS &&
-            (diagnostic.recovered || diagnostic.kind != SULFUR_SCENE_DOCUMENT_DIAGNOSTIC_UNSUPPORTED)) {
-            warnings += scene->diagnostics[i].occurrences;
+        if (sulfur_scene_document_get_diagnostic(loaded, i, &diagnostic) == SULFUR_STATUS_SUCCESS) {
+            count_diagnostic(&totals, &scene->diagnostics[i], &diagnostic);
+        } else {
+            totals.unclassified += scene->diagnostics[i].occurrences;
         }
+    }
+    if (scene->unsupported_count > totals.unsupported) {
+        const size_t omitted_unsupported = scene->unsupported_count - totals.unsupported;
+        totals.unclassified -= omitted_unsupported < totals.unclassified ? omitted_unsupported : totals.unclassified;
+        totals.unsupported = scene->unsupported_count;
     }
     const bool worker_unavailable = !state->disable_scripts && state->script_worker[0] == '\0' &&
         sulfur_x3d_runtime_script_stats(runtime).unavailable != 0;
-    warnings += worker_unavailable;
-    state->scene_warnings = warnings;
-    const char *milestone = scene->unsupported_count != 0 ? "Partially supported" :
-        renderer == NULL ? "Parsed only" : warnings != 0 ? "Rendered with warnings" : "Rendered";
+    totals.warnings += worker_unavailable;
+    state->composition_diagnostics = totals;
     const sulfur_x3d_document_diagnostic *issue = scene->unsupported_count != 0 ? &scene->first_unsupported :
         scene->diagnostic_count != 0 ? &scene->diagnostics[0] : NULL;
-    note(state, false, "%s · %zu warnings · %zu unsupported%s%s", milestone, warnings, scene->unsupported_count,
-        issue != NULL || worker_unavailable ? " · " : "",
-        issue != NULL ? issue->reason : worker_unavailable ? "Script worker unavailable" : "");
+    if (issue != NULL) {
+        note(state, false, "%s%s · %s · I for details", issue->recovered ? "Fallback · " : "",
+            diagnostic_category(issue->kind), issue->reason);
+    } else {
+        note(state, false, "%s", worker_unavailable ? "Script worker unavailable" : "Scene loaded");
+    }
     log_diagnostics(scene);
-    printf("X3D %zu/%d %s: %s, version %s, %s, %u meshes, %u documents, %zu warnings, %zu unsupported\n",
-        state->shown + 1, SCENE_COUNT, manifest[state->shown].title, source, parsed->version, milestone,
-        asset->mesh_count, scene->document_count, warnings, scene->unsupported_count);
-    fflush(stdout);
+    state->report_summary = true;
     return true;
 }
 
@@ -987,7 +1041,7 @@ static void poll_scene_load(gallery *state)
     state->load = NULL;
     if (!atomic_load_explicit(&job->cancelled, memory_order_relaxed)) {
         if (job->status == SULFUR_STATUS_SUCCESS) {
-            const bool shown = show_document(state, job->remote.document, job->remote.label);
+            const bool shown = show_document(state, job->remote.document);
             job->remote.document = NULL;
             if (shown) {
                 free(state->shown_load);
@@ -997,10 +1051,13 @@ static void poll_scene_load(gallery *state)
         } else {
             const sulfur_scene_document_diagnostic *failure = &job->remote.diagnostic;
             const char *reason = failure->reason[0] == '\0' ? sulfur_status_string(job->status) : failure->reason;
-            fprintf(stderr, "X3D %zu/%d %s: Failed · %s:%zu:%zu · %s · %s\n",
+            const char *category = failure->kind == SULFUR_SCENE_DOCUMENT_DIAGNOSTIC_RESOURCE ?
+                "Resource load failed" : failure->kind == SULFUR_SCENE_DOCUMENT_DIAGNOSTIC_UNSUPPORTED ?
+                "Unsupported document" : "Document load failed";
+            fprintf(stderr, "X3D %zu/%d %s: %s · %s:%zu:%zu · %s · %s\n",
                 job->selection + 1, SCENE_COUNT, manifest[job->selection].title,
-                failure->source, failure->line, failure->column, failure->subject, reason);
-            note(state, true, "Failed · %s", reason);
+                category, failure->source, failure->line, failure->column, failure->subject, reason);
+            note(state, true, "%s · %s", category, reason);
         }
     }
     if (job != NULL) {
@@ -1899,15 +1956,6 @@ static sulfur_status draw(gallery *state, sulfur_graphics_target *target, const 
             layout_label(&view, state, state->bounds[VIEWPOINT], bright, 15, SULFUR_GRAPHICS_TEXT_RIGHT, "%sView %u/%u · %s",
                 scene->viewpoint_count > 1 ? "V · " : "", state->viewpoint + 1, scene->viewpoint_count, camera->name);
         }
-        if (!inspecting) {
-            const size_t unsupported = scene->unsupported_count + state->runtime_unsupported;
-            const size_t warnings = state->scene_warnings + state->runtime_warnings;
-            const char *rendering = state->render_blocked ? "Failed" : unsupported != 0 ? "Partially supported" :
-                warnings != 0 ? "Rendered with warnings" : "Rendered";
-            label(&view, muted, footer_left, footer_top + 45, 13, footer_width,
-                "%s · %zu warnings · %zu unsupported · X3D %s · %u meshes",
-                rendering, warnings, unsupported, document->version, asset->mesh_count);
-        }
     } else if (document != NULL) {
         layout_label(&view, state, state->bounds[VIEWPOINT], muted, 15, SULFUR_GRAPHICS_TEXT_RIGHT, "X3D %s · %s · %u nodes",
             document->version, document->profile, document->node_count);
@@ -1932,9 +1980,12 @@ static sulfur_status draw(gallery *state, sulfur_graphics_target *target, const 
             state->scroll = state->last_scroll;
             state->redraw = true;
         }
-        label(&view, muted, footer_left, footer_top + 45, 13, footer_width,
-            "%s · %s · %u unsupported nodes, %zu raw fields%s", entry->source, entry->category,
-            document->unsupported_nodes, document->unsupported_fields, state->last_scroll == 0 ? "" : " · Scroll for more");
+    }
+    if (ready) {
+        char summary[256];
+        diagnostic_summary(state, summary, sizeof(summary));
+        label(&view, muted, footer_left, footer_top + 45, 13, footer_width, "%s%s", summary,
+            inspecting && state->last_scroll != 0 ? " · Scroll for more" : "");
     }
     float hint_width = 0;
     if (view.status == SULFUR_STATUS_SUCCESS) {
@@ -2105,6 +2156,7 @@ static sulfur_status frame(gallery *state, sulfur_pane *pane, const sulfur_windo
         status = render_scene(state);
         if (status != SULFUR_STATUS_SUCCESS && status != SULFUR_STATUS_DEVICE_LOST) {
             state->render_blocked = true;
+            state->report_summary = true;
             state->render_issue = (sulfur_x3d_document_diagnostic){.kind = SULFUR_X3D_DIAGNOSTIC_RENDERING,.occurrences = 1};
             snprintf(state->render_issue.reason,sizeof(state->render_issue.reason),"%s",sulfur_status_string(status));
             const sulfur_x3d_info *document = sulfur_x3d_get_info(state->document);
@@ -2235,6 +2287,18 @@ int main(int argc, char **argv)
             bool presented = false;
             status = frame(&state, pane, &info, &presented);
             state.redraw |= !presented;
+            if (status == SULFUR_STATUS_SUCCESS && presented && !loading && state.scene_current && state.report_summary) {
+                const sulfur_x3d_info *document = sulfur_x3d_get_info(state.document);
+                const sulfur_x3d_scene_info *scene_info = sulfur_x3d_get_scene_info(state.model);
+                const sulfur_scene_asset *asset = sulfur_x3d_get_scene(state.model);
+                char summary[256];
+                diagnostic_summary(&state, summary, sizeof(summary));
+                printf("X3D %zu/%d %s: %s, version %s, %u meshes, %u documents, %s\n",
+                    state.shown + 1, SCENE_COUNT, manifest[state.shown].title, state.shown_load->remote.label,
+                    document->version, asset->mesh_count, scene_info->document_count, summary);
+                fflush(stdout);
+                state.report_summary = false;
+            }
             if (status == SULFUR_STATUS_SUCCESS && presented && finite_render && ++frames >= limit) {
                 break;
             }
