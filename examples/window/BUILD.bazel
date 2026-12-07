@@ -55,3 +55,30 @@ cc_library(
     ],
     visibility = ["//examples/graphics:__pkg__"],
 )
+
+cc_library(
+    name = "shader_resources_demo",
+    srcs = ["shader_resources.c", ":shader_resources_comp_embed", ":shader_resources_vert_embed", ":vulkan_interop_frag_embed"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//examples/graphics:showcase_headers", "//:sulfur_graphics", "//:sulfur_math_native"],
+    visibility = ["//examples/graphics:__pkg__", "//tests/integration/graphics:__pkg__"],
+)
+
+[
+    [
+        genrule(
+            name = "shader_resources_%s_spv" % stage,
+            srcs = ["shader_resources.%s" % stage],
+            outs = ["shader_resources.%s.spv" % stage],
+            tools = ["@vulkan_sdk_tools//:bin/glslc", "@vulkan_sdk_tools//:bin/spirv-val"],
+            cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 $(location shader_resources.%s) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@" % stage,
+        ),
+        genrule(
+            name = "shader_resources_%s_embed" % stage,
+            srcs = [":shader_resources_%s_spv" % stage],
+            outs = ["shader_resources_%s_spirv.h" % stage],
+            cmd = "xxd -i -n shader_resources_%s_spirv $(location :shader_resources_%s_spv) | sed -e 's/^unsigned char/alignas(4) static const unsigned char/' -e '/^unsigned int /d' > $@" % (stage, stage),
+        ),
+    ]
+    for stage in ["comp", "vert"]
+]

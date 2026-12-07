@@ -1226,7 +1226,7 @@ static void set_layout_bounds(sulfur_pane *pane, sulfur_layout_rect bounds)
 static sulfur_status resolve_pane(sulfur_pane *pane);
 
 static sulfur_status place_layout_child(sulfur_pane *parent, sulfur_pane_layout_child *entry,
-    sulfur_layout_rect bounds)
+    sulfur_layout_rect bounds, sulfur_ui_control *previous_in_line)
 {
     parent->scroll.content_width = fmax(parent->scroll.content_width,
         bounds.x + bounds.width + entry->metrics.margin.right);
@@ -1235,7 +1235,7 @@ static sulfur_status place_layout_child(sulfur_pane *parent, sulfur_pane_layout_
     bounds.x += parent->layout_content.x - parent->scroll.x;
     bounds.y += parent->layout_content.y - parent->scroll.y;
     if (entry->child.pane == NULL) {
-        entry->ops->arrange(entry->child.control, bounds);
+        entry->ops->arrange(entry->child.control, bounds, previous_in_line);
         return SULFUR_STATUS_SUCCESS;
     }
     set_layout_bounds(entry->child.pane, bounds);
@@ -1325,6 +1325,7 @@ static sulfur_status arrange_children(sulfur_pane *pane)
         }
         double position = align_offset(row ? (int)pane->layout.horizontal : (int)pane->layout.vertical,
             main_space - total);
+        sulfur_ui_control *previous_in_line = NULL;
         for (size_t i = begin; i < end; ++i) {
             sulfur_pane_layout_child *entry = &pane->children[i];
             if (!in_line(entry)) {
@@ -1346,10 +1347,11 @@ static sulfur_status arrange_children(sulfur_pane *pane)
             double other = line_origin + (row ? m.top : m.left) + align_offset(align, available_cross - size);
             sulfur_layout_rect bounds = row ? (sulfur_layout_rect){position, other, entry->main, size}
                 : (sulfur_layout_rect){other, position, size, entry->main};
-            sulfur_status status = place_layout_child(pane, entry, bounds);
+            sulfur_status status = place_layout_child(pane, entry, bounds, previous_in_line);
             if (status != SULFUR_STATUS_SUCCESS) {
                 return status;
             }
+            previous_in_line = entry->metrics.visible ? entry->child.control : NULL;
             position += entry->main + (row ? m.right : m.bottom) + pane->layout.gap;
         }
         line_origin += line_cross + pane->layout.line_gap;
@@ -1372,7 +1374,7 @@ static sulfur_status arrange_children(sulfur_pane *pane)
             resolved_width,
             constrain_dimension(sized_dimension(item->height, m.height,
                 fmax(0.0, height - m.margin.top - m.margin.bottom), true), m.min_height, m.max_height)};
-        sulfur_status status = place_layout_child(pane, entry, bounds);
+        sulfur_status status = place_layout_child(pane, entry, bounds, NULL);
         if (status != SULFUR_STATUS_SUCCESS) {
             return status;
         }

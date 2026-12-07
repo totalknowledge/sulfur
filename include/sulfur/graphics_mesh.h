@@ -47,6 +47,10 @@ typedef struct sulfur_graphics_mesh_draw {
 
 sulfur_status sulfur_graphics_mesh_create(sulfur_graphics_context *context,
     const sulfur_mesh_asset *asset, sulfur_graphics_mesh **mesh);
+sulfur_status sulfur_graphics_mesh_create_from_buffers(sulfur_graphics_context *context,
+    const sulfur_mesh_asset *asset, const sulfur_graphics_geometry_buffers *buffers, sulfur_graphics_mesh **mesh);
+sulfur_status sulfur_graphics_mesh_set_geometry_buffers(sulfur_graphics_mesh *mesh,
+    const sulfur_graphics_geometry_buffers *buffers);
 sulfur_status sulfur_graphics_mesh_create_from_primitive(sulfur_graphics_context *context,
     const sulfur_primitive_mesh *primitive, sulfur_graphics_mesh **mesh);
 sulfur_status sulfur_graphics_mesh_create_with_shared_images(sulfur_graphics_mesh *owner, const sulfur_mesh_asset *asset,

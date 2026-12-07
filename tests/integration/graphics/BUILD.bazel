@@ -16,6 +16,8 @@ cc_test(
         "//:sulfur_format_x3d_static_scene",
         "//:sulfur_graphics_scene",
         "//examples/graphics:geometry_lib",
+        "//examples/graphics:showcase_headers",
+        "//examples/window:shader_resources_demo",
         "@cmocka//:cmocka",
     ],
 )

@@ -185,6 +185,80 @@ static void expect_focus(sulfur_ui_context *ui, sulfur_ui_control *expected)
     assert_ptr_equal(focused, expected);
 }
 
+static bool button_is_selected(const sulfur_ui_button *button)
+{
+    sulfur_ui_button_state state;
+    assert_int_equal(sulfur_ui_button_get_state(button, &state), SULFUR_STATUS_SUCCESS);
+    return state.selected;
+}
+
+static void button_group_selection_and_navigation(void **state)
+{
+    (void)state;
+    selection_fixture fixture = {0};
+    setup_fixture(&fixture);
+    sulfur_ui_button *first = make_button(fixture.ui);
+    sulfur_ui_button *middle = make_button(fixture.ui);
+    sulfur_ui_button *last = make_button(fixture.ui);
+    sulfur_ui_control *first_control = sulfur_ui_button_control(first);
+    sulfur_ui_control *last_control = sulfur_ui_button_control(last);
+    uint64_t first_id = sulfur_ui_control_id(first_control);
+    uint64_t last_id = sulfur_ui_control_id(last_control);
+    assert_int_equal(sulfur_ui_button_set_toggle(first, true), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_button_set_group(first, fixture.group), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_button_set_group(middle, fixture.group), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_selection_group_add(fixture.group, last_control), SULFUR_STATUS_SUCCESS);
+    assert_true(button_is_selected(first));
+    assert_false(button_is_selected(last));
+    assert_ptr_equal(sulfur_ui_button_get_group(last), fixture.group);
+    assert_int_equal(sulfur_ui_button_activate(first), SULFUR_STATUS_SUCCESS);
+    assert_true(button_is_selected(first));
+    assert_int_equal(sulfur_ui_button_set_selected(first, false), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_ui_button_set_selected(last, true), SULFUR_STATUS_SUCCESS);
+    assert_false(button_is_selected(first));
+    assert_true(button_is_selected(last));
+    sulfur_ui_accessibility info;
+    assert_int_equal(sulfur_ui_control_get_accessibility(last_control, &info), SULFUR_STATUS_SUCCESS);
+    assert_true(info.selected);
+    assert_int_equal(info.group_id, sulfur_ui_selection_group_id(fixture.group));
+    assert_int_equal(info.group_size, 3U);
+    assert_int_equal(info.position_in_group, 3U);
+    assert_int_equal(sulfur_ui_button_set_visible(middle, false), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_focus_next(fixture.ui, false), SULFUR_STATUS_SUCCESS);
+    expect_focus(fixture.ui, last_control);
+    send_input(fixture.ui, SULFUR_INPUT_KEY_PRESSED, 105U, 0, 0, 0U);
+    expect_focus(fixture.ui, first_control);
+    assert_true(button_is_selected(first));
+    assert_false(button_is_selected(last));
+    assert_int_equal(sulfur_ui_selection_group_set_policy(fixture.group, SULFUR_UI_SELECTION_OPTIONAL),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_button_set_selected(first, false), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_selection_group_selected(fixture.group), 0U);
+    send_input(fixture.ui, SULFUR_INPUT_KEY_PRESSED, 57U, 0, 0, 0U);
+    send_input(fixture.ui, SULFUR_INPUT_KEY_RELEASED, 57U, 0, 0, 0U);
+    assert_true(button_is_selected(first));
+    assert_int_equal(sulfur_ui_button_set_group(first, NULL), SULFUR_STATUS_SUCCESS);
+    assert_null(sulfur_ui_button_get_group(first));
+    assert_false(button_is_selected(first));
+    assert_int_equal(sulfur_ui_button_activate(first), SULFUR_STATUS_SUCCESS);
+    assert_true(button_is_selected(first));
+    assert_int_equal(sulfur_ui_selection_group_selected(fixture.group), 0U);
+
+    assert_int_equal(sulfur_event_dispatch(fixture.events, 0U, NULL), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(fixture.change_count, 6U);
+    assert_int_equal(fixture.changes[1].source, SULFUR_UI_SOURCE_PROGRAMMATIC);
+    assert_int_equal(fixture.changes[1].previous_member_id, first_id);
+    assert_int_equal(fixture.changes[1].selected_member_id, last_id);
+    assert_int_equal(fixture.changes[2].source, SULFUR_UI_SOURCE_KEYBOARD);
+    assert_int_equal(fixture.changes[2].previous_member_id, last_id);
+    assert_int_equal(fixture.changes[2].selected_member_id, first_id);
+    assert_int_equal(fixture.changes[3].selected_member_id, 0U);
+    assert_int_equal(fixture.changes[4].source, SULFUR_UI_SOURCE_KEYBOARD);
+    assert_int_equal(fixture.changes[4].selected_member_id, first_id);
+    assert_int_equal(fixture.changes[5].selected_member_id, 0U);
+    release_fixture(&fixture);
+}
+
 static void radio_navigation_and_activation(void **state)
 {
     (void)state;
@@ -587,6 +661,19 @@ static void controller_and_modal_focus(void **state)
     assert_int_equal(sulfur_ui_handle_input(ui, &event, &handled), SULFUR_STATUS_SUCCESS);
     assert_true(sulfur_ui_switch_get_value(toggle));
 
+    sulfur_ui_button *button = make_button(ui);
+    sulfur_ui_control *button_control = sulfur_ui_button_control(button);
+    assert_int_equal(sulfur_ui_modal_add_control(modal, button_control), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_button_set_group(button, group), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_focus_control(ui, right_control, true), SULFUR_STATUS_SUCCESS);
+    event.kind = SULFUR_INPUT_BUTTON_PRESSED;
+    event.control_index = 1U;
+    assert_int_equal(sulfur_ui_handle_input(ui, &event, &handled), SULFUR_STATUS_SUCCESS);
+    assert_true(handled);
+    expect_focus(ui, button_control);
+    assert_true(button_is_selected(button));
+    assert_false(sulfur_ui_radio_button_is_selected(right));
+
     sulfur_ui_context_destroy(ui);
     sulfur_input_context_destroy(input);
     sulfur_event_context_destroy(events);
@@ -597,6 +684,7 @@ int main(void)
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(group_policies_and_lifecycle),
         cmocka_unit_test(group_context_and_modal_scope),
+        cmocka_unit_test(button_group_selection_and_navigation),
         cmocka_unit_test(radio_navigation_and_activation),
         cmocka_unit_test(radio_layout_and_standalone),
         cmocka_unit_test(switch_activation_and_measurement),

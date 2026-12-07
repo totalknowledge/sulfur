@@ -42,6 +42,7 @@ struct sulfur_graphics_context {
     uint32_t scene_renderer_count;
     uint32_t texture_count;
     uint32_t shader_count;
+    sulfur_graphics_shader *active_shader;
     uint64_t resource_revision;
     VkDescriptorSetLayout texture_descriptor_layout;
     VkDescriptorSetLayout material_descriptor_layout;
@@ -60,17 +61,20 @@ struct sulfur_graphics_geometry {
     sulfur_graphics_context *context;
     sulfur_buffer *vertices;
     sulfur_buffer *indices;
+    sulfur_buffer *indirect;
     sulfur_buffer *fog_depths;
     sulfur_buffer *material_attributes;
     uint32_t *uv_sets;
     uint32_t uv_set_count, tangent_offset;
     uint32_t vertex_count;
     uint32_t index_count;
+    uint64_t vertex_offset, index_offset, indirect_offset;
     sulfur_graphics_topology topology;
     uint32_t frame_references;
     bool release_pending;
     bool has_texcoords;
     bool has_normals;
+    bool shared_buffers;
     uint64_t revision;
     float bounds_min[3];
     float bounds_max[3];
@@ -127,6 +131,7 @@ struct sulfur_graphics_texture {
     bool block_compressed;
     bool reoriented;
     bool compressed_variant;
+    bool shader_storage;
     VkFormat upload_format;
     bool frame_owned;
     bool release_pending;
@@ -289,6 +294,7 @@ void graphics_texture_record_upload(const sulfur_graphics_texture *texture, VkCo
     sulfur_graphics_image_region region, VkDeviceSize offset, VkDeviceSize layer_bytes,
     const VkBufferImageCopy *authored);
 sulfur_status graphics_select_device(sulfur_graphics_context *context, VkSurfaceKHR surface);
+sulfur_status sulfur_graphics_flush_shader_work(sulfur_graphics_context *context);
 void graphics_texture_invalidate(sulfur_graphics_texture *texture);
 sulfur_status graphics_texture_reorient(sulfur_graphics_texture *texture, const sulfur_graphics_texture *source,
     const sulfur_image_layout *layout, VkFormat output_format, VkFormat input_format);
@@ -515,7 +521,7 @@ sulfur_status sulfur_graphics_target_destroy_checked(sulfur_graphics_target **ow
 void sulfur_graphics_geometry_release_idle(sulfur_graphics_geometry *geometry);
 void sulfur_graphics_texture_release_idle(sulfur_graphics_texture *texture);
 sulfur_status sulfur_graphics_geometry_create_mesh(sulfur_graphics_context *context,
-    const sulfur_mesh_asset *mesh, sulfur_graphics_geometry **geometry);
+    const sulfur_mesh_asset *mesh, const sulfur_graphics_geometry_buffers *buffers, sulfur_graphics_geometry **geometry);
 sulfur_status sulfur_graphics_draw_material_range(sulfur_graphics_target *target,
     sulfur_graphics_geometry *geometry, const sulfur_graphics_material *material,
     const sulfur_graphics_light *lights, size_t light_count, sulfur_mat4f model,

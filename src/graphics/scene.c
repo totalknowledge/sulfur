@@ -12,7 +12,7 @@ struct occurrence_resource {
     const sulfur_scene_mesh *source;
     void *pose, *sample;
     size_t pose_bytes;
-    uint64_t pose_revision, morph_position_revision, material_revision, mesh_revision;
+    uint64_t pose_revision, morph_position_revision, material_revision, mesh_revision, vertex_revision;
     uint32_t mesh, occurrence;
     sulfur_deformation_policy policy;
     bool pose_valid;
@@ -85,6 +85,7 @@ struct sulfur_graphics_scene_renderer {
     sulfur_graphics_scene_stats stats;
     size_t mesh_draw_calls;
     bool prepared, lights_prepared, shadow_ready, has_scoped_lights, items_prepared;
+    bool shared_mesh_buffers;
 };
 
 static sulfur_status reserve(void *data, size_t count, size_t width, size_t *capacity, void **out)
@@ -180,6 +181,24 @@ static size_t shader_lower_bound(const sulfur_graphics_scene_renderer *renderer,
     return first;
 }
 
+static sulfur_status upload_mesh(sulfur_graphics_scene_renderer *renderer, uint32_t id,
+    const sulfur_graphics_geometry_buffers *buffers);
+
+sulfur_status sulfur_graphics_scene_renderer_set_mesh_buffers(sulfur_graphics_scene_renderer *renderer,
+    uint32_t mesh, const sulfur_graphics_geometry_buffers *buffers)
+{
+    if (renderer == NULL || buffers == NULL || mesh >= renderer->mesh_slots ||
+        sulfur_scene_instance_mesh_resource(renderer->instance, mesh, NULL) == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_status status = renderer->meshes[mesh] == NULL ? upload_mesh(renderer, mesh, buffers)
+        : sulfur_graphics_mesh_set_geometry_buffers(renderer->meshes[mesh], buffers);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        renderer->shared_mesh_buffers = true;
+    }
+    return status;
+}
+
 sulfur_status sulfur_graphics_scene_renderer_set_occurrence_shader(sulfur_graphics_scene_renderer *renderer,
     uint32_t occurrence, uint32_t section, const sulfur_graphics_shader_material *material)
 {
@@ -263,7 +282,8 @@ sulfur_status sulfur_graphics_scene_camera_ray(const sulfur_graphics_scene_camer
     return SULFUR_STATUS_SUCCESS;
 }
 
-static sulfur_status upload_mesh(sulfur_graphics_scene_renderer *renderer, uint32_t id)
+static sulfur_status upload_mesh(sulfur_graphics_scene_renderer *renderer, uint32_t id,
+    const sulfur_graphics_geometry_buffers *buffers)
 {
     uint64_t revision;
     const sulfur_mesh_asset *asset = &sulfur_scene_instance_mesh_resource(renderer->instance,id,&revision)->geometry;
@@ -276,8 +296,9 @@ static sulfur_status upload_mesh(sulfur_graphics_scene_renderer *renderer, uint3
         }
     }
     sulfur_graphics_mesh **mesh = &renderer->meshes[id];
-    const sulfur_status status = owner != NULL ? sulfur_graphics_mesh_create_with_shared_images(owner,asset,mesh) :
-        sulfur_graphics_mesh_create_reusing_images(renderer->context,asset,renderer->meshes,renderer->asset->mesh_count,mesh);
+    const sulfur_status status = buffers != NULL ? sulfur_graphics_mesh_create_from_buffers(renderer->context, asset, buffers, mesh)
+        : owner != NULL ? sulfur_graphics_mesh_create_with_shared_images(owner, asset, mesh)
+        : sulfur_graphics_mesh_create_reusing_images(renderer->context, asset, renderer->meshes, renderer->asset->mesh_count, mesh);
     if (status == SULFUR_STATUS_SUCCESS) {
         renderer->mesh_order[renderer->stats.meshes++] = id;
         renderer->mesh_revisions[id] = revision;
@@ -315,7 +336,10 @@ static sulfur_status sample_deformation(sulfur_graphics_scene_renderer *renderer
     const sulfur_scene_mesh *source = item->source;
     const uint32_t joints = source->skin != NULL ? source->skin->joint_count : 0U;
     if (source->morph_count == 0U && joints == 0U) return SULFUR_STATUS_SUCCESS;
-    if (item->pose_valid && item->pose_revision == revision && item->policy == policy) return SULFUR_STATUS_SUCCESS;
+    const sulfur_graphics_geometry *geometry = mesh->geometry;
+    const uint64_t vertex_revision = geometry->shared_buffers ? geometry->vertices->content_revision : 0U;
+    if (item->pose_valid && item->pose_revision == revision && item->policy == policy &&
+        item->vertex_revision == vertex_revision) return SULFUR_STATUS_SUCCESS;
     const uint64_t morph_revision = sulfur_scene_instance_morph_position_revision(renderer->instance,occurrence);
     if (item->pose == NULL) {
         const uint64_t bytes = (uint64_t)joints*(sizeof(sulfur_mat4f)+sizeof(sulfur_mat3f)) +
@@ -341,6 +365,7 @@ static sulfur_status sample_deformation(sulfur_graphics_scene_renderer *renderer
     }
     if (status != SULFUR_STATUS_SUCCESS) return status;
     if (!item->pose_valid || item->policy != policy || item->morph_position_revision != morph_revision ||
+        item->vertex_revision != vertex_revision ||
         memcmp(item->pose,item->sample,item->pose_bytes) != 0) {
         if (item->deformer == NULL) {
             status = sulfur_graphics_mesh_deformer_create(mesh,source,0U,&item->deformer);
@@ -361,6 +386,7 @@ static sulfur_status sample_deformation(sulfur_graphics_scene_renderer *renderer
     item->policy = policy;
     item->morph_position_revision = morph_revision;
     item->pose_revision = revision;
+    item->vertex_revision = vertex_revision;
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -413,7 +439,7 @@ static sulfur_status retire_scene_meshes(sulfur_graphics_scene_renderer *rendere
         --slot;
         const uint32_t id = renderer->mesh_order[slot];
         sulfur_graphics_mesh *mesh = renderer->meshes[id];
-        if (renderer->mesh_references[id] || mesh->variants != 0) continue;
+        if (renderer->mesh_references[id] || mesh->variants != 0 || mesh->geometry->shared_buffers) continue;
         const sulfur_status status = sulfur_graphics_mesh_destroy(mesh);
         if (status == SULFUR_STATUS_RESOURCE_BUSY) {
             renderer->retiring_meshes = true;
@@ -443,6 +469,16 @@ sulfur_status sulfur_graphics_scene_renderer_prepare(sulfur_graphics_scene_rende
     const uint64_t structure = sulfur_scene_instance_structure_revision(instance);
     if (renderer->prepared && renderer->revision == revision && renderer->material_revision == materials &&
         renderer->policy == policy && !renderer->retiring_occurrences) {
+        for (uint32_t i = 0; renderer->shared_mesh_buffers && i < renderer->occurrence_count; ++i) {
+            struct occurrence_resource *item = &renderer->occurrences[i];
+            if (item->deformer != NULL && renderer->meshes[item->mesh]->geometry->shared_buffers) {
+                sulfur_graphics_mesh *mesh = renderer->meshes[item->mesh];
+                sulfur_status status = sample_deformation(renderer, item->occurrence, item, mesh, policy, revision);
+                if (status != SULFUR_STATUS_SUCCESS) {
+                    return status;
+                }
+            }
+        }
         return renderer->retiring_meshes ? retire_scene_meshes(renderer) : SULFUR_STATUS_SUCCESS;
     }
     renderer->prepared = false;
@@ -513,7 +549,7 @@ sulfur_status sulfur_graphics_scene_renderer_prepare(sulfur_graphics_scene_rende
         item->occurrence = i;
         sulfur_status status = SULFUR_STATUS_SUCCESS;
         if (renderer->meshes[mesh_id] == NULL) {
-            status = upload_mesh(renderer,mesh_id);
+            status = upload_mesh(renderer,mesh_id,NULL);
             if (status != SULFUR_STATUS_SUCCESS) return status;
         }
         sulfur_graphics_mesh *mesh = renderer->meshes[mesh_id];
@@ -828,6 +864,30 @@ static sulfur_status prepare_shadows(sulfur_graphics_scene_renderer *renderer, c
             status = renderer->stats.deformers != 0 ? sulfur_scene_deformed_visible_bounds(renderer->instance,&extent,&found) :
                 sulfur_scene_instance_visible_bounds(renderer->instance,&extent,&found);
             if (status != SULFUR_STATUS_SUCCESS) return status;
+            for (uint32_t v = 0; renderer->shared_mesh_buffers && v < renderer->stats.visible_occurrences; ++v) {
+                const uint32_t id = renderer->visible[v];
+                const sulfur_graphics_geometry *geometry = draw_mesh(renderer, id)->geometry;
+                if (!geometry->shared_buffers) {
+                    continue;
+                }
+                sulfur_mat4d world;
+                status = sulfur_scene_instance_get_world_f64(renderer->instance, id, NULL, &world);
+                if (status != SULFUR_STATUS_SUCCESS) {
+                    return status;
+                }
+                const float *min = geometry->bounds_min, *max = geometry->bounds_max;
+                sulfur_aabbd world_bounds;
+                status = sulfur_aabb_transform_f64((sulfur_aabbd){{min[0], min[1], min[2]}, {max[0], max[1], max[2]}},
+                    world, &world_bounds);
+                if (status != SULFUR_STATUS_SUCCESS) {
+                    return status;
+                }
+                extent = found ? (sulfur_aabbd){
+                    {fmin(extent.min.x, world_bounds.min.x), fmin(extent.min.y, world_bounds.min.y), fmin(extent.min.z, world_bounds.min.z)},
+                    {fmax(extent.max.x, world_bounds.max.x), fmax(extent.max.y, world_bounds.max.y), fmax(extent.max.z, world_bounds.max.z)},
+                } : world_bounds;
+                found = true;
+            }
             if (found) {
                 const sulfur_vec3d delta = sulfur_vec3d_sub(extent.max, extent.min);
                 const double diameter = sulfur_vec3d_length(delta);

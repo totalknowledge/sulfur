@@ -153,7 +153,7 @@ void sulfur_buffer_destroy(sulfur_buffer *buffer)
     if (buffer == NULL) {
         return;
     }
-    if (buffer->compute_references != 0U) {
+    if (buffer->compute_references != 0U || buffer->graphics_references != 0U) {
         buffer->destroy_pending = true;
         return;
     }
@@ -177,6 +177,25 @@ void sulfur_buffer_release_compute(sulfur_buffer *buffer)
 {
     --buffer->compute_references;
     if (buffer->compute_references == 0U && buffer->destroy_pending) {
+        sulfur_buffer_destroy(buffer);
+    }
+}
+
+sulfur_status sulfur_buffer_retain_graphics(sulfur_buffer *buffer)
+{
+    if (buffer->destroy_pending || buffer->mapping != NULL) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    if (buffer->graphics_references == UINT32_MAX) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    ++buffer->graphics_references;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+void sulfur_buffer_release_graphics(sulfur_buffer *buffer)
+{
+    if (buffer != NULL && --buffer->graphics_references == 0U && buffer->destroy_pending) {
         sulfur_buffer_destroy(buffer);
     }
 }
@@ -215,6 +234,12 @@ sulfur_status sulfur_buffer_map(sulfur_buffer *buffer, uint64_t offset, uint64_t
     }
     if (!buffer->properties.host_visible) {
         return SULFUR_STATUS_UNSUPPORTED;
+    }
+    if (buffer->graphics_references != 0U) {
+        const VkResult pending = sulfur_device_queue_wait_idle(buffer->device);
+        if (pending != VK_SUCCESS) {
+            return sulfur_vk_status(pending);
+        }
     }
     if (buffer->mapping != NULL) {
         return SULFUR_STATUS_RESOURCE_BUSY;
@@ -259,6 +284,9 @@ sulfur_status sulfur_buffer_unmap(sulfur_buffer *buffer)
         status = sulfur_vk_status(vkFlushMappedMemoryRanges(buffer->device->logical, 1U, &range));
     }
     vkUnmapMemory(buffer->device->logical, buffer->allocation);
+    if (status == SULFUR_STATUS_SUCCESS && (buffer->mapping_access & SULFUR_MAP_WRITE) != 0U) {
+        ++buffer->content_revision;
+    }
     buffer->mapping = NULL;
     buffer->mapping_offset = 0U;
     buffer->mapping_size = 0U;

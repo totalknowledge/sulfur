@@ -153,6 +153,75 @@ sulfur_status sulfur_ui_button_set_toggle(sulfur_ui_button *button, bool toggle)
     return SULFUR_STATUS_SUCCESS;
 }
 
+sulfur_status sulfur_ui_button_set_group(sulfur_ui_button *button, sulfur_ui_selection_group *group)
+{
+    return sulfur_ui_selection_assign(sulfur_ui_button_control(button), group);
+}
+
+sulfur_ui_selection_group *sulfur_ui_button_get_group(const sulfur_ui_button *button)
+{
+    return button == NULL ? NULL : button->control.selection_group;
+}
+
+static void connected_pane_destroyed(void *user)
+{
+    *(sulfur_pane **)user = NULL;
+}
+
+sulfur_status sulfur_ui_pane_set_buttons_connected(sulfur_pane *pane, bool connected)
+{
+    if (pane == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (pane->buttons_connected != connected) {
+        pane->buttons_connected = connected;
+        sulfur_pane_layout_dirty(pane);
+        sulfur_pane_lifetime lifetime = {pane->lifetime, connected_pane_destroyed, &pane};
+        pane->lifetime = &lifetime;
+        for (size_t i = 0; pane != NULL && i < pane->child_count; ++i) {
+            sulfur_ui_control *control = pane->children[i].child.control;
+            if (control != NULL && control->role == SULFUR_UI_ROLE_BUTTON) {
+                sulfur_ui_mark_dirty(control->context);
+                sulfur_ui_notify_dirty(control->context);
+            }
+        }
+        if (pane != NULL) {
+            sulfur_pane_lifetime **link = &pane->lifetime;
+            while (*link != &lifetime) {
+                link = &(*link)->next;
+            }
+            *link = lifetime.next;
+        }
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+void sulfur_ui_button_arrange(sulfur_ui_button *button, sulfur_layout_rect bounds,
+    sulfur_ui_control *previous)
+{
+    const sulfur_pane *pane = button->control.layout_parent;
+    button->joined_before = false;
+    button->joined_after = false;
+    if (!pane->buttons_connected || !button->control.visible || bounds.width <= 0.0 ||
+        bounds.height <= 0.0 || previous == NULL || previous->role != SULFUR_UI_ROLE_BUTTON ||
+        previous->context != button->control.context || previous->bounds.width <= 0.0 ||
+        previous->bounds.height <= 0.0) {
+        return;
+    }
+    const sulfur_ui_rect other = previous->bounds;
+    const double tolerance = 1e-6;
+    const bool row = pane->layout.mode == SULFUR_PANE_LAYOUT_ROW;
+    const bool aligned = row
+        ? fabs(other.y - bounds.y) < tolerance && fabs(other.height - bounds.height) < tolerance &&
+            fabs(bounds.x - other.x - other.width - pane->layout.gap) < tolerance
+        : fabs(other.x - bounds.x) < tolerance && fabs(other.width - bounds.width) < tolerance &&
+            fabs(bounds.y - other.y - other.height - pane->layout.gap) < tolerance;
+    if (aligned) {
+        button->joined_before = true;
+        ((sulfur_ui_button *)previous)->joined_after = true;
+    }
+}
+
 static sulfur_status button_activate(sulfur_ui_control *control,
     sulfur_ui_activation_source source, uint64_t timestamp)
 {
@@ -161,16 +230,17 @@ static sulfur_status button_activate(sulfur_ui_control *control,
     if (!control->enabled || !control->visible) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    if (button->toggle) {
-        button->selected = !button->selected;
-        sulfur_ui_mark_dirty(context);
-        sulfur_status status = sulfur_ui_queue(context, control,
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    if (control->selection_group != NULL) {
+        status = sulfur_ui_selection_activate(control, source, timestamp, true);
+    } else if (button->toggle) {
+        control->standalone_selected = !control->standalone_selected;
+        sulfur_ui_control_redraw(control);
+        status = sulfur_ui_queue(context, control,
             SULFUR_UI_SELECTED_CHANGED, source, timestamp);
-        if (status != SULFUR_STATUS_SUCCESS) {
-            return status;
-        }
     }
-    return sulfur_ui_queue(context, control, SULFUR_UI_ACTIVATED, source, timestamp);
+    return status == SULFUR_STATUS_SUCCESS
+        ? sulfur_ui_queue(context, control, SULFUR_UI_ACTIVATED, source, timestamp) : status;
 }
 
 static void sulfur_ui_stop_repeat(sulfur_ui_button *button);
@@ -233,13 +303,23 @@ sulfur_status sulfur_ui_button_set_repeat(sulfur_ui_button *button,
 
 sulfur_status sulfur_ui_button_set_selected(sulfur_ui_button *button, bool selected)
 {
-    if (button == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
-    if (button->selected == selected) return SULFUR_STATUS_SUCCESS;
-    button->selected = selected;
-    sulfur_ui_mark_dirty(button->control.context);
-    sulfur_status status = sulfur_ui_queue(button->control.context, &button->control,
+    sulfur_ui_control *control = sulfur_ui_button_control(button);
+    if (control == NULL || control->destroying) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (sulfur_ui_selection_contains(control) == selected) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    sulfur_ui_selection_group *group = control->selection_group;
+    if (group != NULL) {
+        return selected ? sulfur_ui_selection_group_select(group, control->id, true)
+            : sulfur_ui_selection_group_clear(group, true);
+    }
+    control->standalone_selected = selected;
+    sulfur_ui_control_redraw(control);
+    sulfur_status status = sulfur_ui_queue(control->context, control,
         SULFUR_UI_SELECTED_CHANGED, SULFUR_UI_SOURCE_PROGRAMMATIC, 0U);
-    sulfur_ui_notify_dirty(button->control.context);
+    sulfur_ui_notify_dirty(control->context);
     return status;
 }
 
@@ -263,7 +343,7 @@ sulfur_status sulfur_ui_button_get_state(const sulfur_ui_button *button,
         .focus_visible = button->control.focus_visible,
         .enabled = button->control.enabled,
         .visible = button->control.visible,
-        .selected = button->selected,
+        .selected = sulfur_ui_selection_contains(&button->control),
         .default_action = button->default_action,
     };
     return SULFUR_STATUS_SUCCESS;
@@ -278,7 +358,8 @@ sulfur_status sulfur_ui_button_measure(const sulfur_ui_button *button,
 static sulfur_status button_measure(const sulfur_ui_control *control, double *width, double *height)
 {
     const sulfur_ui_button *button = (const sulfur_ui_button *)control;
-    sulfur_ui_visual state = sulfur_ui_control_visual(control, button->press.pressed, button->selected);
+    sulfur_ui_visual state = sulfur_ui_control_visual(control, button->press.pressed,
+        sulfur_ui_selection_contains(control));
     if (control->layout_parent != NULL) {
         state = (sulfur_ui_visual){.enabled = true};
     }
@@ -400,16 +481,69 @@ sulfur_status sulfur_ui_button_invalidate_skin(sulfur_ui_button *button)
     return SULFUR_STATUS_SUCCESS;
 }
 
+static sulfur_status fill_button_shape(sulfur_graphics_target *target, sulfur_ui_rect bounds,
+    float radius, sulfur_graphics_color color, bool row, bool before, bool after)
+{
+    float clip[4];
+    if (before || after) {
+        sulfur_status status = sulfur_graphics_get_clip(target, clip, clip + 1, clip + 2, clip + 3);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+        float joined_clip[4] = {clip[0], clip[1], clip[2], clip[3]};
+        size_t axis = row ? 0 : 1;
+        double *position = row ? &bounds.x : &bounds.y;
+        double *length = row ? &bounds.width : &bounds.height;
+        float start = before ? fmaxf(clip[axis], (float)*position) : clip[axis];
+        float end = clip[axis] + clip[axis + 2];
+        if (after) {
+            end = fminf(end, (float)(*position + *length));
+        }
+        if (end <= start) {
+            return SULFUR_STATUS_SUCCESS;
+        }
+        joined_clip[axis] = start;
+        joined_clip[axis + 2] = end - start;
+        status = sulfur_graphics_set_clip(target, joined_clip[0], joined_clip[1], joined_clip[2], joined_clip[3]);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+        double extension = radius + 1.0;
+        if (before) {
+            *position -= extension;
+            *length += extension;
+        }
+        if (after) {
+            *length += extension;
+        }
+    }
+    sulfur_status status = sulfur_graphics_fill_rounded_rect(target, (float)bounds.x,
+        (float)bounds.y, (float)bounds.width, (float)bounds.height, radius, color);
+    if (before || after) {
+        sulfur_status restored = sulfur_graphics_set_clip(target, clip[0], clip[1], clip[2], clip[3]);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = restored;
+        }
+    }
+    return status;
+}
+
 static sulfur_status button_render(sulfur_ui_control *control,
     sulfur_graphics_target *target, double scale)
 {
     sulfur_ui_button *button = (sulfur_ui_button *)control;
-    sulfur_ui_visual state = sulfur_ui_control_visual(control, button->press.pressed, button->selected);
+    sulfur_ui_visual state = sulfur_ui_control_visual(control, button->press.pressed,
+        sulfur_ui_selection_contains(control));
     sulfur_ui_style_values values = {0};
     sulfur_ui_style_resolve(button->control.context->theme,
         &button->style, &state, &values);
     sulfur_ui_rect bounds = button->control.bounds;
     if (bounds.width <= 0.0 || bounds.height <= 0.0) return SULFUR_STATUS_SUCCESS;
+    const sulfur_pane *pane = control->layout_parent;
+    bool connected = pane != NULL && pane->buttons_connected && (button->joined_before || button->joined_after);
+    bool before = connected && button->joined_before;
+    bool after = connected && button->joined_after;
+    bool row = connected && pane->layout.mode == SULFUR_PANE_LAYOUT_ROW;
     sulfur_status status = SULFUR_STATUS_SUCCESS;
     sulfur_ui_skin *skin = sulfur_ui_skin_active(&state, button->skins);
     if (skin == NULL) {
@@ -419,15 +553,14 @@ static sulfur_status button_render(sulfur_ui_control *control,
         background.alpha *= (float)values.opacity;
         float radius = (float)fmin(values.radius,
             fmin(bounds.width, bounds.height) * 0.5);
-        status = sulfur_graphics_fill_rounded_rect(target, (float)bounds.x,
-            (float)bounds.y, (float)bounds.width, (float)bounds.height,
-            radius, border);
-        if (status == SULFUR_STATUS_SUCCESS && bounds.width > 2.0 &&
-            bounds.height > 2.0) {
-            status = sulfur_graphics_fill_rounded_rect(target,
-                (float)(bounds.x + 1.0), (float)(bounds.y + 1.0),
-                (float)(bounds.width - 2.0), (float)(bounds.height - 2.0),
-                fmaxf(0.0f, radius - 1.0f), background);
+        status = fill_button_shape(target, bounds, radius, border, row, before, after);
+        double leading = before && pane->layout.gap == 0.0 ? 0.0 : 1.0;
+        double left = row ? leading : 1.0, top = row ? 1.0 : leading;
+        sulfur_ui_rect inner = {bounds.x + left, bounds.y + top,
+            bounds.width - left - 1.0, bounds.height - top - 1.0};
+        if (status == SULFUR_STATUS_SUCCESS && inner.width > 0.0 && inner.height > 0.0) {
+            status = fill_button_shape(target, inner, fmaxf(0.0f, radius - 1.0f),
+                background, row, before, after);
         }
     } else {
         status = sulfur_ui_skin_draw(button->control.context, skin, bounds, target, scale,
@@ -456,6 +589,11 @@ static sulfur_status button_render(sulfur_ui_control *control,
             status = sulfur_ui_skin_draw(button->control.context, focus,
                 bounds, target, scale,
                 (sulfur_graphics_color){1.0f, 1.0f, 1.0f, 1.0f});
+        } else if (connected) {
+            double inset = fmin(values.focus_width + 1.0, fmin(bounds.width, bounds.height) * 0.5);
+            status = sulfur_graphics_stroke_rect(target, (float)(bounds.x + inset), (float)(bounds.y + inset),
+                (float)(bounds.width - 2.0 * inset), (float)(bounds.height - 2.0 * inset),
+                (float)fmin(values.focus_width, inset), values.focus);
         } else {
             status = sulfur_graphics_stroke_rect(target,
                 (float)(bounds.x - values.focus_width),
@@ -506,7 +644,7 @@ static void button_accessibility(const sulfur_ui_control *control, sulfur_ui_acc
     if (info->name == NULL) {
         info->name = button->content.text;
     }
-    info->selected = button->selected;
+    info->selected = sulfur_ui_selection_contains(control);
 }
 
 static bool button_is_default(const sulfur_ui_control *control)

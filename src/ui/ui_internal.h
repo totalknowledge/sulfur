@@ -242,7 +242,8 @@ struct sulfur_ui_button {
     sulfur_ui_skin skins[SULFUR_UI_VISUAL_STATE_COUNT];
     sulfur_ui_skin overlays[SULFUR_UI_VISUAL_STATE_COUNT];
     sulfur_ui_press press;
-    bool selected;
+    bool joined_before;
+    bool joined_after;
     bool toggle;
     bool default_action;
     bool repeated;
@@ -471,6 +472,8 @@ sulfur_status sulfur_ui_binary_interact(sulfur_ui_control *control,
 sulfur_status sulfur_ui_binary_render(sulfur_ui_control *control, sulfur_graphics_target *target,
     double scale, bool selected, sulfur_ui_indicator_draw_fn draw_indicator);
 void sulfur_ui_control_redraw(sulfur_ui_control *control);
+void sulfur_ui_button_arrange(sulfur_ui_button *button, sulfur_layout_rect bounds,
+    sulfur_ui_control *previous_in_line);
 bool sulfur_ui_selection_scope_allows(const sulfur_ui_control *control, const sulfur_ui_modal *modal);
 void sulfur_ui_control_location_changed(sulfur_ui_control *control);
 void sulfur_ui_selection_unlink(sulfur_ui_control *control);

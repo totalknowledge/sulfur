@@ -3,6 +3,7 @@
 
 #include <sulfur/format/svg.h>
 #include <sulfur/ui/control.h>
+#include <sulfur/ui/selection_group.h>
 #include <sulfur/ui/style.h>
 
 #ifdef __cplusplus
@@ -47,6 +48,9 @@ sulfur_status sulfur_ui_button_set_visible(sulfur_ui_button *button, bool visibl
 sulfur_status sulfur_ui_button_set_bounds(sulfur_ui_button *button,
                                            sulfur_ui_rect bounds);
 sulfur_status sulfur_ui_button_set_toggle(sulfur_ui_button *button, bool toggle);
+sulfur_status sulfur_ui_button_set_group(sulfur_ui_button *button, sulfur_ui_selection_group *group);
+sulfur_ui_selection_group *sulfur_ui_button_get_group(const sulfur_ui_button *button);
+sulfur_status sulfur_ui_pane_set_buttons_connected(sulfur_pane *pane, bool connected);
 sulfur_status sulfur_ui_button_set_repeat(sulfur_ui_button *button,
     uint64_t delay_ns, uint64_t interval_ns);
 sulfur_status sulfur_ui_button_set_selected(sulfur_ui_button *button, bool selected);

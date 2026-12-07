@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "examples/graphics/geometry_gallery.h"
+#include "examples/graphics/showcase.h"
 #include "examples/window/managed_vert_spirv.h"
 #include "examples/window/managed_frag_spirv.h"
 #include "examples/window/vulkan_interop_frag_spirv.h"
@@ -553,6 +554,29 @@ static void test_scene_occurrence_shaders(void **state)
 
     sulfur_graphics_scene_renderer *renderer;
     assert_int_equal(sulfur_graphics_scene_renderer_create(context, instance, &renderer), SULFUR_STATUS_SUCCESS);
+    float packed[4][9] = {0};
+    for (size_t i = 0; i < 4; ++i) {
+        packed[i][0] = positions[i].x;
+        packed[i][1] = positions[i].y;
+        packed[i][2] = positions[i].z;
+        for (size_t channel = 3; channel < 7; ++channel) {
+            packed[i][channel] = 1.0f;
+        }
+    }
+    sulfur_buffer *vertex_buffer = NULL, *index_buffer = NULL;
+    const uint64_t offset = sizeof(uint32_t);
+    assert_int_equal(sulfur_graphics_buffer_create(context, &(sulfur_buffer_desc){.size = offset + sizeof packed,
+        .usage = SULFUR_BUFFER_VERTEX | SULFUR_BUFFER_STORAGE}, &vertex_buffer), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_buffer_create(context, &(sulfur_buffer_desc){.size = offset + sizeof indices,
+        .usage = SULFUR_BUFFER_INDEX | SULFUR_BUFFER_STORAGE}, &index_buffer), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_buffer_write(vertex_buffer, offset, packed, sizeof packed), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_buffer_write(index_buffer, offset, indices, sizeof indices), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_scene_renderer_set_mesh_buffers(renderer, shared_mesh,
+        &(sulfur_graphics_geometry_buffers){.vertices = vertex_buffer, .indices = index_buffer,
+            .vertex_offset = offset, .index_offset = offset, .vertex_count = 4U, .index_count = 6U,
+            .topology = SULFUR_GRAPHICS_TRIANGLES, .bounds = {{-.2f, -.3f, .5f}, {.2f, .3f, .5f}}}), SULFUR_STATUS_SUCCESS);
+    sulfur_buffer_destroy(index_buffer);
+    sulfur_buffer_destroy(vertex_buffer);
     assert_int_equal(sulfur_graphics_scene_renderer_set_occurrence_shader(renderer, UINT32_MAX, 0, &red_material),
         SULFUR_STATUS_INVALID_ARGUMENT);
     assert_int_equal(sulfur_graphics_scene_renderer_set_occurrence_shader(renderer, occurrences[2], 1, &red_material),
@@ -621,6 +645,59 @@ static void test_scene_occurrence_shaders(void **state)
     sulfur_scene_destroy(scene);
 }
 
+static void test_shader_resources(void **state)
+{
+    (void)state;
+    enum { WIDTH = 320, HEIGHT = 240 };
+    showcase_frame frame = {.width = WIDTH, .height = HEIGHT};
+    sulfur_status status = sulfur_graphics_context_create(&frame.graphics);
+    if (status == SULFUR_STATUS_NO_VULKAN_IMPLEMENTATION || status == SULFUR_STATUS_NO_PHYSICAL_DEVICES ||
+        status == SULFUR_STATUS_UNSUPPORTED_VULKAN_VERSION) {
+        skip();
+    }
+    assert_int_equal(status, SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_offscreen_target_create(frame.graphics, WIDTH, HEIGHT, &frame.target),
+        SULFUR_STATUS_SUCCESS);
+    void *demo = NULL;
+    assert_int_equal(showcase_shader_resources.open(&frame, 0U, &demo), SULFUR_STATUS_SUCCESS);
+    sulfur_device *device = NULL;
+    assert_int_equal(sulfur_graphics_get_device(frame.graphics, &device), SULFUR_STATUS_SUCCESS);
+    uint8_t pixels[WIDTH * HEIGHT * 4];
+    for (uint32_t number = 0; number < 2U; ++number) {
+        frame.elapsed = number == 0U ? 0.0 : 1.5707963267948966;
+        sulfur_memory_stats before, after;
+        assert_int_equal(sulfur_device_memory_stats(device, &before), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(showcase_shader_resources.prepare(demo, &frame), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_graphics_begin(frame.target, WIDTH, HEIGHT, 1U), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(showcase_shader_resources.draw(demo, &frame), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_graphics_end(frame.target), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_device_memory_stats(device, &after), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(after.same_device_copied_bytes, before.same_device_copied_bytes);
+        assert_int_equal(after.cross_device_copied_bytes, before.cross_device_copied_bytes);
+        assert_int_equal(after.downloaded_bytes, before.downloaded_bytes);
+        assert_int_equal(sulfur_graphics_target_read_rgba8(frame.target, pixels, sizeof pixels), SULFUR_STATUS_SUCCESS);
+        const uint8_t *background = pixels;
+        const uint8_t *first_instance = pixels + (113U * WIDTH + 68U) * 4U;
+        const uint8_t *second_instance = pixels + (164U * WIDTH + 158U) * 4U;
+        const uint8_t *moving_edge = pixels + (157U * WIDTH + 119U) * 4U;
+        const uint8_t *texture_edge = pixels + (94U * WIDTH + 215U) * 4U;
+        const uint8_t *texture_center = pixels + (122U * WIDTH + 244U) * 4U;
+        assert_true(first_instance[1] > background[1] + 35U);
+        assert_true(second_instance[1] > background[1] + 35U);
+        if (number == 0U) {
+            assert_true(moving_edge[1] > background[1] + 35U);
+        } else {
+            assert_memory_equal(moving_edge, background, 4U);
+        }
+        assert_true(texture_edge[2] > texture_edge[0] + 35U);
+        assert_true(texture_center[0] > texture_center[2] + 35U);
+    }
+    assert_int_equal(showcase_shader_resources.prepare(demo, &frame), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(showcase_shader_resources.close(demo), SULFUR_STATUS_SUCCESS);
+    sulfur_graphics_target_destroy(frame.target);
+    assert_int_equal(sulfur_graphics_context_destroy(frame.graphics), SULFUR_STATUS_SUCCESS);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -631,6 +708,7 @@ int main(void)
         cmocka_unit_test(test_runtime_extrusion_render),
         cmocka_unit_test(test_managed_shaders),
         cmocka_unit_test(test_scene_occurrence_shaders),
+        cmocka_unit_test(test_shader_resources),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

@@ -1336,6 +1336,18 @@ lifetime of remaining groups and controls. A pane move that would split a group
 across modal scopes is rejected. A scope change caused by removing or destroying
 a pane detaches any member whose new scope differs from its peers.
 
+Ordinary buttons can join the same groups with `sulfur_ui_button_set_group`.
+Use `sulfur_ui_button_set_selected` or the group API for a programmatic change.
+Group changes use `sulfur_ui_selection_event_type`. Standalone toggle buttons
+continue to emit `SULFUR_UI_SELECTED_CHANGED`.
+
+Enable connected button styling on a row or column pane with
+`sulfur_ui_pane_set_buttons_connected`. The pane's gap sets the spacing. A zero
+gap shares one border between aligned neighbors. The pane's stretch and fill
+settings size and align its buttons. Each visible run resolves its ends from
+the current pane layout, including when a row wraps. Selection group membership
+and connected styling can be configured independently.
+
 A group uses its first registered member's navigation position as one Tab stop.
 Focus enters at the selected eligible member or at the first eligible member in
 registration order. Shift+Tab moves in reverse order. Arrow navigation follows
@@ -1563,6 +1575,38 @@ and UV to fragment locations 0 and 1. The default post-process vertex shader
 generates a full-viewport triangle with `gl_VertexIndex`. Fragment shaders write
 color at location 0. Declare one combined `sampler2D` at binding 0 of each set
 from zero through `texture_count - 1`, up to four textures.
+
+Use `sulfur_graphics_buffer_create` with a Graphics context that has a target to
+allocate a Memory buffer on the rendering device. Combine the usage flags for
+every consumer. `sulfur_graphics_geometry_create_from_buffers` takes retained
+vertex and optional index or indirect buffer ranges. Use the existing packed
+`SULFUR_GRAPHICS_VERTEX_*` layout and unsigned 32-bit indices. Indirect records
+contain unsigned 32-bit vertex or index count, instance count, and first vertex
+or index, then a signed 32-bit vertex offset for indexed draws, and a zero first
+instance. Supply bounds that enclose shader-produced vertices across updates.
+
+Use `sulfur_graphics_shader_create_with_buffers` to bind retained uniform or
+storage ranges for vertex and fragment reads. Declare those bindings in the
+descriptor set immediately after the shader's texture sets. Use
+`sulfur_graphics_mesh_create_from_buffers` or `sulfur_graphics_mesh_set_geometry_buffers`
+to bind compatible vertex and index ranges. Use `sulfur_graphics_scene_renderer_set_mesh_buffers`
+with the scene mesh resource ID to apply the ranges to its occurrences. Mesh
+sections keep their original index ranges. Set the binding before preparing
+deformers that use it. Automatic deformation uses the resident shader path for
+shared vertices.
+
+Create application compute shaders with `sulfur_graphics_compute_shader_create`.
+Declare storage and uniform buffers in descriptor set 0 and sampled or storage
+images in set 1. `sulfur_graphics_storage_texture_create` allocates a linear
+RGBA8 or RGBA32F texture that a shader can write and Graphics can sample. The
+first write defines its contents. A completed offscreen target can supply a
+sampled input. Graphics schedules `sulfur_graphics_shader_dispatch_compute`,
+retains its resources, and resolves pending shader work before drawing dependent
+frames. Use `sulfur_graphics_shader_wait` when the application needs completion
+before doing other work. Buffer-only workloads can use the existing automatic
+placement and copy-back path on a different device. Shared image dispatches use
+the Graphics device and whole textures. See
+`bazel run //examples/graphics:showcase -- --demo shader_resources`.
 
 Both stages share this 128-byte push-constant layout.
 

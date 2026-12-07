@@ -126,7 +126,7 @@ cc_library(
     name = "showcase_headers",
     hdrs = ["showcase.h"],
     deps = ["//:sulfur_graphics", "//:sulfur_window"],
-    visibility = ["//examples/window:__pkg__"],
+    visibility = ["//examples/window:__pkg__", "//tests/integration/graphics:__pkg__"],
 )
 
 cc_binary(
@@ -135,7 +135,8 @@ cc_binary(
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     linkopts = ["-lm"],
     deps = [
-        ":showcase_headers", "//examples/window:showcase_demos", "//:sulfur", "//:sulfur_animation",
+        ":showcase_headers", "//examples/window:showcase_demos", "//examples/window:shader_resources_demo",
+        "//:sulfur", "//:sulfur_animation",
         "//:sulfur_event", "//:sulfur_format_visual", "//:sulfur_graphics_scene",
         "//:sulfur_input", "//:sulfur_math_native", "//:sulfur_scene", "//:sulfur_ui",
         "//tests/integration:visual_options",

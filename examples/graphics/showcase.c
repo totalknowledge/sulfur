@@ -44,6 +44,7 @@ static const showcase_entry entries[] = {
     {"window", "Native window", "Inspect decorations and scaling. F toggles fullscreen, M maximizes and N minimizes.", &showcase_window, 0, false},
     {"vulkan_interop", "Native Vulkan interoperability", "Record a custom Vulkan pipeline against Sulfur-managed geometry.", &showcase_native, 0, true},
     {"physics_3d", "Rigid bodies in 3D", "Watch angular motion and contact resolution as crates land.", &showcase_spatial, 1, true},
+    {"shader_resources", "Shader resources", "Generate geometry, instance transforms and texture pixels in place across frames.", &showcase_shader_resources, 0, true},
 };
 
 enum { GRAPHICS_DEMO_COUNT = 7, DEMO_COUNT = sizeof(entries) / sizeof(*entries) };

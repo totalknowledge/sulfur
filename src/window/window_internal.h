@@ -24,7 +24,7 @@ typedef struct sulfur_pane_layout_metrics {
 typedef struct sulfur_pane_control_ops {
     sulfur_status (*measure)(void *control, sulfur_pane_layout_metrics *metrics);
     sulfur_status (*height_for_width)(void *control, double width, double *height);
-    void (*arrange)(void *control, sulfur_layout_rect bounds);
+    void (*arrange)(void *control, sulfur_layout_rect bounds, sulfur_ui_control *previous_in_line);
     void (*attach)(void *control, sulfur_pane *parent);
     bool (*allows_parent)(const void *control, const sulfur_pane *parent);
     void (*location_changed)(void *control);
@@ -96,6 +96,7 @@ struct sulfur_pane {
     double measured_width, measured_height;
     bool has_layout, layout_dirty, measurement_dirty, has_appearance;
     bool measure_scroll_content;
+    bool buttons_connected;
     sulfur_graphics_target *virtual_target;
     sulfur_graphics_target *buffer_target;
     sulfur_graphics_geometry *buffer_quad;

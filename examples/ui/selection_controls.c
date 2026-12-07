@@ -6,7 +6,7 @@
 #include <linux/input-event-codes.h>
 #include <stdio.h>
 
-enum { demo_width = 780, demo_height = 460 };
+enum { demo_width = 780, demo_height = 580 };
 
 typedef struct gallery {
     sulfur_window *window;
@@ -15,7 +15,7 @@ typedef struct gallery {
     uint64_t window_id;
     sulfur_ui_context *ui;
     sulfur_pane *root;
-    sulfur_pane *owned_panes[8];
+    sulfur_pane *owned_panes[10];
     size_t pane_count;
     sulfur_pane *radio_panel;
     sulfur_pane *switch_panel;
@@ -159,11 +159,48 @@ static void setup(gallery *demo)
         .mode = SULFUR_PANE_LAYOUT_ROW, .gap = 6, .line_gap = 6, .wrap = true,
     };
     sulfur_pane *actions = add_pane(demo, demo->root, row, (sulfur_layout_item){0});
-    const char *labels[] = {"Light / dark", "Choose Detail", "Clear optional", "Add / remove Draft",
-        "Toggle both", "Controller step", "Open modal"};
-    for (size_t i = 0U; i < sizeof labels / sizeof labels[0]; ++i) {
+    const char *labels[] = {NULL, "Choose Detail", "Clear optional", "Add / remove Draft",
+        "Toggle both", "Controller step"};
+    for (size_t i = 1U; i < sizeof labels / sizeof labels[0]; ++i) {
         demo->actions[i] = add_button(demo, actions, labels[i], 0.0);
     }
+    keep(demo, sulfur_svg_load_memory(artwork, sizeof artwork - 1U, &demo->icon));
+    add_button(demo, demo->root, "Connected buttons", 19.0);
+    sulfur_pane *connected = add_pane(demo, demo->root, (sulfur_pane_layout){
+        .mode = SULFUR_PANE_LAYOUT_ROW, .gap = 18, .line_gap = 8, .wrap = true,
+    }, (sulfur_layout_item){0});
+    sulfur_pane *views = add_pane(demo, connected, (sulfur_pane_layout){
+        .mode = SULFUR_PANE_LAYOUT_ROW, .vertical = SULFUR_LAYOUT_STRETCH_Y,
+    }, (sulfur_layout_item){0});
+    sulfur_pane *options = add_pane(demo, connected, (sulfur_pane_layout){
+        .mode = SULFUR_PANE_LAYOUT_ROW, .vertical = SULFUR_LAYOUT_STRETCH_Y, .gap = 3,
+    }, (sulfur_layout_item){0});
+    sulfur_pane *commands = add_pane(demo, connected, (sulfur_pane_layout){
+        .mode = SULFUR_PANE_LAYOUT_COLUMN, .horizontal = SULFUR_LAYOUT_STRETCH_X,
+    }, (sulfur_layout_item){0});
+    keep(demo, sulfur_ui_pane_set_buttons_connected(views, true));
+    keep(demo, sulfur_ui_pane_set_buttons_connected(options, true));
+    keep(demo, sulfur_ui_pane_set_buttons_connected(commands, true));
+    sulfur_ui_selection_group *view_group = NULL;
+    keep(demo, sulfur_ui_selection_group_create(demo->ui, &view_group));
+    keep(demo, sulfur_ui_selection_group_set_navigation(view_group, SULFUR_UI_SELECTION_ARROWS_HORIZONTAL, true));
+    keep(demo, sulfur_ui_selection_group_add(view_group, add_button(demo, views, "List", 0.0)));
+    sulfur_ui_control *grid = add_button(demo, views, "Grid", 0.0);
+    keep(demo, sulfur_ui_selection_group_add(view_group, grid));
+    keep(demo, sulfur_ui_control_set_svg_icon(grid, demo->icon, 15, 15));
+    keep(demo, sulfur_ui_control_set_content_layout(grid, SULFUR_UI_CONTENT_IMAGE_BEFORE_TEXT));
+    keep(demo, sulfur_ui_selection_group_add(view_group, add_button(demo, views, "Cards", 0.0)));
+    const char *option_labels[] = {"Labels", "Guides"};
+    for (size_t i = 0; i < sizeof option_labels / sizeof option_labels[0]; ++i) {
+        sulfur_ui_button *toggle = NULL;
+        keep(demo, sulfur_ui_button_create(demo->ui, &toggle));
+        add_control(demo, options, sulfur_ui_button_control(toggle), option_labels[i]);
+        keep(demo, sulfur_ui_button_set_toggle(toggle, true));
+        keep(demo, sulfur_ui_button_set_selected(toggle, i == 0));
+    }
+    demo->actions[ACTION_THEME] = add_button(demo, commands, "Light / dark", 0.0);
+    demo->actions[ACTION_MODAL] = add_button(demo, commands, "Open modal", 0.0);
+
     sulfur_pane *sections = add_pane(demo, demo->root, (sulfur_pane_layout){
         .mode = SULFUR_PANE_LAYOUT_ROW, .gap = 12, .vertical = SULFUR_LAYOUT_STRETCH_Y,
     }, (sulfur_layout_item){0});
@@ -174,7 +211,6 @@ static void setup(gallery *demo)
     sulfur_layout_item split = {.width = {SULFUR_LAYOUT_SIZE_FILL, 1.0}};
     demo->radio_panel = add_pane(demo, sections, panel, split);
     demo->switch_panel = add_pane(demo, sections, panel, split);
-    keep(demo, sulfur_svg_load_memory(artwork, sizeof artwork - 1U, &demo->icon));
 
     add_button(demo, demo->radio_panel, "Radio buttons", 20.0);
     add_button(demo, demo->radio_panel, "View mode (required)", 14.0);
@@ -234,7 +270,7 @@ static void setup(gallery *demo)
     keep(demo, sulfur_ui_control_set_skin_svg(telemetry_control, &(sulfur_ui_artwork){
         .layer = SULFUR_UI_ARTWORK_THUMB, .element_id = "thumb", .sizing = SULFUR_UI_SKIN_COVER,
     }, demo->icon));
-    add_button(demo, demo->root, "Tab moves between controls. Arrows move within a radio group. Space activates.", 13.0);
+    add_button(demo, demo->root, "Tab moves between controls. Arrows move within a selection group. Space activates.", 13.0);
     demo->readout = add_button(demo, demo->root, "Waiting for a selection or switch change", 13.0);
 
     sulfur_pane *modal_pane = NULL;
@@ -308,10 +344,10 @@ static sulfur_event_flow selection_changed(const void *payload, void *user)
     const sulfur_ui_selection_event *event = payload;
     char line[128];
     if (event->selected_member_id != 0U) {
-        (void)snprintf(line, sizeof line, "Radio group %" PRIu64 " selected control %" PRIu64,
+        (void)snprintf(line, sizeof line, "Group %" PRIu64 " selected control %" PRIu64,
             event->group_id, event->selected_member_id);
     } else {
-        (void)snprintf(line, sizeof line, "Radio group %" PRIu64 " cleared", event->group_id);
+        (void)snprintf(line, sizeof line, "Group %" PRIu64 " cleared", event->group_id);
     }
     keep(demo, sulfur_ui_control_set_text(demo->readout, line));
     puts(line);

@@ -278,6 +278,18 @@ static void check_primary(void)
     assert(sulfur_ui_radio_button_is_selected(radio));
     assert(sulfur_ui_selection_group_selected(selection_group) ==
         sulfur_ui_control_id(sulfur_ui_radio_button_control(radio)));
+    assert(sulfur_ui_button_set_group(button, selection_group) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_ui_button_get_group(button) == selection_group);
+    assert(sulfur_ui_button_set_selected(button, true) == SULFUR_STATUS_SUCCESS);
+    assert(!sulfur_ui_radio_button_is_selected(radio));
+    assert(sulfur_ui_button_get_state(button, &button_state) == SULFUR_STATUS_SUCCESS && button_state.selected);
+    sulfur_pane *button_row = NULL;
+    assert(sulfur_pane_create_detached(&button_row) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_pane_set_layout(button_row, &(sulfur_pane_layout){.mode = SULFUR_PANE_LAYOUT_ROW}) ==
+        SULFUR_STATUS_SUCCESS);
+    assert(sulfur_ui_pane_set_buttons_connected(button_row, true) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_pane_insert_control(button_row, sulfur_ui_button_control(button), 0U,
+        &(sulfur_layout_item){0}) == SULFUR_STATUS_SUCCESS);
     assert(sulfur_ui_switch_create(ui, &toggle) == SULFUR_STATUS_SUCCESS);
     assert(sulfur_ui_switch_set_value(toggle, true, true) == SULFUR_STATUS_SUCCESS);
     assert(sulfur_ui_switch_get_value(toggle));
@@ -324,6 +336,7 @@ static void check_primary(void)
     assert(sulfur_ui_progress_create(ui, &progress) == SULFUR_STATUS_SUCCESS);
     assert(sulfur_ui_progress_set_value(progress, 25) == SULFUR_STATUS_SUCCESS);
     sulfur_ui_context_destroy(ui);
+    sulfur_pane_destroy(button_row);
     sulfur_visual_destroy(artwork);
     assert(sulfur_pane_get_parent(tab_page) == NULL);
     sulfur_pane_destroy(tab_page);
@@ -464,8 +477,25 @@ static void check_graphics(void)
     assert(sulfur_graphics_context_create(&graphics) == SULFUR_STATUS_SUCCESS);
     sulfur_graphics_shader *shader = NULL;
     assert(sulfur_graphics_shader_create(graphics, NULL, &shader) == SULFUR_STATUS_INVALID_ARGUMENT);
+    assert(sulfur_graphics_compute_shader_create(graphics, NULL, &shader) == SULFUR_STATUS_INVALID_ARGUMENT);
     assert(sulfur_graphics_scene_renderer_set_occurrence_shader(NULL, 0, 0, NULL) == SULFUR_STATUS_INVALID_ARGUMENT);
     assert(sulfur_graphics_offscreen_target_create(graphics, 4, 4, &target) == SULFUR_STATUS_SUCCESS);
+    sulfur_graphics_texture *storage = NULL;
+    assert(sulfur_graphics_storage_texture_create(graphics, 4, 4, SULFUR_IMAGE_RGBA8, &storage) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_graphics_texture_destroy(storage) == SULFUR_STATUS_SUCCESS);
+    static const float vertices[][9] = {
+        {-1, -1, 0, 1, 0, 0, 1, 0, 0}, {1, -1, 0, 1, 0, 0, 1, 0, 0}, {0, 1, 0, 1, 0, 0, 1, 0, 0},
+    };
+    sulfur_buffer *buffer = NULL;
+    assert(sulfur_graphics_buffer_create(graphics, &(sulfur_buffer_desc){.size = sizeof vertices,
+        .usage = SULFUR_BUFFER_VERTEX | SULFUR_BUFFER_STORAGE}, &buffer) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_buffer_write(buffer, 0U, vertices, sizeof vertices) == SULFUR_STATUS_SUCCESS);
+    sulfur_graphics_geometry *geometry = NULL;
+    assert(sulfur_graphics_geometry_create_from_buffers(graphics, &(sulfur_graphics_geometry_buffers){
+        .vertices = buffer, .vertex_count = 3U, .topology = SULFUR_GRAPHICS_TRIANGLES,
+        .bounds = {{-1, -1, 0}, {1, 1, 0}},
+    }, &geometry) == SULFUR_STATUS_SUCCESS);
+    sulfur_buffer_destroy(buffer);
     sulfur_primitive_mesh *primitive = NULL;
     assert(sulfur_primitive_sphere(1.0f, 8U, 4U, NULL, &primitive) == SULFUR_STATUS_SUCCESS);
     sulfur_graphics_mesh *mesh = NULL;
@@ -474,6 +504,7 @@ static void check_graphics(void)
     assert(sulfur_graphics_mesh_destroy(mesh) == SULFUR_STATUS_SUCCESS);
     assert(sulfur_graphics_begin(target, 4, 4, 1) == SULFUR_STATUS_SUCCESS);
     assert(sulfur_graphics_clear(target, (sulfur_graphics_color){1, 0, 0, 1}) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_graphics_draw(target, geometry, (sulfur_graphics_color){1, 1, 1, 1}) == SULFUR_STATUS_SUCCESS);
     static const char markup[] = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 2 2'>"
         "<rect width='2' height='2' fill='red'/></svg>";
     sulfur_visual *visual = NULL;
@@ -487,6 +518,7 @@ static void check_graphics(void)
     for (size_t offset = 0; offset < sizeof(pixels); offset += 4) {
         assert(pixels[offset] == 255 && pixels[offset + 1] == 0 && pixels[offset + 2] == 0 && pixels[offset + 3] == 255);
     }
+    assert(sulfur_graphics_geometry_destroy(geometry) == SULFUR_STATUS_SUCCESS);
     sulfur_graphics_target_destroy(target);
     assert(sulfur_graphics_context_destroy(graphics) == SULFUR_STATUS_SUCCESS);
 }

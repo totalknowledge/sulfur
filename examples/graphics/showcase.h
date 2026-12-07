@@ -48,5 +48,6 @@ extern const showcase_demo showcase_polygons;
 extern const showcase_demo showcase_balls;
 extern const showcase_demo showcase_window;
 extern const showcase_demo showcase_native;
+extern const showcase_demo showcase_shader_resources;
 
 #endif

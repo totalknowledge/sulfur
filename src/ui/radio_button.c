@@ -149,9 +149,6 @@ static void radio_accessibility(const sulfur_ui_control *control, sulfur_ui_acce
         info->name = control->content->text;
     }
     info->selected = sulfur_ui_selection_contains(control);
-    info->group_id = sulfur_ui_selection_group_id(control->selection_group);
-    info->group_size = sulfur_ui_selection_group_count(control->selection_group);
-    info->position_in_group = sulfur_ui_selection_position(control);
 }
 
 static const sulfur_ui_control_ops radio_ops = {

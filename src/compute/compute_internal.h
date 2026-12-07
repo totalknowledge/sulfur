@@ -66,6 +66,17 @@ struct sulfur_compute_execution {
 
 sulfur_status sulfur_compute_prepare_on_device(sulfur_compute_program *program, sulfur_device *device,
     sulfur_compute_pipeline **pipeline);
+sulfur_status sulfur_compute_prepare_with_images(sulfur_compute_program *program, sulfur_device *device,
+    VkDescriptorSetLayout image_layout, sulfur_compute_pipeline **pipeline);
+
+typedef struct sulfur_compute_images {
+    VkDescriptorSet descriptors;
+    const VkImageMemoryBarrier *before, *after;
+    uint32_t count;
+} sulfur_compute_images;
+
+sulfur_status sulfur_compute_submit_with_images(sulfur_compute_pipeline *pipeline, const sulfur_compute_dispatch *dispatch,
+    const sulfur_compute_images *images, sulfur_compute_execution **execution);
 sulfur_status sulfur_scheduler_place_batch(const sulfur_compute_batch *batch, sulfur_device_place_fn place,
     void *user, sulfur_device **device);
 

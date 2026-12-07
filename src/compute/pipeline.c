@@ -115,8 +115,8 @@ sulfur_status sulfur_compute_prepare(sulfur_compute_program *program, sulfur_com
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_compute_prepare_on_device(sulfur_compute_program *program, sulfur_device *device,
-                                      sulfur_compute_pipeline **pipeline)
+sulfur_status sulfur_compute_prepare_with_images(sulfur_compute_program *program, sulfur_device *device,
+    VkDescriptorSetLayout image_layout, sulfur_compute_pipeline **pipeline)
 {
     if (program == NULL || device == NULL || pipeline == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -201,10 +201,11 @@ sulfur_status sulfur_compute_prepare_on_device(sulfur_compute_program *program, 
         .offset = 0U,
         .size = program->push_constant_size,
     };
+    const VkDescriptorSetLayout layouts[] = {created->descriptor_layout, image_layout};
     const VkPipelineLayoutCreateInfo layout_info = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
-        .setLayoutCount = 1U,
-        .pSetLayouts = &created->descriptor_layout,
+        .setLayoutCount = image_layout == VK_NULL_HANDLE ? 1U : 2U,
+        .pSetLayouts = layouts,
         .pushConstantRangeCount = program->push_constant_size != 0U ? 1U : 0U,
         .pPushConstantRanges = program->push_constant_size != 0U ? &push_range : NULL,
     };
@@ -261,6 +262,12 @@ sulfur_status sulfur_compute_prepare_on_device(sulfur_compute_program *program, 
     created->timestamp_period = limits->timestampPeriod;
     *pipeline = created;
     return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_compute_prepare_on_device(sulfur_compute_program *program, sulfur_device *device,
+    sulfur_compute_pipeline **pipeline)
+{
+    return sulfur_compute_prepare_with_images(program, device, VK_NULL_HANDLE, pipeline);
 }
 
 sulfur_status sulfur_compute_pipeline_destroy(sulfur_compute_pipeline *pipeline)

@@ -138,9 +138,12 @@ static sulfur_status height_for_width(void *object, double width, double *height
         : control->ops->height_for_width(control, width, height);
 }
 
-static void place_layout_control(void *object, sulfur_layout_rect bounds)
+static void place_layout_control(void *object, sulfur_layout_rect bounds, sulfur_ui_control *previous_in_line)
 {
     sulfur_ui_control *control = object;
+    if (control->role == SULFUR_UI_ROLE_BUTTON) {
+        sulfur_ui_button_arrange((sulfur_ui_button *)control, bounds, previous_in_line);
+    }
     if (control->bounds.x != bounds.x || control->bounds.y != bounds.y ||
         control->bounds.width != bounds.width || control->bounds.height != bounds.height) {
         control->bounds = (sulfur_ui_rect){bounds.x, bounds.y, bounds.width, bounds.height};
@@ -161,6 +164,11 @@ static void attach_layout_control(void *object, sulfur_pane *pane)
         ++control->context->layout_control_count;
     }
     control->layout_parent = pane;
+    if (control->role == SULFUR_UI_ROLE_BUTTON) {
+        sulfur_ui_button *button = (sulfur_ui_button *)control;
+        button->joined_before = false;
+        button->joined_after = false;
+    }
     control->layout_measure_valid = false;
     sulfur_ui_mark_dirty(control->context);
 }
@@ -773,6 +781,9 @@ sulfur_status sulfur_ui_control_get_accessibility(const sulfur_ui_control *contr
         .enabled = control->enabled,
         .visible = sulfur_ui_control_visible(control),
         .focused = control->focused,
+        .group_id = sulfur_ui_selection_group_id(control->selection_group),
+        .group_size = sulfur_ui_selection_group_count(control->selection_group),
+        .position_in_group = sulfur_ui_selection_position(control),
         .can_activate = control->ops->activate != NULL && control->accepts_input &&
             control->enabled && control->visible,
     };

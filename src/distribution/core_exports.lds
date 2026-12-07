@@ -95,7 +95,12 @@
     open_asset;
     sulfur_buffer_create_budgeted;
     sulfur_buffer_create_on_device;
+    sulfur_buffer_range_valid;
+    sulfur_buffer_release_graphics;
+    sulfur_buffer_retain_graphics;
     sulfur_compute_prepare_on_device;
+    sulfur_compute_prepare_with_images;
+    sulfur_compute_submit_with_images;
     sulfur_data_uri_decode;
     sulfur_device_allocate_memory;
     sulfur_device_can_present;
@@ -106,6 +111,7 @@
     sulfur_device_queue_submit;
     sulfur_device_queue_wait_idle;
     sulfur_device_reuse_graphics;
+    sulfur_device_shares_queue;
     sulfur_device_wait_fences;
     sulfur_extension_available;
     sulfur_embed_copy_source;

@@ -999,7 +999,7 @@ static sulfur_status prepare_mesh_sections(sulfur_graphics_mesh *mesh, const sul
 
 static sulfur_status mesh_create(sulfur_graphics_context *context,
     const sulfur_mesh_asset *asset, sulfur_graphics_mesh *image_owner, sulfur_graphics_mesh *const *candidates,
-    uint32_t candidate_count, sulfur_graphics_mesh **out)
+    uint32_t candidate_count, const sulfur_graphics_geometry_buffers *buffers, sulfur_graphics_mesh **out)
 {
     if (out == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -1042,7 +1042,7 @@ static sulfur_status mesh_create(sulfur_graphics_context *context,
             return SULFUR_STATUS_ALLOCATION_FAILED;
         }
     }
-    sulfur_status status = sulfur_graphics_geometry_create_mesh(context, asset, &mesh->geometry);
+    sulfur_status status = sulfur_graphics_geometry_create_mesh(context, asset, buffers, &mesh->geometry);
     if (status == SULFUR_STATUS_SUCCESS && image_owner == NULL) {
         status = upload_images(mesh,asset,candidates,candidate_count);
     }
@@ -1058,7 +1058,59 @@ static sulfur_status mesh_create(sulfur_graphics_context *context,
 sulfur_status sulfur_graphics_mesh_create(sulfur_graphics_context *context,
     const sulfur_mesh_asset *asset, sulfur_graphics_mesh **out)
 {
-    return mesh_create(context,asset,NULL,NULL,0U,out);
+    return mesh_create(context,asset,NULL,NULL,0U,NULL,out);
+}
+
+sulfur_status sulfur_graphics_mesh_create_from_buffers(sulfur_graphics_context *context,
+    const sulfur_mesh_asset *asset, const sulfur_graphics_geometry_buffers *buffers, sulfur_graphics_mesh **out)
+{
+    if (buffers == NULL) {
+        if (out != NULL) {
+            *out = NULL;
+        }
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    return mesh_create(context, asset, NULL, NULL, 0U, buffers, out);
+}
+
+sulfur_status sulfur_graphics_mesh_set_geometry_buffers(sulfur_graphics_mesh *mesh,
+    const sulfur_graphics_geometry_buffers *buffers)
+{
+    if (mesh == NULL || buffers == NULL || mesh->base != NULL || buffers->indirect != NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_graphics_geometry *geometry = mesh->geometry;
+    if (mesh->deformers != 0U || geometry->frame_references != 0U) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    if (buffers->vertex_count != geometry->vertex_count || buffers->index_count != geometry->index_count ||
+        buffers->topology != geometry->topology || buffers->has_normals != geometry->has_normals ||
+        buffers->has_texcoords != geometry->has_texcoords) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_graphics_geometry *replacement = NULL;
+    sulfur_status status = sulfur_graphics_geometry_create_from_buffers(mesh->context, buffers, &replacement);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    VkResult idle = sulfur_device_queue_wait_idle(mesh->context->device);
+    if (idle != VK_SUCCESS) {
+        sulfur_graphics_geometry_release_idle(replacement);
+        return sulfur_vk_status(idle);
+    }
+    replacement->vertices = geometry->vertices;
+    replacement->indices = geometry->indices;
+    replacement->shared_buffers = geometry->shared_buffers;
+    geometry->vertices = buffers->vertices;
+    geometry->indices = buffers->indices;
+    geometry->vertex_offset = buffers->vertex_offset;
+    geometry->index_offset = buffers->index_offset;
+    geometry->shared_buffers = true;
+    geometry->revision = replacement->revision;
+    memcpy(geometry->bounds_min, replacement->bounds_min, sizeof geometry->bounds_min);
+    memcpy(geometry->bounds_max, replacement->bounds_max, sizeof geometry->bounds_max);
+    sulfur_graphics_geometry_release_idle(replacement);
+    return SULFUR_STATUS_SUCCESS;
 }
 
 sulfur_status sulfur_graphics_mesh_create_from_primitive(sulfur_graphics_context *context,
@@ -1091,13 +1143,13 @@ sulfur_status sulfur_graphics_mesh_create_with_shared_images(sulfur_graphics_mes
         if (out != NULL) *out = NULL;
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    return mesh_create(owner->context,asset,owner,NULL,0U,out);
+    return mesh_create(owner->context,asset,owner,NULL,0U,NULL,out);
 }
 
 sulfur_status sulfur_graphics_mesh_create_reusing_images(sulfur_graphics_context *context,
     const sulfur_mesh_asset *asset, sulfur_graphics_mesh *const *candidates, uint32_t count, sulfur_graphics_mesh **out)
 {
-    return mesh_create(context,asset,NULL,candidates,count,out);
+    return mesh_create(context,asset,NULL,candidates,count,NULL,out);
 }
 
 static void release_mesh_sections(sulfur_graphics_mesh *mesh)
@@ -1119,7 +1171,7 @@ sulfur_status sulfur_graphics_mesh_update_attributes(sulfur_graphics_mesh *mesh,
     if (layout_changed && !replace_geometry) return SULFUR_STATUS_INVALID_ARGUMENT;
     if (replace_geometry) {
         sulfur_graphics_geometry *replacement = NULL;
-        sulfur_status status = sulfur_graphics_geometry_create_mesh(mesh->context,asset,&replacement);
+        sulfur_status status = sulfur_graphics_geometry_create_mesh(mesh->context,asset,NULL,&replacement);
         sulfur_graphics_mesh sections = {.context = mesh->context, .images = mesh->images,
             .image_count = mesh->image_count, .section_count = asset->section_count};
         if (status == SULFUR_STATUS_SUCCESS && layout_changed) {
@@ -1147,7 +1199,7 @@ sulfur_status sulfur_graphics_mesh_update_attributes(sulfur_graphics_mesh *mesh,
             mesh->reflection_count = sections.reflection_count;
             mesh->reflection_capacity = sections.reflection_capacity;
         }
-    } else {
+    } else if (!geometry->shared_buffers) {
         if (asset->vertex_count != geometry->vertex_count || asset->indices != mesh->source_indices ||
             (asset->normals != NULL) != geometry->has_normals) return SULFUR_STATUS_UNSUPPORTED;
         const size_t stride = (geometry->has_normals ? SULFUR_GRAPHICS_VERTEX_STRIDE :

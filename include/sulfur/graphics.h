@@ -7,6 +7,7 @@
 #include <sulfur/format/image.h>
 #include <sulfur/math/geometry.h>
 #include <sulfur/math/transform.h>
+#include <sulfur/memory.h>
 
 #include <vulkan/vulkan.h>
 
@@ -72,6 +73,17 @@ typedef struct sulfur_graphics_geometry_desc {
     uint32_t attribute_set_count;
     const sulfur_vec4f *tangents;
 } sulfur_graphics_geometry_desc;
+
+typedef struct sulfur_graphics_geometry_buffers {
+    sulfur_buffer *vertices;
+    sulfur_buffer *indices;
+    sulfur_buffer *indirect;
+    uint64_t vertex_offset, index_offset, indirect_offset;
+    uint32_t vertex_count, index_count;
+    sulfur_graphics_topology topology;
+    sulfur_aabbf bounds;
+    bool has_texcoords, has_normals;
+} sulfur_graphics_geometry_buffers;
 
 typedef enum sulfur_graphics_cull_mode {
     SULFUR_GRAPHICS_CULL_NONE,
@@ -522,6 +534,7 @@ typedef struct sulfur_graphics_spirv {
 typedef enum sulfur_graphics_shader_kind {
     SULFUR_GRAPHICS_SHADER_GEOMETRY,
     SULFUR_GRAPHICS_SHADER_POST_PROCESS,
+    SULFUR_GRAPHICS_SHADER_COMPUTE,
 } sulfur_graphics_shader_kind;
 
 typedef struct sulfur_graphics_shader_desc {
@@ -542,8 +555,69 @@ typedef struct sulfur_graphics_shader_material {
     sulfur_graphics_shader_inputs inputs;
 } sulfur_graphics_shader_material;
 
+typedef enum sulfur_graphics_shader_access {
+    SULFUR_GRAPHICS_SHADER_READ = 1U,
+    SULFUR_GRAPHICS_SHADER_WRITE = 2U,
+    SULFUR_GRAPHICS_SHADER_READ_WRITE = 3U,
+} sulfur_graphics_shader_access;
+
+typedef struct sulfur_graphics_shader_buffer_layout {
+    uint32_t binding;
+    sulfur_buffer_usage usage;
+    sulfur_graphics_shader_access access;
+} sulfur_graphics_shader_buffer_layout;
+
+typedef struct sulfur_graphics_shader_image_layout {
+    uint32_t binding;
+    sulfur_graphics_shader_access access;
+    bool storage;
+} sulfur_graphics_shader_image_layout;
+
+typedef struct sulfur_graphics_shader_image_binding {
+    uint32_t binding;
+    sulfur_graphics_texture *texture;
+    sulfur_graphics_filter filter;
+} sulfur_graphics_shader_image_binding;
+
+typedef struct sulfur_graphics_compute_shader_desc {
+    sulfur_graphics_spirv shader;
+    const sulfur_graphics_shader_buffer_layout *buffers;
+    uint32_t buffer_count;
+    const sulfur_graphics_shader_image_layout *images;
+    uint32_t image_count;
+    uint32_t workgroup_size[3];
+    uint32_t push_constant_size;
+    uint32_t shared_memory_bytes;
+    sulfur_compute_capabilities requirements;
+} sulfur_graphics_compute_shader_desc;
+
+typedef struct sulfur_graphics_shader_buffer_binding {
+    uint32_t binding;
+    sulfur_buffer *buffer;
+    uint64_t offset, size;
+    sulfur_buffer_usage usage;
+} sulfur_graphics_shader_buffer_binding;
+
+typedef struct sulfur_graphics_shader_dispatch {
+    const sulfur_graphics_shader_buffer_binding *buffers;
+    uint32_t buffer_count;
+    const sulfur_graphics_shader_image_binding *images;
+    uint32_t image_count;
+    uint32_t workgroup_count[3];
+    const void *push_constants;
+    uint32_t push_constant_size;
+} sulfur_graphics_shader_dispatch;
+
 sulfur_status sulfur_graphics_shader_create(sulfur_graphics_context *context,
     const sulfur_graphics_shader_desc *desc, sulfur_graphics_shader **shader);
+sulfur_status sulfur_graphics_shader_create_with_buffers(sulfur_graphics_context *context,
+    const sulfur_graphics_shader_desc *desc, const sulfur_graphics_shader_buffer_binding *bindings,
+    uint32_t binding_count, sulfur_graphics_shader **shader);
+sulfur_status sulfur_graphics_compute_shader_create(sulfur_graphics_context *context,
+    const sulfur_graphics_compute_shader_desc *desc, sulfur_graphics_shader **shader);
+sulfur_status sulfur_graphics_shader_dispatch_compute(sulfur_graphics_shader *shader,
+    const sulfur_graphics_shader_dispatch *dispatch);
+sulfur_status sulfur_graphics_shader_wait(sulfur_graphics_shader *shader);
 sulfur_status sulfur_graphics_shader_destroy(sulfur_graphics_shader *shader);
 sulfur_status sulfur_graphics_draw_shader(sulfur_graphics_target *target, sulfur_graphics_geometry *geometry,
     const sulfur_graphics_shader_material *material);
@@ -614,6 +688,10 @@ sulfur_status sulfur_graphics_get_retention_preference(
 sulfur_status sulfur_graphics_geometry_create(sulfur_graphics_context *context,
                                               const sulfur_graphics_geometry_desc *desc,
                                               sulfur_graphics_geometry **geometry);
+sulfur_status sulfur_graphics_buffer_create(sulfur_graphics_context *context,
+    const sulfur_buffer_desc *desc, sulfur_buffer **buffer);
+sulfur_status sulfur_graphics_geometry_create_from_buffers(sulfur_graphics_context *context,
+    const sulfur_graphics_geometry_buffers *buffers, sulfur_graphics_geometry **geometry);
 sulfur_status sulfur_graphics_polygon_create(sulfur_graphics_context *context,
                                              const sulfur_graphics_polygon_desc *desc,
                                              sulfur_graphics_geometry **geometry);
@@ -670,6 +748,8 @@ sulfur_status sulfur_graphics_texture_create(sulfur_graphics_context *context,
 sulfur_status sulfur_graphics_texture_update(sulfur_graphics_texture *texture,
                                              sulfur_graphics_image_region region,
                                              const uint8_t *rgba);
+sulfur_status sulfur_graphics_storage_texture_create(sulfur_graphics_context *context,
+    uint32_t width, uint32_t height, sulfur_image_pixel_format format, sulfur_graphics_texture **texture);
 sulfur_status sulfur_graphics_texture_create_material(sulfur_graphics_context *context,
     const sulfur_image *image, bool mipmaps, bool numeric_mipmaps, sulfur_graphics_texture **texture);
 sulfur_status sulfur_graphics_texture_create_from_image(sulfur_graphics_context *context,

@@ -16,6 +16,7 @@ layout(push_constant) uniform Params {
     uint shapes;
     uint tangent;
     uint tangent_offset;
+    uint base_offset;
 } config;
 
 vec3 direction_or(vec3 direction, vec3 fallback)
@@ -28,9 +29,10 @@ void main()
     uint vertex = gl_GlobalInvocationID.x;
     if (vertex >= config.vertices) return;
     uint i = vertex * config.stride;
+    uint input_at = config.base_offset + i;
     bool has_normal = config.stride > 9;
-    vec3 p = vec3(base.values[i], base.values[i + 1], base.values[i + 2]);
-    vec3 n = has_normal ? vec3(base.values[i + 9], base.values[i + 10], base.values[i + 11]) : vec3(0.0);
+    vec3 p = vec3(base.values[input_at], base.values[input_at + 1], base.values[input_at + 2]);
+    vec3 n = has_normal ? vec3(base.values[input_at + 9], base.values[input_at + 10], base.values[input_at + 11]) : vec3(0.0);
     vec3 base_normal = n;
     uint tangent_start = config.shapes * config.vertices * 6;
     uint tangent_at = vertex * 3;
@@ -106,7 +108,7 @@ void main()
     output_vertices.values[i] = p.x;
     output_vertices.values[i + 1] = p.y;
     output_vertices.values[i + 2] = p.z;
-    for (uint c = 3; c < 9; ++c) output_vertices.values[i + c] = base.values[i + c];
+    for (uint c = 3; c < 9; ++c) output_vertices.values[i + c] = base.values[input_at + c];
     if (has_normal) {
         n = direction_or(n, base_normal);
         output_vertices.values[i + 9] = n.x;

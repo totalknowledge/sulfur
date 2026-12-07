@@ -52,8 +52,8 @@ static bool stage_bindings_match(const sulfur_compute_stage *a, const sulfur_com
     return true;
 }
 
-static sulfur_status submit_prepared_batch(const sulfur_compute_batch *batch,
-                                          sulfur_compute_execution **execution)
+static sulfur_status submit_prepared_batch(const sulfur_compute_batch *batch, const sulfur_compute_images *images,
+    sulfur_compute_execution **execution)
 {
     if (batch == NULL || execution == NULL || batch->stage_count == 0U || batch->stages == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -308,7 +308,7 @@ static sulfur_status submit_prepared_batch(const sulfur_compute_batch *batch,
     };
     vkCmdPipelineBarrier(device->compute_command_buffer, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                          VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0U, 1U, &before,
-                         0U, NULL, 0U, NULL);
+                         0U, NULL, images != NULL ? images->count : 0U, images != NULL ? images->before : NULL);
     if (created->query_count != 0U) {
         vkCmdResetQueryPool(device->compute_command_buffer, device->compute_query_pool,
                             0U, created->query_count);
@@ -364,6 +364,10 @@ static sulfur_status submit_prepared_batch(const sulfur_compute_batch *batch,
             vkCmdBindDescriptorSets(device->compute_command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE,
                                     pipe->layout, 0U, 1U, &stage_sets[s], 0U, NULL);
         }
+        if (images != NULL) {
+            vkCmdBindDescriptorSets(device->compute_command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE,
+                pipe->layout, 1U, 1U, &images->descriptors, 0U, NULL);
+        }
         if (stage->dispatch.push_constant_size != 0U) {
             vkCmdPushConstants(device->compute_command_buffer, pipe->layout,
                                VK_SHADER_STAGE_COMPUTE_BIT, 0U,
@@ -380,6 +384,10 @@ static sulfur_status submit_prepared_batch(const sulfur_compute_batch *batch,
         }
     }
     created->timing.barrier_count = barrier_count;
+    if (images != NULL && images->count != 0U) {
+        vkCmdPipelineBarrier(device->compute_command_buffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0U, 0U, NULL, 0U, NULL, images->count, images->after);
+    }
 
     if (created->query_count != 0U && !batch->measure_stages) {
         vkCmdWriteTimestamp(device->compute_command_buffer,
@@ -648,7 +656,7 @@ sulfur_status sulfur_compute_submit_batch(const sulfur_compute_batch *batch, sul
     }
     sulfur_compute_pipeline *leader = batch->stages[0].pipeline;
     if (leader->device != NULL) {
-        return submit_prepared_batch(batch, execution);
+        return submit_prepared_batch(batch, NULL, execution);
     }
 
     const double started = sulfur_compute_now();
@@ -701,7 +709,7 @@ sulfur_status sulfur_compute_submit_batch(const sulfur_compute_batch *batch, sul
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         const double placement_seconds = sulfur_compute_duration(started);
-        status = submit_prepared_batch(&placement->batch, execution);
+        status = submit_prepared_batch(&placement->batch, NULL, execution);
         if (status == SULFUR_STATUS_SUCCESS) {
             if (leader->prepared == NULL) {
                 leader->prepared = placement->stages[0].pipeline;
@@ -742,6 +750,14 @@ sulfur_status sulfur_compute_submit(sulfur_compute_pipeline *pipeline,
         .measure_stages = false,
     };
     return sulfur_compute_submit_batch(&batch, execution);
+}
+
+sulfur_status sulfur_compute_submit_with_images(sulfur_compute_pipeline *pipeline, const sulfur_compute_dispatch *dispatch,
+    const sulfur_compute_images *images, sulfur_compute_execution **execution)
+{
+    const sulfur_compute_stage stage = {.pipeline = pipeline, .dispatch = *dispatch};
+    const sulfur_compute_batch batch = {.stages = &stage, .stage_count = 1U};
+    return submit_prepared_batch(&batch, images, execution);
 }
 
 sulfur_status sulfur_compute_wait(sulfur_compute_execution *execution,

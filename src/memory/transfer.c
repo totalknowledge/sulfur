@@ -65,6 +65,9 @@ sulfur_status sulfur_transfer_copy(sulfur_buffer *source, uint64_t source_offset
         return result == VK_ERROR_DEVICE_LOST ? SULFUR_STATUS_DEVICE_LOST : SULFUR_STATUS_TRANSFER_FAILED;
     }
     result = sulfur_device_wait_fences(device, 1U, &device->transfer_fence, VK_TRUE, UINT64_MAX);
+    if (result == VK_SUCCESS) {
+        ++destination->content_revision;
+    }
     return result == VK_SUCCESS ? SULFUR_STATUS_SUCCESS : sulfur_vk_status(result);
 }
 

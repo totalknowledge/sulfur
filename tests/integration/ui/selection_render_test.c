@@ -257,8 +257,114 @@ static void selection_pixels(void **state)
     sulfur_event_context_destroy(events);
 }
 
+static void connected_button_pixels(void **state)
+{
+    (void)state;
+    sulfur_graphics_context *graphics = NULL;
+    sulfur_status status = sulfur_graphics_context_create(&graphics);
+    if (status == SULFUR_STATUS_NO_VULKAN_IMPLEMENTATION ||
+        status == SULFUR_STATUS_NO_PHYSICAL_DEVICES || status == SULFUR_STATUS_UNSUPPORTED_VULKAN_VERSION) {
+        skip();
+    }
+    assert_int_equal(status, SULFUR_STATUS_SUCCESS);
+    sulfur_graphics_target *target = NULL;
+    sulfur_event_context *events = NULL;
+    sulfur_ui_context *ui = NULL;
+    sulfur_pane *pane = NULL;
+    assert_int_equal(sulfur_graphics_offscreen_target_create(graphics, width, height, &target), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_event_context_create(NULL, &events), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_context_create(&(sulfur_ui_config){
+        .events = events, .graphics = graphics, .context_id = 43U, .width = width, .height = height,
+    }, &ui), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_pane_create_detached(&pane), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_pane_set_buttons_connected(NULL, true), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_ui_pane_set_buttons_connected(pane, true), SULFUR_STATUS_SUCCESS);
+    sulfur_pane_layout layout = {.mode = SULFUR_PANE_LAYOUT_ROW};
+    assert_int_equal(sulfur_pane_set_layout(pane, &layout), SULFUR_STATUS_SUCCESS);
+
+    sulfur_ui_style style;
+    sulfur_ui_style_init(&style, SULFUR_UI_STYLE_STANDARD);
+    style.states[SULFUR_UI_VISUAL_NORMAL] = (sulfur_ui_style_override){
+        .fields = SULFUR_UI_STYLE_BACKGROUND | SULFUR_UI_STYLE_BORDER | SULFUR_UI_STYLE_RADIUS,
+        .values = {.background = {0, 0, 1, 1}, .border = {1, 0, 0, 1}, .radius = 10},
+    };
+    style.states[SULFUR_UI_VISUAL_SELECTED] = (sulfur_ui_style_override){
+        .fields = SULFUR_UI_STYLE_BACKGROUND | SULFUR_UI_STYLE_BORDER,
+        .values = {.background = {0, 1, 0, 1}, .border = {1, 0, 0, 1}},
+    };
+    const sulfur_layout_item item = {
+        .width = {SULFUR_LAYOUT_SIZE_FIXED, 40}, .height = {SULFUR_LAYOUT_SIZE_FIXED, 30},
+    };
+    sulfur_ui_button *buttons[3] = {0};
+    sulfur_ui_control *controls[3] = {0};
+    for (size_t i = 0; i < 3; ++i) {
+        assert_int_equal(sulfur_ui_button_create(ui, &buttons[i]), SULFUR_STATUS_SUCCESS);
+        controls[i] = sulfur_ui_button_control(buttons[i]);
+        assert_int_equal(sulfur_ui_button_set_style(buttons[i], &style), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_pane_insert_control(pane, controls[i], i, &item), SULFUR_STATUS_SUCCESS);
+    }
+    for (size_t i = 0; i < 2; ++i) {
+        assert_int_equal(sulfur_ui_button_set_toggle(buttons[i], true), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_ui_button_activate(buttons[i]), SULFUR_STATUS_SUCCESS);
+    }
+    assert_int_equal(sulfur_ui_button_activate(buttons[2]), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_pane_arrange(pane, (sulfur_layout_rect){12, 12, 150, 112}), SULFUR_STATUS_SUCCESS);
+
+    uint8_t pixels[width * height * 4];
+    render(ui, target, 1.0, pixels);
+    assert_true(pixel(pixels, controls[0], 0, 0)[0] < 10);
+    assert_true(pixel(pixels, controls[0], 39, 0)[0] > 240);
+    assert_true(pixel(pixels, controls[0], 39, 15)[0] > 240);
+    assert_true(pixel(pixels, controls[1], 0, 15)[1] > 240);
+    assert_true(pixel(pixels, controls[0], 20, 15)[1] > 240);
+    assert_true(pixel(pixels, controls[1], 20, 15)[1] > 240);
+    assert_true(pixel(pixels, controls[2], 20, 15)[2] > 240);
+    assert_true(pixel(pixels, controls[2], 39, 0)[0] < 10);
+
+    assert_int_equal(sulfur_ui_button_set_visible(buttons[0], false), SULFUR_STATUS_SUCCESS);
+    render(ui, target, 1.0, pixels);
+    assert_true(pixel(pixels, controls[1], 0, 0)[0] < 10);
+    assert_true(pixel(pixels, controls[2], 0, 0)[0] > 240);
+    assert_int_equal(sulfur_pane_insert_control(pane, controls[2], 0U, &item), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_button_set_visible(buttons[0], true), SULFUR_STATUS_SUCCESS);
+    render(ui, target, 1.0, pixels);
+    assert_true(pixel(pixels, controls[2], 0, 0)[0] < 10);
+    assert_true(pixel(pixels, controls[0], 0, 0)[0] > 240);
+    assert_true(pixel(pixels, controls[1], 39, 0)[0] < 10);
+    sulfur_ui_button_destroy(buttons[2]);
+    render(ui, target, 1.0, pixels);
+    assert_true(pixel(pixels, controls[0], 0, 0)[0] < 10);
+
+    layout.mode = SULFUR_PANE_LAYOUT_COLUMN;
+    layout.gap = 3;
+    assert_int_equal(sulfur_pane_set_layout(pane, &layout), SULFUR_STATUS_SUCCESS);
+    render(ui, target, 1.0, pixels);
+    assert_true(pixel(pixels, controls[0], 0, 29)[0] > 240);
+    assert_true(pixel(pixels, controls[1], 0, 0)[0] > 240);
+    assert_true(pixel(pixels, controls[0], 20, 30)[0] < 10);
+    assert_true(pixel(pixels, controls[1], 20, 0)[0] > 240);
+    layout.gap = 0;
+    assert_int_equal(sulfur_pane_set_layout(pane, &layout), SULFUR_STATUS_SUCCESS);
+    render(ui, target, 1.0, pixels);
+    assert_true(pixel(pixels, controls[0], 20, 29)[0] > 240);
+    assert_true(pixel(pixels, controls[1], 20, 0)[1] > 240);
+
+    assert_int_equal(sulfur_ui_pane_set_buttons_connected(pane, false), SULFUR_STATUS_SUCCESS);
+    render(ui, target, 1.0, pixels);
+    assert_true(pixel(pixels, controls[1], 0, 0)[0] < 10);
+    assert_true(pixel(pixels, controls[1], 20, 0)[0] > 240);
+
+    sulfur_ui_context_destroy(ui);
+    sulfur_pane_destroy(pane);
+    sulfur_event_context_destroy(events);
+    sulfur_graphics_target_destroy(target);
+    assert_int_equal(sulfur_graphics_context_destroy(graphics), SULFUR_STATUS_SUCCESS);
+}
+
 int main(void)
 {
-    const struct CMUnitTest tests[] = {cmocka_unit_test(selection_pixels)};
+    const struct CMUnitTest tests[] = {
+        cmocka_unit_test(selection_pixels), cmocka_unit_test(connected_button_pixels),
+    };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

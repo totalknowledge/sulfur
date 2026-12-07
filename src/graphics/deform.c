@@ -108,14 +108,17 @@ sulfur_status sulfur_graphics_mesh_deformer_create(sulfur_graphics_mesh *mesh,
     deformer->geometry = *mesh->geometry;
     deformer->geometry.frame_references = 0U;
     deformer->geometry.vertices = NULL;
+    deformer->geometry.vertex_offset = 0U;
     deformer->has_tangents = source->tangents != NULL;
     if (!deformer->has_tangents) deformer->geometry.tangent_offset = 0;
     deformer->stride = mesh->geometry->has_normals ? SULFUR_GRAPHICS_VERTEX_STRIDE : SULFUR_GRAPHICS_VERTEX_STRIDE_WITHOUT_NORMALS;
     deformer->gpu_threshold = threshold;
     deformer->shape_count = shapes;
     deformer->joint_count = source->skin != NULL ? source->skin->joint_count : 0U;
-    status = make_buffer(mesh->context->device, (uint64_t)count * deformer->stride,
-        SULFUR_BUFFER_VERTEX | SULFUR_BUFFER_STORAGE, &deformer->geometry.vertices);
+    status = sulfur_graphics_buffer_create(mesh->context, &(sulfur_buffer_desc){
+        .size = (uint64_t)count * deformer->stride, .usage = SULFUR_BUFFER_VERTEX | SULFUR_BUFFER_STORAGE,
+        .preference = SULFUR_MEMORY_HOST, .required = {.host_visible = true}, .preferred = {.host_coherent = true},
+    }, &deformer->geometry.vertices);
     if (status == SULFUR_STATUS_SUCCESS && deformer->has_tangents) {
         status = make_buffer(mesh->context->device, (uint64_t)count * 3U * sizeof(float),
             SULFUR_BUFFER_STORAGE, &deformer->buffers[6]);
@@ -263,7 +266,7 @@ static sulfur_status prepare_gpu(sulfur_graphics_mesh_deformer *deformer)
         };
         const sulfur_compute_program_desc desc = {.spirv = sulfur_graphics_deform_spirv,
             .spirv_size = sizeof(sulfur_graphics_deform_spirv), .entry_point = "main", .bindings = bindings,
-            .binding_count = 8U, .push_constant_size = 6U * sizeof(uint32_t), .local_size = {64U,1U,1U}};
+            .binding_count = 8U, .push_constant_size = 7U * sizeof(uint32_t), .local_size = {64U,1U,1U}};
         status = sulfur_compute_program_create(&desc, &deformer->program);
         if (status == SULFUR_STATUS_SUCCESS) status = sulfur_compute_prepare_on_device(deformer->program, device, &deformer->pipeline);
     }
@@ -340,8 +343,17 @@ static sulfur_status run_gpu(sulfur_graphics_mesh_deformer *deformer, const sulf
         bindings[i] = (sulfur_compute_buffer_binding){i, deformer->buffers[i], 0U, deformer->buffers[i]->size};
     }
     const uint32_t count = deformer->geometry.vertex_count;
+    const uint64_t offset = deformer->mesh->geometry->vertex_offset;
+    const uint64_t alignment = deformer->mesh->context->device->info->limits.min_storage_buffer_offset_alignment;
+    const uint64_t leading = offset % alignment;
+    const uint64_t words = (uint64_t)count * (deformer->stride / sizeof(float));
+    if (leading / sizeof(float) > UINT32_MAX || words > UINT32_MAX - leading / sizeof(float)) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    bindings[0].offset = offset - leading;
+    bindings[0].size = leading + words * sizeof(float);
     const uint32_t constants[] = {count, deformer->stride / sizeof(float), deformer->joint_count, deformer->shape_count,
-        deformer->has_tangents, deformer->geometry.tangent_offset};
+        deformer->has_tangents, deformer->geometry.tangent_offset, (uint32_t)(leading / sizeof(float))};
     const sulfur_compute_dispatch dispatch = {.bindings = bindings, .binding_count = 8U,
         .push_constants = constants, .push_constant_size = sizeof(constants), .workgroups = {(count - 1U) / 64U + 1U,1U,1U}};
     return sulfur_compute_execute(deformer->pipeline, &dispatch, timing);
@@ -432,8 +444,11 @@ sulfur_status sulfur_graphics_mesh_deformer_update(sulfur_graphics_mesh_deformer
         policy < SULFUR_DEFORMATION_AUTO) return SULFUR_STATUS_INVALID_ARGUMENT;
     if (deformer->geometry.frame_references != 0U) return SULFUR_STATUS_RESOURCE_BUSY;
     if (timing != NULL) *timing = (sulfur_compute_timing){0};
-    sulfur_status status;
-    if (policy == SULFUR_DEFORMATION_AUTO) {
+    sulfur_status status = sulfur_graphics_flush_shader_work(deformer->mesh->context);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    if (policy == SULFUR_DEFORMATION_AUTO && deformer->mesh->geometry->shared_buffers) {
+        status = run_gpu(deformer, instance, node, timing);
+    } else if (policy == SULFUR_DEFORMATION_AUTO) {
         const uint32_t count = deformer->geometry.vertex_count;
         const uint32_t influences = deformer->source->skin != NULL ? deformer->source->skin->influence_count : 0;
         const double work = count * (12.0 + 8.0 * deformer->source->morph_count) + 48.0 * influences;
