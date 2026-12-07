@@ -149,17 +149,40 @@ selects 1.5 or 1.3, respectively. An authored
 bulk IOR also determines the normal-incidence dielectric reflectance. An
 explicit zero glTF IOR keeps the glTF compatibility behavior described above.
 
-Graphics captures the already-drawn background and opaque geometry in each
-draw range that contains transmission. Native Mesh and the Scene renderer
-submit these surfaces before transmission. Direct Graphics callers control
-capture contents through draw order. Refraction samples screen-space color,
-with a roughness-dependent filter. HDR targets keep transmitted radiance
-linear. On SDR targets the snapshot contains the already tone-mapped
-background. Thin-film interference uses three representative wavelengths.
-The captured background provides a single layer for each draw range.
-Optical texture maps require 27 combined image samplers and sampled images
-across material and environment bindings. Window targets require swapchain
-images that support transfer-source usage.
+The Graphics Mesh and Scene renderers draw opaque and masked surfaces first.
+The renderer orders consecutive transmissive and alpha-blended material draws
+per pixel. A depth pass records the nearest contributing fragment
+of each draw, with separate back and front faces for double-sided glass.
+The renderer sorts those depths back to front, and each layer samples the
+accumulated color from earlier layers. Multiple fragments with the same
+face orientation in a single draw still share one depth entry. The depth buffer
+for ordering is subject to the device storage-buffer range and target memory
+budget. Direct Graphics commands preserve explicit compositing and callback
+boundaries.
+
+Vulkan uses a floating-point background for transmission. Single-view captures
+using built-in draws can widen to include the projected bounds of off-viewport
+geometry, including instanced geometry. Near the capture edge, transmitted color
+blends smoothly into the bound environment or an authored sky. When prefiltered
+environment mip levels are available, the renderer selects them using surface
+roughness and the refractive index. Refraction remains a projected approximation
+where geometry is hidden or outside the camera's depth range.
+
+Optical frames with ordered depth passes or external rendering commands use
+a floating-point working target and present the composition once. Native draw
+callbacks are called once and receive the render pass and attachment formats
+of the working target. Managed shaders write to the same working target. On
+standard targets this path applies the first transmissive draw's exposure and
+tone map at presentation. Frames using background replay apply exposure and
+tone mapping at each transmissive draw.
+
+Graphics selects a layout that fits the device's limits. With 16 samplers and
+sampled images, materials can combine optical maps with other PBR layer maps.
+The renderer packs layer texels into a device buffer and evaluates their UV and
+sampling settings in the material shader. This path supports up to 16 distinct
+additional UV sets per draw and is subject to the device storage-buffer range
+and target memory budget. Thin-film interference uses three representative
+wavelengths.
 
 Native and imported optical materials use the same Vulkan implementation.
 Format-specific adapters supply optical properties only when the source

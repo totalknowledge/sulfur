@@ -1,6 +1,7 @@
 #ifndef SULFUR_GRAPHICS_MESH_INTERNAL_H
 #define SULFUR_GRAPHICS_MESH_INTERNAL_H
 
+#include <math.h>
 #include <sulfur/graphics_mesh.h>
 
 #include "graphics/graphics_internal.h"
@@ -23,6 +24,13 @@ typedef struct graphics_mesh_order {
     bool back;
 } graphics_mesh_order;
 
+static inline float graphics_mesh_projected_depth(sulfur_mat4f transform, sulfur_vec3f center)
+{
+    const sulfur_vec4f clip = sulfur_mat4f_mul_vec(transform, (sulfur_vec4f){center.x, center.y, center.z, 1.f});
+    const float depth = clip.w > 0.f ? clip.z / clip.w : clip.z;
+    return isfinite(depth) ? -depth : 0.f;
+}
+
 typedef struct graphics_mesh_reflection {
     sulfur_graphics_environment *environment;
     sulfur_mesh_map maps[SULFUR_MESH_REFLECTION_COUNT];
@@ -40,7 +48,7 @@ struct sulfur_graphics_mesh {
     uint32_t reflection_count, reflection_capacity;
     uint32_t section_count;
     uint32_t image_count;
-    size_t blended_count;
+    size_t blended_count, transmission_count;
     uint32_t back_count;
     uint32_t deformers;
     uint32_t variants;

@@ -6,6 +6,8 @@
 #include <sulfur/graphics_scene.h>
 #include <sulfur/scene.h>
 
+#include "graphics/graphics_internal.h"
+
 #include <math.h>
 #include <setjmp.h>
 #include <stdarg.h>
@@ -927,28 +929,43 @@ static void test_optical_scene_order(void **state)
 {
     const struct fixture *fixture = *state;
     const sulfur_vec3f positions[] = {
-        {-1,-1,.4f}, {1,-1,.4f}, {1,1,.4f}, {-1,1,.4f},
+        {-1,-1,.2f}, {1,-1,.2f}, {1,1,.2f}, {-1,1,.2f},
         {-1,-1,.8f}, {1,-1,.8f}, {1,1,.8f}, {-1,1,.8f},
+        {-1,-1,.4f}, {1,-1,.4f}, {1,1,.4f}, {-1,1,.4f},
+        {-1,-1,.6f}, {1,-1,.6f}, {1,1,.6f}, {-1,1,.6f},
+        {-1,-1,.1f}, {1,-1,.1f}, {1,1,.1f}, {-1,1,.1f},
     };
     const sulfur_vec3f normals[] = {
         {0,0,1}, {0,0,1}, {0,0,1}, {0,0,1}, {0,0,1}, {0,0,1}, {0,0,1}, {0,0,1},
+        {0,0,1}, {0,0,1}, {0,0,1}, {0,0,1}, {0,0,1}, {0,0,1}, {0,0,1}, {0,0,1},
+        {0,0,1}, {0,0,1}, {0,0,1}, {0,0,1},
     };
-    const uint32_t indices[] = {0,1,2,0,2,3,4,5,6,4,6,7};
+    const uint32_t indices[] = {0,1,2,0,2,3,4,5,6,4,6,7,8,9,10,8,10,11,12,13,14,12,14,15,16,17,18,16,18,19};
     const sulfur_mesh_section sections[] = {
         {.topology = SULFUR_MESH_TRIANGLES, .index_count = 6, .material = 0},
         {.topology = SULFUR_MESH_TRIANGLES, .first_index = 6, .index_count = 6, .material = 1},
+        {.topology = SULFUR_MESH_TRIANGLES, .first_index = 12, .index_count = 6, .material = 2},
+        {.topology = SULFUR_MESH_TRIANGLES, .first_index = 18, .index_count = 6, .material = 0},
+        {.topology = SULFUR_MESH_TRIANGLES, .first_index = 24, .index_count = 6, .material = 3},
     };
     sulfur_mesh_material materials[] = {
         sulfur_mesh_material_default(SULFUR_SHADING_PBR), sulfur_mesh_material_default(SULFUR_SHADING_UNLIT),
+        sulfur_mesh_material_default(SULFUR_SHADING_UNLIT), sulfur_mesh_material_default(SULFUR_SHADING_UNLIT),
     };
     materials[0].diffuse = (sulfur_vec3f){1,1,1};
     materials[0].pbr.roughness = 0.f;
     materials[0].pbr.layers.optics.transmission = 1.f;
     materials[1].diffuse = (sulfur_vec3f){1,0,0};
+    materials[2].diffuse = (sulfur_vec3f){0,1,0};
+    materials[2].coverage = SULFUR_COVERAGE_BLENDED;
+    materials[2].opacity = .5f;
+    materials[3].diffuse = (sulfur_vec3f){0,0,1};
+    materials[3].coverage = SULFUR_COVERAGE_BLENDED;
+    materials[3].opacity = .25f;
     const sulfur_scene_mesh source = {.geometry = {
-        .positions = positions, .normals = normals, .indices = indices, .vertex_count = 8, .index_count = 12,
-        .sections = sections, .section_count = 2, .materials = materials, .material_count = 2,
-        .bounds.box = {{-1,-1,.4f},{1,1,.8f}},
+        .positions = positions, .normals = normals, .indices = indices, .vertex_count = 20, .index_count = 30,
+        .sections = sections, .section_count = 5, .materials = materials, .material_count = 4,
+        .bounds.box = {{-1,-1,.1f},{1,1,.8f}},
     }};
     const sulfur_mat4f identity = sulfur_mat4f_identity();
     const sulfur_graphics_depth_state depth = {.test = true, .write = true};
@@ -958,8 +975,9 @@ static void test_optical_scene_order(void **state)
     assert_int_equal(sulfur_graphics_begin(fixture->target, SIDE, SIDE, 1), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_graphics_draw_mesh(fixture->target, mesh, &mesh_draw), SULFUR_STATUS_SUCCESS);
     sulfur_vec4f pixel = read_center(fixture);
-    assert_float_equal(pixel.x, .96f, .001f);
-    assert_float_equal(pixel.y, 0.f, .001f);
+    assert_float_equal(pixel.x, .3456f, .001f);
+    assert_float_equal(pixel.y, .36f, .001f);
+    assert_float_equal(pixel.z, .25f, .001f);
     assert_int_equal(sulfur_graphics_mesh_destroy(mesh), SULFUR_STATUS_SUCCESS);
 
     sulfur_scene *scene;
@@ -978,11 +996,358 @@ static void test_optical_scene_order(void **state)
     assert_int_equal(sulfur_graphics_begin(fixture->target, SIDE, SIDE, 1), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_graphics_scene_renderer_draw(renderer, fixture->target, &draw), SULFUR_STATUS_SUCCESS);
     pixel = read_center(fixture);
-    assert_float_equal(pixel.x, .96f, .001f);
-    assert_float_equal(pixel.y, 0.f, .001f);
+    assert_float_equal(pixel.x, .3456f, .001f);
+    assert_float_equal(pixel.y, .36f, .001f);
+    assert_float_equal(pixel.z, .25f, .001f);
     assert_int_equal(sulfur_graphics_scene_renderer_destroy(renderer), SULFUR_STATUS_SUCCESS);
     sulfur_scene_instance_destroy(instance);
     sulfur_scene_destroy(scene);
+}
+
+static void test_optical_outside_viewport(void **state)
+{
+    const struct fixture *fixture = *state;
+    const sulfur_mat4f identity = sulfur_mat4f_identity();
+    const sulfur_graphics_depth_state depth = {.test = true, .write = true};
+    sulfur_mat4f outside = sulfur_transform_scale_f32((sulfur_vec3f){.12f, 1.f, 1.f});
+    outside.m[3] = -1.28f;
+    outside.m[11] = .8f;
+    sulfur_mat4f glass = sulfur_transform_rotate_y_f32(.6f);
+    glass.m[11] = .5f;
+    sulfur_graphics_lit_material material;
+    assert_int_equal(sulfur_graphics_lit_material_init(&material, SULFUR_GRAPHICS_SHADING_PBR), SULFUR_STATUS_SUCCESS);
+    material.surface.diffuse = (sulfur_vec3f){1,1,1};
+    material.layers.optics.transmission = 1.f;
+    material.roughness = 0.f;
+    for (unsigned i = 0U; i < 3U; ++i) {
+        outside.m[3] = i == 2U ? -2.45f : -1.28f;
+        assert_int_equal(sulfur_graphics_begin(fixture->target, SIDE, SIDE, 1U), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_graphics_clear(fixture->target, (sulfur_graphics_color){0,0,0,1}), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_graphics_draw_spatial(fixture->target, fixture->quad, (sulfur_graphics_color){1,0,0,1},
+            outside, identity, identity, depth), SULFUR_STATUS_SUCCESS);
+        const float thickness[] = {0.f, 6.f, 11.55f};
+        material.layers.optics.thickness = thickness[i];
+        assert_int_equal(sulfur_graphics_draw_spatial_lit(fixture->target, fixture->quad, &material, NULL,
+            glass, identity, identity, depth), SULFUR_STATUS_SUCCESS);
+        const sulfur_vec4f pixel = read_center(fixture);
+        assert_float_equal(pixel.x, i == 0U ? 0.f : .96f, .002f);
+        assert_float_equal(pixel.y, 0.f, .001f);
+    }
+}
+
+static void test_optical_pane_background(void **state)
+{
+    const struct fixture *fixture = *state;
+    const sulfur_mat4f identity = sulfur_mat4f_identity();
+    const sulfur_graphics_depth_state depth = {.test = true, .write = true};
+    sulfur_graphics_lit_material glass;
+    assert_int_equal(sulfur_graphics_lit_material_init(&glass, SULFUR_GRAPHICS_SHADING_PBR), SULFUR_STATUS_SUCCESS);
+    glass.layers.optics.transmission = 1.f;
+    glass.roughness = 0.f;
+    const int pane = 0;
+    assert_int_equal(sulfur_graphics_begin(fixture->target, SIDE, SIDE, 1U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_clear(fixture->target, (sulfur_graphics_color){1,0,0,1}), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_pane_begin(fixture->target, &pane, 4, 4, SIDE - 8, SIDE - 8, 0, 0, true),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_draw_spatial_lit(fixture->target, fixture->quad, &glass, NULL,
+        identity, identity, identity, depth), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_pane_end(fixture->target, &pane), SULFUR_STATUS_SUCCESS);
+    const sulfur_vec4f pixel = read_center(fixture);
+    assert_float_equal(pixel.x, .96f, .001f);
+    assert_float_equal(pixel.y, 0.f, .001f);
+}
+
+static void test_optical_sky_fallback(void **state)
+{
+    const struct fixture *fixture = *state;
+    const sulfur_environment_color_stop blue[] = {{{0,0,1},0}};
+    const sulfur_environment_backdrop backdrop = {.sky = blue, .sky_count = 1U, .ground = blue, .ground_count = 1U};
+    const sulfur_graphics_environment_source source = {.type = SULFUR_ENVIRONMENT_BACKDROP, .backdrop = &backdrop};
+    const sulfur_graphics_environment_quality quality = {.face_size = 8U};
+    sulfur_graphics_environment *environment;
+    assert_int_equal(sulfur_graphics_environment_create(fixture->context, &source, &quality, &environment), SULFUR_STATUS_SUCCESS);
+    sulfur_graphics_environment_settings settings = sulfur_graphics_environment_default_settings();
+    settings.background_visible = true;
+    const sulfur_mat4f identity = sulfur_mat4f_identity();
+    const sulfur_graphics_depth_state depth = {.test = true, .write = true};
+    sulfur_mat4f model = sulfur_transform_rotate_y_f32(.6f);
+    model.m[11] = .5f;
+    sulfur_graphics_lit_material glass;
+    assert_int_equal(sulfur_graphics_lit_material_init(&glass, SULFUR_GRAPHICS_SHADING_PBR), SULFUR_STATUS_SUCCESS);
+    glass.layers.optics.transmission = 1.f;
+    glass.layers.optics.thickness = 20.f;
+    glass.roughness = 0.f;
+    assert_int_equal(sulfur_graphics_begin(fixture->target, SIDE, SIDE, 1U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_draw_environment(fixture->target, environment, &settings, identity,
+        identity, 0.f, SULFUR_GRAPHICS_TONE_MAP_NONE), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_draw_spatial_lit(fixture->target, fixture->quad, &glass, NULL,
+        model, identity, identity, depth), SULFUR_STATUS_SUCCESS);
+    const sulfur_vec4f pixel = read_center(fixture);
+    assert_float_equal(pixel.x, 0.f, .001f);
+    assert_float_equal(pixel.z, .96f, .002f);
+    assert_int_equal(sulfur_graphics_environment_destroy(environment), SULFUR_STATUS_SUCCESS);
+}
+
+static void test_optical_intersection(void **state)
+{
+    const struct fixture *fixture = *state;
+    const sulfur_mat4f identity = sulfur_mat4f_identity();
+    const sulfur_graphics_depth_state depth = {.test = true, .write = true};
+    sulfur_mat4f models[] = {sulfur_transform_rotate_y_f32(.5f), sulfur_transform_rotate_y_f32(-.5f)};
+    sulfur_graphics_lit_material glass[2];
+    const sulfur_vec3f colors[] = {{1,0,0}, {0,0,1}};
+    for (unsigned i = 0U; i < 2U; ++i) {
+        models[i].m[11] = .5f;
+        assert_int_equal(sulfur_graphics_lit_material_init(&glass[i], SULFUR_GRAPHICS_SHADING_PBR), SULFUR_STATUS_SUCCESS);
+        glass[i].layers.optics.transmission = 1.f;
+        glass[i].roughness = 0.f;
+        glass[i].surface.diffuse = colors[i];
+        glass[i].surface.emissive = colors[i];
+    }
+    for (unsigned order = 0U; order < 2U; ++order) {
+        assert_int_equal(sulfur_graphics_begin(fixture->target, SIDE, SIDE, 1U), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_graphics_clear(fixture->target, (sulfur_graphics_color){0,0,0,1}), SULFUR_STATUS_SUCCESS);
+        for (unsigned i = 0U; i < 2U; ++i) {
+            const unsigned slot = i ^ order;
+            assert_int_equal(sulfur_graphics_draw_spatial_lit(fixture->target, fixture->quad, &glass[slot], NULL,
+                models[slot], identity, identity, depth), SULFUR_STATUS_SUCCESS);
+        }
+        assert_int_equal(sulfur_graphics_end(fixture->target), SULFUR_STATUS_SUCCESS);
+        float pixels[SIDE * SIDE * 4U];
+        assert_int_equal(sulfur_graphics_target_read_rgba32f(fixture->target, pixels, SIDE * SIDE * 4U), SULFUR_STATUS_SUCCESS);
+        const float *left = pixels + 4U * ((SIDE / 2U) * SIDE + SIDE / 4U);
+        const float *right = pixels + 4U * ((SIDE / 2U) * SIDE + 3U * SIDE / 4U);
+        assert_float_equal(left[0], 0.f, .001f);
+        assert_float_equal(left[2], 1.f, .001f);
+        assert_float_equal(right[0], 1.f, .001f);
+        assert_float_equal(right[2], 0.f, .001f);
+    }
+}
+
+static void test_optical_double_sided_shell(void **state)
+{
+    const struct fixture *fixture = *state;
+    const float positions[] = {
+        -1,-1,.3f, 1,-1,.3f, 1,1,.3f, -1,1,.3f,
+        -1,-1,.65f, 1,-1,.65f, 1,1,.65f, -1,1,.65f,
+    };
+    const float normals[] = {0,0,1, 0,0,1, 0,0,1, 0,0,1, 0,0,-1, 0,0,-1, 0,0,-1, 0,0,-1};
+    const uint32_t indices[] = {0,1,2,0,2,3, 4,6,5,4,7,6};
+    const sulfur_graphics_geometry_desc geometry_desc = {.positions = positions, .position_components = 3U,
+        .vertex_count = 8U, .normals = normals, .indices = indices, .index_count = 12U};
+    sulfur_graphics_geometry *geometry;
+    assert_int_equal(sulfur_graphics_geometry_create(fixture->context, &geometry_desc, &geometry), SULFUR_STATUS_SUCCESS);
+    const sulfur_mat4f identity = sulfur_mat4f_identity();
+    const sulfur_graphics_depth_state depth = {.test = true, .write = true, .clockwise_front = true};
+    sulfur_graphics_lit_material glass;
+    assert_int_equal(sulfur_graphics_lit_material_init(&glass, SULFUR_GRAPHICS_SHADING_PBR), SULFUR_STATUS_SUCCESS);
+    glass.surface.double_sided = true;
+    glass.layers.optics.transmission = 1.f;
+    glass.roughness = 0.f;
+    assert_int_equal(sulfur_graphics_begin(fixture->target, SIDE, SIDE, 1U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_clear(fixture->target, (sulfur_graphics_color){1,0,0,1}), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_draw_spatial_lit(fixture->target, geometry, &glass, NULL,
+        identity, identity, identity, depth), SULFUR_STATUS_SUCCESS);
+    const sulfur_vec4f pixel = read_center(fixture);
+    assert_float_equal(pixel.x, .96f * .96f, .002f);
+    assert_float_equal(pixel.y, 0.f, .001f);
+    assert_int_equal(sulfur_graphics_geometry_destroy(geometry), SULFUR_STATUS_SUCCESS);
+}
+
+static void test_optical_layered_refraction(void **state)
+{
+    const struct fixture *fixture = *state;
+    const sulfur_mat4f identity = sulfur_mat4f_identity();
+    const sulfur_graphics_depth_state depth = {.test = true, .write = true};
+    sulfur_mat4f near = sulfur_transform_rotate_y_f32(.6f);
+    near.m[11] = .25f;
+    sulfur_mat4f far = near;
+    far.m[11] = .65f;
+    sulfur_graphics_lit_material glass;
+    assert_int_equal(sulfur_graphics_lit_material_init(&glass, SULFUR_GRAPHICS_SHADING_PBR), SULFUR_STATUS_SUCCESS);
+    glass.layers.optics.transmission = 1.f;
+    glass.layers.optics.thickness = 1.3f;
+    glass.roughness = 0.f;
+    for (unsigned layers = 1U; layers <= 2U; ++layers) {
+        assert_int_equal(sulfur_graphics_begin(fixture->target, SIDE, SIDE, 1U), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_graphics_clear(fixture->target, (sulfur_graphics_color){0,0,0,1}), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_graphics_fill_rect(fixture->target, 0, 0, 9, SIDE,
+            (sulfur_graphics_color){1,0,0,1}), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_graphics_draw_spatial_lit(fixture->target, fixture->quad, &glass, NULL,
+            far, identity, identity, depth), SULFUR_STATUS_SUCCESS);
+        if (layers == 2U) {
+            assert_int_equal(sulfur_graphics_draw_spatial_lit(fixture->target, fixture->quad, &glass, NULL,
+                near, identity, identity, depth), SULFUR_STATUS_SUCCESS);
+        }
+        const sulfur_vec4f pixel = read_center(fixture);
+        assert_float_equal(pixel.x, layers == 2U ? .96f * .96f : 0.f, .002f);
+        assert_float_equal(pixel.y, 0.f, .001f);
+    }
+}
+
+static void test_optical_environment_maps(void **state)
+{
+    const struct fixture *fixture = *state;
+    const sulfur_graphics_environment_source source = {.type = SULFUR_GRAPHICS_ENVIRONMENT_UNIFORM, .color = {0,0,1}};
+    const sulfur_graphics_environment_quality quality = {.face_size = 4, .diffuse_size = 2,
+        .diffuse_samples = 16, .specular_samples = 16};
+    sulfur_graphics_environment *environment;
+    assert_int_equal(sulfur_graphics_environment_create(fixture->context, &source, &quality, &environment), SULFUR_STATUS_SUCCESS);
+    sulfur_graphics_environment_settings settings = sulfur_graphics_environment_default_settings();
+    settings.diffuse_intensity = 0.f;
+    settings.specular_intensity = 0.f;
+    const sulfur_graphics_lighting lighting = {.environment_map = environment, .environment_settings = &settings};
+    const uint8_t mask[] = {0,0,0,255, 128,255,0,255};
+    sulfur_graphics_texture *texture;
+    assert_int_equal(sulfur_graphics_texture_create(fixture->context, 2, 1, mask, &texture), SULFUR_STATUS_SUCCESS);
+    const uint8_t coat_pixel[] = {255,255,255,255};
+    sulfur_graphics_texture *coat_texture;
+    assert_int_equal(sulfur_graphics_texture_create(fixture->context, 1, 1, coat_pixel, &coat_texture), SULFUR_STATUS_SUCCESS);
+    const float positions[] = {-1,-1, 1,-1, 1,1, -1,1};
+    const float normals[] = {0,0,1, 0,0,1, 0,0,1, 0,0,1};
+    const uint32_t indices[] = {0,1,2, 0,2,3};
+    const sulfur_vec2f uv[] = {{.75f,.5f},{.75f,.5f},{.75f,.5f},{.75f,.5f}};
+    const sulfur_mesh_attribute_set coordinates = {.kind = SULFUR_MESH_TEXCOORD, .set = 1U, .data = uv, .count = 4U};
+    const sulfur_graphics_geometry_desc desc = {.positions = positions, .position_components = 2U,
+        .vertex_count = 4U, .normals = normals, .indices = indices, .index_count = 6U,
+        .attribute_sets = &coordinates, .attribute_set_count = 1U};
+    sulfur_graphics_geometry *geometry;
+    assert_int_equal(sulfur_graphics_geometry_create(fixture->context, &desc, &geometry), SULFUR_STATUS_SUCCESS);
+    sulfur_graphics_lit_material glass;
+    assert_int_equal(sulfur_graphics_lit_material_init(&glass, SULFUR_GRAPHICS_SHADING_PBR), SULFUR_STATUS_SUCCESS);
+    glass.layers.optics.transmission = 1.f;
+    glass.layers.optics.thickness = 12.f;
+    glass.roughness = 0.f;
+    glass.layer_maps[SULFUR_PBR_TRANSMISSION] = (sulfur_graphics_material_map){texture, SULFUR_GRAPHICS_FILTER_NEAREST};
+    glass.layer_maps[SULFUR_PBR_THICKNESS] = glass.layer_maps[SULFUR_PBR_TRANSMISSION];
+    glass.layer_sampling[SULFUR_PBR_TRANSMISSION].texcoord_set = 1U;
+    glass.layer_sampling[SULFUR_PBR_THICKNESS].texcoord_set = 1U;
+    glass.transmission_channel = SULFUR_TEXTURE_RED;
+    glass.thickness_channel = SULFUR_TEXTURE_GREEN;
+    glass.layers.clearcoat = .5f;
+    glass.layer_maps[SULFUR_PBR_CLEARCOAT] = (sulfur_graphics_material_map){coat_texture, SULFUR_GRAPHICS_FILTER_NEAREST};
+    glass.layer_sampling[SULFUR_PBR_CLEARCOAT].texcoord_set = 1U;
+    const sulfur_mat4f identity = sulfur_mat4f_identity();
+    sulfur_mat4f model = sulfur_transform_rotate_y_f32(.6f);
+    model.m[11] = .5f;
+    assert_int_equal(sulfur_graphics_begin(fixture->target, SIDE, SIDE, 1U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_clear(fixture->target, (sulfur_graphics_color){1,0,0,1}), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_draw_spatial_lit(fixture->target, geometry, &glass, &lighting,
+        model, identity, identity, (sulfur_graphics_depth_state){.test = true, .write = true}), SULFUR_STATUS_SUCCESS);
+    const sulfur_vec4f pixel = read_center(fixture);
+    assert_float_equal(pixel.x, 0.f, .001f);
+    const float coat_weight = .5f * (.04f + .96f * powf(1.f - cosf(.6f), 5.f));
+    assert_float_equal(pixel.z, .96f * (128.f / 255.f) * (1.f - coat_weight), .002f);
+    sulfur_mat4f background = sulfur_transform_scale_f32((sulfur_vec3f){1.95f, 1.f, 1.f});
+    background.m[11] = .8f;
+    glass.layers.optics.thickness = 8.95f;
+    const sulfur_graphics_depth_state depth = {.test = true, .write = true};
+    assert_int_equal(sulfur_graphics_begin(fixture->target, SIDE, SIDE, 1U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_draw_spatial(fixture->target, fixture->quad, (sulfur_graphics_color){1,0,0,1},
+        background, identity, identity, depth), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_draw_spatial_lit(fixture->target, geometry, &glass, &lighting,
+        model, identity, identity, depth), SULFUR_STATUS_SUCCESS);
+    const sulfur_vec4f seam = read_center(fixture);
+    assert_true(seam.x > .03f);
+    assert_true(seam.z > .03f);
+    assert_float_equal(seam.x + seam.z, pixel.z, .003f);
+    assert_int_equal(sulfur_graphics_texture_destroy(coat_texture), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_geometry_destroy(geometry), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_texture_destroy(texture), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_environment_destroy(environment), SULFUR_STATUS_SUCCESS);
+}
+
+struct optical_native_draw {
+    unsigned calls;
+    VkFormat format;
+};
+
+static void record_optical_native(const sulfur_graphics_recording *recording, void *user)
+{
+    struct optical_native_draw *state = user;
+    ++state->calls;
+    state->format = recording->color_format;
+    const VkClearAttachment emitter = {
+        .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .clearValue = {.color = {{4.f, 1.f, 0.f, 1.f}}},
+    };
+    const VkClearRect bounds = {.rect = recording->scissor, .layerCount = 1U};
+    vkCmdClearAttachments(recording->command_buffer, 1U, &emitter, 1U, &bounds);
+}
+
+static void test_optical_native_radiance(void **state)
+{
+    const struct fixture *fixture = *state;
+    sulfur_graphics_target *target;
+    assert_int_equal(sulfur_graphics_offscreen_target_create(fixture->context, SIDE, SIDE, &target), SULFUR_STATUS_SUCCESS);
+    const sulfur_mat4f identity = sulfur_mat4f_identity();
+    sulfur_graphics_lit_material glass;
+    assert_int_equal(sulfur_graphics_lit_material_init(&glass, SULFUR_GRAPHICS_SHADING_PBR), SULFUR_STATUS_SUCCESS);
+    glass.layers.optics.transmission = 1.f;
+    glass.layers.optics.thickness = 1.f;
+    glass.layers.optics.attenuation_color = (sulfur_vec3f){.25f, .25f, .25f};
+    glass.layers.optics.attenuation_distance = 1.f;
+    glass.roughness = 0.f;
+    struct optical_native_draw native = {0};
+    assert_int_equal(sulfur_graphics_begin(target, SIDE, SIDE, 1U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_draw_native(target, record_optical_native, &native), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_draw_spatial_lit(target, fixture->quad, &glass, NULL,
+        identity, identity, identity, (sulfur_graphics_depth_state){.test = true, .write = true}), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_end(target), SULFUR_STATUS_SUCCESS);
+    uint8_t pixels[SIDE * SIDE * 4U];
+    assert_int_equal(sulfur_graphics_target_read_rgba8(target, pixels, sizeof(pixels)), SULFUR_STATUS_SUCCESS);
+    const uint8_t *pixel = pixels + 4U * ((SIDE / 2U) * SIDE + SIDE / 2U);
+    assert_int_equal(native.calls, 1U);
+    assert_true(native.format == VK_FORMAT_R16G16B16A16_SFLOAT || native.format == VK_FORMAT_R32G32B32A32_SFLOAT);
+    assert_in_range(pixel[0], 249U, 252U);
+    assert_in_range(pixel[1], 133U, 135U);
+    assert_int_equal(pixel[2], 0U);
+    sulfur_graphics_target_destroy(target);
+}
+
+static void test_optical_sdr_radiance(void **state)
+{
+    const struct fixture *fixture = *state;
+    sulfur_graphics_target *target;
+    assert_int_equal(sulfur_graphics_offscreen_target_create(fixture->context, SIDE, SIDE, &target), SULFUR_STATUS_SUCCESS);
+    const sulfur_mat4f identity = sulfur_mat4f_identity();
+    sulfur_mat4f far = identity;
+    far.m[11] = .8f;
+    const sulfur_graphics_depth_state depth = {.test = true, .write = true};
+    sulfur_graphics_lit_material emitter, glass;
+    assert_int_equal(sulfur_graphics_lit_material_init(&emitter, SULFUR_GRAPHICS_SHADING_PBR), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_lit_material_init(&glass, SULFUR_GRAPHICS_SHADING_PBR), SULFUR_STATUS_SUCCESS);
+    emitter.surface.emissive = (sulfur_vec3f){4.f, 1.f, 0.f};
+    emitter.surface.color_encoding = SULFUR_COLOR_LINEAR;
+    glass.surface.diffuse = (sulfur_vec3f){1,1,1};
+    glass.layers.optics.transmission = 1.f;
+    glass.layers.optics.thickness = 1.f;
+    glass.layers.optics.attenuation_color = (sulfur_vec3f){.25f, .25f, .25f};
+    glass.layers.optics.attenuation_distance = 1.f;
+    glass.roughness = 0.f;
+    const sulfur_graphics_lighting output = {.tone_map = SULFUR_GRAPHICS_TONE_MAP_REINHARD};
+    assert_int_equal(sulfur_graphics_begin(target, SIDE, SIDE, 1U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_draw_spatial_lit(target, fixture->quad, &emitter, &output,
+        far, identity, identity, depth), SULFUR_STATUS_SUCCESS);
+    sulfur_mat4f middle = identity;
+    middle.m[11] = .4f;
+    emitter.surface.emissive = (sulfur_vec3f){0.f, 1.f, 4.f};
+    emitter.surface.coverage = SULFUR_GRAPHICS_COVERAGE_BLENDED;
+    emitter.surface.opacity = .5f;
+    assert_int_equal(sulfur_graphics_draw_spatial_lit(target, fixture->quad, &emitter, &output,
+        middle, identity, identity, (sulfur_graphics_depth_state){.test = true}), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_draw_spatial_lit(target, fixture->quad, &glass, &output,
+        identity, identity, identity, depth), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_end(target), SULFUR_STATUS_SUCCESS);
+    uint8_t pixels[SIDE * SIDE * 4U];
+    assert_int_equal(sulfur_graphics_target_read_rgba8(target, pixels, sizeof(pixels)), SULFUR_STATUS_SUCCESS);
+    const uint8_t *pixel = pixels + 4U * ((SIDE / 2U) * SIDE + SIDE / 2U);
+    const float radiance[] = {.48f, .24f, .48f};
+    for (size_t i = 0U; i < 3U; ++i) {
+        const float linear = radiance[i] / (1.f + radiance[i]);
+        const float srgb = linear <= .0031308f ? linear * 12.92f : 1.055f * powf(linear, 1.f / 2.4f) - .055f;
+        assert_true(abs(pixel[i] - (int)roundf(srgb * 255.f)) <= 1);
+    }
+    sulfur_graphics_target_destroy(target);
 }
 
 static void test_scene_renderer(void **state)
@@ -3428,12 +3793,24 @@ static void test_x3d_local_prototype_pixels(void **state)
     release_x3d_materials(scene);
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    if (argc == 2) {
+        cmocka_set_test_filter(argv[1]);
+    }
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_asymmetric_camera),
         cmocka_unit_test_setup_teardown(test_optical_material_pixels,setup,teardown),
         cmocka_unit_test_setup_teardown(test_optical_scene_order,setup,teardown),
+        cmocka_unit_test_setup_teardown(test_optical_outside_viewport,setup,teardown),
+        cmocka_unit_test_setup_teardown(test_optical_sdr_radiance,setup,teardown),
+        cmocka_unit_test_setup_teardown(test_optical_native_radiance,setup,teardown),
+        cmocka_unit_test_setup_teardown(test_optical_layered_refraction,setup,teardown),
+        cmocka_unit_test_setup_teardown(test_optical_intersection,setup,teardown),
+        cmocka_unit_test_setup_teardown(test_optical_double_sided_shell,setup,teardown),
+        cmocka_unit_test_setup_teardown(test_optical_sky_fallback,setup,teardown),
+        cmocka_unit_test_setup_teardown(test_optical_pane_background,setup,teardown),
+        cmocka_unit_test_setup_teardown(test_optical_environment_maps,setup,teardown),
         cmocka_unit_test_setup_teardown(test_x3d_route_pixels,setup,teardown),
         cmocka_unit_test_setup_teardown(test_runtime_hierarchy_renderer,setup,teardown),
         cmocka_unit_test_setup_teardown(test_x3d_runtime_inline_pixels,setup,teardown),

@@ -493,6 +493,32 @@ static void test_managed_shaders(void **state)
     assert_int_equal(sulfur_graphics_target_read_rgba8(source, pixels, sizeof(pixels)), SULFUR_STATUS_SUCCESS);
     assert_int_equal(pixels[(16 * size + 16) * 4 + 1], 255);
     assert_int_equal(pixels[(16 * size + 16) * 4], 0);
+
+    sulfur_graphics_target *optical;
+    assert_int_equal(sulfur_graphics_offscreen_target_create_hdr(context, size, size, &optical), SULFUR_STATUS_SUCCESS);
+    const float optical_positions[] = {-1,-1,.5f, 1,-1,.5f, -1,1,.5f, 1,1,.5f};
+    const float optical_normals[] = {0,0,1, 0,0,1, 0,0,1, 0,0,1};
+    const sulfur_graphics_geometry_desc optical_desc = {.positions = optical_positions, .position_components = 3U,
+        .vertex_count = 4U, .normals = optical_normals, .indices = indices, .index_count = 6U};
+    sulfur_graphics_geometry *glass_geometry;
+    assert_int_equal(sulfur_graphics_geometry_create(context, &optical_desc, &glass_geometry), SULFUR_STATUS_SUCCESS);
+    sulfur_graphics_lit_material glass;
+    assert_int_equal(sulfur_graphics_lit_material_init(&glass, SULFUR_GRAPHICS_SHADING_PBR), SULFUR_STATUS_SUCCESS);
+    glass.layers.optics.transmission = 1.f;
+    glass.roughness = 0.f;
+    assert_int_equal(sulfur_graphics_begin(optical, size, size, 1), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_clear(optical, (sulfur_graphics_color){0, 0, 0, 1}), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_draw_mesh(optical, mesh, &draw), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_draw_spatial_lit(optical, glass_geometry, &glass, NULL,
+        identity, identity, identity, (sulfur_graphics_depth_state){.test = true, .write = true}), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_end(optical), SULFUR_STATUS_SUCCESS);
+    float radiance[size * size * 4];
+    assert_int_equal(sulfur_graphics_target_read_rgba32f(optical, radiance, size * size * 4), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(radiance[(16 * size + 16) * 4 + 1], .96f, .002f);
+    assert_float_equal(radiance[(16 * size + 3) * 4 + 1], 0.f, .001f);
+    assert_int_equal(sulfur_graphics_geometry_destroy(glass_geometry), SULFUR_STATUS_SUCCESS);
+    sulfur_graphics_target_destroy(optical);
+
     assert_int_equal(sulfur_graphics_mesh_destroy(mesh), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_graphics_shader_destroy(shader), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_graphics_shader_destroy(post), SULFUR_STATUS_SUCCESS);

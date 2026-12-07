@@ -1626,12 +1626,43 @@ static const char material_texture_xml[] = START
     "<Shape><Appearance><UnlitMaterial DEF='U' emissiveTextureMapping='default-uv'/></Appearance>"
        "<Sphere USE='Surface'/></Shape>" END;
 
+struct material_texture_fixture {
+    sulfur_status status;
+    bool cancelled;
+};
+
+static bool cancel_material_texture(void *user)
+{
+    return ((const struct material_texture_fixture *)user)->cancelled;
+}
+
+static sulfur_status resolve_material_texture(const char *source, const char *reference, size_t maximum,
+    void *user, sulfur_asset_resource *resource, sulfur_asset_location *location)
+{
+    (void)source;
+    (void)location;
+    assert_string_equal(reference, "ignored.png");
+    struct material_texture_fixture *texture = user;
+    if (texture->status != SULFUR_STATUS_SUCCESS) {
+        texture->cancelled = texture->status == SULFUR_STATUS_ALLOCATION_FAILED;
+        return texture->status;
+    }
+    static const unsigned char image[] = "P6\n1 1\n255\n" "\xff\xff\xff";
+    if (maximum < sizeof(image) - 1U) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    *resource = (sulfur_asset_resource){.data = image, .size = sizeof(image) - 1U};
+    return SULFUR_STATUS_SUCCESS;
+}
+
 static void test_material_textures(void **state)
 {
     (void)state;
     sulfur_x3d_document *document;
     sulfur_x3d *model;
-    assert_int_equal(load(material_texture_xml, NULL, NULL, &document), SULFUR_STATUS_SUCCESS);
+    struct material_texture_fixture fixture = {.status = SULFUR_STATUS_TRANSFER_FAILED};
+    const sulfur_x3d_config config = {.resolve_relative = resolve_material_texture, .resolve_user = &fixture};
+    assert_int_equal(load(material_texture_xml, &config, NULL, &document), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_x3d_document_convert(document, NULL, &model), SULFUR_STATUS_SUCCESS);
     const uint32_t physical = sulfur_x3d_find_def(document, "P")->id, texture = sulfur_x3d_find_def(document, "T")->id,
         traditional = sulfur_x3d_find_def(document, "M")->id, unlit = sulfur_x3d_find_def(document, "U")->id;
@@ -1729,7 +1760,15 @@ static void test_material_allocation_cleanup(void **state)
 {
     (void)state;
     sulfur_x3d_document *document;
-    assert_int_equal(load(material_texture_xml, NULL, NULL, &document), SULFUR_STATUS_SUCCESS);
+    struct material_texture_fixture texture = {0};
+    const sulfur_x3d_config config = {.resolve_relative = resolve_material_texture, .resolve_user = &texture,
+        .cancelled = cancel_material_texture, .cancel_user = &texture};
+    assert_int_equal(load(material_texture_xml, &config, NULL, &document), SULFUR_STATUS_SUCCESS);
+    texture.status = SULFUR_STATUS_ALLOCATION_FAILED;
+    sulfur_x3d *unavailable = NULL;
+    assert_int_equal(sulfur_x3d_document_convert(document, NULL, &unavailable), SULFUR_STATUS_ALLOCATION_FAILED);
+    assert_null(unavailable);
+    texture = (struct material_texture_fixture){0};
     size_t failures = 0;
     for (size_t i = 0; i < 400; ++i) {
         sulfur_x3d *model = NULL;
@@ -7199,8 +7238,11 @@ static void test_script_inline_lifecycle(void **state)
     sulfur_x3d_document_destroy(document);
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    if (argc == 2) {
+        cmocka_set_test_filter(argv[1]);
+    }
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_planar_geometry), cmocka_unit_test(test_nurbs_conversion), cmocka_unit_test(test_nurbs_advanced_conversion), cmocka_unit_test(test_elevation_grid), cmocka_unit_test(test_invalid_elevation_grids), cmocka_unit_test(test_elevation_inline),
         cmocka_unit_test(test_extrusion_conversion), cmocka_unit_test(test_extrusion_inline),

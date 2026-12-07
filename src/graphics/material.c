@@ -38,20 +38,16 @@ static VkFilter filter_mode(sulfur_texture_filter requested, sulfur_graphics_fil
         VK_FILTER_NEAREST : VK_FILTER_LINEAR;
 }
 
-sulfur_status graphics_material_sampler(sulfur_graphics_context *context, sulfur_graphics_map_sampling sampling,
-    sulfur_graphics_material_map map, VkSampler *sampler)
+VkSamplerCreateInfo graphics_material_sampler_info(sulfur_graphics_map_sampling sampling,
+    sulfur_graphics_material_map map)
 {
     const sulfur_texture_sampler source = sampling.sampler;
-    if (source.mipmapped && map.texture->mip_levels <= 1 && !map.texture->block_compressed && !map.texture->reoriented &&
-        (map.texture->width > 1 || map.texture->height > 1)) {
-        return SULFUR_STATUS_UNSUPPORTED;
-    }
     const VkFilter mag = filter_mode(source.magnification, map.filter);
     const VkFilter min = filter_mode(source.minification, map.filter);
     const float base_level = mag == min ? 0.f : 0.25f;
     const float max_lod = source.mipmapped ?
         (source.lod_limits ? source.max_lod : VK_LOD_CLAMP_NONE) : base_level;
-    const VkSamplerCreateInfo info = {.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+    return (VkSamplerCreateInfo){.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
         .magFilter = mag, .minFilter = min,
         .mipmapMode = !source.mipmapped || source.mipmap == SULFUR_TEXTURE_FILTER_NEAREST ?
             VK_SAMPLER_MIPMAP_MODE_NEAREST : VK_SAMPLER_MIPMAP_MODE_LINEAR,
@@ -59,6 +55,17 @@ sulfur_status graphics_material_sampler(sulfur_graphics_context *context, sulfur
         .addressModeV = address_mode(source.wrap_v, sampling.wrap_v, sampling.repeat),
         .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
         .minLod = source.lod_limits ? fminf(source.min_lod, max_lod) : 0.f, .maxLod = max_lod};
+}
+
+sulfur_status graphics_material_sampler(sulfur_graphics_context *context, sulfur_graphics_map_sampling sampling,
+    sulfur_graphics_material_map map, VkSampler *sampler)
+{
+    if (sampling.sampler.mipmapped && map.texture->mip_levels <= 1 && !map.texture->block_compressed && !map.texture->reoriented &&
+        (map.texture->width > 1 || map.texture->height > 1)) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    const VkSamplerCreateInfo info = graphics_material_sampler_info(sampling, map);
+    const VkFilter mag = info.magFilter, min = info.minFilter;
     if (info.addressModeU == VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE &&
         info.addressModeV == VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE && info.maxLod == 0.f && mag == min) {
         const VkSampler existing = map.texture->samplers[mag == VK_FILTER_NEAREST ?

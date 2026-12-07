@@ -1628,9 +1628,10 @@ static sulfur_status resolve_texture_image(struct conversion *conversion, const 
         if (status != SULFUR_STATUS_SUCCESS && !data) resource_diagnostic_url(&attempt, &location, url);
         sulfur_asset_resource_release(&resource);
         if (status == SULFUR_STATUS_SUCCESS) break;
+        if (status == SULFUR_STATUS_ALLOCATION_FAILED) return status;
         const sulfur_status interruption = composition_status(composition);
         if (interruption != SULFUR_STATUS_SUCCESS) return interruption;
-        if (status == SULFUR_STATUS_ALLOCATION_FAILED || status == SULFUR_STATUS_RESOURCE_BUSY) return status;
+        if (status == SULFUR_STATUS_RESOURCE_BUSY) return status;
         const char *reason = location.failure_reason[0] != '\0' ? location.failure_reason : sulfur_status_string(status);
         if (attempt_count < sizeof(attempts)/sizeof(*attempts)) {
             char effective_url[sizeof(attempt.effective_url)];

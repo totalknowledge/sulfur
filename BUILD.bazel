@@ -1391,8 +1391,48 @@ genrule(
         ("environment_lighting_layers", "-DSULFUR_MATERIAL_TRADITIONAL -DSULFUR_LIGHTING -DSULFUR_IBL -DSULFUR_PBR_LAYER_MAPS"),
         ("lighting_optical", "-DSULFUR_MATERIAL_TRADITIONAL -DSULFUR_LIGHTING -DSULFUR_PBR_LAYER_MAPS -DSULFUR_OPTICAL_MAPS"),
         ("environment_lighting_optical", "-DSULFUR_MATERIAL_TRADITIONAL -DSULFUR_LIGHTING -DSULFUR_IBL -DSULFUR_PBR_LAYER_MAPS -DSULFUR_OPTICAL_MAPS"),
+        ("lighting_packed", "-DSULFUR_MATERIAL_TRADITIONAL -DSULFUR_LIGHTING -DSULFUR_PBR_LAYER_MAPS -DSULFUR_OPTICAL_MAPS -DSULFUR_PACKED_MAPS"),
+        ("environment_lighting_packed", "-DSULFUR_MATERIAL_TRADITIONAL -DSULFUR_LIGHTING -DSULFUR_IBL -DSULFUR_PBR_LAYER_MAPS -DSULFUR_OPTICAL_MAPS -DSULFUR_PACKED_MAPS"),
+        ("lighting_optical_compact", "-DSULFUR_MATERIAL_TRADITIONAL -DSULFUR_LIGHTING -DSULFUR_OPTICAL_MAPS -DSULFUR_OPTICAL_COMPACT"),
+        ("environment_lighting_optical_compact", "-DSULFUR_MATERIAL_TRADITIONAL -DSULFUR_LIGHTING -DSULFUR_IBL -DSULFUR_OPTICAL_MAPS -DSULFUR_OPTICAL_COMPACT"),
+        ("environment_lighting_optical_minimal", "-DSULFUR_MATERIAL_TRADITIONAL -DSULFUR_LIGHTING -DSULFUR_IBL -DSULFUR_OPTICAL_MAPS -DSULFUR_OPTICAL_COMPACT -DSULFUR_OPTICAL_MINIMAL"),
     ]
     for stage in (["vert"] if model == "shadow_opaque" else ["vert", "frag"])
+]
+
+genrule(
+    name = "graphics_material_pack_spv",
+    srcs = ["src/graphics/draw.frag"],
+    outs = ["src/graphics/material_pack.comp.spv"],
+    tools = ["@vulkan_sdk_tools//:bin/glslc", "@vulkan_sdk_tools//:bin/spirv-val"],
+    cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 -fshader-stage=compute -DSULFUR_PACK_MATERIAL_MAP $(location src/graphics/draw.frag) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@",
+)
+
+genrule(
+    name = "graphics_material_pack_embed",
+    srcs = [":graphics_material_pack_spv"],
+    outs = ["src/graphics/material_pack_spirv.h"],
+    cmd = "xxd -i -n sulfur_graphics_material_pack_spirv $(location :graphics_material_pack_spv) | sed -e 's/^unsigned char/alignas(4) static const unsigned char/' -e '/^unsigned int /d' > $@",
+)
+
+[
+    rule
+    for mode in ["depth", "sort"]
+    for rule in [
+        genrule(
+            name = "graphics_optical_%s_spv" % mode,
+            srcs = ["src/graphics/draw.frag"],
+            outs = ["src/graphics/optical_%s.comp.spv" % mode],
+            tools = ["@vulkan_sdk_tools//:bin/glslc", "@vulkan_sdk_tools//:bin/spirv-val"],
+            cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 -fshader-stage=compute -DSULFUR_OPTICAL_%s $(location src/graphics/draw.frag) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@" % mode.upper(),
+        ),
+        genrule(
+            name = "graphics_optical_%s_embed" % mode,
+            srcs = [":graphics_optical_%s_spv" % mode],
+            outs = ["src/graphics/optical_%s_spirv.h" % mode],
+            cmd = "xxd -i -n sulfur_graphics_optical_%s_spirv $(location :graphics_optical_%s_spv) | sed -e 's/^unsigned char/alignas(4) static const unsigned char/' -e '/^unsigned int /d' > $@" % (mode, mode),
+        ),
+    ]
 ]
 
 genrule(
@@ -1615,6 +1655,16 @@ cc_library(
         ":graphics_material_lighting_optical_vert_embed",
         ":graphics_material_lighting_optical_frag_embed",
         ":graphics_material_environment_lighting_optical_frag_embed",
+        ":graphics_material_lighting_packed_vert_embed",
+        ":graphics_material_lighting_packed_frag_embed",
+        ":graphics_material_environment_lighting_packed_frag_embed",
+        ":graphics_material_pack_embed",
+        ":graphics_optical_depth_embed",
+        ":graphics_optical_sort_embed",
+        ":graphics_material_lighting_optical_compact_vert_embed",
+        ":graphics_material_lighting_optical_compact_frag_embed",
+        ":graphics_material_environment_lighting_optical_compact_frag_embed",
+        ":graphics_material_environment_lighting_optical_minimal_frag_embed",
     ],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include", "src"],

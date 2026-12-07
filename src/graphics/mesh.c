@@ -779,6 +779,7 @@ static sulfur_status prepare_back(sulfur_graphics_mesh *mesh, const sulfur_mesh_
         back->source_revision = revision;
     }
     ++mesh->back_count;
+    mesh->transmission_count += graphics_material_transmits(&back->material);
     mesh->blended_count += back->material.surface.coverage == SULFUR_COVERAGE_BLENDED;
     return SULFUR_STATUS_SUCCESS;
 }
@@ -983,13 +984,14 @@ static sulfur_status prepare_mesh_sections(sulfur_graphics_mesh *mesh, const sul
         section->single_sided = source->single_sided ||
             (source->material_sidedness && !section->material.surface.double_sided);
         section->source_material = material;
+        mesh->transmission_count += graphics_material_transmits(&section->material);
         mesh->blended_count += section->material.surface.coverage == SULFUR_GRAPHICS_COVERAGE_BLENDED;
         if (status == SULFUR_STATUS_SUCCESS && source->has_back_material) {
             status = prepare_back(mesh, asset, i, &asset->materials[source->back_material], 0, coverage, NULL, NULL);
         }
     }
-    if (status == SULFUR_STATUS_SUCCESS && mesh->blended_count != 0) {
-        mesh->order = calloc(mesh->blended_count, sizeof(*mesh->order));
+    if (status == SULFUR_STATUS_SUCCESS && mesh->blended_count + mesh->transmission_count != 0U) {
+        mesh->order = calloc(mesh->blended_count + mesh->transmission_count, sizeof(*mesh->order));
         if (mesh->order == NULL) {
             status = SULFUR_STATUS_ALLOCATION_FAILED;
         }
@@ -1194,6 +1196,7 @@ sulfur_status sulfur_graphics_mesh_update_attributes(sulfur_graphics_mesh *mesh,
             mesh->backs = sections.backs;
             mesh->back_count = sections.back_count;
             mesh->blended_count = sections.blended_count;
+            mesh->transmission_count = sections.transmission_count;
             mesh->order = sections.order;
             mesh->reflections = sections.reflections;
             mesh->reflection_count = sections.reflection_count;
@@ -1311,6 +1314,7 @@ static sulfur_status prepare_variant(sulfur_graphics_mesh *mesh, const sulfur_me
         }
         prepared->single_sided = section->single_sided ||
             (section->material_sidedness && !prepared->material.surface.double_sided);
+        variant->transmission_count += graphics_material_transmits(&prepared->material);
         variant->blended_count += prepared->material.surface.coverage == SULFUR_COVERAGE_BLENDED;
         const sulfur_mesh_material *back = NULL;
         uint64_t back_revision = 0;
@@ -1326,8 +1330,8 @@ static sulfur_status prepare_variant(sulfur_graphics_mesh *mesh, const sulfur_me
             previous != NULL ? sulfur_graphics_mesh_back(previous, i) : NULL);
         if (status != SULFUR_STATUS_SUCCESS) return status;
     }
-    if (variant->blended_count != 0U) {
-        variant->order = calloc(variant->blended_count, sizeof(*variant->order));
+    if (variant->blended_count + variant->transmission_count != 0U) {
+        variant->order = calloc(variant->blended_count + variant->transmission_count, sizeof(*variant->order));
         if (variant->order == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
     }
     return SULFUR_STATUS_SUCCESS;
@@ -1460,6 +1464,7 @@ sulfur_status sulfur_graphics_mesh_update_occurrence_variant(sulfur_graphics_mes
         variant->backs = updated.backs;
         variant->order = updated.order;
         variant->blended_count = updated.blended_count;
+        variant->transmission_count = updated.transmission_count;
         variant->back_count = updated.back_count;
         variant->material_revision = updated.material_revision;
         variant->has_texture_transform = updated.has_texture_transform;
@@ -1675,42 +1680,40 @@ sulfur_status sulfur_graphics_draw_mesh(sulfur_graphics_target *target,
     sulfur_graphics_geometry *geometry = draw->deformer == NULL ? mesh->geometry :
         sulfur_deformer_draw_geometry(draw->deformer, mesh);
     if (geometry == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
-    if (mesh->blended_count != 0) {
-        sulfur_mat4f view_model = sulfur_transform_compose_f32(draw->view, draw->model);
-        size_t blended = 0;
-        for (uint32_t i = 0; i < mesh->section_count; ++i) {
-            const graphics_mesh_section *sides[] = {&mesh->sections[i], sulfur_graphics_mesh_back(mesh, i)};
-            for (unsigned side = 0; side < 2 && sides[side] != NULL; ++side) {
-                const graphics_mesh_section *section = sides[side];
-                if (section->material.surface.coverage != SULFUR_GRAPHICS_COVERAGE_BLENDED) continue;
-                sulfur_vec3f point;
-                sulfur_status status = sulfur_transform_point_f32(view_model, section->center, &point);
-                if (status != SULFUR_STATUS_SUCCESS) {
-                    return status;
-                }
-                mesh->order[blended++] = (graphics_mesh_order){i, point.z, side != 0};
-            }
-        }
-        qsort(mesh->order, mesh->blended_count, sizeof(*mesh->order), compare_depth);
-    }
-    size_t first_draw = target->draw_count, first_aux = target->aux_count;
+    const bool optical_order = mesh->transmission_count != 0U && !draw->unlit;
+    const sulfur_mat4f model_view = sulfur_transform_compose_f32(draw->view, draw->model);
+    const sulfur_mat4f model_clip = sulfur_transform_compose_f32(draw->projection, model_view);
+    const size_t first_draw = target->draw_count, first_aux = target->aux_count;
+    size_t ordered = 0U;
     sulfur_status status = SULFUR_STATUS_SUCCESS;
-    bool has_transmission = false;
-    for (unsigned pass = 0; pass < 1U + has_transmission && status == SULFUR_STATUS_SUCCESS; ++pass) {
-        for (uint32_t i = 0; i < mesh->section_count && status == SULFUR_STATUS_SUCCESS; ++i) {
-            const graphics_mesh_section *sides[] = {&mesh->sections[i], sulfur_graphics_mesh_back(mesh, i)};
-            for (unsigned side = 0; side < 2 && sides[side] != NULL && status == SULFUR_STATUS_SUCCESS; ++side) {
-                if (sides[side]->material.surface.coverage == SULFUR_GRAPHICS_COVERAGE_BLENDED) continue;
-                const sulfur_graphics_shader_material *shader = section_shader(mesh, i);
-                const bool transmission = shader == NULL && !draw->unlit && graphics_material_transmits(&sides[side]->material);
-                has_transmission |= transmission;
-                if (transmission == (pass != 0U)) {
-                    status = draw_section(target, geometry, sides[side], shader, draw, sides[1] != NULL, side != 0);
+    for (uint32_t i = 0U; i < mesh->section_count && status == SULFUR_STATUS_SUCCESS; ++i) {
+        const graphics_mesh_section *sides[] = {&mesh->sections[i], sulfur_graphics_mesh_back(mesh, i)};
+        const sulfur_graphics_shader_material *shader = section_shader(mesh, i);
+        for (unsigned side = 0U; side < 2U && sides[side] != NULL && status == SULFUR_STATUS_SUCCESS; ++side) {
+            const graphics_mesh_section *section = sides[side];
+            if (section->material.surface.coverage == SULFUR_COVERAGE_BLENDED ||
+                (optical_order && shader == NULL && graphics_material_transmits(&section->material))) {
+                float depth = 0.f;
+                if (optical_order) {
+                    depth = graphics_mesh_projected_depth(model_clip, section->center);
+                } else {
+                    sulfur_vec3f point;
+                    status = sulfur_transform_point_f32(model_view, section->center, &point);
+                    if (status != SULFUR_STATUS_SUCCESS) {
+                        break;
+                    }
+                    depth = point.z;
                 }
+                mesh->order[ordered++] = (graphics_mesh_order){i, depth, side != 0U};
+            } else {
+                status = draw_section(target, geometry, section, shader, draw, sides[1] != NULL, side != 0U);
             }
         }
     }
-    for (size_t i = 0; i < mesh->blended_count && status == SULFUR_STATUS_SUCCESS; ++i) {
+    if (ordered > 1U) {
+        qsort(mesh->order, ordered, sizeof(*mesh->order), compare_depth);
+    }
+    for (size_t i = 0U; i < ordered && status == SULFUR_STATUS_SUCCESS; ++i) {
         const graphics_mesh_order item = mesh->order[i];
         const graphics_mesh_section *back = sulfur_graphics_mesh_back(mesh, item.index);
         status = draw_section(target, geometry, item.back ? back : &mesh->sections[item.index],
@@ -1744,13 +1747,13 @@ sulfur_status sulfur_graphics_draw_mesh_instances(sulfur_graphics_target *target
         instance.model = models[first];
         instance.depth = sulfur_graphics_mesh_transform_depth(instance.model, draw->depth);
         uint32_t end = first + 1;
-        while (!custom_shader && end < count && sulfur_graphics_mesh_transform_depth(models[end], draw->depth).clockwise_front ==
+        while (!custom_shader && (draw->unlit || mesh->transmission_count == 0U) && end < count && sulfur_graphics_mesh_transform_depth(models[end], draw->depth).clockwise_front ==
             instance.depth.clockwise_front) {
             ++end;
         }
         const size_t batch_start = target->draw_count;
         status = sulfur_graphics_draw_mesh(target, mesh, &instance);
-        if (status == SULFUR_STATUS_SUCCESS && !custom_shader) {
+        if (status == SULFUR_STATUS_SUCCESS && end > first + 1U) {
             status = sulfur_graphics_draw_instances(target, batch_start, models + first, end - first,
                 draw->view, draw->projection);
         }

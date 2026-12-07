@@ -49,17 +49,22 @@ layout(location = 1) in vec4 vertex_color;
 layout(location = 2) in vec2 vertex_texcoord;
 layout(location = 0) out vec4 surface_color;
 layout(location = 1) out vec2 surface_uv;
-#if defined(SULFUR_OPTICAL_MAPS)
+#if defined(SULFUR_OPTICAL_COMPACT)
+#define MATERIAL_UV_COUNT 13
+#elif defined(SULFUR_OPTICAL_MAPS)
 #define MATERIAL_UV_COUNT 21
-#define MATERIAL_TANGENT_LOCATION 26
 #elif defined(SULFUR_PBR_LAYER_MAPS)
 #define MATERIAL_UV_COUNT 17
-#define MATERIAL_TANGENT_LOCATION 22
 #else
 #define MATERIAL_UV_COUNT 9
-#define MATERIAL_TANGENT_LOCATION 14
 #endif
-layout(location = 5) out vec2 binding_uv[MATERIAL_UV_COUNT];
+#ifdef SULFUR_PACKED_MAPS
+#define MATERIAL_UV_LOCATIONS 8
+#else
+#define MATERIAL_UV_LOCATIONS ((MATERIAL_UV_COUNT + 1) / 2)
+#endif
+#define MATERIAL_TANGENT_LOCATION (5 + MATERIAL_UV_LOCATIONS)
+layout(location = 5) out vec4 binding_uv[MATERIAL_UV_LOCATIONS];
 layout(std430, set = 0, binding = 12) readonly buffer MaterialAttributes {
     vec4 attributes[];
 };
@@ -107,14 +112,35 @@ void main()
     surface_color = (flags & (1u << 18u)) != 0u ? vertex_color :
         vec4(mix(low, high, step(vec3(0.04045), vertex_color.rgb)), vertex_color.a);
     surface_uv = vertex_texcoord;
+#ifdef SULFUR_PACKED_MAPS
+    uint coordinate_sets = base + uint(material[base + 27u].z);
+    uint coordinate_count = uint(material[base + 27u].w);
+    for (uint pair = 0u; pair * 2u < coordinate_count; ++pair) {
+        uint first = 2u * pair;
+        uint first_vertex = uint(material[coordinate_sets + first / 4u][first % 4u]) + uint(gl_VertexIndex);
+        uint second_vertex = uint(material[coordinate_sets + first / 4u][first % 4u + 1u]) + uint(gl_VertexIndex);
+        binding_uv[pair] = vec4(attributes[first_vertex].xy, attributes[second_vertex].xy);
+    }
+#endif
+#ifndef SULFUR_PACKED_MAPS
     if (extra_offset != 0u) {
         for (uint slot = 0u; slot < MATERIAL_UV_COUNT; ++slot) {
-            uint offset = uint(material[extra + 3u + 3u * slot].z);
+            uint source = slot;
+#ifdef SULFUR_OPTICAL_COMPACT
+            if (source >= 9u) source += 8u;
+#endif
+            uint offset = uint(material[extra + 3u + 3u * source].z);
             if (offset != 0u) {
-                binding_uv[slot] = attributes[offset + uint(gl_VertexIndex)].xy;
+                vec2 uv = attributes[offset + uint(gl_VertexIndex)].xy;
+                if ((slot & 1u) == 0u) {
+                    binding_uv[slot / 2u].xy = uv;
+                } else {
+                    binding_uv[slot / 2u].zw = uv;
+                }
             }
         }
     }
+#endif
 #ifndef SULFUR_SHADOW
     world_position = world;
 #ifdef SULFUR_LIGHTING
