@@ -179,7 +179,9 @@
     sulfur_graphics_pane_cache_replay;
     sulfur_graphics_pane_end;
     sulfur_graphics_present_result;
+    sulfur_graphics_target_has_active_frame;
     sulfur_graphics_target_cancel_frame;
+    sulfur_graphics_target_cancel_stale_frame;
     sulfur_graphics_target_destroy_checked;
     sulfur_graphics_texture_release_idle;
     sulfur_graphics_unwatch_textures;

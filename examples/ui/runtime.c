@@ -208,8 +208,12 @@ static sulfur_status render_window(sulfur_runtime *runtime,
         sulfur_status end = sulfur_pane_frame_end(state->pane);
         if (status == SULFUR_STATUS_SUCCESS) status = end;
     }
-    sulfur_status end = sulfur_window_frame_end(state->window);
+    bool presented = false;
+    sulfur_status end = sulfur_window_frame_present(state->window, &presented);
     if (status == SULFUR_STATUS_SUCCESS) status = end;
+    if (status == SULFUR_STATUS_SUCCESS && !presented) {
+        return sulfur_runtime_request_render(runtime);
+    }
     if (status == SULFUR_STATUS_SUCCESS) {
         ++state->renders;
         if (state->frame_limit != 0U) {

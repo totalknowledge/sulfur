@@ -90,6 +90,16 @@ typedef struct sulfur_window_info {
     sulfur_window_decoration_provider decoration_provider;
 } sulfur_window_info;
 
+typedef struct sulfur_window_display_info {
+    uint64_t id;
+    char name[128];
+    char description[256];
+    uint32_t mode_width;
+    uint32_t mode_height;
+    uint32_t refresh_millihz;
+    uint32_t scale;
+} sulfur_window_display_info;
+
 typedef struct sulfur_layout_rect {
     double x, y, width, height;
 } sulfur_layout_rect;
@@ -244,6 +254,9 @@ void sulfur_window_context_destroy(sulfur_window_context *context);
 sulfur_status sulfur_window_context_destroy_checked(sulfur_window_context *context);
 sulfur_status sulfur_window_context_get_graphics(sulfur_window_context *context,
                                                   sulfur_graphics_context **graphics);
+size_t sulfur_window_display_count(const sulfur_window_context *context);
+sulfur_status sulfur_window_get_display(const sulfur_window_context *context,
+    size_t index, sulfur_window_display_info *info);
 sulfur_status sulfur_window_poll_events(sulfur_window_context *context);
 sulfur_status sulfur_window_wait_events(sulfur_window_context *context);
 sulfur_status sulfur_window_attach_event_loop(sulfur_window_context *context,
@@ -265,11 +278,13 @@ sulfur_status sulfur_window_set_title(sulfur_window *window, const char *title);
 sulfur_status sulfur_window_set_title_icon(sulfur_window *window, const sulfur_image *image);
 sulfur_status sulfur_window_set_application_icon(sulfur_window *window, const sulfur_image *image);
 sulfur_status sulfur_window_set_resizable(sulfur_window *window, bool resizable);
+sulfur_status sulfur_window_request_size(sulfur_window *window, uint32_t width, uint32_t height);
 sulfur_status sulfur_window_set_size_limits(sulfur_window *window,
                                              uint32_t min_width, uint32_t min_height,
                                              uint32_t max_width, uint32_t max_height);
 sulfur_status sulfur_window_set_visible(sulfur_window *window, bool visible);
 sulfur_status sulfur_window_set_fullscreen(sulfur_window *window, bool fullscreen);
+sulfur_status sulfur_window_set_fullscreen_display(sulfur_window *window, uint64_t display_id);
 sulfur_status sulfur_window_set_maximized(sulfur_window *window, bool maximized);
 sulfur_status sulfur_window_request_minimize(sulfur_window *window);
 sulfur_status sulfur_window_request_restore(sulfur_window *window);

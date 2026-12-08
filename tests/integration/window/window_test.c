@@ -99,6 +99,104 @@ static sulfur_status test_application_icon(sulfur_event_loop *loop, sulfur_windo
     return status;
 }
 
+static sulfur_status paint_resized_window(sulfur_event_loop *loop, sulfur_window *window,
+    sulfur_graphics_target **content)
+{
+    sulfur_pane *pane = NULL;
+    sulfur_window_info info;
+    sulfur_layout_rect bounds;
+    sulfur_status status = sulfur_window_get_info(window, &info);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_get_default_pane(window, &pane);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_pane_get_layout_bounds(pane, &bounds, NULL);
+    if (status == SULFUR_STATUS_SUCCESS &&
+        (bounds.width != info.logical_width || bounds.height != info.logical_height)) {
+        return SULFUR_STATUS_INITIALIZATION_FAILED;
+    }
+    bool presented = false;
+    for (uint32_t attempt = 0U; status == SULFUR_STATUS_SUCCESS && !presented && attempt < 20U; ++attempt) {
+        sulfur_graphics_target *target = NULL;
+        status = sulfur_window_frame_begin(window, &target);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        if (*content != NULL && *content != target) return SULFUR_STATUS_INITIALIZATION_FAILED;
+        *content = target;
+        status = sulfur_graphics_clear(target, (sulfur_graphics_color){.blue = .25f, .alpha = 1.f});
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_graphics_fill_rounded_rect(target, (float)bounds.width - 96.f,
+                (float)bounds.height - 56.f, 80.f, 40.f, 8.f, (sulfur_graphics_color){1.f, 0.f, 0.f, 1.f});
+        }
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_frame_present(window, &presented);
+        if (status == SULFUR_STATUS_SUCCESS && !presented) {
+            status = sulfur_event_loop_wait_timeout(loop, 16000000U);
+        }
+    }
+    if (status == SULFUR_STATUS_SUCCESS && !presented) return SULFUR_STATUS_INITIALIZATION_FAILED;
+    return status;
+}
+
+static sulfur_status test_runtime_size(sulfur_window_context *context, sulfur_event_loop *loop,
+    sulfur_window *window)
+{
+    sulfur_window_display_info display;
+    size_t display_count = sulfur_window_display_count(context);
+    uint64_t display_id = 0U;
+    for (size_t index = 0U; index < display_count; ++index) {
+        sulfur_status status = sulfur_window_get_display(context, index, &display);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        if (display.id == 0U || display.scale == 0U) return SULFUR_STATUS_INITIALIZATION_FAILED;
+        display_id = display.id;
+    }
+    if (sulfur_window_get_display(context, display_count, &display) != SULFUR_STATUS_INVALID_RANGE ||
+        sulfur_window_set_fullscreen_display(window, UINT64_MAX) != SULFUR_STATUS_INVALID_RANGE ||
+        sulfur_window_request_size(window, 0U, 320U) != SULFUR_STATUS_INVALID_RANGE ||
+        sulfur_window_request_size(window, 100U, 320U) != SULFUR_STATUS_INVALID_RANGE) {
+        return SULFUR_STATUS_INITIALIZATION_FAILED;
+    }
+    sulfur_pane *pane = NULL;
+    sulfur_status status = sulfur_window_get_default_pane(window, &pane);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_pane_set_layout(pane, &(sulfur_pane_layout){.mode = SULFUR_PANE_LAYOUT_COLUMN});
+    }
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_set_resizable(window, false);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_request_size(window, 480U, 320U);
+    sulfur_graphics_target *content = NULL;
+    if (status == SULFUR_STATUS_SUCCESS) status = paint_resized_window(loop, window, &content);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_event_loop_wait_timeout(loop, 16000000U);
+    sulfur_window_info actual;
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_get_info(window, &actual);
+    if (status == SULFUR_STATUS_SUCCESS && (actual.logical_width != 480U || actual.logical_height != 320U)) {
+        return SULFUR_STATUS_INITIALIZATION_FAILED;
+    }
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_set_resizable(window, true);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_set_fullscreen_display(window, display_id);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_set_fullscreen(window, true);
+    if (status == SULFUR_STATUS_SUCCESS) status = wait_for_decoration_state(loop, window, false, true);
+    if (status == SULFUR_STATUS_SUCCESS) status = paint_resized_window(loop, window, &content);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_request_size(window, 560U, 380U);
+    sulfur_window_info requested;
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_get_requested_info(window, &requested);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_get_info(window, &actual);
+    if (status == SULFUR_STATUS_SUCCESS &&
+        (requested.logical_width != 560U || requested.logical_height != 380U || !actual.fullscreen)) {
+        return SULFUR_STATUS_INITIALIZATION_FAILED;
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_window_set_size_limits(window, 360U, 260U, 540U, 0U);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_set_fullscreen(window, false);
+    if (status == SULFUR_STATUS_SUCCESS) status = wait_for_decoration_state(loop, window, false, false);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_get_info(window, &actual);
+    if (status == SULFUR_STATUS_SUCCESS && (actual.logical_width != 540U || actual.logical_height != 380U)) {
+        return SULFUR_STATUS_INITIALIZATION_FAILED;
+    }
+    if (status == SULFUR_STATUS_SUCCESS) status = paint_resized_window(loop, window, &content);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_set_fullscreen_display(window, 0U);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        printf("Runtime sizing, fullscreen resize and restore, and display selection (%zu outputs) exercised\n",
+            display_count);
+    }
+    return status;
+}
+
 static sulfur_status test_decoration_modes(sulfur_window_context *context)
 {
     const sulfur_window_decoration_mode modes[] = {SULFUR_WINDOW_DECORATION_NONE,
@@ -154,6 +252,9 @@ static sulfur_status test_decoration_modes(sulfur_window_context *context)
         }
     }
 
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = test_runtime_size(context, loop, windows[1]);
+    }
     sulfur_window *native = windows[2];
     bool native_tested = native != NULL;
     if (status == SULFUR_STATUS_SUCCESS && native != NULL) {

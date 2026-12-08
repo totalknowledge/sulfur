@@ -5569,6 +5569,11 @@ void sulfur_graphics_release_draws_from(sulfur_graphics_target *target, size_t f
     target->draw_count = first;
 }
 
+bool sulfur_graphics_target_has_active_frame(const sulfur_graphics_target *target)
+{
+    return target != NULL && target->frame_active;
+}
+
 void sulfur_graphics_target_cancel_frame(sulfur_graphics_target *target)
 {
     if (target == NULL) {
@@ -5579,6 +5584,17 @@ void sulfur_graphics_target_cancel_frame(sulfur_graphics_target *target)
     target->active_pane = NULL;
     sulfur_graphics_release_draws_from(target, 0U);
     sulfur_graphics_target_reclaim_deferred(target, NULL);
+}
+
+bool sulfur_graphics_target_cancel_stale_frame(sulfur_graphics_target *target,
+    uint32_t width, uint32_t height, uint32_t scale)
+{
+    if (!sulfur_graphics_target_has_active_frame(target) ||
+        (target->width == width && target->height == height && target->scale == scale)) {
+        return false;
+    }
+    sulfur_graphics_target_cancel_frame(target);
+    return true;
 }
 
 sulfur_status sulfur_graphics_target_destroy_checked(sulfur_graphics_target **owner)

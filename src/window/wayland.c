@@ -95,10 +95,21 @@ struct wayland_libdecor {
     typeof(&libdecor_frame_commit) frame_commit;
 };
 
+struct wayland_output {
+    struct wl_list link;
+    struct wl_output *output;
+    uint32_t global;
+    sulfur_window_display_info pending;
+    sulfur_window_display_info info;
+};
+
 struct sulfur_wayland_context {
     struct wl_display *display;
     struct wl_registry *registry;
     struct wl_compositor *compositor;
+    struct wl_list outputs;
+    uint64_t next_display_id;
+    sulfur_status output_status;
     struct xdg_wm_base *wm_base;
     struct xdg_toplevel_icon_manager_v1 *icon_manager;
     struct wl_shm *shm;
@@ -147,6 +158,10 @@ struct sulfur_wayland_window {
     enum libdecor_window_state libdecor_window_state;
     uint32_t floating_width;
     uint32_t floating_height;
+    uint64_t fullscreen_display;
+    bool floating;
+    bool size_pending;
+    bool application_size;
     struct xdg_surface *xdg_surface;
     struct xdg_toplevel *toplevel;
     struct wl_surface *content_surface;
@@ -161,7 +176,7 @@ struct sulfur_wayland_window {
     bool custom_content;
     bool decoration_rendered;
     bool configured;
-    bool libdecor_commit_requested, applying_libdecor_visibility;
+    bool libdecor_commit_requested, applying_libdecor_visibility, libdecor_waiting_for_content;
     bool decoration_configured;
     bool pending_server_decoration;
     bool client_decoration;
@@ -181,6 +196,8 @@ struct sulfur_wayland_window {
     bool pending_fullscreen;
     bool pending_maximized;
     bool pending_suspended;
+    bool pending_constrained;
+    bool pending_resizing;
     uint32_t red;
     uint32_t green;
     uint32_t blue;
@@ -259,6 +276,120 @@ static const struct xdg_toplevel_icon_manager_v1_listener icon_manager_listener 
     .icon_size = icon_manager_size, .done = icon_manager_done,
 };
 
+static void output_geometry(void *data, struct wl_output *output, int32_t x, int32_t y,
+    int32_t physical_width, int32_t physical_height, int32_t subpixel,
+    const char *make, const char *model, int32_t transform)
+{
+    (void)data;
+    (void)output;
+    (void)x;
+    (void)y;
+    (void)physical_width;
+    (void)physical_height;
+    (void)subpixel;
+    (void)make;
+    (void)model;
+    (void)transform;
+}
+
+static void output_mode(void *data, struct wl_output *output, uint32_t flags,
+    int32_t width, int32_t height, int32_t refresh)
+{
+    struct wayland_output *display = data;
+    if ((flags & WL_OUTPUT_MODE_CURRENT) != 0U) {
+        display->pending.mode_width = width > 0 ? (uint32_t)width : 0U;
+        display->pending.mode_height = height > 0 ? (uint32_t)height : 0U;
+        display->pending.refresh_millihz = refresh > 0 ? (uint32_t)refresh : 0U;
+        if (wl_output_get_version(output) < WL_OUTPUT_DONE_SINCE_VERSION) {
+            display->info = display->pending;
+        }
+    }
+}
+
+static void output_done(void *data, struct wl_output *output)
+{
+    (void)output;
+    struct wayland_output *display = data;
+    display->info = display->pending;
+}
+
+static void output_scale(void *data, struct wl_output *output, int32_t scale)
+{
+    (void)output;
+    struct wayland_output *display = data;
+    display->pending.scale = scale > 0 ? (uint32_t)scale : 1U;
+}
+
+static void output_name(void *data, struct wl_output *output, const char *name)
+{
+    (void)output;
+    struct wayland_output *display = data;
+    (void)snprintf(display->pending.name, sizeof(display->pending.name), "%s", name);
+}
+
+static void output_description(void *data, struct wl_output *output, const char *description)
+{
+    (void)output;
+    struct wayland_output *display = data;
+    (void)snprintf(display->pending.description, sizeof(display->pending.description), "%s", description);
+}
+
+static const struct wl_output_listener output_listener = {
+    .geometry = output_geometry,
+    .mode = output_mode,
+    .done = output_done,
+    .scale = output_scale,
+    .name = output_name,
+    .description = output_description,
+};
+
+static void remove_output(struct wayland_output *display)
+{
+    wl_list_remove(&display->link);
+    if (wl_output_get_version(display->output) >= WL_OUTPUT_RELEASE_SINCE_VERSION) {
+        wl_output_release(display->output);
+    } else {
+        wl_output_destroy(display->output);
+    }
+    free(display);
+}
+
+static void add_output(struct sulfur_wayland_context *context, uint32_t name, uint32_t version)
+{
+    struct wayland_output *display = calloc(1U, sizeof(*display));
+    if (display == NULL) {
+        context->output_status = SULFUR_STATUS_ALLOCATION_FAILED;
+        return;
+    }
+    display->output = wl_registry_bind(context->registry, name, &wl_output_interface,
+        version < 4U ? version : 4U);
+    if (display->output == NULL) {
+        free(display);
+        context->output_status = SULFUR_STATUS_ALLOCATION_FAILED;
+        return;
+    }
+    wl_list_insert(context->outputs.prev, &display->link);
+    if (wl_output_add_listener(display->output, &output_listener, display) < 0) {
+        remove_output(display);
+        context->output_status = SULFUR_STATUS_INITIALIZATION_FAILED;
+        return;
+    }
+    display->global = name;
+    display->info = (sulfur_window_display_info){.id = ++context->next_display_id, .scale = 1U};
+    display->pending = display->info;
+}
+
+static struct wl_output *find_output(const struct sulfur_wayland_context *context, uint64_t id)
+{
+    const struct wayland_output *display;
+    wl_list_for_each(display, &context->outputs, link) {
+        if (display->info.id == id) {
+            return display->output;
+        }
+    }
+    return NULL;
+}
+
 static void registry_global(void *data, struct wl_registry *registry,
                             uint32_t name, const char *interface, uint32_t version)
 {
@@ -266,6 +397,8 @@ static void registry_global(void *data, struct wl_registry *registry,
     if (strcmp(interface, wl_compositor_interface.name) == 0 && native->compositor == NULL) {
         native->compositor = wl_registry_bind(registry, name, &wl_compositor_interface,
                                               version < 6U ? version : 6U);
+    } else if (strcmp(interface, wl_output_interface.name) == 0) {
+        add_output(native, name, version);
     } else if (strcmp(interface, xdg_wm_base_interface.name) == 0 && native->wm_base == NULL) {
         native->wm_base = wl_registry_bind(registry, name, &xdg_wm_base_interface,
                                            version < 6U ? version : 6U);
@@ -302,9 +435,15 @@ static void registry_global(void *data, struct wl_registry *registry,
 
 static void registry_global_remove(void *data, struct wl_registry *registry, uint32_t name)
 {
-    (void)data;
     (void)registry;
-    (void)name;
+    struct sulfur_wayland_context *native = data;
+    struct wayland_output *display;
+    wl_list_for_each(display, &native->outputs, link) {
+        if (display->global == name) {
+            remove_output(display);
+            return;
+        }
+    }
 }
 
 static const struct wl_registry_listener registry_listener = {
@@ -344,7 +483,7 @@ static sulfur_window *window_for_surface(struct sulfur_wayland_context *native,
         sulfur_window *window = native->owner->windows[i];
         const struct sulfur_wayland_window *state = window->native;
         if (state != NULL && !window->confirmed.close_requested && (state->content_surface == surface ||
-            (state->surface == surface && (!content || !state->client_decoration)))) {
+            (state->surface == surface && (!content || state->content_surface == NULL)))) {
             return window;
         }
     }
@@ -721,6 +860,7 @@ sulfur_status sulfur_window_wayland_context_init(sulfur_window_context *context)
     }
     context->native = native;
     native->owner = context;
+    wl_list_init(&native->outputs);
     native->display = wl_display_connect(NULL);
     if (native->display == NULL) {
         sulfur_window_wayland_context_destroy(context);
@@ -731,7 +871,8 @@ sulfur_status sulfur_window_wayland_context_init(sulfur_window_context *context)
         wl_registry_add_listener(native->registry, &registry_listener, native) < 0 ||
         wl_display_roundtrip(native->display) < 0 ||
         native->compositor == NULL || native->wm_base == NULL ||
-        xdg_wm_base_add_listener(native->wm_base, &wm_base_listener, native) < 0) {
+        xdg_wm_base_add_listener(native->wm_base, &wm_base_listener, native) < 0 ||
+        wl_display_roundtrip(native->display) < 0) {
         sulfur_window_wayland_context_destroy(context);
         return SULFUR_STATUS_INITIALIZATION_FAILED;
     }
@@ -740,7 +881,10 @@ sulfur_status sulfur_window_wayland_context_init(sulfur_window_context *context)
         sulfur_window_wayland_context_destroy(context);
         return SULFUR_STATUS_INITIALIZATION_FAILED;
     }
-    sulfur_status status = sulfur_graphics_context_create(&native->graphics);
+    sulfur_status status = native->output_status;
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_context_create(&native->graphics);
+    }
     if (status != SULFUR_STATUS_SUCCESS) {
         sulfur_window_wayland_context_destroy(context);
         return status;
@@ -818,6 +962,10 @@ sulfur_status sulfur_window_wayland_context_destroy(sulfur_window_context *conte
     if (native->compositor != NULL) {
         wl_compositor_destroy(native->compositor);
     }
+    struct wayland_output *display, *next;
+    wl_list_for_each_safe(display, next, &native->outputs, link) {
+        remove_output(display);
+    }
     if (native->registry != NULL) {
         wl_registry_destroy(native->registry);
     }
@@ -858,19 +1006,12 @@ static void surface_preferred_scale(void *data, struct wl_surface *surface, int3
         window->confirmed.framebuffer_height = height > UINT32_MAX ? UINT32_MAX : (uint32_t)height;
         wl_surface_set_buffer_scale(surface, factor);
         struct sulfur_wayland_window *native = window->native;
-        if (native->content_rendered && previous_scale != factor) {
-            if (native->client_decoration) {
-                native->presentation_status = redraw_decoration(window);
-                if (native->presentation_status != SULFUR_STATUS_SUCCESS) {
-                    return;
-                }
-            }
-            if (!native->custom_content) {
+        if (previous_scale != factor) {
+            native->decoration_rendered = false;
+            if (native->content_rendered && !native->custom_content && !window->confirmed.minimized) {
                 native->presentation_status = sulfur_window_wayland_present_solid(
                     window, native->red, native->green, native->blue);
             }
-        }
-        if (previous_scale != factor) {
             publish_window_event(window, SULFUR_WINDOW_CONFIGURED);
         }
     }
@@ -912,10 +1053,48 @@ static uint32_t decoration_border(const sulfur_window *window, bool maximized)
     return native->client_decoration && !maximized ? DECORATION_BORDER : 0U;
 }
 
+static sulfur_status set_xdg_geometry(sulfur_window *window, uint32_t width, uint32_t height,
+    bool fullscreen, bool maximized)
+{
+    struct sulfur_wayland_window *native = window->native;
+    uint32_t border = decoration_border(window, maximized);
+    uint32_t title = native->client_decoration ? DECORATION_TITLE : 0U;
+    uint64_t outer_width = (uint64_t)width + 2U * border;
+    uint64_t outer_height = (uint64_t)height + title + border;
+    if (outer_width > INT32_MAX || outer_height > INT32_MAX) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    if (native->content_subsurface != NULL) {
+        wl_subsurface_set_position(native->content_subsurface, (int32_t)border, (int32_t)title);
+    }
+    if (native->outer_width != outer_width || native->outer_height != outer_height ||
+        window->confirmed.fullscreen != fullscreen || window->confirmed.maximized != maximized) {
+        native->decoration_rendered = false;
+    }
+    sulfur_window_configure(window, width, height, fullscreen, maximized);
+    native->outer_width = (uint32_t)outer_width;
+    native->outer_height = (uint32_t)outer_height;
+    bool server_frame = native->pending_server_decoration && !fullscreen;
+    window->confirmed.outer_width = server_frame ? 0U : native->outer_width;
+    window->confirmed.outer_height = server_frame ? 0U : native->outer_height;
+    return SULFUR_STATUS_SUCCESS;
+}
+
 static int32_t geometry_limit(uint32_t content, uint32_t extra)
 {
     return content == 0U ? 0 : (int32_t)(content > INT32_MAX - extra
         ? INT32_MAX : content + extra);
+}
+
+static uint32_t constrain_dimension(uint32_t size, uint32_t minimum, uint32_t maximum)
+{
+    if (size < minimum) {
+        return minimum;
+    }
+    if (maximum != 0U && size > maximum) {
+        return maximum;
+    }
+    return size;
 }
 
 static void set_size_limits(sulfur_window *window)
@@ -925,14 +1104,12 @@ static void set_size_limits(sulfur_window *window)
     uint32_t border = decoration_border(window, window->confirmed.maximized);
     uint32_t extra_width = 2U * border;
     uint32_t extra_height = native->client_decoration ? DECORATION_TITLE + border : 0U;
-    uint32_t min_width = requested->resizable ? requested->min_width
-        : window->confirmed.logical_width;
-    uint32_t min_height = requested->resizable ? requested->min_height
-        : window->confirmed.logical_height;
-    uint32_t max_width = requested->resizable ? requested->max_width
-        : window->confirmed.logical_width;
-    uint32_t max_height = requested->resizable ? requested->max_height
-        : window->confirmed.logical_height;
+    uint32_t fixed_width = native->floating ? window->confirmed.logical_width : native->floating_width;
+    uint32_t fixed_height = native->floating ? window->confirmed.logical_height : native->floating_height;
+    uint32_t min_width = requested->resizable ? requested->min_width : fixed_width;
+    uint32_t min_height = requested->resizable ? requested->min_height : fixed_height;
+    uint32_t max_width = requested->resizable ? requested->max_width : fixed_width;
+    uint32_t max_height = requested->resizable ? requested->max_height : fixed_height;
     if (native->libdecor_frame != NULL) {
         struct sulfur_wayland_context *context = window->context->native;
         struct wayland_libdecor *decor = &context->libdecor;
@@ -987,9 +1164,9 @@ static void xdg_surface_configure_event(void *data, struct xdg_surface *xdg_surf
     uint32_t previous_height = window->confirmed.logical_height;
     bool previous_maximized = window->confirmed.maximized;
     bool previous_client_decoration = native->client_decoration;
-    bool client_decoration = window->requested.decorated &&
-        !native->pending_server_decoration && !native->pending_fullscreen;
-    if (client_decoration != previous_client_decoration) {
+    bool use_content_surface = window->requested.decorated && !native->pending_server_decoration;
+    bool client_decoration = use_content_surface && !native->pending_fullscreen;
+    if (use_content_surface != (native->content_surface != NULL)) {
         struct sulfur_wayland_context *context = window->context->native;
         native->presentation_status = destroy_graphics_surface(context, &native->vulkan_content_surface,
                                                                &native->graphics_content_target);
@@ -1007,7 +1184,7 @@ static void xdg_surface_configure_event(void *data, struct xdg_surface *xdg_surf
         }
         native->content_rendered = false;
         native->decoration_rendered = false;
-        if (client_decoration) {
+        if (use_content_surface) {
             if (context->subcompositor == NULL) {
                 native->presentation_status = SULFUR_STATUS_UNSUPPORTED;
                 native->configured = true;
@@ -1031,35 +1208,57 @@ static void xdg_surface_configure_event(void *data, struct xdg_surface *xdg_surf
                 return;
             }
         }
-        native->client_decoration = client_decoration;
     }
+    native->client_decoration = client_decoration;
     uint32_t border = client_decoration && !native->pending_maximized
         ? DECORATION_BORDER : 0U;
-    if (native->content_subsurface != NULL) {
-        wl_subsurface_set_position(native->content_subsurface, (int32_t)border,
-                                   DECORATION_TITLE);
-    }
     uint32_t extra_width = 2U * border;
     uint32_t extra_height = client_decoration ? DECORATION_TITLE + border : 0U;
-    uint32_t content_width = native->pending_width > extra_width
-        ? native->pending_width - extra_width : 0U;
-    uint32_t content_height = native->pending_height > extra_height
-        ? native->pending_height - extra_height : 0U;
-    sulfur_window_configure(window, content_width, content_height,
-                            native->pending_fullscreen, native->pending_maximized);
-    if (client_decoration != previous_client_decoration ||
-        previous_maximized != window->confirmed.maximized) {
-        set_size_limits(window);
+    bool windowed = !native->pending_fullscreen && !native->pending_maximized &&
+        !native->pending_constrained && !native->pending_suspended;
+    bool was_floating = native->floating;
+    native->floating = windowed && !native->pending_resizing;
+    bool apply_requested_size = native->floating && native->size_pending;
+    bool keep_application_size = native->floating && was_floating && native->application_size;
+    uint32_t suggested_width = native->pending_width > extra_width ? native->pending_width - extra_width : 0U;
+    uint32_t suggested_height = native->pending_height > extra_height ? native->pending_height - extra_height : 0U;
+    uint32_t content_width = windowed ? native->floating_width : previous_width;
+    uint32_t content_height = windowed ? native->floating_height : previous_height;
+    if (!keep_application_size) {
+        if (suggested_width != 0U) {
+            content_width = suggested_width;
+        }
+        if (suggested_height != 0U) {
+            content_height = suggested_height;
+        }
     }
-    uint64_t outer_width = (uint64_t)window->confirmed.logical_width + extra_width;
-    uint64_t outer_height = (uint64_t)window->confirmed.logical_height + extra_height;
-    if (outer_width > INT32_MAX || outer_height > INT32_MAX) {
-        native->presentation_status = SULFUR_STATUS_INVALID_RANGE;
-        native->configured = true;
+    if (apply_requested_size) {
+        const sulfur_window_info *request = &window->requested;
+        content_width = constrain_dimension(request->logical_width, request->min_width, request->max_width);
+        content_height = constrain_dimension(request->logical_height, request->min_height, request->max_height);
+    }
+    native->presentation_status = set_xdg_geometry(window, content_width, content_height,
+        native->pending_fullscreen, native->pending_maximized);
+    native->configured = true;
+    if (native->presentation_status != SULFUR_STATUS_SUCCESS) {
         return;
     }
-    native->outer_width = (uint32_t)outer_width;
-    native->outer_height = (uint32_t)outer_height;
+    if (windowed) {
+        native->floating_width = content_width;
+        native->floating_height = content_height;
+    }
+    native->application_size = apply_requested_size || (keep_application_size &&
+        (suggested_width != content_width || suggested_height != content_height));
+    if (apply_requested_size) {
+        native->size_pending = false;
+    }
+    if (client_decoration != previous_client_decoration ||
+        previous_maximized != window->confirmed.maximized || apply_requested_size) {
+        set_size_limits(window);
+    }
+    if (client_decoration != previous_client_decoration) {
+        native->decoration_rendered = false;
+    }
     window->confirmed.decorated = (native->pending_server_decoration || client_decoration) &&
         !native->pending_fullscreen;
     window->confirmed.decoration_provider = !window->confirmed.decorated
@@ -1074,29 +1273,14 @@ static void xdg_surface_configure_event(void *data, struct xdg_surface *xdg_surf
         window->confirmed.decoration_mode = native->pending_server_decoration
             ? SULFUR_WINDOW_DECORATION_AUTO : SULFUR_WINDOW_DECORATION_SULFUR;
     }
-    window->confirmed.outer_width = native->pending_server_decoration ? 0U
-        : native->outer_width;
-    window->confirmed.outer_height = native->pending_server_decoration ? 0U
-        : native->outer_height;
-    xdg_surface_set_window_geometry(xdg_surface, 0, 0,
-                                    (int32_t)native->outer_width,
-                                    (int32_t)native->outer_height);
-    native->configured = true;
+    window->confirmed.minimized = native->pending_suspended;
     bool size_changed = previous_width != window->confirmed.logical_width ||
         previous_height != window->confirmed.logical_height;
-    if (client_decoration && native->decoration_rendered &&
-        (size_changed || previous_maximized != window->confirmed.maximized)) {
-        native->presentation_status = redraw_decoration(window);
-        if (native->presentation_status != SULFUR_STATUS_SUCCESS) {
-            return;
-        }
-    }
-    if (!native->custom_content && window->confirmed.visible && (size_changed ||
+    if (!native->custom_content && window->confirmed.visible && !window->confirmed.minimized && (size_changed ||
                                       previous_client_decoration != client_decoration)) {
         native->presentation_status = sulfur_window_wayland_present_solid(
             window, native->red, native->green, native->blue);
     }
-    window->confirmed.minimized = native->pending_suspended;
     publish_window_event(window, SULFUR_WINDOW_CONFIGURED);
 }
 
@@ -1115,6 +1299,8 @@ static void toplevel_configure(void *data, struct xdg_toplevel *toplevel,
     native->pending_fullscreen = false;
     native->pending_maximized = false;
     native->pending_suspended = false;
+    native->pending_constrained = false;
+    native->pending_resizing = false;
     for (size_t i = 0U; i < states->size / sizeof(uint32_t); ++i) {
         uint32_t state = ((uint32_t *)states->data)[i];
         if (state == XDG_TOPLEVEL_STATE_FULLSCREEN) {
@@ -1125,6 +1311,13 @@ static void toplevel_configure(void *data, struct xdg_toplevel *toplevel,
         }
         if (state == XDG_TOPLEVEL_STATE_SUSPENDED) {
             native->pending_suspended = true;
+        }
+        if (state == XDG_TOPLEVEL_STATE_TILED_LEFT || state == XDG_TOPLEVEL_STATE_TILED_RIGHT ||
+            state == XDG_TOPLEVEL_STATE_TILED_TOP || state == XDG_TOPLEVEL_STATE_TILED_BOTTOM) {
+            native->pending_constrained = true;
+        }
+        if (state == XDG_TOPLEVEL_STATE_RESIZING) {
+            native->pending_resizing = true;
         }
     }
 }
@@ -1225,7 +1418,7 @@ static void keyboard_focus(struct sulfur_wayland_context *context, sulfur_window
     struct sulfur_wayland_window *native = window->native;
     if (native->focused != focused) {
         native->focused = focused;
-        if (native->client_decoration) {
+        if (native->client_decoration && native->decoration_rendered) {
             native->presentation_status = redraw_decoration(window);
         }
         publish_input(context, window, context->keyboard_id,
@@ -1463,7 +1656,9 @@ static void update_hover(struct sulfur_wayland_context *context)
     }
     if (native->hovered_target != target) {
         native->hovered_target = target;
-        native->presentation_status = redraw_decoration(window);
+        if (native->decoration_rendered) {
+            native->presentation_status = redraw_decoration(window);
+        }
     }
 }
 
@@ -1528,7 +1723,9 @@ static void pointer_leave(void *data, struct wl_pointer *pointer, uint32_t seria
         struct sulfur_wayland_window *native = context->pointer_window->native;
         native->hovered_target = DECORATION_TARGET_NONE;
         native->pressed = false;
-        native->presentation_status = redraw_decoration(context->pointer_window);
+        if (native->decoration_rendered) {
+            native->presentation_status = redraw_decoration(context->pointer_window);
+        }
         context->pointer_window = NULL;
     }
 }
@@ -1595,7 +1792,9 @@ static void pointer_button(void *data, struct wl_pointer *pointer, uint32_t seri
         } else if (target != DECORATION_TARGET_NONE) {
             native->pressed = true;
             native->pressed_target = target;
-            native->presentation_status = redraw_decoration(window);
+            if (native->decoration_rendered) {
+                native->presentation_status = redraw_decoration(window);
+            }
         }
     } else if (native->pressed) {
         enum decoration_target pressed = native->pressed_target;
@@ -1605,7 +1804,9 @@ static void pointer_button(void *data, struct wl_pointer *pointer, uint32_t seri
             (void)sulfur_window_request_close(window);
             return;
         }
-        native->presentation_status = redraw_decoration(window);
+        if (native->decoration_rendered) {
+            native->presentation_status = redraw_decoration(window);
+        }
         if (pressed == target) {
             if (pressed == DECORATION_TARGET_MINIMIZE) {
                 (void)sulfur_window_request_minimize(window);
@@ -1791,7 +1992,8 @@ static void libdecor_configure(struct libdecor_frame *frame,
     bool maximized = (flags & LIBDECOR_WINDOW_STATE_MAXIMIZED) != 0;
     bool floating = (flags & (LIBDECOR_WINDOW_STATE_TILED_LEFT | LIBDECOR_WINDOW_STATE_TILED_RIGHT |
         LIBDECOR_WINDOW_STATE_TILED_TOP | LIBDECOR_WINDOW_STATE_TILED_BOTTOM |
-        LIBDECOR_WINDOW_STATE_FULLSCREEN | LIBDECOR_WINDOW_STATE_MAXIMIZED)) == 0;
+        LIBDECOR_WINDOW_STATE_FULLSCREEN | LIBDECOR_WINDOW_STATE_MAXIMIZED |
+        LIBDECOR_WINDOW_STATE_SUSPENDED)) == 0;
     int width = (int)(floating ? native->floating_width : window->confirmed.logical_width);
     int height = (int)(floating ? native->floating_height : window->confirmed.logical_height);
     int configured_width = 0;
@@ -1805,15 +2007,27 @@ static void libdecor_configure(struct libdecor_frame *frame,
             height = configured_height;
         }
     }
-    if (floating) {
-        native->floating_width = (uint32_t)width;
-        native->floating_height = (uint32_t)height;
+    bool apply_requested_size = floating && native->size_pending;
+    if (apply_requested_size) {
+        const sulfur_window_info *request = &window->requested;
+        width = (int)constrain_dimension(request->logical_width, request->min_width, request->max_width);
+        height = (int)constrain_dimension(request->logical_height, request->min_height, request->max_height);
     }
     struct libdecor_state *state = decor->state_new(width, height);
     if (state == NULL) {
         native->presentation_status = report_libdecor_failure(context, SULFUR_STATUS_ALLOCATION_FAILED,
             "libdecor_state_new", NULL);
         return;
+    }
+    bool changed_size = window->confirmed.logical_width != (uint32_t)width ||
+        window->confirmed.logical_height != (uint32_t)height;
+    if (native->content_rendered && (changed_size || window->confirmed.fullscreen != fullscreen)) {
+        native->libdecor_waiting_for_content = true;
+    }
+    native->floating = floating;
+    sulfur_window_configure(window, (uint32_t)width, (uint32_t)height, fullscreen, maximized);
+    if (apply_requested_size) {
+        set_size_limits(window);
     }
     decor->frame_commit(frame, state, configuration);
     decor->state_free(state);
@@ -1826,9 +2040,11 @@ static void libdecor_configure(struct libdecor_frame *frame,
         decor->frame_set_visibility(frame, true);
         native->applying_libdecor_visibility = false;
     }
-    bool changed_size = window->confirmed.logical_width != (uint32_t)width ||
-        window->confirmed.logical_height != (uint32_t)height;
-    sulfur_window_configure(window, (uint32_t)width, (uint32_t)height, fullscreen, maximized);
+    if (floating) {
+        native->floating_width = (uint32_t)width;
+        native->floating_height = (uint32_t)height;
+        native->size_pending = false;
+    }
     window->confirmed.minimized = (flags & LIBDECOR_WINDOW_STATE_SUSPENDED) != 0;
     int offset_x = 0;
     int offset_y = 0;
@@ -1843,7 +2059,7 @@ static void libdecor_configure(struct libdecor_frame *frame,
     window->confirmed.outer_width = fullscreen ? (uint32_t)width : 0U;
     window->confirmed.outer_height = fullscreen ? (uint32_t)height : 0U;
     native->configured = true;
-    if (changed_size && native->graphics_target != NULL && window->confirmed.visible &&
+    if (native->libdecor_waiting_for_content && native->graphics_target != NULL && window->confirmed.visible &&
         !window->confirmed.minimized &&
         !native->custom_content) {
         native->presentation_status = sulfur_window_wayland_present_solid(
@@ -1867,7 +2083,9 @@ static void libdecor_commit(struct libdecor_frame *frame, void *user)
     struct sulfur_wayland_window *native = window->native;
     if (!window->confirmed.close_requested) {
         native->libdecor_commit_requested |= !native->applying_libdecor_visibility;
-        wl_surface_commit(native->surface);
+        if (!native->libdecor_waiting_for_content) {
+            wl_surface_commit(native->surface);
+        }
     }
 }
 
@@ -1946,8 +2164,6 @@ static sulfur_status create_libdecor_window(sulfur_window *window, const sulfur_
         return report_libdecor_failure(context, SULFUR_STATUS_INITIALIZATION_FAILED, "libdecor_decorate", NULL);
     }
     window->confirmed.decoration_mode = SULFUR_WINDOW_DECORATION_LIBDECOR;
-    native->floating_width = config->width;
-    native->floating_height = config->height;
     decor->frame_set_title(native->libdecor_frame, config->title);
     decor->frame_set_app_id(native->libdecor_frame, config->app_id);
     set_size_limits(window);
@@ -1999,6 +2215,8 @@ sulfur_status sulfur_window_wayland_create(sulfur_window *window,
         return SULFUR_STATUS_ALLOCATION_FAILED;
     }
     window->native = native;
+    native->floating_width = config->width;
+    native->floating_height = config->height;
     native->can_maximize = true;
     native->can_minimize = true;
     const bool prefer_native = config->decoration_mode == SULFUR_WINDOW_DECORATION_AUTO ||
@@ -2212,7 +2430,7 @@ static sulfur_status wayland_event_status(sulfur_window_context *context)
             return state->presentation_status;
         }
     }
-    return context->event_status;
+    return native->output_status != SULFUR_STATUS_SUCCESS ? native->output_status : context->event_status;
 }
 
 static int dispatch_pending(struct sulfur_wayland_context *native)
@@ -2426,7 +2644,10 @@ sulfur_status sulfur_window_wayland_set_resizable(sulfur_window *window)
         decor->frame_commit(native->libdecor_frame, state, NULL);
         decor->state_free(state);
     }
-    wl_surface_commit(native->surface);
+    if (!native->libdecor_waiting_for_content &&
+        (native->content_surface == NULL || native->decoration_rendered)) {
+        wl_surface_commit(native->surface);
+    }
     if (native->client_decoration && native->decoration_rendered) {
         sulfur_status status = redraw_decoration(window);
         if (status != SULFUR_STATUS_SUCCESS) {
@@ -2439,17 +2660,18 @@ sulfur_status sulfur_window_wayland_set_resizable(sulfur_window *window)
 sulfur_status sulfur_window_wayland_set_fullscreen(sulfur_window *window)
 {
     struct sulfur_wayland_window *native = window->native;
+    struct sulfur_wayland_context *context = window->context->native;
+    struct wl_output *output = find_output(context, native->fullscreen_display);
     if (native->libdecor_frame != NULL) {
-        struct sulfur_wayland_context *context = window->context->native;
         if (window->requested.fullscreen) {
-            context->libdecor.frame_set_fullscreen(native->libdecor_frame, NULL);
+            context->libdecor.frame_set_fullscreen(native->libdecor_frame, output);
         } else {
             context->libdecor.frame_unset_fullscreen(native->libdecor_frame);
         }
         return flush_window(window);
     }
     if (window->requested.fullscreen) {
-        xdg_toplevel_set_fullscreen(native->toplevel, NULL);
+        xdg_toplevel_set_fullscreen(native->toplevel, output);
     } else {
         xdg_toplevel_unset_fullscreen(native->toplevel);
     }
@@ -2561,33 +2783,14 @@ static sulfur_status draw_button(sulfur_graphics_target *target,
     return status;
 }
 
-static sulfur_status redraw_decoration(sulfur_window *window)
+static sulfur_status draw_decoration_chrome(sulfur_window *window, sulfur_graphics_target *target)
 {
     struct sulfur_wayland_window *native = window->native;
-    if (window->confirmed.close_requested || !native->client_decoration) {
-        return SULFUR_STATUS_SUCCESS;
-    }
     struct sulfur_wayland_context *context = window->context->native;
-    sulfur_graphics_target *target = native->graphics_target;
-    uint32_t scale = (uint32_t)window->confirmed.display_scale;
-    sulfur_status status = sulfur_graphics_begin(target, native->outer_width,
-                                                 native->outer_height, scale);
-    if (status != SULFUR_STATUS_SUCCESS) {
-        return status;
-    }
-    uint32_t base = native->focused ? 0x002d323aU : 0x00363a40U;
     uint32_t title = native->focused ? 0x0031363eU : 0x003a3e44U;
     uint32_t foreground = native->focused ? 0x00f0f2f4U : 0x00b9bec5U;
-    status = sulfur_graphics_fill_rect(target, 0.0f, 0.0f,
-                                       (float)native->outer_width,
-                                       (float)native->outer_height,
-                                       graphics_color(base));
-    if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_graphics_fill_rect(target, 0.0f, 0.0f,
-                                           (float)native->outer_width,
-                                           (float)DECORATION_TITLE,
-                                           graphics_color(title));
-    }
+    sulfur_status status = sulfur_graphics_fill_rect(target, 0.0f, 0.0f,
+        (float)native->outer_width, (float)DECORATION_TITLE, graphics_color(title));
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_graphics_fill_rect(target, 0.0f,
                                            (float)DECORATION_TITLE - 1.0f,
@@ -2633,6 +2836,26 @@ static sulfur_status redraw_decoration(sulfur_window *window)
             status = sulfur_graphics_draw_text(target, window->requested.title, title_x, baseline, 13.5f,
                 available > 0.0f ? available : 0.0f, graphics_color(foreground));
         }
+    }
+    return status;
+}
+
+static sulfur_status redraw_decoration(sulfur_window *window)
+{
+    struct sulfur_wayland_window *native = window->native;
+    if (window->confirmed.close_requested || native->content_surface == NULL) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    sulfur_graphics_target *target = native->graphics_target;
+    uint32_t scale = (uint32_t)window->confirmed.display_scale;
+    sulfur_status status = sulfur_graphics_begin(target, native->outer_width, native->outer_height, scale);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    uint32_t base = native->focused ? 0x002d323aU : 0x00363a40U;
+    status = sulfur_graphics_clear(target, graphics_color(base));
+    if (status == SULFUR_STATUS_SUCCESS && native->client_decoration) {
+        status = draw_decoration_chrome(window, target);
     }
     if (status != SULFUR_STATUS_SUCCESS) {
         sulfur_graphics_target_cancel_frame(target);
@@ -2783,51 +3006,27 @@ sulfur_status sulfur_window_wayland_present_solid(sulfur_window *window,
         return SULFUR_STATUS_RESOURCE_BUSY;
     }
     struct sulfur_wayland_window *native = window->native;
-    sulfur_graphics_target *target = native->client_decoration
+    sulfur_graphics_target *target = native->content_surface != NULL
         ? native->graphics_content_target : native->graphics_target;
     uint32_t scale = (uint32_t)window->confirmed.display_scale;
     uint32_t width = window->confirmed.logical_width;
     uint32_t height = window->confirmed.logical_height;
     sulfur_status status = sulfur_graphics_begin(target, width, height, scale);
-    if (status == SULFUR_STATUS_SUCCESS) {
-        uint32_t color = ((red & 255U) << 16U) | ((green & 255U) << 8U) |
-                         (blue & 255U);
-        status = sulfur_graphics_fill_rect(target, 0.0f, 0.0f,
-                                           (float)width, (float)height,
-                                           graphics_color(color));
-    }
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
-    struct wl_surface *surface = native->client_decoration
-        ? native->content_surface : native->surface;
-    if (wl_surface_get_version(surface) >= 3U) {
-        wl_surface_set_buffer_scale(surface, (int32_t)scale);
-    }
-    status = sulfur_graphics_present(target);
+    uint32_t color = ((red & 255U) << 16U) | ((green & 255U) << 8U) | (blue & 255U);
+    status = sulfur_graphics_clear(target, graphics_color(color));
     if (status != SULFUR_STATUS_SUCCESS) {
+        sulfur_graphics_target_cancel_frame(target);
         return status;
     }
-    native->content_rendered = true;
     native->custom_content = false;
     native->red = red;
     native->green = green;
     native->blue = blue;
-    if (native->client_decoration) {
-        if (!native->decoration_rendered) {
-            status = redraw_decoration(window);
-            if (status != SULFUR_STATUS_SUCCESS) {
-                return status;
-            }
-        } else {
-            wl_surface_commit(native->surface);
-        }
-    }
-    status = flush_window(window);
-    if (status == SULFUR_STATUS_SUCCESS) {
-        window->confirmed.visible = true;
-    }
-    return status;
+    bool presented;
+    return sulfur_window_frame_present(window, &presented);
 }
 
 sulfur_status sulfur_window_context_get_graphics(sulfur_window_context *context,
@@ -2841,6 +3040,38 @@ sulfur_status sulfur_window_context_get_graphics(sulfur_window_context *context,
     return SULFUR_STATUS_SUCCESS;
 }
 
+size_t sulfur_window_display_count(const sulfur_window_context *context)
+{
+    const struct sulfur_wayland_context *native = context != NULL ? context->native : NULL;
+    if (native == NULL) {
+        return 0U;
+    }
+    size_t count = 0U;
+    const struct wayland_output *display;
+    wl_list_for_each(display, &native->outputs, link) {
+        ++count;
+    }
+    return count;
+}
+
+sulfur_status sulfur_window_get_display(const sulfur_window_context *context,
+    size_t index, sulfur_window_display_info *info)
+{
+    if (context == NULL || context->native == NULL || info == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const struct sulfur_wayland_context *native = context->native;
+    const struct wayland_output *display;
+    wl_list_for_each(display, &native->outputs, link) {
+        if (index == 0U) {
+            *info = display->info;
+            return SULFUR_STATUS_SUCCESS;
+        }
+        --index;
+    }
+    return SULFUR_STATUS_INVALID_RANGE;
+}
+
 sulfur_status sulfur_window_frame_begin(sulfur_window *window,
                                          sulfur_graphics_target **target)
 {
@@ -2852,7 +3083,7 @@ sulfur_status sulfur_window_frame_begin(sulfur_window *window,
         return SULFUR_STATUS_RESOURCE_BUSY;
     }
     struct sulfur_wayland_window *native = window->native;
-    sulfur_graphics_target *content = native->client_decoration
+    sulfur_graphics_target *content = native->content_surface != NULL
         ? native->graphics_content_target : native->graphics_target;
     if (content == NULL) {
         return SULFUR_STATUS_UNSUPPORTED;
@@ -2905,12 +3136,17 @@ sulfur_status sulfur_window_frame_present(sulfur_window *window, bool *presented
         return SULFUR_STATUS_SUCCESS;
     }
     struct sulfur_wayland_window *native = window->native;
-    sulfur_graphics_target *target = native->client_decoration
+    sulfur_graphics_target *target = native->content_surface != NULL
         ? native->graphics_content_target : native->graphics_target;
-    struct wl_surface *surface = native->client_decoration
+    struct wl_surface *surface = native->content_surface != NULL
         ? native->content_surface : native->surface;
     if (target == NULL || surface == NULL) {
         return SULFUR_STATUS_UNSUPPORTED;
+    }
+    if (sulfur_graphics_target_cancel_stale_frame(target,
+        window->confirmed.logical_width, window->confirmed.logical_height,
+        (uint32_t)window->confirmed.display_scale)) {
+        return flush_window(window);
     }
     if (wl_surface_get_version(surface) >= 3U) {
         wl_surface_set_buffer_scale(surface,
@@ -2935,7 +3171,8 @@ sulfur_status sulfur_window_frame_present(sulfur_window *window, bool *presented
         return flush_window(window);
     }
     native->content_rendered = true;
-    if (native->client_decoration) {
+    native->libdecor_waiting_for_content = false;
+    if (native->content_surface != NULL) {
         if (!native->decoration_rendered) {
             status = redraw_decoration(window);
             if (status != SULFUR_STATUS_SUCCESS) {
@@ -2947,8 +3184,8 @@ sulfur_status sulfur_window_frame_present(sulfur_window *window, bool *presented
     }
     status = flush_window(window);
     if (status == SULFUR_STATUS_SUCCESS) {
-        window->confirmed.visible = true;
-        *presented = !native->client_decoration || native->decoration_rendered;
+        *presented = native->content_surface == NULL || native->decoration_rendered;
+        window->confirmed.visible |= *presented;
     }
     return status;
 }
@@ -2957,8 +3194,8 @@ sulfur_status sulfur_window_frame_present(sulfur_window *window, bool *presented
 static sulfur_graphics_target *wayland_pane_window_target(sulfur_pane *pane)
 {
     struct sulfur_wayland_window *native = pane->window->native;
-    return native->client_decoration ? native->graphics_content_target
-                                     : native->graphics_target;
+    return native->content_surface != NULL ? native->graphics_content_target
+                                          : native->graphics_target;
 }
 
 static void window_release(sulfur_window *window)
@@ -3249,6 +3486,75 @@ sulfur_status sulfur_window_set_resizable(sulfur_window *window, bool resizable)
     return status;
 }
 
+sulfur_status sulfur_window_request_size(sulfur_window *window, uint32_t width, uint32_t height)
+{
+    if (window == NULL || window->native == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (window->confirmed.close_requested) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    const sulfur_window_info *requested = &window->requested;
+    struct sulfur_wayland_window *native = window->native;
+    uint32_t border = native->content_surface != NULL ? DECORATION_BORDER : 0U;
+    uint32_t title = native->content_surface != NULL ? DECORATION_TITLE : 0U;
+    if (width == 0U || height == 0U || width > INT32_MAX - 2U * border ||
+        height > INT32_MAX - title - border ||
+        width < requested->min_width || height < requested->min_height ||
+        (requested->max_width != 0U && width > requested->max_width) ||
+        (requested->max_height != 0U && height > requested->max_height)) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    sulfur_graphics_target *target = wayland_pane_window_target(window->default_pane);
+    if (sulfur_graphics_target_has_active_frame(target)) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    if (native->floating) {
+        if (native->libdecor_frame != NULL) {
+            struct sulfur_wayland_context *context = window->context->native;
+            struct wayland_libdecor *decor = &context->libdecor;
+            struct libdecor_state *state = decor->state_new((int)width, (int)height);
+            if (state == NULL) {
+                return SULFUR_STATUS_ALLOCATION_FAILED;
+            }
+            native->libdecor_waiting_for_content = native->content_rendered;
+            sulfur_window_configure(window, width, height, false, false);
+            set_size_limits(window);
+            decor->frame_commit(native->libdecor_frame, state, NULL);
+            decor->state_free(state);
+            if (decor->failed) {
+                return SULFUR_STATUS_INITIALIZATION_FAILED;
+            }
+        } else {
+            status = set_xdg_geometry(window, width, height, false, false);
+            if (status != SULFUR_STATUS_SUCCESS) {
+                return status;
+            }
+            native->application_size = true;
+            set_size_limits(window);
+        }
+        native->floating_width = width;
+        native->floating_height = height;
+    }
+    window->requested.width = window->requested.logical_width = width;
+    window->requested.height = window->requested.logical_height = height;
+    window->requested.framebuffer_width = width;
+    window->requested.framebuffer_height = height;
+    native->size_pending = !native->floating;
+    if (native->size_pending) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    if (window->confirmed.visible && !native->custom_content) {
+        status = sulfur_window_wayland_present_solid(window, native->red, native->green, native->blue);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+    }
+    status = publish_window_event(window, SULFUR_WINDOW_CONFIGURED);
+    return status == SULFUR_STATUS_SUCCESS ? flush_window(window) : status;
+}
+
 sulfur_status sulfur_window_set_size_limits(sulfur_window *window,
                                              uint32_t min_width, uint32_t min_height,
                                              uint32_t max_width, uint32_t max_height)
@@ -3302,6 +3608,26 @@ sulfur_status sulfur_window_set_fullscreen(sulfur_window *window, bool fullscree
     }
     window->requested.fullscreen = fullscreen;
     return sulfur_window_wayland_set_fullscreen(window);
+}
+
+sulfur_status sulfur_window_set_fullscreen_display(sulfur_window *window, uint64_t display_id)
+{
+    if (window == NULL || window->native == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (window->confirmed.close_requested) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    struct sulfur_wayland_context *context = window->context->native;
+    if (display_id != 0U && find_output(context, display_id) == NULL) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    struct sulfur_wayland_window *native = window->native;
+    native->fullscreen_display = display_id;
+    if (window->requested.fullscreen) {
+        return sulfur_window_wayland_set_fullscreen(window);
+    }
+    return SULFUR_STATUS_SUCCESS;
 }
 
 sulfur_status sulfur_window_set_maximized(sulfur_window *window, bool maximized)

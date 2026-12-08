@@ -432,8 +432,10 @@ static void setup(gallery *demo, sulfur_graphics_context *graphics)
     keep(demo, sulfur_ui_tabs_select(demo->tabs, sulfur_pane_id(demo->pages[SULFUR_UI_START_PAGE])));
 }
 
-static sulfur_status frame(gallery *demo, sulfur_graphics_target *target, sulfur_window_info info)
+static sulfur_status frame(gallery *demo, sulfur_graphics_target *target, sulfur_window_info info,
+    bool *presented)
 {
+    *presented = false;
     sulfur_status status = demo->window == NULL ? sulfur_graphics_begin(target, width, height, 1)
         : sulfur_window_frame_begin(demo->window, &target);
     if (status != SULFUR_STATUS_SUCCESS) return status;
@@ -442,12 +444,18 @@ static sulfur_status frame(gallery *demo, sulfur_graphics_target *target, sulfur
     keep(demo, sulfur_graphics_clear(target, background));
     keep(demo, sulfur_pane_draw_background(demo->card, target));
     keep(demo, sulfur_ui_render(demo->ui, target, info.display_scale));
-    keep(demo, demo->window == NULL ? sulfur_graphics_end(target) : sulfur_window_frame_end(demo->window));
+    if (demo->window == NULL) {
+        keep(demo, sulfur_graphics_end(target));
+        *presented = demo->status == SULFUR_STATUS_SUCCESS;
+    } else {
+        keep(demo, sulfur_window_frame_present(demo->window, presented));
+    }
     return demo->status;
 }
 
 static void headless(gallery *demo, sulfur_graphics_target *target, sulfur_window_info info)
 {
+    bool presented;
     keep(demo, sulfur_pane_arrange(demo->root, (sulfur_layout_rect){0, 0, width, height}));
     keep(demo, sulfur_ui_set_animations_enabled(demo->ui, false));
     for (size_t i = 0; i < page_count && demo->status == SULFUR_STATUS_SUCCESS; ++i) {
@@ -456,13 +464,13 @@ static void headless(gallery *demo, sulfur_graphics_target *target, sulfur_windo
         if (i == 4) {
             keep(demo, sulfur_ui_modal_open(demo->dialog));
             keep(demo, sulfur_ui_modal_open(demo->nested));
-            keep(demo, frame(demo, target, info));
+            keep(demo, frame(demo, target, info, &presented));
             keep(demo, sulfur_ui_modal_close(demo->dialog, SULFUR_UI_MODAL_CLOSED_PROGRAMMATIC));
             keep(demo, sulfur_ui_modal_open(demo->floating_card));
             keep(demo, sulfur_ui_modal_open(demo->notifications[0]));
             keep(demo, sulfur_ui_modal_open(demo->notifications[1]));
         }
-        keep(demo, frame(demo, target, info));
+        keep(demo, frame(demo, target, info, &presented));
     }
     size_t size = width * height * 4U;
     uint8_t *pixels = malloc(size);
@@ -524,17 +532,22 @@ int main(int argc, char **argv)
     keep(&demo, sulfur_event_on(events, &sulfur_window_event_type, 0, configured, &demo, &subscription));
     if (offscreen && demo.status == SULFUR_STATUS_SUCCESS) headless(&demo, target, info);
     uint32_t frames = 0;
+    bool retry_frame = false;
     while (!offscreen && demo.status == SULFUR_STATUS_SUCCESS && !sulfur_window_should_close(demo.window)) {
         keep(&demo, sulfur_window_get_info(demo.window, &info));
-        if (!info.minimized && (demo.dirty || sulfur_ui_is_dirty(demo.ui) || limit != 0)) {
+        if (!info.minimized && (retry_frame || demo.dirty || sulfur_ui_is_dirty(demo.ui) || limit != 0)) {
             if (demo.dirty) {
                 keep(&demo, sulfur_ui_set_region(demo.ui, info.id, 0, 0, info.logical_width, info.logical_height));
                 demo.dirty = false;
             }
-            keep(&demo, frame(&demo, NULL, info));
-            if (++frames == limit) break;
+            bool presented;
+            keep(&demo, frame(&demo, NULL, info, &presented));
+            retry_frame = !presented;
+            if (presented && ++frames == limit) break;
         }
-        keep(&demo, limit != 0 && !info.minimized ? sulfur_event_loop_poll(loop) : sulfur_event_loop_wait(loop));
+        keep(&demo, info.minimized ? sulfur_event_loop_wait(loop) :
+            retry_frame ? sulfur_event_loop_wait_timeout(loop, 16000000U) :
+            limit != 0 ? sulfur_event_loop_poll(loop) : sulfur_event_loop_wait(loop));
         keep(&demo, sulfur_event_loop_dispatch(loop, 0, NULL));
         keep(&demo, sulfur_ui_last_error(demo.ui));
     }
