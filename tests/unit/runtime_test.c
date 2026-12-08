@@ -351,6 +351,45 @@ static void test_pacing_catchup_and_run_modes(void **state)
     sulfur_runtime_destroy(runtime);
 }
 
+static void test_live_frame_rate_limit(void **state)
+{
+    (void)state;
+    pacing_state observed = {.now = 100U};
+    sulfur_runtime *runtime = NULL;
+    sulfur_runtime_config config = {
+        .mode = SULFUR_RUNTIME_MANUAL,
+        .frame_interval_ns = 20U,
+        .clock = pacing_clock,
+        .clock_user = &observed,
+    };
+    assert_int_equal(sulfur_runtime_create(&config, &runtime), SULFUR_STATUS_SUCCESS);
+    double rate = 0.0;
+    assert_int_equal(sulfur_runtime_get_frame_rate_limit(runtime, &rate), SULFUR_STATUS_SUCCESS);
+    assert_true(rate == 50000000.0);
+    sulfur_runtime_hook hook = 0U;
+    assert_int_equal(sulfur_runtime_hook_add(runtime, SULFUR_RUNTIME_RENDER, 0,
+        pacing_render_hook, &observed, &hook), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_runtime_initialize(runtime), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_runtime_set_frame_rate_limit(runtime, 400000000.0), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_runtime_get_frame_rate_limit(runtime, &rate), SULFUR_STATUS_SUCCESS);
+    assert_true(rate == 1000000000.0 / 3.0);
+    assert_int_equal(sulfur_runtime_set_frame_rate_limit(runtime, -1.0), SULFUR_STATUS_INVALID_RANGE);
+    assert_int_equal(sulfur_runtime_set_frame_rate_limit(runtime, 1e-20), SULFUR_STATUS_INVALID_RANGE);
+    observed.now = 102U;
+    assert_int_equal(sulfur_runtime_tick(runtime), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(observed.renders, 0U);
+    observed.now = 103U;
+    assert_int_equal(sulfur_runtime_tick(runtime), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(observed.renders, 1U);
+    assert_int_equal(sulfur_runtime_set_frame_rate_limit(runtime, 0.0), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_runtime_get_frame_rate_limit(runtime, &rate), SULFUR_STATUS_SUCCESS);
+    assert_true(rate == 0.0);
+    assert_int_equal(sulfur_runtime_tick(runtime), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(observed.renders, 2U);
+    assert_int_equal(sulfur_runtime_shutdown(runtime), SULFUR_STATUS_SUCCESS);
+    sulfur_runtime_destroy(runtime);
+}
+
 typedef struct render_request_state {
     sulfur_runtime *runtime;
     uint64_t now;
@@ -431,6 +470,7 @@ int main(void)
         cmocka_unit_test(test_initialization_failure_cleanup),
         cmocka_unit_test(test_hook_priorities_enable_and_removal),
         cmocka_unit_test(test_pacing_catchup_and_run_modes),
+        cmocka_unit_test(test_live_frame_rate_limit),
         cmocka_unit_test(test_render_requests_during_dispatch_and_render),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);

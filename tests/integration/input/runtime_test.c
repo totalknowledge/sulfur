@@ -26,7 +26,16 @@ static sulfur_status render(sulfur_runtime *runtime,
     (void)context;
     runtime_input_state *state = user;
     ++state->renders;
+    if (state->renders == 1U) {
+        sulfur_status status = sulfur_runtime_set_frame_rate_limit(runtime, 20.0);
+        return status == SULFUR_STATUS_SUCCESS ? sulfur_runtime_request_render(runtime) : status;
+    }
     return sulfur_runtime_request_stop(runtime);
+}
+
+static void stop_after_timeout(void *user)
+{
+    (void)sulfur_runtime_request_stop(user);
 }
 
 int main(void)
@@ -78,6 +87,10 @@ int main(void)
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_input_publish(input, &pressed);
     }
+    sulfur_event_timer timeout = 0U;
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_event_loop_after(loop, 5000000000U, stop_after_timeout, state.runtime, &timeout);
+    }
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_runtime_run(state.runtime);
     }
@@ -85,7 +98,7 @@ int main(void)
         double held = 0.0;
         status = sulfur_input_state_get(input, id, 0U, &held);
         if (status == SULFUR_STATUS_SUCCESS &&
-            (held != 1.0 || state.presses != 1U || state.renders != 1U)) {
+            (held != 1.0 || state.presses != 1U || state.renders != 2U)) {
             status = SULFUR_STATUS_INITIALIZATION_FAILED;
         }
     }

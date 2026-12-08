@@ -285,6 +285,10 @@ sulfur_status sulfur_window_set_size_limits(sulfur_window *window,
 sulfur_status sulfur_window_set_visible(sulfur_window *window, bool visible);
 sulfur_status sulfur_window_set_fullscreen(sulfur_window *window, bool fullscreen);
 sulfur_status sulfur_window_set_fullscreen_display(sulfur_window *window, uint64_t display_id);
+sulfur_status sulfur_window_set_presentation_preference(sulfur_window *window,
+    sulfur_graphics_presentation_preference preference);
+sulfur_status sulfur_window_get_presentation_info(const sulfur_window *window,
+    sulfur_graphics_presentation_info *info);
 sulfur_status sulfur_window_set_maximized(sulfur_window *window, bool maximized);
 sulfur_status sulfur_window_request_minimize(sulfur_window *window);
 sulfur_status sulfur_window_request_restore(sulfur_window *window);

@@ -57,7 +57,7 @@ static uint64_t runtime_now(void *user)
     return (uint64_t)now.tv_sec * 1000000000U + (uint64_t)now.tv_nsec;
 }
 
-static bool runtime_owner(sulfur_runtime *runtime)
+static bool runtime_owner(const sulfur_runtime *runtime)
 {
     return runtime != NULL && pthread_equal(runtime->owner, pthread_self()) != 0;
 }
@@ -228,7 +228,7 @@ sulfur_status sulfur_runtime_create(const sulfur_runtime_config *config,
     created->next_hook = 1U;
     atomic_init(&created->state, SULFUR_RUNTIME_CREATED);
     atomic_init(&created->stop_requested, false);
-    atomic_init(&created->render_requested, !created->config.render_on_demand);
+    atomic_init(&created->render_requested, false);
     created->phase_count = 13U;
     created->phases = calloc(13U, sizeof(*created->phases));
     if (created->phases == NULL) {
@@ -291,6 +291,42 @@ sulfur_status sulfur_runtime_get_event_loop(sulfur_runtime *runtime,
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     *loop = runtime->loop;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_runtime_set_frame_rate_limit(sulfur_runtime *runtime, double frames_per_second)
+{
+    if (!runtime_owner(runtime)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (!(frames_per_second >= 0.0 && frames_per_second <= 1000000000.0)) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    uint64_t interval = 0U;
+    if (frames_per_second != 0.0) {
+        long double duration = 1000000000.0L / (long double)frames_per_second;
+        if (duration >= 0x1p64L) {
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+        interval = (uint64_t)duration;
+        if (duration > (long double)interval) {
+            if (interval == UINT64_MAX) {
+                return SULFUR_STATUS_INVALID_RANGE;
+            }
+            ++interval;
+        }
+    }
+    runtime->config.frame_interval_ns = interval;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_runtime_get_frame_rate_limit(const sulfur_runtime *runtime, double *frames_per_second)
+{
+    if (!runtime_owner(runtime) || frames_per_second == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    uint64_t interval = runtime->config.frame_interval_ns;
+    *frames_per_second = interval == 0U ? 0.0 : 1000000000.0 / (double)interval;
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -441,6 +477,15 @@ sulfur_status sulfur_runtime_initialize(sulfur_runtime *runtime)
     return SULFUR_STATUS_SUCCESS;
 }
 
+static uint64_t time_until_frame(const sulfur_runtime *runtime, uint64_t now)
+{
+    uint64_t interval = runtime->config.frame_interval_ns;
+    if (now < runtime->last_frame_at || now - runtime->last_frame_at >= interval) {
+        return 0U;
+    }
+    return interval - (now - runtime->last_frame_at);
+}
+
 sulfur_status sulfur_runtime_tick(sulfur_runtime *runtime)
 {
     if (!runtime_owner(runtime) ||
@@ -460,6 +505,7 @@ sulfur_status sulfur_runtime_tick(sulfur_runtime *runtime)
     runtime->accumulator = UINT64_MAX - runtime->accumulator < clamped
         ? UINT64_MAX : runtime->accumulator + clamped;
     bool render = false;
+    uint64_t frame_at = now;
     sulfur_status status = SULFUR_STATUS_SUCCESS;
     bool in_tick = false;
     for (size_t i = 0U; i < runtime->phase_count; ++i) {
@@ -496,12 +542,13 @@ sulfur_status sulfur_runtime_tick(sulfur_runtime *runtime)
                 ? 0.0 : (double)runtime->accumulator /
                         (double)runtime->config.fixed_delta_ns;
         } else if (phase == SULFUR_RUNTIME_PREPARE) {
-            bool frame_allowed = runtime->config.frame_interval_ns == 0U ||
-                now < runtime->last_frame_at ||
-                now - runtime->last_frame_at >= runtime->config.frame_interval_ns;
-            if (frame_allowed) {
-                render = !runtime->config.render_on_demand ||
-                    atomic_exchange(&runtime->render_requested, false);
+            frame_at = runtime->clock(runtime->clock_user);
+            if (time_until_frame(runtime, frame_at) == 0U) {
+                bool requested = atomic_exchange(&runtime->render_requested, false);
+                render = requested || !runtime->config.render_on_demand;
+            } else if (runtime->config.mode == SULFUR_RUNTIME_EVENT_DRIVEN &&
+                !runtime->config.render_on_demand) {
+                atomic_store(&runtime->render_requested, true);
             }
             if (render) {
                 status = execute_phase(runtime, phase);
@@ -516,6 +563,9 @@ sulfur_status sulfur_runtime_tick(sulfur_runtime *runtime)
                     runtime->config.pace_user);
             }
             if (status == SULFUR_STATUS_SUCCESS) {
+                if (phase == SULFUR_RUNTIME_RENDER) {
+                    frame_at = runtime->clock(runtime->clock_user);
+                }
                 status = execute_phase(runtime, phase);
             }
         }
@@ -528,7 +578,7 @@ sulfur_status sulfur_runtime_tick(sulfur_runtime *runtime)
         }
     }
     if (render && status == SULFUR_STATUS_SUCCESS) {
-        runtime->last_frame_at = now;
+        runtime->last_frame_at = frame_at;
         ++runtime->current.frame;
     }
     ++runtime->current.tick;
@@ -601,15 +651,23 @@ sulfur_status sulfur_runtime_run(sulfur_runtime *runtime)
     while (status == SULFUR_STATUS_SUCCESS &&
            !atomic_load(&runtime->stop_requested)) {
         if (runtime->config.mode == SULFUR_RUNTIME_EVENT_DRIVEN) {
-            if (runtime->config.fixed_delta_ns != 0U) {
-                uint64_t remaining = runtime->config.fixed_delta_ns >
-                    runtime->accumulator
-                    ? runtime->config.fixed_delta_ns - runtime->accumulator
-                    : 0U;
-                status = sulfur_event_loop_wait_timeout(runtime->loop,
-                                                         remaining);
-            } else {
+            bool render_pending = atomic_load(&runtime->render_requested);
+            uint64_t fixed_delta = runtime->config.fixed_delta_ns;
+            if (!render_pending && fixed_delta == 0U) {
                 status = sulfur_event_loop_wait(runtime->loop);
+            } else {
+                uint64_t remaining = UINT64_MAX;
+                if (fixed_delta != 0U) {
+                    remaining = fixed_delta > runtime->accumulator
+                        ? fixed_delta - runtime->accumulator : 0U;
+                }
+                if (render_pending) {
+                    uint64_t frame_remaining = time_until_frame(runtime, runtime->clock(runtime->clock_user));
+                    if (frame_remaining < remaining) {
+                        remaining = frame_remaining;
+                    }
+                }
+                status = sulfur_event_loop_wait_timeout(runtime->loop, remaining);
             }
         } else if (runtime->config.mode == SULFUR_RUNTIME_FIXED_RATE) {
             uint64_t now = runtime->clock(runtime->clock_user);

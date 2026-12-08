@@ -81,6 +81,8 @@ sulfur_status sulfur_runtime_get_events(sulfur_runtime *runtime,
                                          sulfur_event_context **events);
 sulfur_status sulfur_runtime_get_event_loop(sulfur_runtime *runtime,
                                              sulfur_event_loop **loop);
+sulfur_status sulfur_runtime_set_frame_rate_limit(sulfur_runtime *runtime, double frames_per_second);
+sulfur_status sulfur_runtime_get_frame_rate_limit(const sulfur_runtime *runtime, double *frames_per_second);
 sulfur_status sulfur_runtime_on(sulfur_runtime *runtime,
     const sulfur_event_type *type, int priority, sulfur_event_handler_fn handler,
     void *user, sulfur_event_subscription *subscription);

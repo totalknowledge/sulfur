@@ -53,7 +53,8 @@ sulfur_runtime_run(rt);
 sulfur_runtime_destroy(rt);
 ```
 - **Hooks & Custom Phases**: `sulfur_runtime_hook_add` (higher `int priority` runs first), `hook_enable`, `hook_remove`. Insert custom DAG phases with cycle rejection via `sulfur_runtime_add_phase(rt, after, before, &custom_phase)`.
-- **On-Demand Rendering**: Calling `sulfur_runtime_request_render(rt)` during `POLL`/`DISPATCH`/`FIXED_UPDATE`/`UPDATE` renders in the **same tick**; calling it during `RENDER` schedules the next tick.
+- **On-Demand Rendering**: Calling `sulfur_runtime_request_render(rt)` during `POLL`/`DISPATCH`/`FIXED_UPDATE`/`UPDATE` renders in the same tick when the frame is eligible. Calling it during `RENDER` schedules the next eligible tick.
+- **Live Frame-Rate Limit**: On the Runtime owner thread, use `sulfur_runtime_set_frame_rate_limit(rt, fps)` and `sulfur_runtime_get_frame_rate_limit(rt, &fps)`. Zero removes the cap. Positive rates are converted to a minimum interval rounded up to a whole nanosecond. The getter reports the rate represented by that interval, including a configured `frame_interval_ns`. The cap gates Prepare, Render, and Present. Event-driven Runtime keeps deferred redraws pending and wakes at the frame deadline. For per-window VSync and presentation preferences, use the Window APIs in [graphics.md](graphics.md).
 - **State & Stopping**: Inspect with `sulfur_runtime_get_state(rt)` (`CREATED`, `INITIALIZING`, `RUNNING`, `STOPPING`, `CLEANING_UP`, `STOPPED`). `sulfur_runtime_request_stop(rt)` is atomic and cross-thread safe.
 
 ## 2. Shared Monotonic & Stream Clocks

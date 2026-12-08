@@ -4169,6 +4169,46 @@ static sulfur_status graphics_prepare_shader(sulfur_graphics_target *target, con
     return SULFUR_STATUS_SUCCESS;
 }
 
+static sulfur_status graphics_select_present_mode(const sulfur_graphics_target *target,
+    VkPresentModeKHR *mode)
+{
+    *mode = VK_PRESENT_MODE_FIFO_KHR;
+    if (target->presentation_preference == SULFUR_PRESENTATION_VSYNC) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    VkPhysicalDevice physical = target->context->device->physical;
+    VkResult result;
+    do {
+        uint32_t count = 0U;
+        result = vkGetPhysicalDeviceSurfacePresentModesKHR(physical, target->surface, &count, NULL);
+        if (result != VK_SUCCESS) {
+            return sulfur_vk_status(result);
+        }
+        if (count == 0U) {
+            return SULFUR_STATUS_UNSUPPORTED;
+        }
+        VkPresentModeKHR *available = calloc(count, sizeof(*available));
+        if (available == NULL) {
+            return SULFUR_STATUS_ALLOCATION_FAILED;
+        }
+        result = vkGetPhysicalDeviceSurfacePresentModesKHR(physical, target->surface, &count, available);
+        if (result == VK_SUCCESS) {
+            for (uint32_t i = 0U; i < count; ++i) {
+                if (target->presentation_preference == SULFUR_PRESENTATION_ALLOW_TEARING &&
+                    available[i] == VK_PRESENT_MODE_IMMEDIATE_KHR) {
+                    *mode = VK_PRESENT_MODE_IMMEDIATE_KHR;
+                    break;
+                }
+                if (available[i] == VK_PRESENT_MODE_MAILBOX_KHR) {
+                    *mode = VK_PRESENT_MODE_MAILBOX_KHR;
+                }
+            }
+        }
+        free(available);
+    } while (result == VK_INCOMPLETE);
+    return sulfur_vk_status(result);
+}
+
 static sulfur_status graphics_make_swapchain(sulfur_graphics_target *target)
 {
     sulfur_device *sulfur = target->context->device;
@@ -4257,12 +4297,18 @@ static sulfur_status graphics_make_swapchain(sulfur_graphics_target *target)
     if (capabilities.maxImageCount != 0U && image_count > capabilities.maxImageCount) {
         image_count = capabilities.maxImageCount;
     }
+    VkPresentModeKHR present_mode;
+    sulfur_status mode_status = graphics_select_present_mode(target, &present_mode);
+    if (mode_status != SULFUR_STATUS_SUCCESS) {
+        return mode_status;
+    }
     const VkSwapchainKHR old_swapchain = target->swapchain;
     if (old_swapchain != VK_NULL_HANDLE) {
         sulfur_status retirement_status = graphics_retire_swapchain(target);
         if (retirement_status != SULFUR_STATUS_SUCCESS) {
             return retirement_status;
         }
+        target->presentation_mode = SULFUR_PRESENTATION_UNCONFIGURED;
     }
     VkCompositeAlphaFlagBitsKHR composite_alpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
     if ((capabilities.supportedCompositeAlpha & composite_alpha) == 0U) {
@@ -4292,7 +4338,7 @@ static sulfur_status graphics_make_swapchain(sulfur_graphics_target *target)
         .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE,
         .preTransform = capabilities.currentTransform,
         .compositeAlpha = composite_alpha,
-        .presentMode = VK_PRESENT_MODE_FIFO_KHR,
+        .presentMode = present_mode,
         .clipped = VK_TRUE,
         .oldSwapchain = old_swapchain,
     };
@@ -4383,7 +4429,46 @@ static sulfur_status graphics_make_swapchain(sulfur_graphics_target *target)
             return sulfur_vk_status(result);
         }
     }
+    target->presentation_mode = present_mode == VK_PRESENT_MODE_IMMEDIATE_KHR
+        ? SULFUR_PRESENTATION_IMMEDIATE : present_mode == VK_PRESENT_MODE_MAILBOX_KHR
+        ? SULFUR_PRESENTATION_LATEST : SULFUR_PRESENTATION_QUEUED;
+    target->applied_presentation_preference = target->presentation_preference;
     target->recreate_swapchain = false;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_graphics_target_set_presentation_preference(sulfur_graphics_target *target,
+    sulfur_graphics_presentation_preference preference)
+{
+    if (target == NULL || preference < SULFUR_PRESENTATION_VSYNC ||
+        preference > SULFUR_PRESENTATION_ALLOW_TEARING) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (target->surface == VK_NULL_HANDLE) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    if (target->closing) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    target->presentation_preference = preference;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_graphics_target_get_presentation_info(const sulfur_graphics_target *target,
+    sulfur_graphics_presentation_info *info)
+{
+    if (target == NULL || info == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (target->surface == VK_NULL_HANDLE) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    *info = (sulfur_graphics_presentation_info){
+        .requested = target->presentation_preference,
+        .effective = target->presentation_mode,
+        .change_pending = target->presentation_mode == SULFUR_PRESENTATION_UNCONFIGURED ||
+            target->presentation_preference != target->applied_presentation_preference,
+    };
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -11332,6 +11417,7 @@ static sulfur_status graphics_present_frame(sulfur_graphics_target *target, bool
             target->acquire_pending = false;
         }
         if (target->suspended || target->recreate_swapchain || target->swapchain == VK_NULL_HANDLE ||
+            target->presentation_preference != target->applied_presentation_preference ||
             target->extent.width != target->width * target->scale ||
             target->extent.height != target->height * target->scale) {
             sulfur_status status = graphics_make_swapchain(target);

@@ -484,6 +484,9 @@ struct sulfur_graphics_target {
     bool acquire_pending;
     bool fence_submitted;
     bool recreate_swapchain;
+    sulfur_graphics_presentation_preference presentation_preference;
+    sulfur_graphics_presentation_preference applied_presentation_preference;
+    sulfur_graphics_presentation_mode presentation_mode;
     bool closing;
     bool trace_wsi;
     uint64_t swapchain_generation;

@@ -762,9 +762,33 @@ sulfur_status sulfur_graphics_texture_update_image_frame(sulfur_graphics_texture
     const sulfur_image *image, uint32_t frame_index);
 sulfur_status sulfur_graphics_texture_destroy(sulfur_graphics_texture *texture);
 void sulfur_graphics_texture_release(sulfur_graphics_texture *texture);
+
+typedef enum sulfur_graphics_presentation_preference {
+    SULFUR_PRESENTATION_VSYNC,
+    SULFUR_PRESENTATION_LOW_LATENCY,
+    SULFUR_PRESENTATION_ALLOW_TEARING,
+} sulfur_graphics_presentation_preference;
+
+typedef enum sulfur_graphics_presentation_mode {
+    SULFUR_PRESENTATION_UNCONFIGURED,
+    SULFUR_PRESENTATION_QUEUED,
+    SULFUR_PRESENTATION_LATEST,
+    SULFUR_PRESENTATION_IMMEDIATE,
+} sulfur_graphics_presentation_mode;
+
+typedef struct sulfur_graphics_presentation_info {
+    sulfur_graphics_presentation_preference requested;
+    sulfur_graphics_presentation_mode effective;
+    bool change_pending;
+} sulfur_graphics_presentation_info;
+
 sulfur_status sulfur_graphics_target_create(sulfur_graphics_context *context,
                                             VkSurfaceKHR borrowed_surface,
                                             sulfur_graphics_target **target);
+sulfur_status sulfur_graphics_target_set_presentation_preference(sulfur_graphics_target *target,
+    sulfur_graphics_presentation_preference preference);
+sulfur_status sulfur_graphics_target_get_presentation_info(const sulfur_graphics_target *target,
+    sulfur_graphics_presentation_info *info);
 sulfur_status sulfur_graphics_offscreen_target_create(sulfur_graphics_context *context,
                                                       uint32_t width, uint32_t height,
                                                       sulfur_graphics_target **target);

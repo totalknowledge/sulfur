@@ -197,6 +197,49 @@ static sulfur_status test_runtime_size(sulfur_window_context *context, sulfur_ev
     return status;
 }
 
+static sulfur_status test_presentation_preferences(sulfur_event_loop *loop, sulfur_window *window)
+{
+    sulfur_graphics_presentation_info info;
+    sulfur_status status = sulfur_window_get_presentation_info(window, &info);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    if (info.requested != SULFUR_PRESENTATION_VSYNC ||
+        info.effective != SULFUR_PRESENTATION_QUEUED || info.change_pending) {
+        return SULFUR_STATUS_INITIALIZATION_FAILED;
+    }
+    const sulfur_graphics_presentation_preference preferences[] = {
+        SULFUR_PRESENTATION_LOW_LATENCY, SULFUR_PRESENTATION_ALLOW_TEARING, SULFUR_PRESENTATION_VSYNC,
+    };
+    sulfur_graphics_target *content = NULL;
+    for (size_t i = 0U; i < sizeof preferences / sizeof preferences[0]; ++i) {
+        sulfur_graphics_presentation_preference requested = preferences[i];
+        sulfur_graphics_presentation_mode previous = info.effective;
+        status = sulfur_window_set_presentation_preference(window, requested);
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_get_presentation_info(window, &info);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        if (info.requested != requested || !info.change_pending || info.effective != previous) {
+            return SULFUR_STATUS_INITIALIZATION_FAILED;
+        }
+        status = paint_resized_window(loop, window, &content);
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_get_presentation_info(window, &info);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        if (info.requested != requested || info.change_pending ||
+            info.effective == SULFUR_PRESENTATION_UNCONFIGURED ||
+            (requested == SULFUR_PRESENTATION_VSYNC && info.effective != SULFUR_PRESENTATION_QUEUED) ||
+            (requested == SULFUR_PRESENTATION_LOW_LATENCY && info.effective == SULFUR_PRESENTATION_IMMEDIATE)) {
+            return SULFUR_STATUS_INITIALIZATION_FAILED;
+        }
+        sulfur_graphics_presentation_info target_info;
+        status = sulfur_graphics_target_get_presentation_info(content, &target_info);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        if (target_info.requested != requested || target_info.effective != info.effective ||
+            target_info.change_pending) {
+            return SULFUR_STATUS_INITIALIZATION_FAILED;
+        }
+        printf("Presentation preference %d selected mode %d\n", (int)requested, (int)info.effective);
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
 static sulfur_status test_decoration_modes(sulfur_window_context *context)
 {
     const sulfur_window_decoration_mode modes[] = {SULFUR_WINDOW_DECORATION_NONE,
@@ -254,6 +297,9 @@ static sulfur_status test_decoration_modes(sulfur_window_context *context)
 
     if (status == SULFUR_STATUS_SUCCESS) {
         status = test_runtime_size(context, loop, windows[1]);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = test_presentation_preferences(loop, windows[1]);
     }
     sulfur_window *native = windows[2];
     bool native_tested = native != NULL;
@@ -423,6 +469,14 @@ static sulfur_status test_headless_virtual_pane(void)
     sulfur_graphics_target *target = NULL;
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_pane_frame_begin(vp1, &target);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        sulfur_graphics_presentation_info presentation;
+        if (sulfur_graphics_target_get_presentation_info(target, &presentation) != SULFUR_STATUS_UNSUPPORTED ||
+            sulfur_graphics_target_set_presentation_preference(target, SULFUR_PRESENTATION_VSYNC) !=
+                SULFUR_STATUS_UNSUPPORTED) {
+            status = SULFUR_STATUS_INITIALIZATION_FAILED;
+        }
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         if (sulfur_graphics_draw_textured(target, quad, vp1_tex, NULL,

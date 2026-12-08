@@ -1203,6 +1203,15 @@ static void xdg_surface_configure_event(void *data, struct xdg_surface *xdg_surf
             native->presentation_status = create_graphics_surface(
                 context, native->content_surface, &native->vulkan_content_surface,
                 &native->graphics_content_target);
+            sulfur_graphics_presentation_info presentation;
+            if (native->presentation_status == SULFUR_STATUS_SUCCESS) {
+                native->presentation_status = sulfur_graphics_target_get_presentation_info(
+                    native->graphics_target, &presentation);
+            }
+            if (native->presentation_status == SULFUR_STATUS_SUCCESS) {
+                native->presentation_status = sulfur_graphics_target_set_presentation_preference(
+                    native->graphics_content_target, presentation.requested);
+            }
             if (native->presentation_status != SULFUR_STATUS_SUCCESS) {
                 native->configured = true;
                 return;
@@ -3196,6 +3205,62 @@ static sulfur_graphics_target *wayland_pane_window_target(sulfur_pane *pane)
     struct sulfur_wayland_window *native = pane->window->native;
     return native->content_surface != NULL ? native->graphics_content_target
                                           : native->graphics_target;
+}
+
+sulfur_status sulfur_window_get_presentation_info(const sulfur_window *window,
+    sulfur_graphics_presentation_info *info)
+{
+    if (window == NULL || window->native == NULL || info == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const struct sulfur_wayland_window *native = window->native;
+    sulfur_status status = sulfur_graphics_target_get_presentation_info(native->graphics_target, info);
+    if (status == SULFUR_STATUS_SUCCESS && native->graphics_content_target != NULL) {
+        bool frame_pending = info->change_pending;
+        status = sulfur_graphics_target_get_presentation_info(native->graphics_content_target, info);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            info->change_pending |= frame_pending;
+        }
+    }
+    return status;
+}
+
+sulfur_status sulfur_window_set_presentation_preference(sulfur_window *window,
+    sulfur_graphics_presentation_preference preference)
+{
+    if (window == NULL || window->native == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (window->confirmed.close_requested) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    struct sulfur_wayland_window *native = window->native;
+    sulfur_graphics_presentation_info frame_info;
+    sulfur_status status = sulfur_graphics_target_get_presentation_info(native->graphics_target, &frame_info);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    status = sulfur_graphics_target_set_presentation_preference(native->graphics_target, preference);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    bool changed = frame_info.requested != preference;
+    if (native->graphics_content_target != NULL) {
+        sulfur_graphics_presentation_info content_info;
+        status = sulfur_graphics_target_get_presentation_info(native->graphics_content_target, &content_info);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_graphics_target_set_presentation_preference(native->graphics_content_target, preference);
+        }
+        if (status != SULFUR_STATUS_SUCCESS) {
+            (void)sulfur_graphics_target_set_presentation_preference(native->graphics_target, frame_info.requested);
+            return status;
+        }
+        if (changed) {
+            native->decoration_rendered = false;
+        }
+        changed |= content_info.requested != preference;
+    }
+    return changed ? publish_window_event(window, SULFUR_WINDOW_CONFIGURED) : SULFUR_STATUS_SUCCESS;
 }
 
 static void window_release(sulfur_window *window)
