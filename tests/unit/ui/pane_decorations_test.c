@@ -9,11 +9,18 @@
 
 typedef struct fixture {
     sulfur_event_context *events;
+    sulfur_event_loop *loop;
     sulfur_ui_context *ui;
     sulfur_ui_pane_event last;
-    size_t counts[5];
+    size_t counts[SULFUR_UI_PANE_COLLAPSED + 1U];
     size_t generic_selection_events;
+    uint64_t now;
 } fixture;
+
+static uint64_t fixture_clock(void *user)
+{
+    return ((fixture *)user)->now;
+}
 
 static sulfur_event_flow on_pane(const void *payload, void *user)
 {
@@ -34,8 +41,10 @@ static sulfur_event_flow on_generic_selection(const void *payload, void *user)
 static void prepare(fixture *test)
 {
     assert_int_equal(sulfur_event_context_create(NULL, &test->events), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_event_loop_create(test->events,
+        &(sulfur_event_loop_config){.clock = fixture_clock, .clock_user = test}, &test->loop), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_ui_context_create(&(sulfur_ui_config){
-        .events = test->events, .context_id = 42U, .width = 500, .height = 320,
+        .events = test->events, .loop = test->loop, .context_id = 42U, .width = 500, .height = 320,
     }, &test->ui), SULFUR_STATUS_SUCCESS);
     sulfur_event_subscription subscription;
     assert_int_equal(sulfur_event_on(test->events, &sulfur_ui_pane_event_type, 0, on_pane, test, &subscription),
@@ -47,6 +56,7 @@ static void prepare(fixture *test)
 static void cleanup(fixture *test)
 {
     sulfur_ui_context_destroy(test->ui);
+    sulfur_event_loop_destroy(test->loop);
     sulfur_event_context_destroy(test->events);
 }
 
@@ -410,6 +420,111 @@ static void pane_input_follows_stacking_and_capture(void **state)
     sulfur_pane_destroy(second);
 }
 
+static void collapsible_layout_state_and_accordion(void **state)
+{
+    (void)state;
+    fixture test = {0};
+    prepare(&test);
+    sulfur_pane *root = pane();
+    sulfur_pane *hosts[2] = {pane(), pane()};
+    sulfur_pane *headers[2] = {pane(), pane()};
+    sulfur_pane *bodies[2] = {pane(), pane()};
+    sulfur_ui_collapsible *areas[2] = {0};
+    sulfur_ui_checkbox *checkbox = NULL;
+    assert_int_equal(sulfur_ui_checkbox_create(test.ui, &checkbox), SULFUR_STATUS_SUCCESS);
+    sulfur_ui_control *child = sulfur_ui_checkbox_control(checkbox);
+    assert_int_equal(sulfur_ui_checkbox_set_value(checkbox, SULFUR_UI_CHECKBOX_CHECKED, false), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_pane_insert_control(bodies[0], child, 0U, &(sulfur_layout_item){0}), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_pane_set_layout(root, &(sulfur_pane_layout){.gap = 5.0}), SULFUR_STATUS_SUCCESS);
+    for (size_t i = 0U; i < 2U; ++i) {
+        assert_int_equal(sulfur_pane_set_layout(hosts[i], &(sulfur_pane_layout){.mode = SULFUR_PANE_LAYOUT_COLUMN}),
+            SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_pane_insert_pane(root, hosts[i], i, &(sulfur_layout_item){0}), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_pane_insert_pane(hosts[i], headers[i], 0U, &(sulfur_layout_item){0}), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_pane_insert_pane(hosts[i], bodies[i], 1U, &(sulfur_layout_item){
+            .height = {SULFUR_LAYOUT_SIZE_FIXED, 80}, .reserve_hidden = true,
+        }), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_ui_collapsible_create(test.ui, hosts[i], headers[i], bodies[i],
+            &(sulfur_ui_collapsible_config){.label = "Section", .expanded = true}, &areas[i]), SULFUR_STATUS_SUCCESS);
+    }
+    sulfur_ui_accordion *accordion = NULL;
+    assert_int_equal(sulfur_ui_accordion_create(test.ui, root, false, SULFUR_UI_ACCORDION_REQUIRED_EXCLUSIVE, &accordion),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_accordion_add(accordion, areas[0]), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_accordion_add(accordion, areas[1]), SULFUR_STATUS_SUCCESS);
+    assert_true(sulfur_ui_collapsible_is_expanded(areas[0]));
+    assert_false(sulfur_ui_collapsible_is_expanded(areas[1]));
+    assert_int_equal(sulfur_pane_arrange(root, (sulfur_layout_rect){0, 0, 500, 320}), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(bounds(bodies[0], false).height, 80, 0.01);
+    double before = bounds(hosts[1], false).y;
+    sulfur_ui_control *disclosure = sulfur_ui_collapsible_control(areas[1]);
+    sulfur_ui_rect trigger;
+    assert_int_equal(sulfur_ui_control_get_bounds(disclosure, &trigger), SULFUR_STATUS_SUCCESS);
+    send(&test, SULFUR_INPUT_POINTER_MOVED, 0U, trigger.x + 7, trigger.y + 7);
+    send(&test, SULFUR_INPUT_BUTTON_PRESSED, BTN_LEFT, trigger.x + 7, trigger.y + 7);
+    send(&test, SULFUR_INPUT_BUTTON_RELEASED, BTN_LEFT, trigger.x + 7, trigger.y + 7);
+    flush(&test);
+    assert_false(sulfur_ui_collapsible_is_expanded(areas[0]));
+    assert_true(sulfur_ui_collapsible_is_expanded(areas[1]));
+    assert_true(bounds(hosts[1], false).y < before);
+    sulfur_ui_accessibility info;
+    assert_int_equal(sulfur_ui_control_get_accessibility(child, &info), SULFUR_STATUS_SUCCESS);
+    assert_false(info.visible);
+    assert_int_equal(sulfur_ui_control_get_accessibility(disclosure, &info), SULFUR_STATUS_SUCCESS);
+    assert_true(info.visible);
+    assert_int_equal(info.role, SULFUR_UI_ROLE_DISCLOSURE);
+    assert_true(test.counts[SULFUR_UI_PANE_COLLAPSED] >= 1U);
+    assert_true(test.counts[SULFUR_UI_PANE_EXPANDED] >= 1U);
+    assert_int_equal(sulfur_ui_collapsible_set_expanded(areas[0], true), SULFUR_STATUS_SUCCESS);
+    sulfur_ui_checkbox_value value;
+    assert_int_equal(sulfur_ui_checkbox_get_value(checkbox, &value), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(value, SULFUR_UI_CHECKBOX_CHECKED);
+    cleanup(&test);
+    for (size_t i = 0U; i < 2U; ++i) {
+        sulfur_pane_destroy(bodies[i]);
+        sulfur_pane_destroy(headers[i]);
+        sulfur_pane_destroy(hosts[i]);
+    }
+    sulfur_pane_destroy(root);
+}
+
+static void collapsible_horizontal_animation_and_reversal(void **state)
+{
+    (void)state;
+    fixture test = {.now = UINT64_C(1000000000)};
+    prepare(&test);
+    sulfur_pane *root = pane(), *header = pane(), *body = pane();
+    assert_int_equal(sulfur_pane_set_layout(root, &(sulfur_pane_layout){.mode = SULFUR_PANE_LAYOUT_ROW}),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_pane_insert_pane(root, header, 0U, &(sulfur_layout_item){0}), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_pane_insert_pane(root, body, 1U, &(sulfur_layout_item){
+        .width = {SULFUR_LAYOUT_SIZE_FIXED, 110.0}, .height = {SULFUR_LAYOUT_SIZE_FIXED, 45.0},
+    }), SULFUR_STATUS_SUCCESS);
+    sulfur_ui_collapsible *area = NULL;
+    assert_int_equal(sulfur_ui_collapsible_create(test.ui, root, header, body, &(sulfur_ui_collapsible_config){
+        .label = "Side panel", .horizontal = true, .transition_ns = UINT64_C(64000000),
+    }, &area), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_pane_arrange(root, (sulfur_layout_rect){0, 0, 400, 160}), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_collapsible_set_expanded(area, true), SULFUR_STATUS_SUCCESS);
+    test.now += UINT64_C(32000000);
+    assert_int_equal(sulfur_event_loop_poll(test.loop), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_event_loop_dispatch(test.loop, 0U, NULL), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(bounds(body, false).width, 55.0, 0.01);
+    assert_int_equal(sulfur_ui_collapsible_set_expanded(area, false), SULFUR_STATUS_SUCCESS);
+    test.now += UINT64_C(32000000);
+    assert_int_equal(sulfur_event_loop_poll(test.loop), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_event_loop_dispatch(test.loop, 0U, NULL), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(bounds(body, false).width, 27.5, 0.01);
+    assert_int_equal(sulfur_ui_set_animations_enabled(test.ui, false), SULFUR_STATUS_SUCCESS);
+    assert_false(sulfur_pane_layout_visible(body));
+    assert_int_equal(sulfur_ui_collapsible_set_expanded(area, true), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(bounds(body, false).width, 110.0, 0.01);
+    cleanup(&test);
+    sulfur_pane_destroy(body);
+    sulfur_pane_destroy(header);
+    sulfur_pane_destroy(root);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -419,6 +534,8 @@ int main(void)
         cmocka_unit_test(splitter_touch_keyboard_and_reorder),
         cmocka_unit_test(scrollbar_geometry_drag_and_events),
         cmocka_unit_test(pane_input_follows_stacking_and_capture),
+        cmocka_unit_test(collapsible_layout_state_and_accordion),
+        cmocka_unit_test(collapsible_horizontal_animation_and_reversal),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

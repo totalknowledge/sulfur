@@ -221,6 +221,9 @@
     sulfur_pane_resize_pair;
     sulfur_pane_scroll_by;
     sulfur_pane_set_tab_inactive;
+    sulfur_pane_set_reveal_extent;
+    sulfur_pane_axis_extent;
+    sulfur_pane_axis_fill_unit;
     sulfur_ray_spheres_native_slice;
     sulfur_ray_triangles_native;
     sulfur_scene_add_subscene;

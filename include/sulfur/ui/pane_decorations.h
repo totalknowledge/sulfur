@@ -11,6 +11,8 @@ typedef struct sulfur_ui_context sulfur_ui_context;
 typedef struct sulfur_ui_tabs sulfur_ui_tabs;
 typedef struct sulfur_ui_splitter sulfur_ui_splitter;
 typedef struct sulfur_ui_scrollbar sulfur_ui_scrollbar;
+typedef struct sulfur_ui_collapsible sulfur_ui_collapsible;
+typedef struct sulfur_ui_accordion sulfur_ui_accordion;
 
 typedef enum sulfur_ui_pane_edge {
     SULFUR_UI_PANE_TOP,
@@ -25,6 +27,8 @@ typedef enum sulfur_ui_pane_event_kind {
     SULFUR_UI_TAB_REORDERED,
     SULFUR_UI_SPLITTER_RESIZED,
     SULFUR_UI_PANE_SCROLLED,
+    SULFUR_UI_PANE_EXPANDED,
+    SULFUR_UI_PANE_COLLAPSED,
 } sulfur_ui_pane_event_kind;
 
 typedef struct sulfur_ui_pane_event {
@@ -116,6 +120,40 @@ sulfur_status sulfur_ui_scrollbar_configure(sulfur_ui_scrollbar *scrollbar,
 sulfur_ui_control *sulfur_ui_scrollbar_control(sulfur_ui_scrollbar *scrollbar);
 sulfur_status sulfur_ui_scrollbar_get_geometry(const sulfur_ui_scrollbar *scrollbar,
     sulfur_ui_rect *track, sulfur_ui_rect *thumb);
+
+typedef struct sulfur_ui_collapsible_config {
+    const char *label;
+    const sulfur_svg *expanded_icon;
+    const sulfur_svg *collapsed_icon;
+    uint64_t transition_ns;
+    bool expanded;
+    bool horizontal;
+    bool hide_indicator;
+} sulfur_ui_collapsible_config;
+
+sulfur_status sulfur_ui_collapsible_create(sulfur_ui_context *context, sulfur_pane *pane,
+    sulfur_pane *header, sulfur_pane *content, const sulfur_ui_collapsible_config *config,
+    sulfur_ui_collapsible **area);
+sulfur_status sulfur_ui_card_make_collapsible(sulfur_ui_context *context, sulfur_pane *card,
+    sulfur_pane *header, sulfur_pane *body, sulfur_pane *footer, const sulfur_ui_collapsible_config *config,
+    sulfur_ui_collapsible **area);
+void sulfur_ui_collapsible_destroy(sulfur_ui_collapsible *area);
+bool sulfur_ui_collapsible_is_expanded(const sulfur_ui_collapsible *area);
+sulfur_status sulfur_ui_collapsible_set_expanded(sulfur_ui_collapsible *area, bool expanded);
+sulfur_ui_control *sulfur_ui_collapsible_control(sulfur_ui_collapsible *area);
+
+typedef enum sulfur_ui_accordion_policy {
+    SULFUR_UI_ACCORDION_INDEPENDENT,
+    SULFUR_UI_ACCORDION_MULTIPLE,
+    SULFUR_UI_ACCORDION_EXCLUSIVE,
+    SULFUR_UI_ACCORDION_REQUIRED_EXCLUSIVE,
+} sulfur_ui_accordion_policy;
+
+sulfur_status sulfur_ui_accordion_create(sulfur_ui_context *context, sulfur_pane *pane,
+    bool horizontal, sulfur_ui_accordion_policy policy, sulfur_ui_accordion **accordion);
+void sulfur_ui_accordion_destroy(sulfur_ui_accordion *accordion);
+sulfur_status sulfur_ui_accordion_add(sulfur_ui_accordion *accordion, sulfur_ui_collapsible *area);
+sulfur_status sulfur_ui_accordion_remove(sulfur_ui_accordion *accordion, sulfur_ui_collapsible *area);
 
 #ifdef __cplusplus
 }

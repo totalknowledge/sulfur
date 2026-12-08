@@ -101,6 +101,188 @@ size_t sulfur_ui_collection_visible_count(sulfur_ui_collection *collection);
 sulfur_status sulfur_ui_collection_get_accessibility(sulfur_ui_collection *collection, uint64_t id,
     sulfur_ui_collection_accessibility *accessibility);
 
+typedef struct sulfur_ui_table sulfur_ui_table;
+
+typedef enum sulfur_ui_table_axis {
+    SULFUR_UI_TABLE_ROWS,
+    SULFUR_UI_TABLE_COLUMNS,
+} sulfur_ui_table_axis;
+
+typedef enum sulfur_ui_table_frozen {
+    SULFUR_UI_TABLE_SCROLLING,
+    SULFUR_UI_TABLE_FROZEN_LEADING,
+    SULFUR_UI_TABLE_FROZEN_TRAILING,
+} sulfur_ui_table_frozen;
+
+enum {
+    SULFUR_UI_TABLE_TRACK_HIDDEN = 1U << 0,
+    SULFUR_UI_TABLE_TRACK_EXPANDED = 1U << 1,
+    SULFUR_UI_TABLE_TRACK_BRANCH = 1U << 2,
+    SULFUR_UI_TABLE_TRACK_LAZY = 1U << 3,
+    SULFUR_UI_TABLE_TRACK_RESIZABLE = 1U << 4,
+    SULFUR_UI_TABLE_TRACK_REORDERABLE = 1U << 5,
+    SULFUR_UI_TABLE_TRACK_DISABLED = 1U << 6,
+    SULFUR_UI_TABLE_TRACK_SUMMARY_ONLY = 1U << 7,
+};
+
+enum {
+    SULFUR_UI_TABLE_CELL_LAYOUT = 1U << 0,
+    SULFUR_UI_TABLE_CELL_APPEARANCE = 1U << 1,
+    SULFUR_UI_TABLE_CELL_STYLE = 1U << 2,
+    SULFUR_UI_TABLE_CELL_SKIN = 1U << 3,
+};
+
+typedef struct sulfur_ui_table_style {
+    uint32_t fields;
+    sulfur_pane_layout layout;
+    sulfur_pane_appearance appearance;
+    const sulfur_ui_style *style;
+    const sulfur_svg *skin;
+} sulfur_ui_table_style;
+
+typedef sulfur_status (*sulfur_ui_table_draw_fn)(sulfur_graphics_target *target, sulfur_ui_rect bounds,
+    double scale, void *user);
+
+typedef struct sulfur_ui_table_content {
+    const char *text;
+    sulfur_graphics_texture *image;
+    sulfur_graphics_image_region region;
+    const sulfur_svg *icon;
+    sulfur_ui_control *control;
+    sulfur_pane *pane;
+    sulfur_ui_table_draw_fn draw;
+    void *user;
+} sulfur_ui_table_content;
+
+typedef struct sulfur_ui_table_track_definition {
+    sulfur_layout_size size;
+    double minimum, maximum, preferred;
+    sulfur_ui_table_frozen frozen;
+    sulfur_ui_table_style style;
+    sulfur_ui_table_style header_style, footer_style;
+    sulfur_ui_table_content header, footer;
+    uint32_t flags;
+} sulfur_ui_table_track_definition;
+
+typedef struct sulfur_ui_table_track {
+    uint64_t id, parent_id;
+    sulfur_ui_table_track_definition definition;
+} sulfur_ui_table_track;
+
+typedef struct sulfur_ui_table_cell {
+    uint64_t row_id, column_id;
+    const uint64_t *rows, *columns;
+    size_t row_count, column_count;
+    bool full_height, full_width;
+    sulfur_ui_table_content content;
+    sulfur_ui_table_style style;
+} sulfur_ui_table_cell;
+
+typedef enum sulfur_ui_table_selection {
+    SULFUR_UI_TABLE_SELECT_CELL,
+    SULFUR_UI_TABLE_SELECT_ROW,
+    SULFUR_UI_TABLE_SELECT_COLUMN,
+} sulfur_ui_table_selection;
+
+typedef enum sulfur_ui_table_event_kind {
+    SULFUR_UI_TABLE_SELECTION_CHANGED,
+    SULFUR_UI_TABLE_ACTIVATED,
+    SULFUR_UI_TABLE_EXPANDED,
+    SULFUR_UI_TABLE_COLLAPSED,
+    SULFUR_UI_TABLE_REQUEST_CHILDREN,
+    SULFUR_UI_TABLE_VISIBILITY_CHANGED,
+    SULFUR_UI_TABLE_RESIZED,
+    SULFUR_UI_TABLE_REORDERED,
+    SULFUR_UI_TABLE_SORT_CHANGED,
+    SULFUR_UI_TABLE_FILTER_CHANGED,
+    SULFUR_UI_TABLE_HEADER_ACTIVATED,
+    SULFUR_UI_TABLE_EDIT_STARTED,
+    SULFUR_UI_TABLE_EDIT_COMMITTED,
+    SULFUR_UI_TABLE_EDIT_CANCELLED,
+} sulfur_ui_table_event_kind;
+
+typedef struct sulfur_ui_table_event {
+    uint64_t context_id, control_id, row_id, column_id, parent_id;
+    sulfur_ui_table_axis axis;
+    sulfur_ui_table_event_kind kind;
+    sulfur_ui_activation_source source;
+    double extent;
+    bool selected, visible;
+} sulfur_ui_table_event;
+
+extern const sulfur_event_type sulfur_ui_table_event_type;
+
+typedef sulfur_status (*sulfur_ui_table_track_model_fn)(size_t index, sulfur_ui_table_track *track, void *user);
+typedef sulfur_status (*sulfur_ui_table_cell_model_fn)(uint64_t row_id, uint64_t column_id,
+    sulfur_ui_table_content *content, sulfur_ui_table_style *style, void *user);
+typedef void (*sulfur_ui_table_release_cell_fn)(uint64_t row_id, uint64_t column_id,
+    const sulfur_ui_table_content *content, void *user);
+typedef bool (*sulfur_ui_table_filter_fn)(const sulfur_ui_table_track *track, void *user);
+typedef int (*sulfur_ui_table_compare_fn)(const sulfur_ui_table_track *left, const sulfur_ui_table_track *right,
+    uint64_t column_id, void *user);
+typedef sulfur_status (*sulfur_ui_table_edit_fn)(uint64_t row_id, uint64_t column_id,
+    sulfur_ui_table_event_kind action, void *user);
+
+typedef struct sulfur_ui_table_sort_key {
+    uint64_t column_id;
+    bool descending;
+} sulfur_ui_table_sort_key;
+
+typedef struct sulfur_ui_table_config {
+    sulfur_ui_table_style style;
+    sulfur_ui_table_style header_style, footer_style, group_style;
+    sulfur_ui_table_selection selection;
+    bool multiple, alternating_rows, alternating_columns, separators;
+    double separator_width;
+    sulfur_graphics_color separator_color;
+    double row_extent, column_extent, row_header_width, column_header_height;
+    double row_footer_width, column_footer_height, indentation;
+    sulfur_ui_table_edit_fn edit;
+    void *edit_user;
+} sulfur_ui_table_config;
+
+sulfur_status sulfur_ui_table_create(sulfur_ui_context *context, const sulfur_ui_table_config *config,
+    sulfur_ui_table **table);
+void sulfur_ui_table_destroy(sulfur_ui_table *table);
+sulfur_ui_control *sulfur_ui_table_control(sulfur_ui_table *table);
+sulfur_status sulfur_ui_table_set_track_model(sulfur_ui_table *table, sulfur_ui_table_axis axis, size_t count,
+    sulfur_ui_table_track_model_fn model, void *user);
+sulfur_status sulfur_ui_table_set_cell_model(sulfur_ui_table *table, sulfur_ui_table_cell_model_fn model,
+    sulfur_ui_table_release_cell_fn release, void *user);
+sulfur_status sulfur_ui_table_insert_track(sulfur_ui_table *table, sulfur_ui_table_axis axis,
+    const sulfur_ui_table_track *track, uint64_t before_id);
+sulfur_status sulfur_ui_table_update_track(sulfur_ui_table *table, sulfur_ui_table_axis axis,
+    const sulfur_ui_table_track *track);
+sulfur_status sulfur_ui_table_remove_track(sulfur_ui_table *table, sulfur_ui_table_axis axis, uint64_t id);
+sulfur_status sulfur_ui_table_move_track(sulfur_ui_table *table, sulfur_ui_table_axis axis,
+    uint64_t id, uint64_t parent_id, uint64_t before_id);
+sulfur_status sulfur_ui_table_get_track(const sulfur_ui_table *table, sulfur_ui_table_axis axis, uint64_t id,
+    sulfur_ui_table_track *track);
+sulfur_status sulfur_ui_table_set_track_expanded(sulfur_ui_table *table, sulfur_ui_table_axis axis, uint64_t id,
+    bool expanded);
+sulfur_status sulfur_ui_table_set_track_visible(sulfur_ui_table *table, sulfur_ui_table_axis axis, uint64_t id,
+    bool visible);
+sulfur_status sulfur_ui_table_resize_track(sulfur_ui_table *table, sulfur_ui_table_axis axis, uint64_t id, double extent);
+sulfur_status sulfur_ui_table_reset_track_size(sulfur_ui_table *table, sulfur_ui_table_axis axis, uint64_t id);
+sulfur_status sulfur_ui_table_autosize_track(sulfur_ui_table *table, sulfur_ui_table_axis axis, uint64_t id);
+sulfur_status sulfur_ui_table_set_filter(sulfur_ui_table *table, sulfur_ui_table_axis axis,
+    sulfur_ui_table_filter_fn filter, void *user);
+sulfur_status sulfur_ui_table_set_sort(sulfur_ui_table *table, sulfur_ui_table_axis axis,
+    const sulfur_ui_table_sort_key *keys, size_t count, sulfur_ui_table_compare_fn compare, void *user);
+sulfur_status sulfur_ui_table_set_cell(sulfur_ui_table *table, const sulfur_ui_table_cell *cell);
+sulfur_status sulfur_ui_table_set_text(sulfur_ui_table *table, uint64_t row_id, uint64_t column_id, const char *text);
+sulfur_status sulfur_ui_table_remove_cell(sulfur_ui_table *table, uint64_t row_id, uint64_t column_id);
+sulfur_status sulfur_ui_table_select(sulfur_ui_table *table, uint64_t row_id, uint64_t column_id, bool selected);
+sulfur_status sulfur_ui_table_select_range(sulfur_ui_table *table, uint64_t first_row, uint64_t first_column,
+    uint64_t last_row, uint64_t last_column);
+bool sulfur_ui_table_is_selected(const sulfur_ui_table *table, uint64_t row_id, uint64_t column_id);
+sulfur_status sulfur_ui_table_set_scroll(sulfur_ui_table *table, double x, double y);
+sulfur_status sulfur_ui_table_get_scroll(sulfur_ui_table *table, sulfur_pane_scroll *scroll);
+sulfur_status sulfur_ui_table_edit(sulfur_ui_table *table, uint64_t row_id, uint64_t column_id,
+    sulfur_ui_table_event_kind action);
+sulfur_status sulfur_ui_table_get_accessibility(sulfur_ui_table *table, uint64_t row_id, uint64_t column_id,
+    sulfur_ui_accessibility *accessibility);
+
 #ifdef __cplusplus
 }
 #endif

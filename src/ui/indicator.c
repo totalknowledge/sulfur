@@ -381,6 +381,22 @@ sulfur_status sulfur_ui_binary_render(sulfur_ui_control *control, sulfur_graphic
     return status;
 }
 
+sulfur_status sulfur_ui_draw_disclosure(sulfur_graphics_target *target, sulfur_ui_rect bounds,
+    double expanded, sulfur_graphics_color color)
+{
+    float x = (float)(bounds.x + bounds.width * 0.5), y = (float)(bounds.y + bounds.height * 0.5);
+    float radius = (float)(fmin(bounds.width, bounds.height) / 3.0);
+    double angle = expanded * 1.5707963267948966;
+    float cosine = (float)cos(angle), sine = (float)sin(angle);
+    float points[] = {
+        x + radius * (sine - cosine), y - radius * (sine + cosine),
+        x + radius * cosine, y + radius * sine,
+        x - radius * (cosine + sine), y + radius * (cosine - sine),
+    };
+    sulfur_graphics_path_contour contour = {points, 3U};
+    return sulfur_graphics_fill_path(target, &contour, 1U, SULFUR_GRAPHICS_FILL_NONZERO, color);
+}
+
 double sulfur_ui_transition_value(const sulfur_ui_transition *transition)
 {
     if (transition->control == NULL) {
@@ -426,6 +442,7 @@ void sulfur_ui_transition_stop(sulfur_ui_transition *transition)
 static void animate_controls(void *user)
 {
     sulfur_ui_context *context = user;
+    ++context->operation_depth;
     uint64_t now = sulfur_event_loop_now_ns(context->config.loop);
     sulfur_ui_transition **link = &context->transitions;
     while (*link != NULL) {
@@ -434,6 +451,9 @@ static void animate_controls(void *user)
         bool visible = sulfur_ui_control_visible(control);
         bool complete = !transition->repeating && now >= transition->start_ns &&
             now - transition->start_ns >= transition->duration_ns;
+        if (transition->update != NULL) {
+            transition->update(control, complete || !visible ? transition->to : sulfur_ui_transition_value(transition));
+        }
         if (visible) {
             sulfur_ui_control_redraw(control);
         }
@@ -446,6 +466,7 @@ static void animate_controls(void *user)
         }
     }
     stop_transition_timer(context);
+    --context->operation_depth;
     sulfur_ui_notify_dirty(context);
 }
 
@@ -487,6 +508,9 @@ sulfur_status sulfur_ui_set_animations_enabled(sulfur_ui_context *context, bool 
     context->animations_enabled = enabled;
     if (!enabled) {
         while (context->transitions != NULL) {
+            if (context->transitions->update != NULL) {
+                context->transitions->update(context->transitions->control, context->transitions->to);
+            }
             sulfur_ui_control_redraw(context->transitions->control);
             sulfur_ui_transition_stop(context->transitions);
         }

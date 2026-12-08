@@ -150,6 +150,7 @@ sulfur_status sulfur_ui_modal_set_anchor_pane(sulfur_ui_modal *modal, sulfur_pan
     sulfur_ui_modal_side side, sulfur_ui_modal_alignment alignment, double spacing);
 sulfur_status sulfur_ui_card_configure(sulfur_pane *pane, sulfur_pane *header, sulfur_pane *body,
     sulfur_pane *footer, const sulfur_ui_modal_appearance *appearance);
+sulfur_status sulfur_ui_card_set_skin_svg(sulfur_ui_context *context, sulfur_pane *pane, const sulfur_svg *document);
 
 sulfur_status sulfur_ui_modal_create(sulfur_ui_context *context,
                                      sulfur_ui_modal **modal);

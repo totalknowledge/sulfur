@@ -299,3 +299,128 @@ int sulfur_ui_example_run(int argc, char **argv, const char *title, uint32_t wid
     }
     return status == SULFUR_STATUS_SUCCESS ? 0 : 1;
 }
+
+static sulfur_status draw_layout(sulfur_pane *pane, sulfur_graphics_target *target)
+{
+    sulfur_status status = sulfur_pane_draw_background(pane, target);
+    for (size_t i = 0U; status == SULFUR_STATUS_SUCCESS && i < sulfur_pane_child_count(pane); ++i) {
+        sulfur_pane_child child;
+        status = sulfur_pane_get_child(pane, i, &child);
+        if (status == SULFUR_STATUS_SUCCESS && child.pane != NULL) status = draw_layout(child.pane, target);
+    }
+    return status;
+}
+
+int sulfur_ui_example_run_layout(int argc, char **argv, const char *title,
+    sulfur_status (*setup)(sulfur_ui_context *, sulfur_event_context *, sulfur_pane *, void *), void *user)
+{
+    bool headless = argc > 1 && strcmp(argv[1], "--headless") == 0;
+    if (headless) {
+        --argc;
+        ++argv;
+    }
+    uint32_t limit = 0U;
+    if (!sulfur_example_frame_options(argc, argv, &limit)) {
+        fputs("Use [--headless] [--frames N]\n", stderr);
+        return 2;
+    }
+    enum { width = 960, height = 700 };
+    sulfur_event_context *events = NULL;
+    sulfur_event_loop *loop = NULL;
+    sulfur_input_context *input = NULL;
+    sulfur_window_context *windows = NULL;
+    sulfur_window *window = NULL;
+    sulfur_ui_context *ui = NULL;
+    sulfur_graphics_context *graphics = NULL;
+    sulfur_graphics_target *offscreen = NULL;
+    sulfur_pane *root = NULL;
+    sulfur_window_info info = {.logical_width = width, .logical_height = height, .display_scale = 1.0};
+    sulfur_status status = sulfur_event_context_create(NULL, &events);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_event_loop_create(events, NULL, &loop);
+    if (status == SULFUR_STATUS_SUCCESS && !headless) {
+        status = sulfur_ui_example_open(title, width, height, loop, &windows, &window, &input, &graphics);
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_get_info(window, &info);
+    }
+    if (status == SULFUR_STATUS_SUCCESS && headless) {
+        status = sulfur_graphics_context_create(&graphics);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_graphics_offscreen_target_create(graphics, width, height, &offscreen);
+        }
+        if (limit == 0U) limit = 1U;
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_context_create(&(sulfur_ui_config){
+            .events = events, .loop = loop, .input = input, .graphics = graphics, .context_id = 1U,
+            .window_id = info.id, .width = info.logical_width, .height = info.logical_height,
+        }, &ui);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_set_theme(ui, SULFUR_UI_THEME_DARK);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_pane_create_detached(&root);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_pane_set_layout(root, &(sulfur_pane_layout){
+            .mode = SULFUR_PANE_LAYOUT_COLUMN, .horizontal = SULFUR_LAYOUT_STRETCH_X,
+            .gap = 10.0, .padding = {18.0, 14.0, 18.0, 14.0},
+        });
+    }
+    if (status == SULFUR_STATUS_SUCCESS) status = setup(ui, events, root, user);
+    uint32_t frames = 0U, arranged_width = 0U, arranged_height = 0U;
+    while (status == SULFUR_STATUS_SUCCESS && (headless || !sulfur_window_should_close(window))) {
+        if (!headless) status = sulfur_window_get_info(window, &info);
+        if (status != SULFUR_STATUS_SUCCESS) break;
+        bool resized = info.logical_width != arranged_width || info.logical_height != arranged_height;
+        if (resized) {
+            arranged_width = info.logical_width;
+            arranged_height = info.logical_height;
+            status = sulfur_pane_arrange(root, (sulfur_layout_rect){0, 0, arranged_width, arranged_height});
+            if (status == SULFUR_STATUS_SUCCESS) {
+                status = sulfur_ui_set_region(ui, info.id, 0, 0, arranged_width, arranged_height);
+            }
+        }
+        if (status == SULFUR_STATUS_SUCCESS && !info.minimized && (limit != 0U || resized || sulfur_ui_is_dirty(ui))) {
+            sulfur_graphics_target *target = offscreen;
+            status = headless ? sulfur_graphics_begin(target, width, height, 1) : sulfur_window_frame_begin(window, &target);
+            if (status != SULFUR_STATUS_SUCCESS) break;
+            status = sulfur_graphics_set_orthographic(target, 0, info.logical_width, 0, info.logical_height);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                status = sulfur_graphics_clear(target, (sulfur_graphics_color){0.065f, 0.095f, 0.12f, 1.0f});
+            }
+            if (status == SULFUR_STATUS_SUCCESS) status = draw_layout(root, target);
+            if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_render(ui, target, info.display_scale);
+            sulfur_status end = headless ? sulfur_graphics_end(target) : sulfur_window_frame_end(window);
+            if (status == SULFUR_STATUS_SUCCESS) status = end;
+            if (++frames == limit) break;
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = limit != 0U && !info.minimized ? sulfur_event_loop_poll(loop) : sulfur_event_loop_wait(loop);
+        }
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_event_loop_dispatch(loop, 0, NULL);
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_last_error(ui);
+    }
+    if (headless && status == SULFUR_STATUS_SUCCESS) {
+        size_t bytes = (size_t)width * height * 4U;
+        uint8_t *pixels = malloc(bytes);
+        status = pixels == NULL ? SULFUR_STATUS_ALLOCATION_FAILED : sulfur_graphics_target_read_rgba8(offscreen, pixels, bytes);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            size_t changed = 0U;
+            for (size_t i = 4U; i < bytes; i += 4U) {
+                changed += memcmp(pixels, pixels + i, 3U) != 0;
+            }
+            if (changed < 1000U) status = SULFUR_STATUS_INITIALIZATION_FAILED;
+        }
+        free(pixels);
+    }
+    sulfur_ui_context_destroy(ui);
+    sulfur_pane_destroy(root);
+    sulfur_graphics_target_destroy(offscreen);
+    sulfur_status cleanup = headless ? sulfur_graphics_context_destroy(graphics) : sulfur_window_context_destroy_checked(windows);
+    if (status == SULFUR_STATUS_SUCCESS) status = cleanup;
+    sulfur_input_context_destroy(input);
+    sulfur_event_loop_destroy(loop);
+    sulfur_event_context_destroy(events);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        fprintf(stderr, "%s failed: %s\n", title, sulfur_status_string(status));
+        return 1;
+    }
+    printf("%s rendered %u %s frames\n", title, frames, headless ? "offscreen" : "window");
+    return 0;
+}

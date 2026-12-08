@@ -49,6 +49,26 @@ struct sulfur_ui_scrollbar {
     bool dragging;
 };
 
+struct sulfur_ui_collapsible {
+    sulfur_ui_binary binary;
+    decorations *owner;
+    sulfur_ui_collapsible *next;
+    sulfur_ui_accordion *accordion;
+    sulfur_ui_collapsible *group_next;
+    sulfur_pane *header, *content, *footer;
+    sulfur_ui_transition transition;
+    double content_extent, footer_extent;
+    uint64_t duration;
+    bool horizontal, expanded, hide_indicator;
+};
+
+struct sulfur_ui_accordion {
+    decorations *owner;
+    sulfur_ui_collapsible *members;
+    sulfur_ui_selection_group *selection;
+    sulfur_ui_accordion_policy policy;
+};
+
 struct sulfur_ui_pane_decorations {
     decorations *next;
     sulfur_ui_context *context;
@@ -56,6 +76,9 @@ struct sulfur_ui_pane_decorations {
     sulfur_ui_tabs *tabs;
     sulfur_ui_splitter *splitters;
     sulfur_ui_scrollbar *bars[2];
+    sulfur_ui_collapsible *areas;
+    sulfur_ui_accordion *accordion;
+    const sulfur_svg *card_skin;
     double last_x, last_y;
     sulfur_ui_activation_source scroll_source;
     uint64_t scroll_time;
@@ -121,6 +144,18 @@ static void dirty(decorations *owner)
 {
     sulfur_pane_layout_dirty(owner->pane);
     sulfur_ui_mark_dirty(owner->context);
+}
+
+sulfur_status sulfur_ui_card_set_skin_svg(sulfur_ui_context *context, sulfur_pane *pane, const sulfur_svg *document)
+{
+    decorations *owner;
+    sulfur_status status = get_decorations(context, pane, &owner);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        owner->card_skin = document;
+        dirty(owner);
+        sulfur_ui_notify_dirty(context);
+    }
+    return status;
 }
 
 static sulfur_status finish(sulfur_ui_context *context, sulfur_status status)
@@ -1496,11 +1531,432 @@ static const sulfur_ui_control_ops scrollbar_ops = {
     .interact = interact_scrollbar, .input = input_scrollbar,
 };
 
+static double region_extent(sulfur_pane *pane, bool horizontal)
+{
+    if (pane == NULL) {
+        return 0.0;
+    }
+    if (pane->layout_outer.width > 0.0 && pane->layout_outer.height > 0.0) {
+        return horizontal ? pane->layout_outer.width : pane->layout_outer.height;
+    }
+    double width = 0.0, height = 0.0;
+    if (sulfur_pane_measure(pane, &width, &height) != SULFUR_STATUS_SUCCESS) {
+        return 0.0;
+    }
+    double preferred = horizontal ? width : height;
+    const sulfur_pane *parent = pane->parent;
+    if (parent == NULL) return preferred;
+    for (size_t i = 0U; i < parent->child_count; ++i) {
+        const sulfur_pane_child *child = &parent->children[i].child;
+        if (child->pane == pane) {
+            return sulfur_pane_axis_extent((sulfur_pane_axis_dimension){
+                .size = horizontal ? child->item.width : child->item.height, .preferred = preferred,
+                .minimum = horizontal ? pane->layout.min_width : pane->layout.min_height,
+                .maximum = horizontal ? pane->layout.max_width : pane->layout.max_height,
+            }, horizontal ? parent->layout_content.width : parent->layout_content.height, true);
+        }
+    }
+    return preferred;
+}
+
+static void reveal_regions(sulfur_ui_control *control, double progress)
+{
+    sulfur_ui_collapsible *area = (sulfur_ui_collapsible *)control->binary;
+    sulfur_pane_set_reveal_extent(area->content, area->horizontal,
+        progress >= 1.0 ? -1.0 : progress * area->content_extent);
+    if (area->footer != NULL) {
+        sulfur_pane_set_reveal_extent(area->footer, area->horizontal,
+            progress >= 1.0 ? -1.0 : progress * area->footer_extent);
+    }
+    sulfur_ui_context *context = control->context;
+    if (context->capture != NULL && !sulfur_ui_control_visible(context->capture)) {
+        (void)sulfur_ui_control_cancel(context->capture, 0U);
+    }
+    if (context->focused != NULL && !sulfur_ui_control_visible(context->focused)) {
+        (void)sulfur_ui_focus_control(context, sulfur_ui_control_visible(control) ? control : NULL, true);
+    }
+}
+
+static sulfur_status set_area(sulfur_ui_collapsible *area, bool expanded,
+    sulfur_ui_activation_source source, uint64_t timestamp)
+{
+    if (!sulfur_ui_expansion_set(&area->expanded, expanded)) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    if (area->transition.control == NULL && (area->transition.to > 0.0 || area->content_extent == 0.0)) {
+        area->content_extent = region_extent(area->content, area->horizontal);
+        area->footer_extent = region_extent(area->footer, area->horizontal);
+    }
+    sulfur_ui_control *control = &area->binary.control;
+    sulfur_status status = sulfur_ui_transition_start(control, &area->transition, expanded ? 1.0 : 0.0, area->duration);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        sulfur_ui_transition_stop(&area->transition);
+    }
+    reveal_regions(control, sulfur_ui_transition_value(&area->transition));
+    dirty(area->owner);
+    sulfur_status sent = enqueue(area->owner, (sulfur_ui_pane_event){
+        .kind = expanded ? SULFUR_UI_PANE_EXPANDED : SULFUR_UI_PANE_COLLAPSED,
+        .source = source, .monotonic_ns = timestamp, .control_id = control->id,
+        .first_pane_id = sulfur_pane_id(area->content), .second_pane_id = sulfur_pane_id(area->footer),
+    });
+    return status == SULFUR_STATUS_SUCCESS ? sent : status;
+}
+
+static sulfur_status accordion_select(void *user, sulfur_ui_control *previous, sulfur_ui_control *selected,
+    sulfur_ui_activation_source source, uint64_t timestamp)
+{
+    sulfur_ui_accordion *accordion = user;
+    sulfur_ui_context *context = accordion->owner->context;
+    ++context->operation_depth;
+    sulfur_ui_collapsible *old = previous == NULL ? NULL : (sulfur_ui_collapsible *)previous->binary;
+    sulfur_ui_collapsible *next = selected == NULL ? NULL : (sulfur_ui_collapsible *)selected->binary;
+    sulfur_status status = old == NULL || previous->destroying || old->accordion != accordion
+        ? SULFUR_STATUS_SUCCESS : set_area(old, false, source, timestamp);
+    if (next != NULL) {
+        sulfur_status opened = set_area(next, true, source, timestamp);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = opened;
+        }
+    }
+    return finish(context, status);
+}
+
+static sulfur_status request_area(sulfur_ui_collapsible *area, bool expanded,
+    sulfur_ui_activation_source source, uint64_t timestamp)
+{
+    sulfur_ui_accordion *accordion = area->accordion;
+    if (accordion == NULL || accordion->selection == NULL || area->expanded == expanded) {
+        return set_area(area, expanded, source, timestamp);
+    }
+    if (expanded) {
+        return sulfur_ui_selection_activate(&area->binary.control, source, timestamp, true);
+    }
+    return sulfur_ui_selection_clear(accordion->selection, source, timestamp, true);
+}
+
+static sulfur_status activate_disclosure(sulfur_ui_control *control, sulfur_ui_activation_source source,
+    uint64_t timestamp)
+{
+    sulfur_ui_collapsible *area = (sulfur_ui_collapsible *)control->binary;
+    if (area->expanded && area->accordion != NULL &&
+        area->accordion->policy == SULFUR_UI_ACCORDION_REQUIRED_EXCLUSIVE) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    return request_area(area, !area->expanded, source, timestamp);
+}
+
+static sulfur_status draw_area_indicator(sulfur_ui_binary *binary, sulfur_ui_rect bounds,
+    const sulfur_ui_visual *visual, const sulfur_ui_style_values *style, sulfur_graphics_target *target, double scale)
+{
+    const sulfur_ui_collapsible *area = (const sulfur_ui_collapsible *)binary;
+    if (area->hide_indicator || bounds.width <= 0.0 || bounds.height <= 0.0) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    bool drawn;
+    sulfur_status status = sulfur_ui_artwork_draw(binary, SULFUR_UI_ARTWORK_INDICATOR, visual, bounds,
+        target, scale, style->opacity, &drawn);
+    if (status == SULFUR_STATUS_SUCCESS && !drawn) {
+        sulfur_graphics_color color = style->text;
+        color.alpha *= (float)style->opacity;
+        status = sulfur_ui_draw_disclosure(target, bounds, sulfur_ui_transition_value(&area->transition), color);
+    }
+    return status;
+}
+
+static sulfur_status render_disclosure(sulfur_ui_control *control, sulfur_graphics_target *target, double scale)
+{
+    sulfur_ui_collapsible *area = (sulfur_ui_collapsible *)control->binary;
+    return sulfur_ui_binary_render(control, target, scale, area->expanded, draw_area_indicator);
+}
+
+static void disclosure_accessibility(const sulfur_ui_control *control, sulfur_ui_accessibility *info)
+{
+    const sulfur_ui_collapsible *area = (const sulfur_ui_collapsible *)control->binary;
+    info->name = info->name == NULL
+        ? (control->content->text == NULL ? "Disclosure" : control->content->text) : info->name;
+    info->description = info->description == NULL
+        ? (area->expanded ? "Expanded" : "Collapsed") : info->description;
+    info->selected = area->expanded;
+}
+
+static const sulfur_ui_control_ops disclosure_ops = {
+    .destroy = sulfur_ui_binary_destroy, .release_graphics = sulfur_ui_binary_release_graphics,
+    .measure = sulfur_ui_binary_measure, .render = render_disclosure, .accessibility = disclosure_accessibility,
+    .interact = sulfur_ui_binary_interact, .input = sulfur_ui_press_input, .activate = activate_disclosure,
+};
+
+static sulfur_status create_collapsible(sulfur_ui_context *context, sulfur_pane *pane, sulfur_pane *header,
+    sulfur_pane *content, sulfur_pane *footer, const sulfur_ui_collapsible_config *config, sulfur_ui_collapsible **area)
+{
+    if (area == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *area = NULL;
+    if (pane == NULL || header == NULL || content == NULL || header == content || footer == header ||
+        footer == content || header->parent != pane || content->parent != pane ||
+        (footer != NULL && footer->parent != pane)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    decorations *owner;
+    sulfur_status status = get_decorations(context, pane, &owner);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    for (sulfur_ui_collapsible *entry = owner->areas; entry != NULL; entry = entry->next) {
+        if (entry->content == content || entry->footer == content ||
+            (footer != NULL && (entry->content == footer || entry->footer == footer))) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+    }
+    const sulfur_ui_collapsible_config options = config == NULL
+        ? (sulfur_ui_collapsible_config){.expanded = true, .label = "Details"} : *config;
+    sulfur_ui_collapsible *created = calloc(1U, sizeof(*created));
+    if (created == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    ++context->operation_depth;
+    status = sulfur_ui_binary_init(context, &created->binary, &disclosure_ops, SULFUR_UI_ROLE_DISCLOSURE,
+        options.hide_indicator ? (sulfur_ui_indicator){0} :
+            (sulfur_ui_indicator){.width = 14.0, .height = 14.0, .gap = 6.0},
+        1U << SULFUR_UI_ARTWORK_INDICATOR);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        free(created);
+        return finish(context, status);
+    }
+    sulfur_ui_control *control = &created->binary.control;
+    status = sulfur_ui_control_set_text(control, options.label);
+    const sulfur_svg *icons[] = {options.collapsed_icon, options.expanded_icon};
+    for (size_t i = 0U; status == SULFUR_STATUS_SUCCESS && i < 2U; ++i) {
+        if (icons[i] != NULL) {
+            status = sulfur_ui_control_set_skin_svg(control, &(sulfur_ui_artwork){
+                .layer = SULFUR_UI_ARTWORK_INDICATOR, .selected = i != 0U,
+                .sizing = SULFUR_UI_SKIN_CONTAIN,
+            }, icons[i]);
+        }
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_pane_insert_control(header, control, 0U, &(sulfur_layout_item){0});
+    }
+    if (status != SULFUR_STATUS_SUCCESS) {
+        sulfur_ui_control_destroy(control);
+        return finish(context, status);
+    }
+    created->owner = owner;
+    created->header = header;
+    created->content = content;
+    created->footer = footer;
+    created->expanded = options.expanded;
+    created->horizontal = options.horizontal;
+    created->duration = options.transition_ns;
+    created->hide_indicator = options.hide_indicator;
+    created->transition.to = options.expanded ? 1.0 : 0.0;
+    created->transition.update = reveal_regions;
+    created->next = owner->areas;
+    owner->areas = created;
+    reveal_regions(control, created->transition.to);
+    dirty(owner);
+    *area = created;
+    return finish(context, SULFUR_STATUS_SUCCESS);
+}
+
+sulfur_status sulfur_ui_collapsible_create(sulfur_ui_context *context, sulfur_pane *pane,
+    sulfur_pane *header, sulfur_pane *content, const sulfur_ui_collapsible_config *config,
+    sulfur_ui_collapsible **area)
+{
+    return create_collapsible(context, pane, header, content, NULL, config, area);
+}
+
+sulfur_status sulfur_ui_card_make_collapsible(sulfur_ui_context *context, sulfur_pane *card,
+    sulfur_pane *header, sulfur_pane *body, sulfur_pane *footer, const sulfur_ui_collapsible_config *config,
+    sulfur_ui_collapsible **area)
+{
+    sulfur_ui_collapsible_config options = config == NULL
+        ? (sulfur_ui_collapsible_config){.expanded = true, .label = "Details"} : *config;
+    options.horizontal = false;
+    return create_collapsible(context, card, header, body, footer, &options, area);
+}
+
+void sulfur_ui_collapsible_destroy(sulfur_ui_collapsible *area)
+{
+    if (area == NULL || area->binary.control.destroying) {
+        return;
+    }
+    decorations *owner = area->owner;
+    sulfur_ui_context *context = owner->context;
+    ++context->operation_depth;
+    sulfur_ui_collapsible **slot = &owner->areas;
+    while (*slot != area) {
+        slot = &(*slot)->next;
+    }
+    *slot = area->next;
+    if (area->accordion != NULL) {
+        (void)sulfur_ui_accordion_remove(area->accordion, area);
+    }
+    sulfur_ui_transition_stop(&area->transition);
+    sulfur_pane_set_reveal_extent(area->content, area->horizontal, -1.0);
+    if (area->footer != NULL) {
+        sulfur_pane_set_reveal_extent(area->footer, area->horizontal, -1.0);
+    }
+    sulfur_ui_control_destroy(&area->binary.control);
+    dirty(owner);
+    (void)finish(context, SULFUR_STATUS_SUCCESS);
+}
+
+bool sulfur_ui_collapsible_is_expanded(const sulfur_ui_collapsible *area)
+{
+    return area != NULL && area->expanded;
+}
+
+sulfur_status sulfur_ui_collapsible_set_expanded(sulfur_ui_collapsible *area, bool expanded)
+{
+    if (area == NULL || area->binary.control.destroying) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_ui_context *context = area->owner->context;
+    ++context->operation_depth;
+    sulfur_status status = request_area(area, expanded, SULFUR_UI_SOURCE_PROGRAMMATIC, 0U);
+    return finish(context, status);
+}
+
+sulfur_ui_control *sulfur_ui_collapsible_control(sulfur_ui_collapsible *area)
+{
+    return area == NULL ? NULL : &area->binary.control;
+}
+
+sulfur_status sulfur_ui_accordion_create(sulfur_ui_context *context, sulfur_pane *pane, bool horizontal,
+    sulfur_ui_accordion_policy policy, sulfur_ui_accordion **accordion)
+{
+    if (accordion == NULL || policy < SULFUR_UI_ACCORDION_INDEPENDENT ||
+        policy > SULFUR_UI_ACCORDION_REQUIRED_EXCLUSIVE) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *accordion = NULL;
+    decorations *owner;
+    sulfur_status status = get_decorations(context, pane, &owner);
+    if (status != SULFUR_STATUS_SUCCESS || owner->accordion != NULL) {
+        return status == SULFUR_STATUS_SUCCESS ? SULFUR_STATUS_INVALID_ARGUMENT : status;
+    }
+    sulfur_ui_accordion *created = calloc(1U, sizeof(*created));
+    if (created == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    created->owner = owner;
+    created->policy = policy;
+    sulfur_pane_layout layout = pane->layout;
+    layout.mode = horizontal ? SULFUR_PANE_LAYOUT_ROW : SULFUR_PANE_LAYOUT_COLUMN;
+    if (policy >= SULFUR_UI_ACCORDION_EXCLUSIVE) {
+        status = sulfur_ui_selection_group_create(context, &created->selection);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            sulfur_ui_selection_set_callback(created->selection, accordion_select, created);
+            status = sulfur_ui_selection_group_set_navigation(created->selection,
+                horizontal ? SULFUR_UI_SELECTION_ARROWS_HORIZONTAL : SULFUR_UI_SELECTION_ARROWS_VERTICAL, true);
+        }
+        if (status == SULFUR_STATUS_SUCCESS && policy == SULFUR_UI_ACCORDION_EXCLUSIVE) {
+            status = sulfur_ui_selection_group_set_policy(created->selection, SULFUR_UI_SELECTION_OPTIONAL);
+        }
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_pane_set_layout(pane, &layout);
+    }
+    if (status != SULFUR_STATUS_SUCCESS) {
+        sulfur_ui_selection_group_destroy(created->selection);
+        free(created);
+        return status;
+    }
+    owner->accordion = created;
+    *accordion = created;
+    dirty(owner);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+void sulfur_ui_accordion_destroy(sulfur_ui_accordion *accordion)
+{
+    if (accordion == NULL) {
+        return;
+    }
+    while (accordion->members != NULL) {
+        sulfur_ui_collapsible *area = accordion->members;
+        accordion->members = area->group_next;
+        area->accordion = NULL;
+        area->group_next = NULL;
+    }
+    accordion->owner->accordion = NULL;
+    sulfur_ui_selection_group_destroy(accordion->selection);
+    free(accordion);
+}
+
+sulfur_status sulfur_ui_accordion_add(sulfur_ui_accordion *accordion, sulfur_ui_collapsible *area)
+{
+    if (accordion == NULL || area == NULL || area->accordion != NULL ||
+        accordion->owner->context != area->owner->context || area->owner->pane->parent != accordion->owner->pane) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_ui_context *context = accordion->owner->context;
+    ++context->operation_depth;
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    if (accordion->selection != NULL) {
+        status = sulfur_ui_selection_group_add(accordion->selection, &area->binary.control);
+        if (!sulfur_ui_selection_contains(&area->binary.control) && area->binary.control.selection_group != NULL &&
+            area->expanded) {
+            sulfur_status changed = sulfur_ui_selection_group_selected(accordion->selection) == 0U
+                ? sulfur_ui_selection_activate(&area->binary.control, SULFUR_UI_SOURCE_PROGRAMMATIC, 0U, true)
+                : set_area(area, false, SULFUR_UI_SOURCE_PROGRAMMATIC, 0U);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                status = changed;
+            }
+        }
+    }
+    if (status == SULFUR_STATUS_SUCCESS || area->binary.control.selection_group != NULL) {
+        sulfur_ui_collapsible **slot = &accordion->members;
+        while (*slot != NULL) {
+            slot = &(*slot)->group_next;
+        }
+        *slot = area;
+        area->accordion = accordion;
+    }
+    return finish(context, status);
+}
+
+sulfur_status sulfur_ui_accordion_remove(sulfur_ui_accordion *accordion, sulfur_ui_collapsible *area)
+{
+    if (accordion == NULL || area == NULL || area->accordion != accordion) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_ui_collapsible **slot = &accordion->members;
+    while (*slot != area) {
+        slot = &(*slot)->group_next;
+    }
+    *slot = area->group_next;
+    area->accordion = NULL;
+    area->group_next = NULL;
+    return accordion->selection == NULL ? SULFUR_STATUS_SUCCESS :
+        sulfur_ui_selection_group_remove(accordion->selection, area->binary.control.id);
+}
+
 static void decoration_child_removed(void *data, const sulfur_pane_child *child)
 {
     decorations *owner = data;
     sulfur_ui_context *context = owner->context;
     ++context->operation_depth;
+    sulfur_ui_collapsible *area = owner->areas;
+    while (area != NULL) {
+        sulfur_ui_collapsible *next = area->next;
+        if (child->pane != NULL && (child->pane == area->header || child->pane == area->content ||
+            child->pane == area->footer)) {
+            sulfur_ui_collapsible_destroy(area);
+        }
+        area = next;
+    }
+    if (child->pane != NULL && owner->accordion != NULL) {
+        sulfur_ui_collapsible *member = owner->accordion->members;
+        while (member != NULL) {
+            sulfur_ui_collapsible *next = member->group_next;
+            if (member->owner->pane == child->pane) {
+                (void)sulfur_ui_accordion_remove(owner->accordion, member);
+            }
+            member = next;
+        }
+    }
     if (child->pane != NULL && owner->tabs != NULL) {
         sulfur_ui_tabs *tabs = owner->tabs;
         size_t index = tab_index(tabs, sulfur_pane_id(child->pane));
@@ -1557,6 +2013,10 @@ static void destroy_decorations(void *data)
     sulfur_ui_context *context = owner->context;
     ++context->operation_depth;
     sulfur_pane_attach_decoration(owner->pane, NULL, NULL);
+    sulfur_ui_accordion_destroy(owner->accordion);
+    while (owner->areas != NULL) {
+        sulfur_ui_collapsible_destroy(owner->areas);
+    }
     sulfur_ui_tabs_destroy(owner->tabs);
     while (owner->splitters != NULL) {
         sulfur_ui_splitter_destroy(owner->splitters);
@@ -1595,9 +2055,17 @@ static sulfur_status render_decorations(void *data, sulfur_graphics_target *targ
     return status;
 }
 
+static sulfur_status render_card_skin(void *data, sulfur_graphics_target *target, sulfur_layout_rect bounds)
+{
+    const decorations *owner = data;
+    return owner->card_skin == NULL ? SULFUR_STATUS_SUCCESS : sulfur_graphics_draw_svg(target, owner->card_skin,
+        NULL, (float)bounds.x, (float)bounds.y, (float)bounds.width, (float)bounds.height);
+}
+
 static const sulfur_pane_decoration_ops decoration_ops = {
     .insets = occupied_insets, .arrange = arrange_decorations,
     .child_removed = decoration_child_removed, .child_order_changed = decoration_child_order_changed,
     .allows_parent = decoration_allows_parent,
-    .location_changed = decoration_location_changed, .destroy = destroy_decorations, .render = render_decorations,
+    .location_changed = decoration_location_changed, .destroy = destroy_decorations,
+    .render_background = render_card_skin, .render = render_decorations,
 };

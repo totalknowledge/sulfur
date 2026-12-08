@@ -80,6 +80,11 @@ typedef enum sulfur_ui_role {
     SULFUR_UI_ROLE_TREE_ITEM,
     SULFUR_UI_ROLE_PROGRESS,
     SULFUR_UI_ROLE_LABEL,
+    SULFUR_UI_ROLE_TABLE,
+    SULFUR_UI_ROLE_ROW,
+    SULFUR_UI_ROLE_COLUMN_HEADER,
+    SULFUR_UI_ROLE_CELL,
+    SULFUR_UI_ROLE_DISCLOSURE,
 } sulfur_ui_role;
 
 typedef struct sulfur_ui_accessibility {

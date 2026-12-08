@@ -661,9 +661,47 @@ static void check_adapters(void)
     sulfur_embed_registry_destroy(registry);
 }
 
+static void check_ui_tables_and_disclosure(void)
+{
+    sulfur_event_context *events = NULL;
+    sulfur_ui_context *ui = NULL;
+    sulfur_pane *root = NULL, *header = NULL, *body = NULL;
+    assert(sulfur_event_context_create(NULL, &events) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_ui_context_create(&(sulfur_ui_config){.events = events, .context_id = 1, .width = 300, .height = 200}, &ui)
+        == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_pane_create_detached(&root) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_pane_create_detached(&header) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_pane_create_detached(&body) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_ui_card_configure(root, header, body, NULL, NULL) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_ui_card_set_skin_svg(ui, root, NULL) == SULFUR_STATUS_SUCCESS);
+    sulfur_ui_collapsible *area = NULL;
+    assert(sulfur_ui_card_make_collapsible(ui, root, header, body, NULL, NULL, &area) == SULFUR_STATUS_SUCCESS);
+    sulfur_ui_table *table = NULL;
+    assert(sulfur_ui_table_create(ui, NULL, &table) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_pane_insert_control(body, sulfur_ui_table_control(table), 0, &(sulfur_layout_item){0})
+        == SULFUR_STATUS_SUCCESS);
+    const sulfur_ui_table_track template = {.id = 1U, .definition.size = {SULFUR_LAYOUT_SIZE_FIXED, 32}};
+    assert(sulfur_ui_table_insert_track(table, SULFUR_UI_TABLE_ROWS, &template, 0) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_ui_table_insert_track(table, SULFUR_UI_TABLE_COLUMNS, &template, 0) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_ui_table_set_text(table, 1, 1, "SDK cell") == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_pane_arrange(root, (sulfur_layout_rect){0, 0, 300, 200}) == SULFUR_STATUS_SUCCESS);
+    sulfur_ui_accessibility info;
+    assert(sulfur_ui_table_get_accessibility(table, 1, 1, &info) == SULFUR_STATUS_SUCCESS);
+    assert(info.visible && info.role == SULFUR_UI_ROLE_CELL && strcmp(info.name, "SDK cell") == 0);
+    assert(sulfur_ui_collapsible_set_expanded(area, false) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_ui_table_get_accessibility(table, 1, 1, &info) == SULFUR_STATUS_SUCCESS);
+    assert(!info.visible);
+    sulfur_ui_context_destroy(ui);
+    sulfur_pane_destroy(root);
+    sulfur_pane_destroy(header);
+    sulfur_pane_destroy(body);
+    sulfur_event_context_destroy(events);
+}
+
 int main(int argc, char **argv)
 {
     check_primary();
+    check_ui_tables_and_disclosure();
     sulfur_vulkan_video_queues video_queues;
     assert(sulfur_vulkan_video_discover(NULL, 0, &video_queues) == SULFUR_STATUS_INVALID_ARGUMENT);
     check_iamf_object();

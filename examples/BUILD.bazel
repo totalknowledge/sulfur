@@ -131,7 +131,7 @@ filegroup(
         ]
     ] + [
         "//examples/ui:" + name
-        for name in ["buttons", "runtime", "panes", "checkboxes", "sliders", "controls", "modals", "layout", "selection_controls", "dropdowns", "pane_decorations", "modal_variations", "collections", "progress", "showcase"]
+        for name in ["buttons", "runtime", "panes", "checkboxes", "sliders", "controls", "modals", "layout", "selection_controls", "dropdowns", "pane_decorations", "modal_variations", "collections", "progress", "showcase", "tables", "collapsible"]
     ],
     visibility = ["//visibility:public"],
 )

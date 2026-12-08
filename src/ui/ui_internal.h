@@ -94,7 +94,17 @@ typedef struct sulfur_ui_transition {
     double from;
     double to;
     bool repeating;
+    void (*update)(sulfur_ui_control *control, double value);
 } sulfur_ui_transition;
+
+static inline bool sulfur_ui_expansion_set(bool *expanded, bool value)
+{
+    if (*expanded == value) {
+        return false;
+    }
+    *expanded = value;
+    return true;
+}
 
 typedef struct sulfur_ui_binary sulfur_ui_binary;
 typedef sulfur_status (*sulfur_ui_indicator_draw_fn)(sulfur_ui_binary *binary,
@@ -107,6 +117,7 @@ typedef struct sulfur_ui_control_ops {
     sulfur_status (*measure)(const sulfur_ui_control *control, double *width, double *height);
     sulfur_status (*height_for_width)(sulfur_ui_control *control, double width, double *height);
     void (*bounds_changed)(sulfur_ui_control *control);
+    sulfur_status (*prepare_layout)(sulfur_ui_control *control);
     sulfur_status (*set_text)(sulfur_ui_control *control, const char *text);
     sulfur_status (*render)(sulfur_ui_control *control,
         sulfur_graphics_target *target, double scale);
@@ -481,6 +492,10 @@ void sulfur_ui_selection_context_destroy(sulfur_ui_context *context);
 void sulfur_ui_dropdown_context_destroy(sulfur_ui_context *context);
 sulfur_status sulfur_ui_selection_assign(sulfur_ui_control *control, sulfur_ui_selection_group *group);
 bool sulfur_ui_selection_contains(const sulfur_ui_control *control);
+sulfur_status sulfur_ui_selection_clear(sulfur_ui_selection_group *group,
+    sulfur_ui_activation_source source, uint64_t timestamp, bool notify);
+sulfur_status sulfur_ui_draw_disclosure(sulfur_graphics_target *target, sulfur_ui_rect bounds,
+    double expanded, sulfur_graphics_color color);
 sulfur_status sulfur_ui_selection_activate(sulfur_ui_control *control, sulfur_ui_activation_source source,
     uint64_t timestamp, bool notify);
 const sulfur_ui_control *sulfur_ui_selection_tab_anchor(const sulfur_ui_control *control);

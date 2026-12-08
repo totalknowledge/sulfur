@@ -69,6 +69,35 @@ static int compare_controls(const void *left, const void *right)
 {
     const sulfur_ui_control *a = *(sulfur_ui_control *const *)left;
     const sulfur_ui_control *b = *(sulfur_ui_control *const *)right;
+    const sulfur_ui_control *root_a = a, *root_b = b;
+    size_t depth_a = 0U, depth_b = 0U;
+    while (root_a->viewport_owner != NULL) {
+        root_a = root_a->viewport_owner;
+        ++depth_a;
+    }
+    while (root_b->viewport_owner != NULL) {
+        root_b = root_b->viewport_owner;
+        ++depth_b;
+    }
+    if (root_a != root_b) {
+        a = root_a;
+        b = root_b;
+    } else {
+        while (depth_a > depth_b) {
+            a = a->viewport_owner;
+            --depth_a;
+            if (a == b) return 1;
+        }
+        while (depth_b > depth_a) {
+            b = b->viewport_owner;
+            --depth_b;
+            if (b == a) return -1;
+        }
+        while (a->viewport_owner != b->viewport_owner) {
+            a = a->viewport_owner;
+            b = b->viewport_owner;
+        }
+    }
     if (a->stacking != b->stacking) {
         return a->stacking < b->stacking ? -1 : 1;
     }
@@ -234,7 +263,9 @@ void sulfur_ui_context_destroy(sulfur_ui_context *context)
     sulfur_ui_selection_context_destroy(context);
     sulfur_ui_modal_context_destroy(context);
     while (context->control_count != 0U) {
-        sulfur_ui_control_destroy(context->controls[context->control_count - 1U]);
+        sulfur_ui_control *control = context->controls[context->control_count - 1U];
+        while (control->viewport_owner != NULL) control = control->viewport_owner;
+        sulfur_ui_control_destroy(control);
     }
     free(context->controls);
     sulfur_graphics_geometry_release(context->quad);
@@ -371,6 +402,15 @@ static sulfur_status resolve_control_layout(sulfur_ui_context *context)
             }
         }
     }
+    for (size_t i = 0U; i < context->control_count; ++i) {
+        sulfur_ui_control *control = context->controls[i];
+        if (control->ops->prepare_layout != NULL && sulfur_ui_control_visible(control)) {
+            uint64_t revision = context->control_revision;
+            sulfur_status status = control->ops->prepare_layout(control);
+            if (status != SULFUR_STATUS_SUCCESS) return status;
+            if (revision != context->control_revision) i = SIZE_MAX;
+        }
+    }
     for (size_t i = 0U; i < context->modal_count; ++i) {
         sulfur_ui_modal *modal = context->modals[i];
         if (!modal->open || modal->layout_pane == NULL) {
@@ -465,9 +505,11 @@ sulfur_status sulfur_ui_control_cancel(sulfur_ui_control *control, uint64_t time
 
 bool sulfur_ui_can_focus(const sulfur_ui_context *context, const sulfur_ui_control *control)
 {
-    return control->context == context && !control->destroying && control->enabled && control->visible &&
-        control->focusable && control->accepts_input && sulfur_pane_layout_visible(control->layout_parent) &&
-        sulfur_ui_modal_allows_focus(context, control);
+    for (const sulfur_ui_control *owner = control; owner != NULL; owner = owner->viewport_owner) {
+        if (!owner->enabled) return false;
+    }
+    return control->context == context && !control->destroying && sulfur_ui_control_visible(control) &&
+        control->focusable && control->accepts_input && sulfur_ui_modal_allows_focus(context, control);
 }
 
 void sulfur_ui_scroll_control_into_view(sulfur_ui_control *control)
@@ -752,6 +794,10 @@ static sulfur_pane *scroll_pane_at(sulfur_ui_context *context, double x, double 
         sulfur_ui_control *control = context->controls[i - 1U];
         if (!sulfur_ui_control_visible(control) || !sulfur_ui_modal_allows_focus(context, control)) {
             continue;
+        }
+        sulfur_pane *host = control->decoration_host;
+        if (host != NULL && host->layout.overflow == SULFUR_LAYOUT_SCROLL && sulfur_pane_layout_contains(host, x, y)) {
+            return host;
         }
         for (sulfur_pane *pane = control->layout_parent; pane != NULL; pane = pane->parent) {
             if (pane->layout.overflow == SULFUR_LAYOUT_SCROLL && sulfur_pane_layout_contains(pane, x, y)) {

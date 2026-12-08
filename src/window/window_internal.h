@@ -52,6 +52,15 @@ sulfur_layout_rect sulfur_pane_layout_clip(const sulfur_pane *pane, bool include
 sulfur_status sulfur_pane_render_layout(sulfur_pane *pane, sulfur_graphics_target *target,
     bool local, bool apply_content_clip);
 
+typedef struct sulfur_pane_axis_dimension {
+    sulfur_layout_size size;
+    double preferred, minimum, maximum;
+} sulfur_pane_axis_dimension;
+
+typedef sulfur_pane_axis_dimension (*sulfur_pane_axis_dimension_fn)(const void *items, size_t index);
+double sulfur_pane_axis_extent(sulfur_pane_axis_dimension dimension, double available, bool definite);
+double sulfur_pane_axis_fill_unit(size_t count, double budget, sulfur_pane_axis_dimension_fn get, const void *items);
+
 typedef struct sulfur_pane_decoration_ops {
     sulfur_layout_insets (*insets)(void *decoration, sulfur_layout_rect inner, unsigned *state);
     sulfur_status (*arrange)(void *decoration, sulfur_layout_rect inner, unsigned state);
@@ -60,6 +69,7 @@ typedef struct sulfur_pane_decoration_ops {
     bool (*allows_parent)(void *decoration, const sulfur_pane *parent);
     void (*location_changed)(void *decoration);
     void (*destroy)(void *decoration);
+    sulfur_status (*render_background)(void *decoration, sulfur_graphics_target *target, sulfur_layout_rect bounds);
     sulfur_status (*render)(void *decoration, sulfur_graphics_target *target, double scale,
         double offset_x, double offset_y);
 } sulfur_pane_decoration_ops;
@@ -74,6 +84,7 @@ typedef struct sulfur_pane_input_state {
 
 void sulfur_pane_attach_decoration(sulfur_pane *pane, const sulfur_pane_decoration_ops *ops, void *decoration);
 void sulfur_pane_set_tab_inactive(sulfur_pane *pane, bool inactive);
+void sulfur_pane_set_reveal_extent(sulfur_pane *pane, bool horizontal, double extent);
 sulfur_status sulfur_pane_arrange_decoration_child(sulfur_pane *pane, sulfur_layout_rect bounds);
 sulfur_layout_rect sulfur_pane_decoration_clip(const sulfur_pane *pane);
 bool sulfur_pane_decoration_recorded(const sulfur_pane *pane, const sulfur_graphics_target *target);
@@ -97,6 +108,8 @@ struct sulfur_pane {
     bool decoration_child;
     bool decoration_clips_content;
     bool tab_inactive;
+    bool reveal_limited, reveal_horizontal;
+    double reveal_extent;
     double fill_unit;
     struct sulfur_ui_modal *layout_modal;
     sulfur_pane_layout_child *children;
@@ -106,6 +119,7 @@ struct sulfur_pane {
     sulfur_layout_rect layout_outer, layout_content;
     sulfur_pane_scroll scroll;
     double measured_width, measured_height;
+    uint64_t layout_revision;
     bool has_layout, layout_dirty, measurement_dirty, has_appearance;
     bool measure_scroll_content;
     bool buttons_connected;

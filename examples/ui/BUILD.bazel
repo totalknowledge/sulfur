@@ -110,3 +110,14 @@ cc_binary(
     )
     for name, page in [("showcase", 0), ("collections", 2), ("progress", 3), ("modal_variations", 4)]
 ]
+
+[
+    cc_binary(
+        name = name,
+        srcs = [name + ".c"],
+        copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+        deps = [":gallery_support", "//:sulfur_ui"],
+        visibility = ["//examples:__pkg__", "//tests/integration/graphics:__pkg__"],
+    )
+    for name in ["tables", "collapsible"]
+]

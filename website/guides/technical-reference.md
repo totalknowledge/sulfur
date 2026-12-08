@@ -1289,6 +1289,30 @@ Run `bazel run //examples/ui:pane_decorations` for nested tabs, splitters,
 scrolling, and custom SVG controls. The gallery accepts `--frames N` and
 `--headless` for finite and offscreen execution.
 
+#### Collapsible areas and accordions
+
+Use `sulfur_ui_collapsible_create` with a host pane and two direct children for
+the header and content. Arrange them in a column for vertical collapse or a
+row for horizontal collapse. The header can contain other controls, alongside
+the disclosure control returned by `sulfur_ui_collapsible_control`. Configure
+its indicator with SVGs and set `transition_ns` to animate the reveal through
+the UI event loop. Collapsed content retains its layout and control state and
+is excluded from layout and focus traversal. Subscribe to
+`sulfur_ui_pane_event_type` for expansion and collapse.
+
+After `sulfur_ui_card_configure`, attach a disclosure with
+`sulfur_ui_card_make_collapsible`. Supply the footer to reveal it together
+with the body. To control each independently, leave the footer out of that
+attachment and give it a separate disclosure in the same header.
+Use `sulfur_ui_card_set_skin_svg` for a borrowed SVG background. The skin
+follows the card's arranged size as the body and footer expand or collapse.
+
+Create an accordion on the pane whose direct children are the collapsible
+hosts. The independent and multiple policies let each member toggle on its
+own. Exclusive permits an empty group and required exclusive keeps a member
+expanded whenever the group has members. Horizontal and vertical groups can
+nest inside a member's content.
+
 ### Text fields
 
 Create a single-line field with `sulfur_ui_text_field_create`. Typeahead uses
@@ -1341,6 +1365,52 @@ SVG background, Track, Track Content, Indicator and Overlay layers to style it.
 `bazel run //benchmarks:ui_benchmark -- --collections` compares list and tree
 operations and Vulkan drawing at 1,000, 10,000 and 100,000 items.
 
+### Tables
+
+Create a table with `sulfur_ui_table_create` and insert its control into a
+pane. Both axes accept the same track definition. IDs are nonzero and scoped
+to the table axis. Supply a parent before its children. Sulfur copies the
+definitions and heading text for each instance. Content sizing supports
+preferred, minimum and maximum dimensions. Percent values range from 0 to
+100 and Fill values are positive weights.
+
+Use `sulfur_ui_table_set_text` for simple content or
+`sulfur_ui_table_set_cell` for images, SVG icons, custom Vulkan drawing,
+controls and detached panes. A detached pane can host another table or a
+collapsible detail area. Span members are explicit stable IDs and each member
+list includes the anchor ID. Full-width and full-height spans follow the
+tracks on their axes. Overlapping cells are rejected. Style fields inherit
+from the table, then column, then row, then cell. A track's heading or footer
+style applies to that region. Table configuration can provide shared heading,
+footer and group styles and adjust separator width and color.
+
+Use `sulfur_ui_table_set_track_model` for bulk axis metadata and
+`sulfur_ui_table_set_cell_model` for cells supplied on demand. Explicit
+cells take precedence at their intersections. The table copies text supplied
+by a cell callback before requesting another cell. Supply a release callback
+when a provider mounts controls or panes. Keep other callback resources
+alive until that release or until the cell provider is replaced. Explicit
+cells and headings borrow non-text resources. A mounted control or pane should
+belong to one cell or heading. Use track `preferred` values for virtual
+content sizing. Scrolling reuses the visible materialization and releases
+offscreen provider cells, with an active editor retained until editing ends.
+
+Leading and trailing frozen tracks remain visible as the middle band scrolls.
+Filter and sort callbacks operate on stable tracks while preserving their
+parent relationships. A Summary Only track displays its data cells when
+collapsed and displays its descendants and group heading when expanded.
+Applications supply summary values and respond to lazy child requests by
+inserting tracks. Optional resizable and reorderable flags enable header
+dragging. The programmatic resize API can reset to the authored sizing or
+size a track from measured content.
+
+Use `sulfur_ui_table_event_type` for selection, activation, heading actions,
+structure, resizing and editing. Cell controls continue to emit their own UI
+events. `sulfur_ui_table_edit` records editing transitions and uses the
+application's edit callback to validate an action. Query a table, row, column
+or cell by stable ID with `sulfur_ui_table_get_accessibility`. Pass zero for
+the axis that does not apply.
+
 ## Interactive UI examples
 
 ```bash
@@ -1353,6 +1423,8 @@ bazel run //examples/ui:selection_controls
 bazel run //examples/ui:showcase
 bazel run //examples/ui:modal_variations
 bazel run //examples/ui:collections
+bazel run //examples/ui:tables
+bazel run //examples/ui:collapsible
 bazel run //examples/ui:progress
 bazel run //examples/ui:panes
 bazel run //examples/ui:runtime

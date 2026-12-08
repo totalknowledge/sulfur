@@ -46,6 +46,7 @@ _READBACK_EXAMPLES = [
     "//examples/graphics:showcase", "//examples/graphics:images", "//examples/graphics:geometry",
     "//examples/ui:selection_controls", "//examples/ui:dropdowns", "//examples/ui:pane_decorations",
     "//examples/ui:modal_variations", "//examples/ui:collections", "//examples/ui:progress", "//examples/ui:showcase",
+    "//examples/ui:tables", "//examples/ui:collapsible",
 ]
 _VISUAL_EXAMPLES = _READBACK_EXAMPLES + ["//examples/graphics:obj", "//examples/graphics:fbx"] + [
     "//examples/ui:" + name

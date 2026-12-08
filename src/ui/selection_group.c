@@ -192,10 +192,16 @@ sulfur_status sulfur_ui_selection_group_select(sulfur_ui_selection_group *group,
 
 sulfur_status sulfur_ui_selection_group_clear(sulfur_ui_selection_group *group, bool notify)
 {
+    return sulfur_ui_selection_clear(group, SULFUR_UI_SOURCE_PROGRAMMATIC, 0U, notify);
+}
+
+sulfur_status sulfur_ui_selection_clear(sulfur_ui_selection_group *group,
+    sulfur_ui_activation_source source, uint64_t timestamp, bool notify)
+{
     if (group == NULL || (group->policy == SULFUR_UI_SELECTION_REQUIRED && group->count != 0U)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    sulfur_status status = commit(group, NULL, SULFUR_UI_SOURCE_PROGRAMMATIC, 0U, notify);
+    sulfur_status status = commit(group, NULL, source, timestamp, notify);
     sulfur_ui_notify_dirty(group->context);
     return status;
 }
