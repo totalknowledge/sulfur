@@ -338,6 +338,19 @@ static sulfur_audio_gain_bus **find_gain_bus(sulfur_audio_renderer *renderer, co
     return link;
 }
 
+bool sulfur_audio_renderer_has_gain_bus(const sulfur_audio_renderer *renderer, const sulfur_audio_gain_bus *bus)
+{
+    if (!renderer || !bus) {
+        return false;
+    }
+    for (const sulfur_audio_gain_bus *entry = renderer->buses; entry; entry = entry->next) {
+        if (entry == bus) {
+            return true;
+        }
+    }
+    return false;
+}
+
 sulfur_status sulfur_audio_renderer_create_gain_bus(sulfur_audio_renderer *renderer, sulfur_audio_gain_bus **bus)
 {
     if (renderer == NULL || bus == NULL) {

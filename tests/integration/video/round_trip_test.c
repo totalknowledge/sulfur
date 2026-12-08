@@ -130,6 +130,7 @@ static void verify_recording_backends(const char *path)
 
     sulfur_video_playback *playback = NULL;
     CHECK(sulfur_video_load(path, &playback));
+    assert(!sulfur_video_playback_has_audio(playback));
     CHECK(sulfur_video_playback_step(playback, &end));
     assert(end && sulfur_video_frame_description(end)->timestamp_ns == 0);
     sulfur_video_frame_release(end);

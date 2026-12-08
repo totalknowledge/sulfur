@@ -1,4 +1,4 @@
-#include <sulfur/audio.h>
+#include "audio_internal.h"
 
 #include <math.h>
 #include <string.h>
@@ -137,6 +137,17 @@ static void write_sample(unsigned char *address, sulfur_audio_sample_type sample
     case SULFUR_AUDIO_SAMPLE_F64:
         memcpy(address, &sample, sizeof(sample));
         return;
+    }
+}
+
+void sulfur_audio_apply_buffer_gain(const sulfur_audio_buffer_view *view, float gain)
+{
+    const sample_cursor cursor = cursor_for(&view->format);
+    for (size_t frame = 0; frame < view->frames; ++frame) {
+        for (uint32_t channel = 0; channel < view->format.channel_count; ++channel) {
+            unsigned char *sample = sample_address(view, &cursor, channel, frame);
+            write_sample(sample, cursor.sample_type, read_sample(sample, cursor.sample_type) * gain);
+        }
     }
 }
 

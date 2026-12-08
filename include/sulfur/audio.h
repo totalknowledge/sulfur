@@ -429,6 +429,7 @@ sulfur_status sulfur_audio_renderer_create_gain_bus(sulfur_audio_renderer *rende
 sulfur_status sulfur_audio_renderer_remove_gain_bus(sulfur_audio_renderer *renderer, sulfur_audio_gain_bus *bus);
 sulfur_status sulfur_audio_renderer_set_gain_bus_gain(sulfur_audio_renderer *renderer, sulfur_audio_gain_bus *bus,
     float gain);
+bool sulfur_audio_renderer_has_gain_bus(const sulfur_audio_renderer *renderer, const sulfur_audio_gain_bus *bus);
 sulfur_status sulfur_audio_renderer_set_element_gain_bus(sulfur_audio_renderer *renderer, sulfur_audio_element *element,
     sulfur_audio_gain_bus *bus);
 sulfur_status sulfur_audio_renderer_element_capacity(const sulfur_audio_renderer *renderer, size_t *capacity);
@@ -550,6 +551,7 @@ sulfur_status sulfur_audio_stream_get_state(const sulfur_audio_stream *stream, s
 sulfur_status sulfur_audio_stream_get_device(const sulfur_audio_stream *stream, sulfur_audio_device_id *device);
 sulfur_status sulfur_audio_stream_reconnect(sulfur_audio_stream *stream, sulfur_audio_device_id device);
 
+sulfur_status sulfur_audio_playback_set_gain(sulfur_audio_stream *stream, float gain);
 sulfur_status sulfur_audio_stream_writable(const sulfur_audio_stream *stream, size_t *frames);
 sulfur_status sulfur_audio_stream_write(sulfur_audio_stream *stream,
                                         const sulfur_audio_buffer_view *source, size_t *frames_written);

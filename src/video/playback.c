@@ -10,8 +10,15 @@ struct sulfur_video_playback {
     const char *(*backend)(void *source);
     sulfur_audio_context *audio_context;
     sulfur_audio_stream *audio;
+    sulfur_audio_context *route_context;
+    sulfur_audio_renderer *renderer;
+    sulfur_audio_gain_bus *bus;
+    sulfur_audio_sound *sound;
+    sulfur_audio_element *element;
+    float gain;
+    bool muted, element_attached, route_anchored;
     sulfur_audio_buffer_view audio_pending;
-    uint64_t audio_sample, audio_base_ns, audio_end;
+    uint64_t audio_sample, audio_base_ns, audio_end, route_origin;
     uint32_t audio_media_rate, audio_output_rate;
     bool audio_started, audio_eof, owns_audio_context, resume_seek;
     double speed;
@@ -79,6 +86,7 @@ sulfur_status sulfur_video_playback_create_with_source(const sulfur_video_playba
     }
     created->audio_context = audio;
     created->speed = 1.0;
+    created->gain = 1.0f;
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -99,10 +107,19 @@ const char *sulfur_video_playback_backend(const sulfur_video_playback *playback)
 
 static void reset_audio(sulfur_video_playback *playback)
 {
+    if (playback->element_attached) {
+        (void)sulfur_audio_renderer_remove(playback->renderer, playback->element);
+        playback->element_attached = false;
+    }
+    sulfur_audio_element_destroy(playback->element);
+    sulfur_audio_sound_destroy(playback->sound);
+    playback->element = NULL;
+    playback->sound = NULL;
     sulfur_audio_stream_destroy(playback->audio);
     playback->audio = NULL;
     playback->audio_pending = (sulfur_audio_buffer_view){0};
     playback->audio_started = false;
+    playback->route_anchored = false;
     playback->audio_eof = false;
     playback->audio_end = 0;
 }
@@ -111,6 +128,7 @@ void sulfur_video_playback_destroy(sulfur_video_playback *playback)
 {
     if (playback) {
         reset_audio(playback);
+        sulfur_audio_context_destroy(playback->route_context);
         if (playback->owns_audio_context) {
             sulfur_audio_context_destroy(playback->audio_context);
         }
@@ -334,9 +352,115 @@ static uint64_t timestamp_sample(uint64_t timestamp, uint32_t rate)
         (timestamp % 1000000000ULL * rate + 500000000ULL) / 1000000000ULL;
 }
 
+bool sulfur_video_playback_has_audio(const sulfur_video_playback *playback)
+{
+    return playback && playback->source.read_audio;
+}
+
+sulfur_status sulfur_video_playback_set_audio_gain(sulfur_video_playback *playback, float gain)
+{
+    if (!playback || !isfinite(gain) || gain < 0.0f) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (playback->audio) {
+        sulfur_status status = sulfur_audio_playback_set_gain(playback->audio, playback->muted ? 0.0f : gain);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+    }
+    playback->gain = gain;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_video_playback_get_audio_gain(const sulfur_video_playback *playback, float *gain)
+{
+    if (!playback || !gain) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *gain = playback->gain;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_video_playback_set_muted(sulfur_video_playback *playback, bool muted)
+{
+    if (!playback) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (muted == playback->muted) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    if (playback->audio) {
+        status = sulfur_audio_playback_set_gain(playback->audio, muted ? 0.0f : playback->gain);
+    } else if (!muted && playback->source.read_audio && playback->position && playback->state != SULFUR_VIDEO_ENDED) {
+        status = sulfur_video_playback_seek(playback, playback->position);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        playback->muted = muted;
+    }
+    return status;
+}
+
+sulfur_status sulfur_video_playback_get_muted(const sulfur_video_playback *playback, bool *muted)
+{
+    if (!playback || !muted) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *muted = playback->muted;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_video_playback_set_audio_route(sulfur_video_playback *playback, sulfur_audio_renderer *renderer,
+    sulfur_audio_gain_bus *bus)
+{
+    if (!playback || (bus && !sulfur_audio_renderer_has_gain_bus(renderer, bus))) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (playback->renderer == renderer) {
+        if (playback->element_attached) {
+            sulfur_status status = sulfur_audio_renderer_set_element_gain_bus(renderer, playback->element, bus);
+            if (status != SULFUR_STATUS_SUCCESS) {
+                return status;
+            }
+        }
+    } else if (playback->audio) {
+        sulfur_status status = sulfur_video_playback_seek(playback, playback->position);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+    }
+    playback->renderer = renderer;
+    playback->bus = bus;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status render_routed_audio(void *user, uint64_t frame,
+    const sulfur_audio_buffer_view *destination, size_t *generated)
+{
+    sulfur_video_playback *playback = user;
+    if (!playback->route_anchored) {
+        playback->route_origin = frame;
+        playback->route_anchored = true;
+    }
+    sulfur_status status = sulfur_audio_offline_render(playback->audio, destination);
+    *generated = status == SULFUR_STATUS_SUCCESS ? destination->frames : 0;
+    return status;
+}
+
 static sulfur_status open_audio(sulfur_video_playback *playback)
 {
-    if (!playback->audio_context) {
+    if (playback->renderer && !playback->route_context) {
+        sulfur_status status = sulfur_audio_context_create(&playback->route_context);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_audio_backend_initialize(playback->route_context, sulfur_audio_offline_backend());
+        }
+        if (status != SULFUR_STATUS_SUCCESS) {
+            sulfur_audio_context_destroy(playback->route_context);
+            playback->route_context = NULL;
+            return status;
+        }
+    }
+    if (!playback->renderer && !playback->audio_context) {
         sulfur_status status = sulfur_audio_context_create(&playback->audio_context);
         if (status != SULFUR_STATUS_SUCCESS) {
             return status;
@@ -353,7 +477,26 @@ static sulfur_status open_audio(sulfur_video_playback *playback)
     playback->audio_media_rate = desc.format.sample_rate;
     playback->audio_output_rate = (uint32_t)rate;
     desc.format.sample_rate = playback->audio_output_rate;
-    return sulfur_audio_playback_create(playback->audio_context, &desc, &playback->audio);
+    sulfur_audio_context *context = playback->renderer ? playback->route_context : playback->audio_context;
+    sulfur_status status = sulfur_audio_playback_create(context, &desc, &playback->audio);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_audio_playback_set_gain(playback->audio, playback->muted ? 0.0f : playback->gain);
+    }
+    if (status == SULFUR_STATUS_SUCCESS && playback->renderer) {
+        status = sulfur_audio_sound_create_generator(&desc.format, render_routed_audio, playback, &playback->sound);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_audio_element_create_channel_based(playback->sound, &playback->element);
+        }
+    }
+    if (status != SULFUR_STATUS_SUCCESS) {
+        sulfur_audio_element_destroy(playback->element);
+        sulfur_audio_sound_destroy(playback->sound);
+        sulfur_audio_stream_destroy(playback->audio);
+        playback->element = NULL;
+        playback->sound = NULL;
+        playback->audio = NULL;
+    }
+    return status;
 }
 
 static sulfur_status fill_audio(sulfur_video_playback *playback)
@@ -445,7 +588,8 @@ sulfur_status sulfur_video_playback_update(sulfur_video_playback *playback, uint
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
-    if (playback->source.read_audio) {
+    const bool needs_audio = playback->source.read_audio && (!playback->muted || playback->audio);
+    if (needs_audio) {
         status = fill_audio(playback);
         if (status != SULFUR_STATUS_SUCCESS) {
             return status;
@@ -459,13 +603,31 @@ sulfur_status sulfur_video_playback_update(sulfur_video_playback *playback, uint
         if (playback->count < required && !playback->ended_input && !external_clock) {
             return SULFUR_STATUS_SUCCESS;
         }
-        if (playback->source.read_audio && !owned_audio && !playback->audio_eof) {
+        if (needs_audio && !owned_audio && !playback->audio_eof) {
             return SULFUR_STATUS_SUCCESS;
         }
         if (owned_audio && !playback->audio_started) {
             status = sulfur_audio_stream_start(playback->audio);
             if (status != SULFUR_STATUS_SUCCESS) {
                 return status;
+            }
+            if (playback->element) {
+                status = sulfur_audio_sound_start(playback->sound, 0);
+                if (status == SULFUR_STATUS_SUCCESS) {
+                    status = sulfur_audio_renderer_add(playback->renderer, playback->element);
+                    playback->element_attached = status == SULFUR_STATUS_SUCCESS;
+                }
+                if (status == SULFUR_STATUS_SUCCESS && playback->bus) {
+                    status = sulfur_audio_renderer_set_element_gain_bus(playback->renderer, playback->element, playback->bus);
+                }
+                if (status != SULFUR_STATUS_SUCCESS) {
+                    if (playback->element_attached) {
+                        (void)sulfur_audio_renderer_remove(playback->renderer, playback->element);
+                        playback->element_attached = false;
+                    }
+                    (void)sulfur_audio_stream_stop(playback->audio);
+                    return status;
+                }
             }
             playback->audio_started = true;
         }
@@ -481,6 +643,33 @@ sulfur_status sulfur_video_playback_update(sulfur_video_playback *playback, uint
             return SULFUR_STATUS_DEVICE_LOST;
         }
         sulfur_audio_stream_get_clock(playback->audio, &clock);
+        if (playback->sound) {
+            sulfur_audio_sound_status sound;
+            status = sulfur_audio_sound_get_status(playback->sound, &sound);
+            if (status != SULFUR_STATUS_SUCCESS) {
+                return status;
+            }
+            clock.rendered_frames = playback->route_anchored && sound.played_frames >= playback->route_origin ?
+                sound.played_frames - playback->route_origin : 0;
+            if (active_audio && active_audio->timed && active_audio->sample_rate) {
+                uint64_t presented = active_audio->frame;
+                if (now_ns >= active_audio->monotonic_ns) {
+                    status = sulfur_audio_clock_frame_at(active_audio, now_ns, &presented);
+                    if (status != SULFUR_STATUS_SUCCESS) {
+                        return status;
+                    }
+                }
+                if (presented > active_audio->rendered_frames) {
+                    presented = active_audio->rendered_frames;
+                }
+                if (presented < sound.frame) {
+                    long double queued = (long double)(sound.frame - presented) * playback->audio_output_rate /
+                        active_audio->sample_rate;
+                    clock.rendered_frames = queued < clock.rendered_frames ?
+                        clock.rendered_frames - (uint64_t)queued : 0;
+                }
+            }
+        }
         active_audio = &clock;
     }
     const bool use_audio = active_audio && active_audio->timed && active_audio->sample_rate;

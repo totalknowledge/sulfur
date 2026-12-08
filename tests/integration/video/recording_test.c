@@ -117,6 +117,10 @@ static void verify_playback(const char *path)
     memset(bytes, 0, (size_t)size);
     free(bytes);
     assert(sulfur_video_playback_duration(playback) == 160000000);
+    assert(sulfur_video_playback_has_audio(playback));
+    bool muted;
+    CHECK(sulfur_video_playback_get_muted(playback, &muted));
+    assert(muted);
     sulfur_video_frame *frame = NULL;
     CHECK(sulfur_video_playback_step(playback, &frame));
     assert(frame && sulfur_video_frame_description(frame)->timestamp_ns == 0);
@@ -158,6 +162,15 @@ static void verify_playback(const char *path)
     CHECK(sulfur_video_playback_update(playback, now + 40000000, NULL, &frame));
     assert(frame && output.opens == 2 && output.running);
     sulfur_video_frame_release(frame);
+    CHECK(sulfur_video_playback_set_audio_gain(playback, 0.25f));
+    output.render(output.target, &destination, now + 40000000);
+    float attenuated_peak = 0;
+    for (size_t i = 0; i < 1920; ++i) {
+        if (samples[i] > attenuated_peak) {
+            attenuated_peak = samples[i];
+        }
+    }
+    assert(attenuated_peak > 0.24f * peak && attenuated_peak < 0.26f * peak);
     CHECK(sulfur_video_playback_pause(playback));
     assert(!output.running && output.closes == 2);
     CHECK(sulfur_video_playback_loop(playback, false, 0, 0));
@@ -167,7 +180,16 @@ static void verify_playback(const char *path)
     sulfur_video_frame_release(frame);
     assert(output.opens == 3 && output.format.sample_rate == 24000);
     destination.format = output.format;
+    assert(sulfur_video_playback_set_audio_gain(playback, -1.0f) == SULFUR_STATUS_INVALID_ARGUMENT);
+    CHECK(sulfur_video_playback_set_audio_gain(playback, 0.5f));
+    float gain;
+    CHECK(sulfur_video_playback_get_audio_gain(playback, &gain));
+    assert(gain == 0.5f);
+    CHECK(sulfur_video_playback_set_muted(playback, true));
     output.render(output.target, &destination, now + 50000000);
+    for (size_t i = 0; i < 2400; ++i) {
+        assert(samples[i] == 0.0f);
+    }
     CHECK(sulfur_video_playback_update(playback, now + 130000000, NULL, &frame));
     assert(frame && sulfur_video_frame_description(frame)->timestamp_ns == 80000000);
     sulfur_video_frame_release(frame);
@@ -175,6 +197,62 @@ static void verify_playback(const char *path)
     assert(output.closes == 3 && sulfur_video_playback_position(playback) == 0);
     sulfur_video_playback_destroy(playback);
     sulfur_audio_context_destroy(audio);
+}
+
+static void verify_renderer_route(const char *path)
+{
+    sulfur_audio_layout layout;
+    CHECK(sulfur_audio_layout_get_standard(SULFUR_AUDIO_LAYOUT_MONO, &layout));
+    sulfur_audio_renderer *renderer = NULL;
+    CHECK(sulfur_audio_renderer_create(&layout, 48000, 1, &renderer));
+    sulfur_audio_gain_bus *bus = NULL;
+    CHECK(sulfur_audio_renderer_create_gain_bus(renderer, &bus));
+
+    sulfur_video_playback *playback = NULL;
+    CHECK(sulfur_video_load_with_options(path, &(sulfur_video_load_options){.muted = true}, &playback));
+    assert(sulfur_video_playback_has_audio(playback));
+    assert(sulfur_video_playback_set_audio_route(playback, NULL, bus) == SULFUR_STATUS_INVALID_ARGUMENT);
+    CHECK(sulfur_video_playback_set_audio_route(playback, renderer, bus));
+    CHECK(sulfur_video_playback_set_audio_gain(playback, 0.5f));
+    CHECK(sulfur_video_playback_play(playback, 1000000000));
+    sulfur_video_frame *frame = NULL;
+    CHECK(sulfur_video_playback_update(playback, 1000000000, NULL, &frame));
+    sulfur_video_frame_release(frame);
+    CHECK(sulfur_video_playback_update(playback, 1020000000, NULL, &frame));
+    sulfur_video_frame_release(frame);
+    const uint64_t muted_position = sulfur_video_playback_position(playback);
+    assert(muted_position == 20000000);
+    CHECK(sulfur_video_playback_set_muted(playback, false));
+    CHECK(sulfur_video_playback_update(playback, 1020000000, NULL, &frame));
+    sulfur_video_frame_release(frame);
+
+    float samples[480];
+    sulfur_audio_buffer_view view = {.format = {.sample_type = SULFUR_AUDIO_SAMPLE_F32,
+        .layout = SULFUR_AUDIO_INTERLEAVED, .sample_rate = 48000}, .planes = {samples}, .frames = 480};
+    CHECK(sulfur_audio_layout_fill_format(&layout, &view.format));
+    CHECK(sulfur_audio_renderer_render(renderer, 4800, &view));
+    bool audible = false;
+    for (size_t i = 0; i < 480; ++i) {
+        audible |= samples[i] > 0.01f || samples[i] < -0.01f;
+    }
+    assert(audible);
+    const sulfur_audio_clock clock = {.frame = 5040, .monotonic_ns = 1025000000,
+        .rendered_frames = 5040, .sample_rate = 48000, .timed = true};
+    CHECK(sulfur_video_playback_update(playback, 1025000000, &clock, &frame));
+    sulfur_video_frame_release(frame);
+    assert(sulfur_video_playback_position(playback) == muted_position + 5000000);
+    CHECK(sulfur_audio_renderer_set_gain_bus_gain(renderer, bus, 0));
+    CHECK(sulfur_audio_renderer_render(renderer, 5280, &view));
+    CHECK(sulfur_audio_renderer_render(renderer, 5760, &view));
+    for (size_t i = 0; i < 480; ++i) {
+        assert(samples[i] == 0.0f);
+    }
+    CHECK(sulfur_video_playback_set_audio_route(playback, NULL, NULL));
+    size_t count;
+    CHECK(sulfur_audio_renderer_element_count(renderer, &count));
+    assert(count == 0);
+    sulfur_video_playback_destroy(playback);
+    sulfur_audio_renderer_destroy(renderer);
 }
 
 static void record_sources(const char *path)
@@ -197,6 +275,7 @@ static void record_sources(const char *path)
     sulfur_video_recording_destroy(recording);
     sulfur_audio_source_destroy(sources.audio_source);
     verify_playback(path);
+    verify_renderer_route(path);
 }
 
 static void record(const char *path, unsigned channels)

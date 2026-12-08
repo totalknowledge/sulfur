@@ -167,7 +167,7 @@ typedef struct webm_playback {
     sulfur_webm_reader *video_reader, *audio_reader;
     sulfur_webm_video_stream *video;
     sulfur_webm_audio_stream *audio;
-    uint64_t minimum_time, frame_duration;
+    uint64_t minimum_time, frame_duration, audio_track, audio_position;
 } webm_playback;
 
 static const char *playback_backend(void *user)
@@ -193,6 +193,9 @@ static sulfur_status seek_playback(uint64_t position, void *user)
     sulfur_status status = sulfur_webm_video_stream_seek(source->video, position);
     if (status == SULFUR_STATUS_SUCCESS && source->audio) {
         status = sulfur_webm_audio_stream_seek(source->audio, position);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        source->audio_position = position;
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         source->minimum_time = position;
@@ -222,6 +225,25 @@ static sulfur_status read_video(void *user, sulfur_video_frame **frame, bool *eo
 static sulfur_status read_audio(void *user, sulfur_audio_buffer_view *samples, uint64_t *first_sample, bool *eof)
 {
     webm_playback *source = user;
+    if (!source->audio) {
+        sulfur_webm_limits limits;
+        sulfur_webm_limits_default(&limits);
+        sulfur_status status = sulfur_webm_reader_open_memory(source->resource.data, source->resource.size, &limits,
+            &source->audio_reader);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_webm_audio_stream_create(source->audio_reader, source->audio_track, &source->audio);
+        }
+        if (status == SULFUR_STATUS_SUCCESS && source->audio_position) {
+            status = sulfur_webm_audio_stream_seek(source->audio, source->audio_position);
+        }
+        if (status != SULFUR_STATUS_SUCCESS) {
+            sulfur_webm_audio_stream_destroy(source->audio);
+            sulfur_webm_reader_destroy(source->audio_reader);
+            source->audio = NULL;
+            source->audio_reader = NULL;
+            return status;
+        }
+    }
     return sulfur_webm_audio_stream_read(source->audio, 16, samples, first_sample, eof);
 }
 
@@ -257,18 +279,13 @@ static sulfur_status initialize_playback(webm_playback *source, const sulfur_web
             &source->video);
     }
     sulfur_video_context_destroy(context);
-    if (status == SULFUR_STATUS_SUCCESS && audio && !(options && options->muted)) {
-        status = sulfur_webm_reader_open_memory(source->resource.data, source->resource.size, limits, &source->audio_reader);
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_webm_audio_stream_create(source->audio_reader, audio->number, &source->audio);
-        }
-    }
+    source->audio_track = audio ? audio->number : 0;
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
     source->frame_duration = video->default_duration_ns ? video->default_duration_ns : 33333333;
     const sulfur_video_playback_source input = {
-        .read_video = read_video, .read_audio = source->audio ? read_audio : NULL, .destroy = close_playback,
+        .read_video = read_video, .read_audio = audio ? read_audio : NULL, .destroy = close_playback,
     };
     status = sulfur_video_playback_create_with_source(&(sulfur_video_playback_config){
         .queue_frames = 4, .preload_frames = 2,
@@ -278,6 +295,9 @@ static sulfur_status initialize_playback(webm_playback *source, const sulfur_web
     }, &input, options ? options->audio : NULL, playback);
     if (status == SULFUR_STATUS_SUCCESS) {
         sulfur_video_playback_set_backend_query(*playback, playback_backend);
+        if (options && options->muted) {
+            (void)sulfur_video_playback_set_muted(*playback, true);
+        }
     }
     return status;
 }

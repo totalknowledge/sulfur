@@ -1,5 +1,6 @@
 #include "audio_internal.h"
 
+#include <math.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
@@ -53,6 +54,7 @@ struct sulfur_audio_stream {
     sulfur_audio_device_id device;
     bool running;
     atomic_bool disconnected;
+    atomic_uint_least32_t gain_bits;
     sulfur_audio_buffer *queue;
     sulfur_audio_buffer_view storage;
     size_t capacity;
@@ -492,6 +494,23 @@ static void publish_timing(sulfur_audio_stream *stream, uint64_t frame, uint64_t
     atomic_store_explicit(&stream->timing_sequence, sequence + 2U, memory_order_release);
 }
 
+static uint32_t gain_bits(float gain)
+{
+    static_assert(sizeof(float) == sizeof(uint32_t));
+    uint32_t bits;
+    memcpy(&bits, &gain, sizeof(bits));
+    return bits;
+}
+
+sulfur_status sulfur_audio_playback_set_gain(sulfur_audio_stream *stream, float gain)
+{
+    if (!stream || stream->direction != SULFUR_AUDIO_DEVICE_PLAYBACK || !isfinite(gain) || gain < 0.0f) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    atomic_store_explicit(&stream->gain_bits, gain_bits(gain), memory_order_relaxed);
+    return SULFUR_STATUS_SUCCESS;
+}
+
 static void stream_render(void *target, const sulfur_audio_buffer_view *destination, uint64_t presentation_ns)
 {
     sulfur_audio_stream *stream = target;
@@ -501,6 +520,12 @@ static void stream_render(void *target, const sulfur_audio_buffer_view *destinat
     if (write_position > read_position) {
         frames = write_position - read_position < destination->frames ? (size_t)(write_position - read_position)
                                                                        : destination->frames;
+    }
+    uint32_t bits = atomic_load_explicit(&stream->gain_bits, memory_order_relaxed);
+    float gain;
+    memcpy(&gain, &bits, sizeof(gain));
+    if (gain == 0.0f) {
+        frames = 0U;
     }
     if (frames > 0U && queue_copy(stream, destination, read_position, frames, false) != SULFUR_STATUS_SUCCESS) {
         frames = 0U;
@@ -514,6 +539,11 @@ static void stream_render(void *target, const sulfur_audio_buffer_view *destinat
     }
     if (presentation_ns != 0U) {
         publish_timing(stream, read_position, presentation_ns);
+    }
+    if (frames > 0U && gain != 1.0f) {
+        sulfur_audio_buffer_view audible = *destination;
+        audible.frames = frames;
+        sulfur_audio_apply_buffer_gain(&audible, gain);
     }
     atomic_store_explicit(&stream->read_position, read_position + destination->frames, memory_order_release);
 }
@@ -602,6 +632,7 @@ static sulfur_status open_stream(sulfur_audio_context *context, uint32_t directi
         created->direction = direction;
         created->device = device;
         atomic_init(&created->disconnected, false);
+        atomic_init(&created->gain_bits, gain_bits(1.0f));
         atomic_init(&created->read_position, 0U);
         atomic_init(&created->write_position, 0U);
         atomic_init(&created->timing_sequence, 0U);

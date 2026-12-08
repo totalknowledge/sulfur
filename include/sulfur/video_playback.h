@@ -71,6 +71,14 @@ sulfur_status sulfur_video_playback_loop(sulfur_video_playback *playback, bool e
 sulfur_status sulfur_video_playback_step(sulfur_video_playback *playback, sulfur_video_frame **frame);
 sulfur_status sulfur_video_playback_update(sulfur_video_playback *playback, uint64_t now_ns,
     const sulfur_audio_clock *active_audio, sulfur_video_frame **frame);
+bool sulfur_video_playback_has_audio(const sulfur_video_playback *playback);
+sulfur_status sulfur_video_playback_set_audio_gain(sulfur_video_playback *playback, float gain);
+sulfur_status sulfur_video_playback_get_audio_gain(const sulfur_video_playback *playback, float *gain);
+sulfur_status sulfur_video_playback_set_muted(sulfur_video_playback *playback, bool muted);
+sulfur_status sulfur_video_playback_get_muted(const sulfur_video_playback *playback, bool *muted);
+/* The renderer and bus are borrowed. Serialize playback calls with renderer operations. */
+sulfur_status sulfur_video_playback_set_audio_route(sulfur_video_playback *playback, sulfur_audio_renderer *renderer,
+    sulfur_audio_gain_bus *bus);
 sulfur_video_playback_state sulfur_video_playback_get_state(const sulfur_video_playback *playback);
 const char *sulfur_video_playback_backend(const sulfur_video_playback *playback);
 uint64_t sulfur_video_playback_position(const sulfur_video_playback *playback);

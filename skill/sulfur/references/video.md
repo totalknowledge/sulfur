@@ -32,6 +32,9 @@ if (status == SULFUR_STATUS_SUCCESS && frame != NULL) {
 }
 ```
 - **Options**: Use `sulfur_video_load_with_options` / `sulfur_video_load_memory_with_options` (`sulfur_video_load_options`) to mute audio (`muted = true`), share a timed `sulfur_audio_context` (caller must keep it alive until playback is destroyed), or emit state transitions on `sulfur_video_playback_event_type()` to a `sulfur_event_context`.
+- **Audio Controls**: Use `sulfur_video_playback_has_audio` to query a supported audio track, including on a muted load. Use `sulfur_video_playback_{set,get}_audio_gain` and `sulfur_video_playback_{set,get}_muted` to change or inspect playback. Gain is linear, defaults to 1, and persists across seeks and route changes. Initially muted playback can run without an audio output device. Unmuting it joins audio at the current media position.
+- **Renderer Routing**: Use `sulfur_video_playback_set_audio_route` to borrow an Audio renderer and optional gain bus. Sulfur feeds a channel-based element and tracks its rendered progress. Pass the renderer output stream's clock to playback update when available and use the same frame origin for both. Pass a null renderer and bus to restore direct Audio output. Keep the renderer and bus alive until detaching or destroying playback, and serialize playback control and renderer operations.
+
 - **Transport Controls**: `sulfur_video_playback_{play,pause,stop,seek,speed,loop,step}`, queries `get_state` (`STOPPED`, `PLAYING`, `PAUSED`, `BUFFERING`, `ENDED`), `backend`, `position`, `duration`. Seeking and looping reset integrated audio and video streams together. Changing speed adjusts audible playback pitch.
 
 ### Present on Vulkan & Capture Offscreen Targets (`<sulfur/graphics_video.h>`)
