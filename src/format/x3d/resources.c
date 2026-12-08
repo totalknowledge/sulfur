@@ -14,7 +14,8 @@ static void release_indexed_geometry(void *owner)
 }
 
 static sulfur_status replace_indexed_geometry(sulfur_x3d_runtime *runtime, const struct x3d_route_node *node,
-    const sulfur_x3d_field *points, const sulfur_x3d_field *indices, const struct x3d_mesh **updated)
+    const sulfur_x3d_field *points, const sulfur_x3d_field *indices, const struct x3d_mesh **updated,
+    sulfur_x3d_document_diagnostic *diagnostic)
 {
     const sulfur_x3d_node *source = sulfur_x3d_get_node(node->document,node->document_node);
     const struct x3d_geometry_type *type = x3d_internal_explicit_geometry(source->type);
@@ -34,6 +35,7 @@ static sulfur_status replace_indexed_geometry(sulfur_x3d_runtime *runtime, const
     struct conversion conversion = {.document = node->document,.model = &scratch,.composition = &composition,
         .angle_unit = node->angle_unit,.length_unit = 1,.edited_points = points,
         .edited_indices = indices,.edited_geometry_binding = &binding,
+        .diagnostic = diagnostic,
         .edited_origin = node->generated_mesh->rebased ? &node->generated_mesh->origin : NULL};
     struct x3d_mesh *mesh = calloc(1,sizeof(*mesh));
     if (mesh == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
@@ -54,7 +56,19 @@ static sulfur_status replace_indexed_geometry(sulfur_x3d_runtime *runtime, const
             release_indexed_geometry);
     }
     if (status != SULFUR_STATUS_SUCCESS) release_indexed_geometry(mesh);
-    else *updated = mesh;
+    else {
+        *updated = mesh;
+        for (size_t i = 0; i < scratch.info.diagnostic_count; ++i) {
+            x3d_internal_record_runtime_diagnostic(runtime->root, &scratch.info.diagnostics[i]);
+        }
+        if (scratch.info.dropped_diagnostic_count != 0) {
+            sulfur_x3d_runtime *root = runtime->root;
+            const size_t available = SIZE_MAX - root->runtime_diagnostic_omitted;
+            root->runtime_diagnostic_omitted += scratch.info.dropped_diagnostic_count < available ?
+                scratch.info.dropped_diagnostic_count : available;
+            ++root->diagnostic_revision;
+        }
+    }
     free((void *)scratch.info.diagnostics);
     return status;
 }
@@ -94,8 +108,15 @@ sulfur_status x3d_internal_update_indexed_geometry(sulfur_x3d_runtime *runtime, 
     }
     const sulfur_x3d_field *points = coordinates ? &next : state->edited_points.name != NULL ? &state->edited_points : NULL;
     const sulfur_x3d_field *indices = !coordinates ? &next : state->edited_indices.name != NULL ? &state->edited_indices : NULL;
-    const sulfur_status status = replace_indexed_geometry(runtime,node,points,indices,&state->indexed_mesh);
+    sulfur_x3d_document_diagnostic diagnostic = {0};
+    const sulfur_status status = replace_indexed_geometry(runtime,node,points,indices,&state->indexed_mesh,&diagnostic);
     if (status != SULFUR_STATUS_SUCCESS) {
+        if (diagnostic.reason[0] != '\0') {
+            char field[32];
+            snprintf(field, sizeof(field), "%s%s", coordinates ? "" : "set_", next.name);
+            x3d_internal_runtime_diagnostic(runtime, index, SULFUR_X3D_DIAGNOSTIC_RUNTIME_UPDATE,
+                field, NULL, diagnostic.reason);
+        }
         free(data);
         return status;
     }
@@ -316,12 +337,14 @@ static sulfur_status update_nurbs_geometry(sulfur_x3d_runtime *runtime, uint32_t
     const struct x3d_nurbs_geometry *geometry = original->nurbs;
     sulfur_nurbs_surface surface = geometry->control.surface;
     const uint32_t columns = geometry->control.authored_dimensions[0], rows = geometry->control.authored_dimensions[1];
+    const bool is_curve = surface.v.count == 0;
+    const uint32_t stored_rows = is_curve ? 1U : surface.v.count;
     const size_t required = (size_t)columns * rows;
-    const size_t stored = (size_t)surface.u.count * surface.v.count;
+    const size_t stored = (size_t)surface.u.count * stored_rows;
     if (count < required * 3) return SULFUR_STATUS_INVALID_RANGE;
     sulfur_vec3d *points = malloc(stored*sizeof(*points));
     if (points == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
-    for (uint32_t v = 0; v < surface.v.count; ++v) {
+    for (uint32_t v = 0; v < stored_rows; ++v) {
         for (uint32_t u = 0; u < surface.u.count; ++u) {
             const uint32_t j = surface.v.count > rows ? v % (rows-1) : v;
             const uint32_t i = surface.u.count > columns ? u % (columns-1) : u;
@@ -335,7 +358,14 @@ static sulfur_status update_nurbs_geometry(sulfur_x3d_runtime *runtime, uint32_t
     sulfur_nurbs_tessellation settings = geometry->settings;
     settings.limits.max_retained_bytes = 64U << 20;
     sulfur_primitive_mesh *primitive = NULL;
-    sulfur_status status = sulfur_nurbs_surface_tessellate(&surface,&settings,&primitive);
+    sulfur_status status;
+    if (is_curve) {
+        sulfur_nurbs_curve curve = x3d_internal_nurbs_curve(&geometry->control);
+        curve.control_points = points;
+        status = sulfur_nurbs_curve_tessellate(&curve, &settings, &primitive);
+    } else {
+        status = sulfur_nurbs_surface_tessellate(&surface, &settings, &primitive);
+    }
     if (status == SULFUR_STATUS_SUCCESS)
         status = replace_generated_geometry(runtime,mesh,original,primitive,64U << 20,0);
     free(points);

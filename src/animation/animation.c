@@ -549,13 +549,28 @@ sulfur_status sulfur_animation_apply_material_value(sulfur_mesh_material *materi
     }
     const bool pbr = material->shading == SULFUR_SHADING_PBR;
     switch (property) {
-    case SULFUR_ANIMATION_MATERIAL_COLOR: material->diffuse = (sulfur_vec3f){value.x, value.y, value.z}; return SULFUR_STATUS_SUCCESS;
+    case SULFUR_ANIMATION_MATERIAL_COLOR:
+        material->diffuse = (sulfur_vec3f){value.x, value.y, value.z};
+        if (material->ambient_uses_diffuse && material->ambient_intensity_explicit) {
+            material->ambient = sulfur_vec3f_scale(material->diffuse, material->ambient_intensity);
+        }
+        return SULFUR_STATUS_SUCCESS;
     case SULFUR_ANIMATION_MATERIAL_OPACITY: material->opacity = value.x; return SULFUR_STATUS_SUCCESS;
     case SULFUR_ANIMATION_MATERIAL_BASE_COLOR:
         material->diffuse = (sulfur_vec3f){value.x, value.y, value.z};
         material->opacity = value.w;
         return SULFUR_STATUS_SUCCESS;
     case SULFUR_ANIMATION_MATERIAL_EMISSIVE_COLOR: material->emissive = (sulfur_vec3f){value.x, value.y, value.z}; return SULFUR_STATUS_SUCCESS;
+    case SULFUR_ANIMATION_MATERIAL_AMBIENT_INTENSITY:
+        if (material->shading != SULFUR_SHADING_TRADITIONAL || !(value.x >= 0.f && value.x <= 1.f)) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        material->ambient_intensity = value.x;
+        material->ambient_intensity_explicit = true;
+        if (material->ambient_uses_diffuse) {
+            material->ambient = sulfur_vec3f_scale(material->diffuse, value.x);
+        }
+        return SULFUR_STATUS_SUCCESS;
     case SULFUR_ANIMATION_MATERIAL_NORMALIZED_SHININESS:
         if (material->shading != SULFUR_SHADING_TRADITIONAL || !(value.x >= 0.f && value.x <= 1.f)) {
             return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -1323,6 +1338,10 @@ static sulfur_status read_authored_property(const sulfur_scene_instance *instanc
     case SULFUR_ANIMATION_MATERIAL_COLOR: *out = (sulfur_vec4f){m->diffuse.x, m->diffuse.y, m->diffuse.z, 0}; return SULFUR_STATUS_SUCCESS;
     case SULFUR_ANIMATION_MATERIAL_OPACITY: *out = (sulfur_vec4f){m->opacity, 0, 0, 0}; return SULFUR_STATUS_SUCCESS;
     case SULFUR_ANIMATION_MATERIAL_BASE_COLOR: *out = (sulfur_vec4f){m->diffuse.x, m->diffuse.y, m->diffuse.z, m->opacity}; return SULFUR_STATUS_SUCCESS;
+    case SULFUR_ANIMATION_MATERIAL_AMBIENT_INTENSITY:
+        if (m->shading != SULFUR_SHADING_TRADITIONAL) return SULFUR_STATUS_INVALID_ARGUMENT;
+        *out = (sulfur_vec4f){.x = m->ambient_intensity_explicit ? m->ambient_intensity : 1.f};
+        return SULFUR_STATUS_SUCCESS;
     case SULFUR_ANIMATION_MATERIAL_NORMALIZED_SHININESS:
         if (m->shading != SULFUR_SHADING_TRADITIONAL) return SULFUR_STATUS_INVALID_ARGUMENT;
         *out = (sulfur_vec4f){.x = m->normalized_shininess_explicit ? m->normalized_shininess :

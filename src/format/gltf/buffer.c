@@ -47,9 +47,10 @@ sulfur_status gltf_load_buffers(sulfur_gltf_document *document, const sulfur_glt
 {
     const size_t count = document->parsed->buffers_count;
     cgltf_data *data = document->parsed;
-    bool meshopt_required = false;
+    bool ext_meshopt_required = false, khr_meshopt_required = false;
     for (size_t i = 0; i < data->extensions_required_count; ++i) {
-        meshopt_required |= strcmp(data->extensions_required[i], "EXT_meshopt_compression") == 0;
+        ext_meshopt_required |= strcmp(data->extensions_required[i], "EXT_meshopt_compression") == 0;
+        khr_meshopt_required |= strcmp(data->extensions_required[i], "KHR_meshopt_compression") == 0;
     }
     const asset_uri_policy uri_policy = {document->source, config->asset_root, config->resolve_relative,
         config->resolve, config->resolve_user, file};
@@ -90,11 +91,12 @@ sulfur_status gltf_load_buffers(sulfur_gltf_document *document, const sulfur_glt
                 "Declared buffer exceeds individual byte limit");
         }
         if (buffer->uri == NULL) {
-            if (meshopt_required && (i != 0 || bin == NULL)) {
+            if ((ext_meshopt_required || khr_meshopt_required) && (i != 0 || bin == NULL)) {
                 bool fallback = false;
                 for (size_t j = 0; j < data->buffer_views_count; ++j) {
                     const cgltf_buffer_view *view = &data->buffer_views[j];
-                    if ((view->buffer == buffer && !view->has_meshopt_compression) ||
+                    const bool required = view->khr_meshopt_compression ? khr_meshopt_required : ext_meshopt_required;
+                    if ((view->buffer == buffer && (!view->has_meshopt_compression || !required)) ||
                         (view->has_meshopt_compression && view->meshopt_compression.buffer == buffer)) {
                         fallback = false;
                         break;
@@ -169,6 +171,7 @@ sulfur_status gltf_decode_meshopt(sulfur_gltf_document *document, sulfur_gltf_di
             return status;
         }
         const cgltf_meshopt_compression *encoded = &view->meshopt_compression;
+        const char *extension = view->khr_meshopt_compression ? "KHR_meshopt_compression" : "EXT_meshopt_compression";
         const bool attributes = encoded->mode == cgltf_meshopt_compression_mode_attributes;
         const bool triangles = encoded->mode == cgltf_meshopt_compression_mode_triangles;
         const size_t stride = encoded->stride, count = encoded->count;
@@ -180,17 +183,19 @@ sulfur_status gltf_decode_meshopt(sulfur_gltf_document *document, sulfur_gltf_di
             encoded->filter >= cgltf_meshopt_compression_filter_max_enum ||
             (!attributes && encoded->filter != cgltf_meshopt_compression_filter_none) ||
             (encoded->filter == cgltf_meshopt_compression_filter_octahedral && stride != 4 && stride != 8) ||
-            (encoded->filter == cgltf_meshopt_compression_filter_quaternion && stride != 8)) {
-            return gltf_failure(diagnostic, SULFUR_GLTF_DIAGNOSTIC_BUFFER_VIEW, i, "EXT_meshopt_compression",
+            (encoded->filter == cgltf_meshopt_compression_filter_quaternion && stride != 8) ||
+            (encoded->filter == cgltf_meshopt_compression_filter_color &&
+                (!view->khr_meshopt_compression || (stride != 4 && stride != 8)))) {
+            return gltf_failure(diagnostic, SULFUR_GLTF_DIAGNOSTIC_BUFFER_VIEW, i, extension,
                 SULFUR_ASSET_FAILURE_NONE, SULFUR_STATUS_INVALID_ARGUMENT, "Invalid meshopt mode, filter or decoded layout");
         }
         if (!asset_charge(&budget->retained, view->size, budget->limits.max_retained_bytes)) {
-            return gltf_failure(diagnostic, SULFUR_GLTF_DIAGNOSTIC_BUFFER_VIEW, i, "EXT_meshopt_compression",
+            return gltf_failure(diagnostic, SULFUR_GLTF_DIAGNOSTIC_BUFFER_VIEW, i, extension,
                 SULFUR_ASSET_AGGREGATE_LIMIT, SULFUR_STATUS_INVALID_RANGE, "Decoded meshopt view exceeds retained memory");
         }
         void *decoded = malloc(view->size);
         if (decoded == NULL) {
-            return gltf_failure(diagnostic, SULFUR_GLTF_DIAGNOSTIC_BUFFER_VIEW, i, "EXT_meshopt_compression",
+            return gltf_failure(diagnostic, SULFUR_GLTF_DIAGNOSTIC_BUFFER_VIEW, i, extension,
                 SULFUR_ASSET_ALLOCATION_FAILED, SULFUR_STATUS_ALLOCATION_FAILED, "Cannot allocate decoded meshopt view");
         }
         const unsigned char *bytes = (const unsigned char *)encoded->buffer->data + encoded->offset;
@@ -199,13 +204,14 @@ sulfur_status gltf_decode_meshopt(sulfur_gltf_document *document, sulfur_gltf_di
             meshopt_decodeIndexSequence(decoded, count, stride, bytes, encoded->size);
         if (error != 0) {
             free(decoded);
-            return gltf_failure(diagnostic, SULFUR_GLTF_DIAGNOSTIC_BUFFER_VIEW, i, "EXT_meshopt_compression",
+            return gltf_failure(diagnostic, SULFUR_GLTF_DIAGNOSTIC_BUFFER_VIEW, i, extension,
                 SULFUR_ASSET_FAILURE_NONE, SULFUR_STATUS_INVALID_ARGUMENT, "Invalid meshopt bitstream");
         }
         switch (encoded->filter) {
         case cgltf_meshopt_compression_filter_octahedral: meshopt_decodeFilterOct(decoded, count, stride); break;
         case cgltf_meshopt_compression_filter_quaternion: meshopt_decodeFilterQuat(decoded, count, stride); break;
         case cgltf_meshopt_compression_filter_exponential: meshopt_decodeFilterExp(decoded, count, stride); break;
+        case cgltf_meshopt_compression_filter_color: meshopt_decodeFilterColor(decoded, count, stride); break;
         default: break;
         }
         view->data = decoded;

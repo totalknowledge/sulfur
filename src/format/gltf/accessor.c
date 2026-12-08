@@ -228,7 +228,8 @@ sulfur_status gltf_validate_layout(sulfur_gltf_document *document, sulfur_gltf_d
             const cgltf_meshopt_compression *m = &v->meshopt_compression;
             if (m->buffer == NULL || m->offset > m->buffer->size || m->size > m->buffer->size - m->offset ||
                 m->stride == 0 || m->count > SIZE_MAX / m->stride) {
-                return gltf_failure(diagnostic, SULFUR_GLTF_DIAGNOSTIC_BUFFER_VIEW, i, "EXT_meshopt_compression",
+                return gltf_failure(diagnostic, SULFUR_GLTF_DIAGNOSTIC_BUFFER_VIEW, i,
+                    v->khr_meshopt_compression ? "KHR_meshopt_compression" : "EXT_meshopt_compression",
                     SULFUR_ASSET_FAILURE_NONE, SULFUR_STATUS_INVALID_ARGUMENT, "Invalid compressed buffer range");
             }
         }

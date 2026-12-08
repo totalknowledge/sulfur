@@ -396,7 +396,7 @@ enum x3d_route_node_kind {
     ROUTE_NONE, ROUTE_TIMER, ROUTE_INTERPOLATOR, ROUTE_TRANSFORM, ROUTE_MATERIAL,
     ROUTE_LIGHT, ROUTE_TEXTURE, ROUTE_VIEW, ROUTE_NAVIGATION, ROUTE_BACKGROUND, ROUTE_FOG,
     ROUTE_SWITCH, ROUTE_COORDINATE, ROUTE_NORMAL, ROUTE_SENSOR, ROUTE_BOOLEAN_FILTER, ROUTE_TIME_TRIGGER,
-    ROUTE_BOOLEAN_TRIGGER, ROUTE_INTEGER_TRIGGER, ROUTE_INTEGER_SEQUENCE,
+    ROUTE_BOOLEAN_TRIGGER, ROUTE_INTEGER_TRIGGER, ROUTE_INTEGER_SEQUENCE, ROUTE_BOOLEAN_TOGGLE,
     ROUTE_GROUP, ROUTE_INLINE, ROUTE_INDEX, ROUTE_TEXT,
     ROUTE_PROTOTYPE, ROUTE_DISPLACER, ROUTE_MOTION, ROUTE_EXTRUSION, ROUTE_ELEVATION, ROUTE_SCRIPT, ROUTE_IMAGE,
     ROUTE_AUDIO_CLIP, ROUTE_SOUND, ROUTE_AUDIO_PROCESSOR, ROUTE_ACOUSTIC,
@@ -427,7 +427,7 @@ struct x3d_route_node {
     size_t inline_url_bytes, inline_url_count, inline_preferred, inline_ancestor_bytes;
     uint32_t inline_depth;
     double refresh_interval, refresh_limit, inline_unit_meters;
-    bool inline_load, inline_loaded;
+    bool inline_load, inline_loaded, toggle;
     sulfur_status inline_status;
     bool visible;
     const struct x3d_binding *binding;
@@ -612,7 +612,7 @@ struct x3d_runtime_node {
     sulfur_scene_light light;
     float acoustic_coefficients[4];
     bool acoustic_enabled, acoustic_edited;
-    bool material_initialized, light_initialized, visible, script_started;
+    bool material_initialized, light_initialized, visible, script_started, toggle;
     int32_t integer_key;
     double *sequence[2];
     size_t sequence_count[2], sequence_index;

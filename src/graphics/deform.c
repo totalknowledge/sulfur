@@ -499,6 +499,10 @@ sulfur_status sulfur_graphics_mesh_deformer_destroy(sulfur_graphics_mesh_deforme
 {
     if (deformer == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
     if (deformer->geometry.frame_references != 0U) return SULFUR_STATUS_RESOURCE_BUSY;
+    const VkResult result = sulfur_device_queue_wait_idle(deformer->mesh->context->device);
+    if (result != VK_SUCCESS && result != VK_ERROR_DEVICE_LOST) {
+        return sulfur_vk_status(result);
+    }
     drop_gpu(deformer);
     sulfur_buffer_destroy(deformer->buffers[7]);
     sulfur_buffer_destroy(deformer->buffers[6]);
@@ -510,5 +514,5 @@ sulfur_status sulfur_graphics_mesh_deformer_destroy(sulfur_graphics_mesh_deforme
     --deformer->mesh->context->geometry_count;
     --deformer->mesh->deformers;
     free(deformer);
-    return SULFUR_STATUS_SUCCESS;
+    return sulfur_vk_status(result);
 }

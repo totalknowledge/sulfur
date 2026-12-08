@@ -218,7 +218,8 @@ void x3d_internal_record_runtime_diagnostic(sulfur_x3d_runtime *root,const sulfu
     if (accumulate_diagnostic(root->runtime_diagnostics,root->runtime_diagnostic_count,diagnostic)) return;
     if (root->runtime_diagnostics != NULL && root->runtime_diagnostic_count < MAX_RUNTIME_DIAGNOSTICS)
         root->runtime_diagnostics[root->runtime_diagnostic_count++] = *diagnostic;
-    else if (root->runtime_diagnostic_omitted != SIZE_MAX) ++root->runtime_diagnostic_omitted;
+    else root->runtime_diagnostic_omitted += diagnostic->occurrences > SIZE_MAX - root->runtime_diagnostic_omitted ?
+        SIZE_MAX - root->runtime_diagnostic_omitted : diagnostic->occurrences;
 }
 
 sulfur_x3d_document_diagnostic x3d_internal_runtime_diagnostic_value(const sulfur_x3d_runtime *runtime,uint32_t index,

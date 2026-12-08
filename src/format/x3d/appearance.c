@@ -814,6 +814,8 @@ sulfur_status x3d_internal_update_route_material(sulfur_x3d_runtime *runtime,uin
         property = SULFUR_ANIMATION_MATERIAL_COLOR;
     } else if (strcmp(name,"emissiveColor") == 0) {
         property = SULFUR_ANIMATION_MATERIAL_EMISSIVE_COLOR;
+    } else if (strcmp(name,"specularColor") == 0) {
+        property = SULFUR_ANIMATION_MATERIAL_SPECULAR_COLOR;
     } else {
         if (!(value[0] >= 0 && value[0] <= 1)) return SULFUR_STATUS_INVALID_ARGUMENT;
         if (strcmp(name,"transparency") == 0) {
@@ -823,6 +825,8 @@ sulfur_status x3d_internal_update_route_material(sulfur_x3d_runtime *runtime,uin
             property = SULFUR_ANIMATION_MATERIAL_METALLIC;
         } else if (strcmp(name,"roughness") == 0) {
             property = SULFUR_ANIMATION_MATERIAL_ROUGHNESS;
+        } else if (strcmp(name,"ambientIntensity") == 0) {
+            property = SULFUR_ANIMATION_MATERIAL_AMBIENT_INTENSITY;
         } else {
             property = SULFUR_ANIMATION_MATERIAL_NORMALIZED_SHININESS;
         }

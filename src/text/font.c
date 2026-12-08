@@ -260,6 +260,9 @@ struct glyph_outline {
     struct glyph_edge *edges;
     size_t count;
     size_t capacity;
+    sulfur_vec2d *curve;
+    size_t curve_capacity;
+    double curve_tolerance;
 };
 
 void sulfur_font_destroy(sulfur_font *font)
@@ -320,20 +323,21 @@ static bool add_glyph_curve(struct glyph_outline *outline,
                             struct glyph_point start, struct glyph_point control,
                             struct glyph_point end)
 {
-    float previous_x = start.x;
-    float previous_y = start.y;
-    for (uint32_t step = 1U; step <= 12U; ++step) {
-        float t = (float)step / 12.0f;
-        float opposite = 1.0f - t;
-        float x = opposite * opposite * start.x + 2.0f * opposite * t * control.x +
-                  t * t * end.x;
-        float y = opposite * opposite * start.y + 2.0f * opposite * t * control.y +
-                  t * t * end.y;
-        if (!add_glyph_edge(outline, transform, previous_x, previous_y, x, y)) {
+    const double curve_transform[] = {transform.xx, transform.yx, transform.xy, transform.yy, 0, 0};
+    size_t point_count = 0;
+    const sulfur_status status = sulfur_bezier_quadratic_flatten_f64(
+        (sulfur_vec2d){start.x, start.y}, (sulfur_vec2d){control.x, control.y}, (sulfur_vec2d){end.x, end.y},
+        curve_transform, outline->curve_tolerance, &outline->curve, &point_count, &outline->curve_capacity, 1024);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return false;
+    }
+    sulfur_vec2d previous = {start.x, start.y};
+    for (size_t i = 0; i < point_count; ++i) {
+        const sulfur_vec2d point = outline->curve[i];
+        if (!add_glyph_edge(outline, transform, (float)previous.x, (float)previous.y, (float)point.x, (float)point.y)) {
             return false;
         }
-        previous_x = x;
-        previous_y = y;
+        previous = point;
     }
     return true;
 }
@@ -573,10 +577,11 @@ sulfur_status sulfur_font_cached_outline(sulfur_font *font,
         if (created == NULL) {
             return SULFUR_STATUS_ALLOCATION_FAILED;
         }
-        struct glyph_outline outline = {0};
-        if (!flatten_glyph(font, glyph,
-                           (struct glyph_transform){.xx = 1.0f, .yy = 1.0f},
-                           &outline, 0U)) {
+        struct glyph_outline outline = {.curve_tolerance = (double)font->units_per_em / 2048.0};
+        const bool flattened = flatten_glyph(font, glyph,
+            (struct glyph_transform){.xx = 1.0f, .yy = 1.0f}, &outline, 0U);
+        free(outline.curve);
+        if (!flattened) {
             free(outline.edges);
             free(created);
             return SULFUR_STATUS_UNSUPPORTED;

@@ -353,15 +353,27 @@ static sulfur_status compare_closing_corner(const sulfur_mesh_batch *batch,
     unsigned kind, const sulfur_mesh_attribute *attribute)
 {
     uint32_t from, to;
-    float value[4];
+    float first_value[4], last_value[4];
     sulfur_status status = read_attribute(batch, attribute == NULL ? attributes[kind] : attribute, kind,
-        first, face, face, value, &from);
+        first, face, face, first_value, &from);
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
     status = read_attribute(batch, attribute == NULL ? attributes[kind] : attribute, kind,
-        last, face, face, value, &to);
-    return status == SULFUR_STATUS_SUCCESS && from != to ? SULFUR_STATUS_UNSUPPORTED : status;
+        last, face, face, last_value, &to);
+    if (status != SULFUR_STATUS_SUCCESS || from == to) {
+        return status;
+    }
+    if (from == UINT32_MAX || to == UINT32_MAX) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    const size_t components = sulfur_geometry_attribute_widths[kind] / sizeof(float);
+    for (size_t i = 0; i < components; ++i) {
+        if (first_value[i] != last_value[i]) {
+            return SULFUR_STATUS_UNSUPPORTED;
+        }
+    }
+    return SULFUR_STATUS_SUCCESS;
 }
 
 static bool omittable(sulfur_polygon_failure reason)
@@ -415,13 +427,16 @@ static sulfur_status emit_polygon(sulfur_mesh_builder *builder, const sulfur_mes
         }
     }
     if (status == SULFUR_STATUS_SUCCESS && result.removed_closing_vertex) {
-        for (unsigned kind = 0; kind < ATTRIBUTE_COUNT && status == SULFUR_STATUS_SUCCESS; ++kind) {
-            status = compare_closing_corner(batch, attributes, face, first, first + count - 1U, kind, NULL);
-        }
-        for (uint32_t i = 0; i < batch->attribute_set_count && status == SULFUR_STATUS_SUCCESS; ++i) {
-            const sulfur_mesh_input_attribute_set *set = &batch->attribute_sets[i];
-            status = compare_closing_corner(batch, attributes, face, first, first + count - 1U,
-                set->kind == SULFUR_MESH_TEXCOORD ? TEXCOORD : COLOR, &set->attribute);
+        const uint32_t retained = result.index_count / 3U + 2U;
+        for (uint32_t corner = retained; corner < count && status == SULFUR_STATUS_SUCCESS; ++corner) {
+            for (unsigned kind = 0; kind < ATTRIBUTE_COUNT && status == SULFUR_STATUS_SUCCESS; ++kind) {
+                status = compare_closing_corner(batch, attributes, face, first, first + corner, kind, NULL);
+            }
+            for (uint32_t i = 0; i < batch->attribute_set_count && status == SULFUR_STATUS_SUCCESS; ++i) {
+                const sulfur_mesh_input_attribute_set *set = &batch->attribute_sets[i];
+                status = compare_closing_corner(batch, attributes, face, first, first + corner,
+                    set->kind == SULFUR_MESH_TEXCOORD ? TEXCOORD : COLOR, &set->attribute);
+            }
         }
         if (status == SULFUR_STATUS_UNSUPPORTED) {
             result.failure = SULFUR_POLYGON_ATTRIBUTE_CONFLICT;

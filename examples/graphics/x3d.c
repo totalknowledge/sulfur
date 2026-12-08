@@ -11,6 +11,7 @@
 #include <sulfur/ui.h>
 #include <sulfur/window.h>
 
+#include <inttypes.h>
 #include <math.h>
 #include <limits.h>
 #include <linux/input-event-codes.h>
@@ -376,6 +377,10 @@ typedef struct gallery {
     sulfur_event_timer audio_timer;
     uint64_t audio_frame;
     bool disable_audio;
+    bool exercise;
+    double exercise_elapsed;
+    uint32_t exercise_pointer_captures, exercise_key_events, exercise_viewpoints;
+    uint64_t exercise_pixels;
     pid_t browser;
 } gallery;
 
@@ -611,7 +616,7 @@ static void follow_anchor(gallery *state)
         if (sulfur_http_resolve_url(activation.source,activation.urls[i],&web,&target) != SULFUR_STATUS_SUCCESS) continue;
         note(state,false,"Anchor · %s · %s",activation.description[0] != '\0' ? activation.description : "link",target);
         fprintf(stderr,"X3D Anchor %s\n",target);
-        if (state->browser == 0) {
+        if (!state->exercise && state->browser == 0) {
             char *const arguments[] = {"xdg-open",target,NULL};
             pid_t child;
             if (posix_spawnp(&child,"xdg-open",NULL,NULL,arguments,environ) == 0) state->browser = child;
@@ -628,7 +633,7 @@ static sulfur_scene_navigation_mode preferred_mode(sulfur_scene_navigation navig
 
 static double sensor_now(const gallery *state)
 {
-    return state->sensor_epoch + navigation_now();
+    return state->sensor_epoch + navigation_now() + state->exercise_elapsed;
 }
 
 struct gallery_scene_revision {
@@ -2171,6 +2176,92 @@ static sulfur_status frame(gallery *state, sulfur_pane *pane, const sulfur_windo
     return status == SULFUR_STATUS_SUCCESS ? end : status;
 }
 
+static sulfur_status exercise_scene(gallery *state, uint32_t frame_index)
+{
+    state->exercise_elapsed += .125;
+    const double now = sensor_now(state);
+    const struct gallery_scene_revision before = scene_revision(state);
+    sulfur_status status = sulfur_scene_document_runtime_step(state->document_runtime, now, viewport_aspect(state));
+    if (status == SULFUR_STATUS_SUCCESS && frame_index < 9 &&
+        sulfur_x3d_runtime_has_pointer_sensors(state->runtime)) {
+        const sulfur_scene_viewport viewport = scene_viewport(state);
+        const double x = viewport.x + viewport.width * (.2 + .3 * (frame_index % 3U));
+        const double y = viewport.y + viewport.height * (.2 + .3 * (frame_index / 3U));
+        bool captured = false;
+        const sulfur_scene_document_pointer_phase phases[] = {
+            SULFUR_SCENE_DOCUMENT_POINTER_MOVE, SULFUR_SCENE_DOCUMENT_POINTER_PRESS,
+            SULFUR_SCENE_DOCUMENT_POINTER_MOVE, SULFUR_SCENE_DOCUMENT_POINTER_RELEASE,
+        };
+        for (size_t i = 0; i < sizeof(phases) / sizeof(*phases) && status == SULFUR_STATUS_SUCCESS; ++i) {
+            const double offset = i >= 2 ? viewport.width * .04 : 0;
+            const sulfur_input_event pointer = {.x = x + offset, .y = y + offset};
+            status = scene_pointer_input(state, &pointer, phases[i], &captured);
+            if (i == 1 && captured) {
+                ++state->exercise_pointer_captures;
+            }
+        }
+    } else if (status == SULFUR_STATUS_SUCCESS && frame_index == 9) {
+        const sulfur_input_event events[] = {
+            {.kind = SULFUR_INPUT_KEY_PRESSED, .control_index = KEY_F1},
+            {.kind = SULFUR_INPUT_KEY_RELEASED, .control_index = KEY_F1},
+            {.kind = SULFUR_INPUT_TEXT_COMMITTED, .text = "Sulfur"},
+            {.kind = SULFUR_INPUT_KEY_PRESSED, .control_index = KEY_ENTER},
+            {.kind = SULFUR_INPUT_KEY_RELEASED, .control_index = KEY_ENTER},
+        };
+        for (size_t i = 0; i < sizeof(events) / sizeof(*events) && status == SULFUR_STATUS_SUCCESS; ++i) {
+            bool consumed = false;
+            status = sulfur_scene_document_runtime_key(state->document_runtime, now, &events[i], &consumed);
+            state->exercise_key_events += consumed;
+        }
+    } else if (status == SULFUR_STATUS_SUCCESS && frame_index >= 10) {
+        const uint32_t next = frame_index - 10;
+        const sulfur_x3d_scene_info *scene = sulfur_x3d_get_scene_info(state->model);
+        if (scene->viewpoint_count > 1 && next < scene->viewpoint_count && next != state->viewpoint) {
+            uint32_t current, occurrence;
+            sulfur_scene_camera_pose pose;
+            status = sulfur_x3d_get_viewpoint(state->model, state->viewpoint, &current);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                status = sulfur_scene_instance_camera_pose(state->instance, current, viewport_aspect(state), &pose);
+            }
+            if (status == SULFUR_STATUS_SUCCESS) {
+                status = sulfur_x3d_get_viewpoint(state->model, next, &occurrence);
+            }
+            if (status == SULFUR_STATUS_SUCCESS && sulfur_scene_instance_viewpoint_available(state->instance, occurrence, pose.origin)) {
+                status = sulfur_scene_document_runtime_select_viewpoint(state->document_runtime, next, viewport_aspect(state), now);
+                if (status == SULFUR_STATUS_SUCCESS) {
+                    ++state->exercise_viewpoints;
+                }
+            }
+        }
+    }
+    return finish_sensor_update(state, sensor_now(state), before, status);
+}
+
+static sulfur_status exercise_readback(gallery *state, const sulfur_window_info *window)
+{
+    sulfur_pane_info pane;
+    const sulfur_status info = sulfur_pane_get_info(state->scene_pane, &pane);
+    if (info != SULFUR_STATUS_SUCCESS) {
+        return info;
+    }
+    const uint32_t scale = (uint32_t)window->display_scale;
+    const uint64_t width = (uint64_t)pane.bounds.width * scale, height = (uint64_t)pane.bounds.height * scale;
+    if (width == 0 || height == 0 || width > SIZE_MAX / 4U / height) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    const size_t bytes = (size_t)(width * height * 4U);
+    uint8_t *pixels = malloc(bytes);
+    if (pixels == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    const sulfur_status readback = sulfur_graphics_target_read_rgba8(state->scene_target, pixels, bytes);
+    if (readback == SULFUR_STATUS_SUCCESS) {
+        state->exercise_pixels = sulfur_example_framebuffer_hash(state->exercise_pixels, pixels, bytes);
+    }
+    free(pixels);
+    return readback;
+}
+
 int main(int argc, char **argv)
 {
     gallery state = {.redraw = true};
@@ -2189,6 +2280,9 @@ int main(int argc, char **argv)
             state.disable_scripts = true;
         } else if (strcmp(argv[i], "--no-audio") == 0) {
             state.disable_audio = true;
+        } else if (strcmp(argv[i], "--exercise") == 0) {
+            state.exercise = true;
+            state.exercise_pixels = UINT64_C(14695981039346656037);
         } else if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc &&
             sulfur_example_parse_frames(argv[i + 1], &limit)) {
             ++i;
@@ -2196,12 +2290,15 @@ int main(int argc, char **argv)
             sulfur_example_parse_frames(argv[i + 1], &scene) && scene <= SCENE_COUNT) {
             ++i;
         } else {
-            fputs("Usage: x3d [--scene N] [--frames N] [--no-scripts] [--no-audio]\n", stderr);
+            fputs("Usage: x3d [--scene N] [--frames N] [--exercise] [--no-scripts] [--no-audio]\n", stderr);
             return 1;
         }
     }
     if (scene == 0) {
         scene = 1;
+    }
+    if (state.exercise && limit == 0) {
+        limit = 60;
     }
     sulfur_event_context *events = NULL;
     sulfur_event_loop *loop = NULL;
@@ -2263,7 +2360,7 @@ int main(int argc, char **argv)
     if (status == SULFUR_STATUS_SUCCESS) {
         select_scene(&state, scene - 1U);
     }
-    uint32_t frames = 0;
+    uint32_t frames = 0, exercised_frames = 0;
     while (status == SULFUR_STATUS_SUCCESS && !sulfur_window_should_close(state.window)) {
         sulfur_window_info previous = info;
         status = sulfur_window_get_info(state.window, &info);
@@ -2281,6 +2378,10 @@ int main(int argc, char **argv)
         STEP(navigation_tick(&state));
         const bool loading = scene_loading(&state);
         const bool finite_render = limit != 0 && !loading;
+        if (state.exercise && finite_render && state.scene_current && !info.minimized && frames == exercised_frames) {
+            STEP(exercise_scene(&state, frames));
+            ++exercised_frames;
+        }
         if (status == SULFUR_STATUS_SUCCESS && !info.minimized &&
             (state.redraw || sulfur_ui_is_dirty(state.ui) || loading || finite_render)) {
             state.redraw = false;
@@ -2300,6 +2401,14 @@ int main(int argc, char **argv)
                 state.report_summary = false;
             }
             if (status == SULFUR_STATUS_SUCCESS && presented && finite_render && ++frames >= limit) {
+                if (state.exercise && state.scene_current) {
+                    if (state.scene_target != NULL && !state.render_blocked) {
+                        status = exercise_readback(&state, &info);
+                    }
+                    printf("X3D exercise · %u pointer captures · %u key events consumed · %u viewpoint changes · "
+                        "framebuffer checksum %016" PRIx64 "\n", state.exercise_pointer_captures,
+                        state.exercise_key_events, state.exercise_viewpoints, state.exercise_pixels);
+                }
                 break;
             }
         }
@@ -2367,7 +2476,7 @@ int main(int argc, char **argv)
     if (status != SULFUR_STATUS_SUCCESS) {
         fprintf(stderr, "X3D gallery: %s\n", sulfur_status_string(status));
     }
-    if (status == SULFUR_STATUS_SUCCESS && limit != 0 && state.error) {
+    if (status == SULFUR_STATUS_SUCCESS && limit != 0 && (state.error || state.render_blocked)) {
         fprintf(stderr, "X3D gallery: %s\n", state.status);
         return 1;
     }

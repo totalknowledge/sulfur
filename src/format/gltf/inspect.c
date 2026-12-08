@@ -31,6 +31,7 @@ void gltf_inspect(sulfur_gltf_document *document, sulfur_gltf_format format)
         for (size_t i = 0; i < count; ++i) {
             const char *extension = extensions[i];
             if (strcmp(extension, "KHR_mesh_quantization") == 0 ||
+                strcmp(extension, "KHR_meshopt_compression") == 0 ||
                 strcmp(extension, "EXT_meshopt_compression") == 0 ||
                 strcmp(extension, "EXT_mesh_gpu_instancing") == 0 ||
                 strcmp(extension, "EXT_texture_webp") == 0 ||

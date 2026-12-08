@@ -352,10 +352,13 @@ static void from_model(const sulfur_model_diagnostic *source, sulfur_scene_docum
         break;
     default: {
         const sulfur_asset_diagnostic *asset = &source->gltf.asset;
-        diagnostic->kind = gltf_kind(source->gltf.kind, status);
+        diagnostic->kind = asset->kind == SULFUR_ASSET_RESOURCE_LIMIT || asset->kind == SULFUR_ASSET_AGGREGATE_LIMIT ?
+            SULFUR_SCENE_DOCUMENT_DIAGNOSTIC_LIMIT : gltf_kind(source->gltf.kind, status);
         diagnostic_text(diagnostic->source, sizeof(diagnostic->source),
             asset->effective[0] != '\0' ? asset->effective : asset->resolved[0] != '\0' ? asset->resolved : asset->source);
-        diagnostic_text(diagnostic->subject, sizeof(diagnostic->subject), source->gltf.property);
+        const char *subject = source->gltf.kind == SULFUR_GLTF_DIAGNOSTIC_EXTENSION && asset->reference[0] != '\0' ?
+            asset->reference : source->gltf.property;
+        diagnostic_text(diagnostic->subject, sizeof(diagnostic->subject), subject);
         diagnostic_text(diagnostic->reason, sizeof(diagnostic->reason), asset->reason);
         break;
     }

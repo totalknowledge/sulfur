@@ -2934,6 +2934,39 @@ ground angles, which requires five colors. The inspector identifies the
 affected field and reports the cardinality error. This run sampled existing
 gallery entries, so the full archive's ECMAScript coverage remains unverified.
 
+### glTF and X3D reference gallery checks
+
+`gltf --headless --exercise --model NAME --format VARIANT` renders the selected
+scene, samples each animation clip at three positions, applies each material
+variant, visits the available camera selections, and reads back its Vulkan
+framebuffer. Use the one-based `--scene N` to run other scenes in the same
+file. `x3d --scene N --exercise` opens a native window, advances the scene
+clock, probes pointer and keyboard sensors, visits eligible viewpoints, and
+reads back the viewport. The X3D exercise logs resolved Anchor activations
+without starting an external browser. Both galleries report checksums. Input
+probes sample the viewport and can miss controls that require a specific
+gesture or position.
+
+The catalog pass identified the following remaining implementation work.
+
+| Capability | Owner | Observed references |
+| --- | --- | --- |
+| Visual visibility for nodes and descendants, including attached lights, and step animation of that property through `KHR_animation_pointer` | Scene and Animation, with glTF translation | CubeVisibility, LightVisibility, NodeVisibilityTest |
+| Legacy specular-glossiness material evaluation and translation | Graphics Appearance and glTF | SpecGlossVsMetalRough |
+| Diffuse transmission, including animation of its texture bindings, retroreflection, and material scatter | Graphics Appearance and Animation, with glTF translation | AnimationPointerUVs, DiffuseTransmissionPlant, DiffuseTransmissionTeacup, DiffuseTransmissionTest, MandarinOrange, TrafficCone, ScatterAnemone, ScatterPlant, ScatterTest, ScatteringSkull |
+| Authored image-based illumination using `EXT_lights_image_based` | Scene Environment and Graphics, with glTF translation | EnvironmentTest's IBL variant |
+| Exposing XMP metadata from imported documents | Format metadata | XmpMetadataRoundedCube, ScatteringSkull, TransmissionTest |
+| Keeping texture-heavy scenes inside the existing image retention budget, and reducing temporary coefficient storage for large baseline JPEGs | Image, Asset and Graphics | ABeautifulGame, FlightHelmet's BasisU variant, Sponza, MosquitoInAmber |
+| Reporting pending and completed resource loads to `LoadSensor` and propagating its output events | Asset and Scene Document runtime, with X3D translation | Inline Load Sensor Example |
+| Applying humanoid-level displacers and site-local coordinates and displacers through existing deformation | Scene and Animation, with X3D HAnim translation | HAnim Displacer Examples |
+| Exposing HAnim fields such as `skinCoord` through authorized script node handles | X3D Scene Access Interface and Scene | Box Man 1 and 2, whose original scripts also document legacy calls |
+| Composing the Kelp Forest dependencies within the existing per-load request limit | Asset and X3D Inline composition | Kelp Forest Inline, Authored Viewpoints, Kelp Forest Background, Kelp Forest Texture Background, Kelp Forest Fog, Visibility Sensor Kelp Forest, Collision Kelp Forest, Kelp Forest Main |
+
+HTTP 404 responses, recovered fallback attempts, invalid authored geometry
+and script values, and legacy VRML dependencies are reported by the galleries.
+The audit fetched references on demand and used independent fixtures for the
+automated regressions.
+
 ### X3D gallery conformance batch 1
 
 The counts below record the Batch 1 gallery results before sandboxed Script support. The follow-up

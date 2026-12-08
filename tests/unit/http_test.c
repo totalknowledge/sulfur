@@ -753,6 +753,9 @@ static void test_url_resolution(void **state)
     assert_int_equal(sulfur_http_resolve_url(base, "../images/earth.png#fragment", &config, &url), SULFUR_STATUS_SUCCESS);
     assert_string_equal(url, "https://www.web3d.org/archive/redirect/images/earth.png");
     free(url);
+    assert_int_equal(sulfur_http_resolve_url(base, "../images/my%20art 2.png#preview", &config, &url), SULFUR_STATUS_SUCCESS);
+    assert_string_equal(url, "https://www.web3d.org/archive/redirect/images/my%20art%202.png");
+    free(url);
     assert_int_equal(sulfur_http_resolve_url(base, "//www.web3d.org/published/scene.x3d", &config, &url),
         SULFUR_STATUS_SUCCESS);
     assert_string_equal(url, "https://www.web3d.org/published/scene.x3d");
@@ -766,7 +769,8 @@ static void test_url_resolution(void **state)
     assert_int_equal(sulfur_http_resolve_url("local.x3d", "relative.x3d", &config, &url), SULFUR_STATUS_INVALID_ARGUMENT);
     assert_null(url);
     const char *blocked[] = {"http://www.web3d.org/image.png", "//outside.example/image.png", "file:///tmp/image.png",
-        "https://user@www.web3d.org/image.png", "https://www.web3d.org:4430/image.png"};
+        "https://user@www.web3d.org/image.png", "https://www.web3d.org:4430/image.png",
+        "//outside.example/image copy.png", "https://user@www.web3d.org/image copy.png"};
     for (size_t i = 0; i < sizeof(blocked) / sizeof(*blocked); ++i) {
         assert_int_equal(sulfur_http_resolve_url(base, blocked[i], &config, &url), SULFUR_STATUS_INVALID_ARGUMENT);
         assert_null(url);
@@ -925,6 +929,12 @@ static void test_gltf_remote(void **state)
     assert_int_equal(scene.external_requests, 0);
     assert_int_equal(sulfur_scene_document_get_scene(scene.document)->mesh_count, 1);
     gltf_remote_close(&scene);
+
+    gltf_remote_scene restricted = {0};
+    gltf_remote_http_config(&restricted.http);
+    assert_int_equal(gltf_remote_open(&restricted, "https:/localhost/model.gltf", 0), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_null(restricted.document);
+    gltf_remote_close(&restricted);
 
     char bad_url[128];
     snprintf(bad_url, sizeof(bad_url), "http://127.0.0.1:%u/gltf/unsupported.gltf", local->port);

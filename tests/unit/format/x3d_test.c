@@ -2343,6 +2343,25 @@ static void test_spatial_text_layout(void **state)
     const sulfur_mesh_limits limits = {.max_indices = 3};
     assert_int_equal(sulfur_spatial_text_build(font, lines, 1, NULL, 0, NULL, &limits, &text), SULFUR_STATUS_INVALID_RANGE);
     assert_null(text.mesh);
+    const char *paragraph[] = {
+        "Round letters, accents and punctuation:",
+        "A cup of coffee with a slice of cherry pie.",
+        "",
+        "Caf\xc3\xa9, coop, book, brook, bowl, and spoon.",
+        "A curious goose crossed the grassy road.",
+        "The \"quoted passage\" carries three words.",
+        "A second page has more than one paragraph.",
+        "This line closes the geometry test.",
+    };
+    const sulfur_mesh_limits paragraph_limits = {
+        .max_indices = 262144, .max_retained_bytes = 16U << 20, .max_temporary_bytes = 32U << 20,
+    };
+    assert_int_equal(sulfur_spatial_text_build(font, paragraph, sizeof(paragraph) / sizeof(paragraph[0]),
+        NULL, 0, NULL, &paragraph_limits, &text), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(text.missing_glyphs, 0);
+    assert_non_null(text.mesh);
+    assert_true(sulfur_mesh_view(text.mesh)->index_count > 300);
+    sulfur_spatial_text_destroy(&text);
     sulfur_font_destroy(font);
 
     sulfur_font_cache *cache;
@@ -4894,6 +4913,8 @@ static void test_conformance_runtime_updates(void **state)
         "<Shape DEF='Sweep'><Extrusion DEF='Extrude'/></Shape>"
         "<Shape DEF='Patch'><NurbsPatchSurface uDimension='2' vDimension='2' uOrder='2' vOrder='2' uTessellation='2' vTessellation='2'"
         " uKnot='0 0 1 1' vKnot='0 0 1 1'><Coordinate DEF='Controls' point='0 0 0 1 0 0 0 1 0 1 1 0'/></NurbsPatchSurface></Shape>"
+        "<Shape DEF='Curve'><NurbsCurve order='2' knot='0 0 1 1' tessellation='2'>"
+        "<Coordinate DEF='CurveControls' containerField='controlPoint' point='0 0 0 0 1 0'/></NurbsCurve></Shape>"
         "<CoordinateInterpolator DEF='Path' key='0 1' keyValue='0 0 0 0 1 0 0 0 0 0 3 0'/>"
         "<CoordinateInterpolator DEF='Surface' key='0 1' keyValue='0 0 0 1 0 0 0 1 0 1 1 0 0 0 3 1 0 3 0 1 3 1 1 3'/>"
         "<Background DEF='Sky' skyColor='0 0 1'/><Background DEF='Other'/>"
@@ -4910,6 +4931,7 @@ static void test_conformance_runtime_updates(void **state)
         "<ROUTE fromNode='Clock' fromField='fraction_changed' toNode='Surface' toField='set_fraction'/>"
         "<ROUTE fromNode='Surface' fromField='value_changed' toNode='Controls' toField='set_point'/>"
         "<ROUTE fromNode='Sky' fromField='skyColor_changed' toNode='Other' toField='set_skyColor'/>"
+        "<ROUTE fromNode='Path' fromField='value_changed' toNode='CurveControls' toField='set_point'/>"
         END;
     sulfur_x3d_document *document;
     sulfur_x3d *model;
@@ -4920,6 +4942,7 @@ static void test_conformance_runtime_updates(void **state)
     const sulfur_scene_asset *asset = sulfur_x3d_get_scene(model);
     const uint32_t sweep = named_binding(document,model,"Sweep").mesh;
     const uint32_t patch = named_binding(document,model,"Patch").mesh;
+    const uint32_t curve = named_binding(document,model,"Curve").mesh;
     const uint32_t activate = sulfur_x3d_find_def(document,"Activate")->id;
     const uint32_t sky = sulfur_x3d_find_def(document,"Sky")->id;
     const uint32_t terrain = sulfur_x3d_find_def(document,"Terrain")->id;
@@ -4933,6 +4956,10 @@ static void test_conformance_runtime_updates(void **state)
     assert_int_equal(sulfur_x3d_runtime_get_trace(runtime,3)->deliveries,2);
     assert_float_equal(sulfur_scene_instance_mesh_resource(instance,sweep,NULL)->geometry.bounds.box.max.y,2,1e-6);
     assert_float_equal(sulfur_scene_instance_mesh_resource(instance,patch,NULL)->geometry.bounds.box.max.z,1.5,1e-6);
+    const sulfur_mesh_asset *curve_geometry = &sulfur_scene_instance_mesh_resource(instance,curve,NULL)->geometry;
+    assert_int_equal(curve_geometry->sections[0].topology, SULFUR_MESH_LINES);
+    assert_float_equal(curve_geometry->bounds.box.max.y,2,1e-6);
+    assert_float_equal(asset->meshes[curve].geometry.bounds.box.max.y,1,1e-6);
     assert_float_equal(asset->meshes[sweep].geometry.bounds.box.max.y,1,1e-6);
     assert_float_equal(asset->meshes[patch].geometry.bounds.box.max.z,0,1e-6);
     assert_int_equal(sulfur_x3d_runtime_send(runtime,0,activate,"set_triggerTime",SULFUR_X3D_SFTIME,
@@ -4952,6 +4979,65 @@ static void test_conformance_runtime_updates(void **state)
     sulfur_x3d_runtime_destroy(runtime);
     sulfur_scene_instance_destroy(instance);
     sulfur_x3d_destroy(model);
+}
+
+static void test_toggle_and_traditional_material_routes(void **state)
+{
+    (void)state;
+    static const char xml[] = START
+        "<Group><BooleanToggle DEF='Toggle' toggle='true'/></Group>"
+        "<TimeSensor DEF='Clock' enabled='true'/><TimeSensor DEF='Driver' enabled='false'/><Shape><Appearance>"
+        "<Material DEF='Paint' diffuseColor='.8 .4 .2'/></Appearance><Box/></Shape>"
+        "<ScalarInterpolator DEF='Intensity' key='0 1' keyValue='.2 .8'/>"
+        "<ColorInterpolator DEF='Tint' key='0 1' keyValue='0 0 0 .1 .6 .4'/>"
+        "<ROUTE fromNode='Toggle' fromField='toggle_changed' toNode='Clock' toField='set_enabled'/>"
+        "<ROUTE fromNode='Intensity' fromField='value_changed' toNode='Paint' toField='set_ambientIntensity'/>"
+        "<ROUTE fromNode='Tint' fromField='value_changed' toNode='Paint' toField='set_specularColor'/>"
+        "<ROUTE fromNode='Driver' fromField='fraction_changed' toNode='Intensity' toField='set_fraction'/>"
+        "<ROUTE fromNode='Driver' fromField='fraction_changed' toNode='Tint' toField='set_fraction'/>"
+        END;
+    sulfur_x3d_document *document;
+    sulfur_x3d *model;
+    sulfur_scene_instance *instance;
+    sulfur_x3d_runtime *runtime;
+    assert_int_equal(load(xml, NULL, NULL, &document), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_document_convert(document, NULL, &model), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_get_scene_info(model)->unsupported_count, 0);
+    const uint32_t toggle = sulfur_x3d_find_def(document, "Toggle")->id;
+    const uint32_t intensity = sulfur_x3d_find_def(document, "Intensity")->id;
+    const uint32_t tint = sulfur_x3d_find_def(document, "Tint")->id;
+    const uint32_t paint = named_binding(document, model, "Paint").material;
+    assert_int_equal(sulfur_scene_instance_create(sulfur_x3d_get_scene(model), &instance), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_create(model, instance, &runtime), SULFUR_STATUS_SUCCESS);
+    sulfur_x3d_runtime_trace(runtime, true);
+    assert_int_equal(sulfur_x3d_runtime_step(runtime, 0, 1), SULFUR_STATUS_SUCCESS);
+    const uint64_t initial_deliveries = sulfur_x3d_runtime_get_trace(runtime, 0)->deliveries;
+    assert_int_equal(sulfur_x3d_runtime_send(runtime, 0, toggle, "set_boolean", SULFUR_X3D_SFBOOL,
+        (double[]){0}, 1), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_step(runtime, 1, 1), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_get_trace(runtime, 0)->deliveries, initial_deliveries);
+    for (unsigned pulse = 0; pulse < 2; ++pulse) {
+        assert_int_equal(sulfur_x3d_runtime_send(runtime, 0, toggle, "set_boolean", SULFUR_X3D_SFBOOL,
+            (double[]){1}, 1), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_x3d_runtime_step(runtime, 2 + pulse, 1), SULFUR_STATUS_SUCCESS);
+        const sulfur_x3d_route_trace *trace = sulfur_x3d_runtime_get_trace(runtime, 0);
+        assert_int_equal(trace->deliveries, initial_deliveries + pulse + 1);
+        assert_float_equal(trace->value[0], pulse, 1e-6);
+    }
+    assert_int_equal(sulfur_x3d_runtime_send(runtime, 0, intensity, "set_fraction", SULFUR_X3D_SFFLOAT,
+        (double[]){1}, 1), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_send(runtime, 0, tint, "set_fraction", SULFUR_X3D_SFFLOAT,
+        (double[]){1}, 1), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_step(runtime, 4, 1), SULFUR_STATUS_SUCCESS);
+    const sulfur_mesh_material *material;
+    assert_int_equal(sulfur_scene_instance_get_shared_material(instance, paint, &material), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(material->ambient_intensity, .8, 1e-6);
+    assert_float_equal(material->ambient.x, .64, 1e-6);
+    assert_float_equal(material->specular.y, .6, 1e-6);
+    sulfur_x3d_runtime_destroy(runtime);
+    sulfur_scene_instance_destroy(instance);
+    sulfur_x3d_destroy(model);
+    sulfur_x3d_document_destroy(document);
 }
 
 static sulfur_status route_inline_resolve(const char *source,const char *reference,size_t maximum,void *owner,
@@ -6819,7 +6905,7 @@ static void test_script_typed_geometry(void **state)
         "</IndexedFaceSet></Shape><Transform DEF='Matrix.target'/><Transform DEF='Other'/><Group DEF='Link'/>"
         "<Shape DEF='Label'><Text DEF='TextNode'><FontStyle size='.5'/></Text></Shape>"
         "<Script DEF='Geometry' url='&quot;ecmascript:function initialize(){"
-        "var value=new MFVec3f(); value[0].x=-1; value[1].x=1; value[2].y=1; "
+        "var value=new MFVec3f(); value[0].x=-1; value[1].x=1; value[2].y=1; value[3].x=-1; "
         "var v=new SFVec2d(3,4); var q=new SFRotation(0,1,0,Math.PI/2);"
         "if(Array.isArray(v)||v.length()!==5||v.multiply(2).divide(2).dot(v)!==25||"
         "Math.abs(q.multiply(q).multVec(new SFVec3f(1,0,0)).x+1)&gt;1e-9)"
@@ -6829,7 +6915,7 @@ static void test_script_typed_geometry(void **state)
         "var utility=new VrmlMatrix(); utility.setTransform(new SFVec3f(2,0,0));"
         "if(utility[3][0]!==2||utility.multVecMatrix(new SFVec3f(3,0,0)).x!==5||"
         "utility.inverse()[3][0]!==-2)throw new Error(&apos;matrix utility&apos;);"
-        "indices=new MFInt32(0,1,2,0,-1); points=value; "
+        "indices=new MFInt32(0,1,2,3,0,-1); points=value; "
         "matrix=new SFMatrix4d(); matrix[3]=1.0000000000000002; "
         "var pic=new SFImage(); pic.width=1; pic.height=1; pic.comp=4; "
         "pictures=new MFImage(pic); pictures[0].array[0]=0xff00ff80; "
@@ -6916,11 +7002,14 @@ static void test_script_typed_geometry(void **state)
     }
     size_t diagnostic_count;
     const sulfur_x3d_document_diagnostic *diagnostics = sulfur_x3d_runtime_diagnostics(runtime,&diagnostic_count,NULL,NULL);
-    assert_int_equal(diagnostic_count,1);
-    assert_int_equal(diagnostics[0].kind,SULFUR_X3D_DIAGNOSTIC_RUNTIME_UPDATE);
-    assert_int_equal(diagnostics[0].occurrences,2);
-    assert_string_equal(diagnostics[0].def,"Faces");
-    assert_string_equal(diagnostics[0].field,"set_coordIndex");
+    assert_int_equal(diagnostic_count,2);
+    assert_int_equal(diagnostics[0].kind,SULFUR_X3D_DIAGNOSTIC_FIELD);
+    assert_true(diagnostics[0].recovered);
+    assert_string_equal(diagnostics[0].field,"coordIndex");
+    assert_int_equal(diagnostics[1].kind,SULFUR_X3D_DIAGNOSTIC_RUNTIME_UPDATE);
+    assert_int_equal(diagnostics[1].occurrences,2);
+    assert_string_equal(diagnostics[1].def,"Faces");
+    assert_string_equal(diagnostics[1].field,"set_coordIndex");
     assert_ptr_equal(sulfur_scene_instance_mesh_resource(instance,mesh,NULL),rendered);
     sulfur_x3d_runtime_shutdown_scripts(runtime);
     drain_scripts(runtime,4);
@@ -7281,7 +7370,7 @@ int main(int argc, char **argv)
         cmocka_unit_test(test_script_inline_lifecycle), cmocka_unit_test(test_script_typed_geometry),
         cmocka_unit_test(test_pointing_sensors), cmocka_unit_test(test_spatial_drag_routes),
         cmocka_unit_test(test_key_and_string_sensors), cmocka_unit_test(test_environmental_sensors),
-        cmocka_unit_test(test_geometry_routes),
+        cmocka_unit_test(test_geometry_routes), cmocka_unit_test(test_toggle_and_traditional_material_routes),
         cmocka_unit_test(test_inline_routes), cmocka_unit_test(test_inline_sensor_scopes),
         cmocka_unit_test(test_x3d_runtime_grouping), cmocka_unit_test(test_x3d_runtime_inline_jobs),
         cmocka_unit_test(test_x3d_runtime_inline_limits),

@@ -35,4 +35,13 @@ static inline bool sulfur_example_frame_options(int argc, char **argv, uint32_t 
     return argc == 3 && strcmp(argv[1], "--frames") == 0 && sulfur_example_parse_frames(argv[2], frames);
 }
 
+static inline uint64_t sulfur_example_framebuffer_hash(uint64_t hash, const uint8_t *rgba, size_t bytes)
+{
+    for (size_t i = 0; i < bytes; i += 4) {
+        const uint32_t pixel = (uint32_t)rgba[i] << 16 | (uint32_t)rgba[i + 1] << 8 | rgba[i + 2];
+        hash = (hash ^ pixel) * UINT64_C(1099511628211);
+    }
+    return hash;
+}
+
 #endif

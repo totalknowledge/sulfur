@@ -1808,7 +1808,7 @@ static sulfur_status nurbs_from_document(struct conversion *conversion, const su
         if (texture != NULL) binding->texcoord = texture->id;
         mesh->solid = surface && x3d_internal_document_boolean(conversion, node, "solid");
         mesh->geometry_type = node->type;
-        if (status == SULFUR_STATUS_SUCCESS && surface && !trimmed && mesh->primitive != NULL) {
+        if (status == SULFUR_STATUS_SUCCESS && !trimmed && mesh->primitive != NULL) {
             struct x3d_nurbs_geometry *geometry = calloc(1,sizeof(*geometry));
             if (geometry == NULL) status = SULFUR_STATUS_ALLOCATION_FAILED;
             else {

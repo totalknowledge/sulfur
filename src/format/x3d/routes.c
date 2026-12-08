@@ -70,6 +70,7 @@ enum x3d_route_node_kind x3d_internal_route_node_kind(const sulfur_x3d_node *nod
     if (x3d_internal_audio_group_node(name)) return ROUTE_SOUND;
     if (x3d_internal_sensor_kind(name) != SENSOR_NONE) return ROUTE_SENSOR;
     if (strcmp(name,"BooleanFilter") == 0) return ROUTE_BOOLEAN_FILTER;
+    if (strcmp(name,"BooleanToggle") == 0) return ROUTE_BOOLEAN_TOGGLE;
     if (strcmp(name,"TimeTrigger") == 0) return ROUTE_TIME_TRIGGER;
     if (strcmp(name,"BooleanTrigger") == 0) return ROUTE_BOOLEAN_TRIGGER;
     if (strcmp(name,"IntegerTrigger") == 0) return ROUTE_INTEGER_TRIGGER;
@@ -122,7 +123,7 @@ bool x3d_internal_route_field_supported(enum x3d_route_node_kind kind, const sul
         return x3d_internal_token_in("addChildren removeChildren children visible axisOfRotation",name);
     case ROUTE_INLINE:
         return x3d_internal_token_in("load url autoRefresh autoRefreshTimeLimit",name);
-    case ROUTE_SENSOR: case ROUTE_BOOLEAN_FILTER: case ROUTE_TIME_TRIGGER:
+    case ROUTE_SENSOR: case ROUTE_BOOLEAN_FILTER: case ROUTE_BOOLEAN_TOGGLE: case ROUTE_TIME_TRIGGER:
     case ROUTE_BOOLEAN_TRIGGER: case ROUTE_INTEGER_TRIGGER: case ROUTE_INTEGER_SEQUENCE:
         return true;
     case ROUTE_TIMER:
@@ -144,7 +145,7 @@ bool x3d_internal_route_field_supported(enum x3d_route_node_kind kind, const sul
     case ROUTE_TRANSFORM:
         return x3d_internal_token_in("addChildren removeChildren children visible translation rotation center scale scaleOrientation motionsEnabled",name);
     case ROUTE_MATERIAL:
-        return x3d_internal_token_in("diffuseColor baseColor emissiveColor transparency shininess metallic roughness",name);
+        return x3d_internal_token_in("diffuseColor baseColor emissiveColor specularColor ambientIntensity transparency shininess metallic roughness",name);
     case ROUTE_LIGHT:
         return x3d_internal_token_in("color intensity on direction location",name);
     case ROUTE_IMAGE:
@@ -274,7 +275,10 @@ sulfur_status x3d_internal_prepare_route_field(struct conversion *conversion, co
             record->generated_mesh_index = binding->published.mesh == UINT32_MAX ? UINT32_MAX :
                 model->mesh_offset + binding->published.mesh;
         }
-        if (kind == ROUTE_INTEGER_TRIGGER) {
+        if (kind == ROUTE_BOOLEAN_TOGGLE) {
+            const sulfur_x3d_field *toggle = sulfur_x3d_find_field(scope->document, source->id, "toggle");
+            record->toggle = toggle != NULL && toggle->value.boolean;
+        } else if (kind == ROUTE_INTEGER_TRIGGER) {
             const sulfur_x3d_field *key = sulfur_x3d_find_field(scope->document,source->id,"integerKey");
             record->integer_key = key != NULL ? key->value.integers[0] : -1;
         } else if (kind == ROUTE_INTEGER_SEQUENCE) {
@@ -955,6 +959,16 @@ sulfur_status x3d_internal_receive_route(const sulfur_event_delivery *delivery,v
             status = x3d_internal_emit_route_field(runtime,index,values[0] != 0 ? "inputTrue" : "inputFalse",delivery->timestamp,payload);
             if (status == SULFUR_STATUS_SUCCESS) status = x3d_internal_emit_route_field(runtime,index,"inputNegate",delivery->timestamp,
                 &(const struct x3d_event_value){.count = 1,.scalar = {values[0] == 0}});
+            break;
+        case ROUTE_BOOLEAN_TOGGLE:
+            status = SULFUR_STATUS_SUCCESS;
+            if (strcmp(name, "toggle") == 0) {
+                runtime->nodes[index].toggle = values[0] != 0;
+            } else if (values[0] != 0) {
+                runtime->nodes[index].toggle = !runtime->nodes[index].toggle;
+                status = x3d_internal_emit_route_field(runtime, index, "toggle", delivery->timestamp,
+                    &(const struct x3d_event_value){.count = 1, .scalar = {runtime->nodes[index].toggle}});
+            }
             break;
         case ROUTE_TIME_TRIGGER:
             status = x3d_internal_emit_route_field(runtime,index,"triggerTime",delivery->timestamp,

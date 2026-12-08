@@ -391,7 +391,7 @@ sulfur_status x3d_internal_create_runtime(const sulfur_x3d *model,sulfur_scene_i
         const sulfur_scene_node *definition = sulfur_scene_get_definition(model->scene,node->definition-mapping.definition);
         struct x3d_runtime_node *state = &runtime->nodes[i];
         *state = (struct x3d_runtime_node){.transform = node->transform,.texture = node->texture,.sensor = UINT32_MAX,
-            .integer_key = node->integer_key,.script_loading_enabled = node->script_load,
+            .integer_key = node->integer_key,.toggle = node->toggle,.script_loading_enabled = node->script_load,
             .visible = node->visible,.rotation_baseline = node->transform.rotation,
             .occurrence = sulfur_scene_next_occurrence(sulfur_scene_instance_get_asset(instance),node->definition,UINT32_MAX)};
         if (definition != NULL) {

@@ -308,7 +308,7 @@ static sulfur_status triangulate(const void *input, uint32_t count, bool single,
         offsets = fmax(offsets, magnitude(sulfur_vec3d_sub(point, origin)));
         coordinates = fmax(coordinates, magnitude(point));
     }
-    if (options->remove_closing_vertex && count > 3 && equal(origin, point_at(input, count - 1U, single))) {
+    while (options->remove_closing_vertex && count > 3 && equal(origin, point_at(input, count - 1U, single))) {
         --count;
         result->removed_closing_vertex = true;
     }

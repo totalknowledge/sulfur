@@ -153,6 +153,11 @@ static void test_polygon_policies(void **state)
         corners |= 1U << indices[i];
     }
     assert_int_equal(corners, 31);
+    const sulfur_vec3d closed_twice[] = {{0, 0, 0}, {2, 0, 0}, {0, 2, 0}, {0, 0, 0}, {0, 0, 0}};
+    assert_int_equal(sulfur_polygon_triangulate_3d_ex_f64(closed_twice, 5, &options, indices, 12, &result),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(result.index_count, 3);
+    assert_true(result.removed_closing_vertex);
 
     for (int exponent = -450; exponent <= 450; exponent += 900) {
         const double unit = ldexp(1.0, exponent);

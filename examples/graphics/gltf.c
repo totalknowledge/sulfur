@@ -169,6 +169,7 @@ typedef struct gallery {
 
     size_t selected_model;
     size_t selected_variant;
+    size_t scene_selection;
     size_t active_scene;
     size_t shown_model;
     size_t shown_variant;
@@ -755,7 +756,7 @@ static void start_model_load(gallery *state, bool fetch_catalog, bool bypass_cac
     job->direct_mode = state->direct_mode;
     job->selected_model = state->selected_model;
     job->selected_variant = state->selected_variant;
-    job->scene_selection = state->active_scene != 0U ? state->active_scene + 1U : 0U;
+    job->scene_selection = state->scene_selection;
     snprintf(job->catalog_url, sizeof(job->catalog_url), "%s",
         state->catalog_url[0] != '\0' ? state->catalog_url : GLTF_SAMPLE_ASSETS_INDEX_URL);
     snprintf(job->model_query, sizeof(job->model_query), "%s", state->initial_model_query);
@@ -776,14 +777,15 @@ static void start_model_load(gallery *state, bool fetch_catalog, bool bypass_cac
     state->load = job;
 }
 
-static void select_model(gallery *state, size_t model, size_t variant, size_t scene_index, bool refresh)
+static void select_model(gallery *state, size_t model, size_t variant, size_t scene_selection, bool refresh)
 {
     state->scene_current = false;
     state->movement = state->drag = 0U;
     state->pointer_in_scene = false;
     state->selected_model = model;
     state->selected_variant = variant;
-    state->active_scene = scene_index;
+    state->scene_selection = scene_selection;
+    state->active_scene = scene_selection != 0U ? scene_selection - 1U : 0U;
     state->inspect = false;
     const bool need_catalog = !state->direct_mode && (!state->catalog_fetch_attempted || refresh);
     if (need_catalog) {
@@ -876,13 +878,25 @@ static void switch_gltf_scene(gallery *state)
         return;
     }
     const size_t next = (state->active_scene + 1U) % state->shown_remote->metadata.scene_count;
-    const sulfur_status status = gltf_remote_reopen_scene(state->shown_remote, next + 1U);
-    if (status == SULFUR_STATUS_SUCCESS && state->shown_remote->document != NULL) {
-        (void)activate_scene_document(state, state->shown_remote, true);
+    gltf_remote_scene *remote = state->shown_remote;
+    sulfur_scene_document *previous_document = remote->document;
+    const size_t previous_selection = remote->scene_selection;
+    const char *previous_label = remote->label;
+    remote->document = NULL;
+    const sulfur_status status = gltf_remote_reopen_scene(remote, next + 1U);
+    if (status == SULFUR_STATUS_SUCCESS && activate_scene_document(state, remote, true)) {
+        sulfur_scene_document_destroy(previous_document);
+        state->scene_selection = next + 1U;
     } else {
-        const char *reason = state->shown_remote->diagnostic.reason[0] != '\0' ?
-            state->shown_remote->diagnostic.reason : sulfur_status_string(status);
-        note(state, true, "Scene %zu switch failed · %s", next + 1U, reason);
+        sulfur_scene_document_destroy(remote->document);
+        remote->document = previous_document;
+        remote->scene_selection = previous_selection;
+        remote->label = previous_label;
+        if (status != SULFUR_STATUS_SUCCESS) {
+            const char *reason = remote->diagnostic.reason[0] != '\0' ?
+                remote->diagnostic.reason : sulfur_status_string(status);
+            note(state, true, "Scene %zu switch failed · %s", next + 1U, reason);
+        }
     }
 }
 
@@ -1214,7 +1228,7 @@ static sulfur_event_flow on_ui_event(const void *payload, void *user)
             update_button_labels(state);
             break;
         case BTN_REFRESH:
-            select_model(state, state->selected_model, state->selected_variant, state->active_scene, true);
+            select_model(state, state->selected_model, state->selected_variant, state->active_scene + 1U, true);
             break;
         case BTN_SCENE:
             switch_gltf_scene(state);
@@ -1378,7 +1392,7 @@ static sulfur_event_flow on_input_event(const void *payload, void *user)
             }
             return SULFUR_EVENT_STOP;
         case KEY_F5:
-            select_model(state, state->selected_model, state->selected_variant, state->active_scene, true);
+            select_model(state, state->selected_model, state->selected_variant, state->active_scene + 1U, true);
             return SULFUR_EVENT_STOP;
         case KEY_F:
             cycle_format_variant(state);
@@ -2205,7 +2219,7 @@ static sulfur_status sync_layout_bounds(gallery *state, const sulfur_window_info
     return status;
 }
 
-static int run_headless(gallery *state, uint32_t limit)
+static int run_headless(gallery *state, uint32_t limit, bool exercise)
 {
     const uint32_t width = 1180U, height = 740U;
     state->scene_bounds = (sulfur_window_rect){0, 0, width, height};
@@ -2244,20 +2258,51 @@ static int run_headless(gallery *state, uint32_t limit)
             (void)gltf_catalog_model_url(&state->catalog, state->selected_model, state->selected_variant,
                 target_url, sizeof(target_url));
         }
-        status = gltf_remote_open(&remote, target_url, state->active_scene != 0U ? state->active_scene + 1U : 0U);
+        status = gltf_remote_open(&remote, target_url, state->scene_selection);
         if (status != SULFUR_STATUS_SUCCESS) {
-            fprintf(stderr, "glTF headless load failed: %s (%s)\n",
-                remote.diagnostic.reason[0] != '\0' ? remote.diagnostic.reason : sulfur_status_string(status),
-                target_url);
+            const sulfur_scene_document_diagnostic *diag = &remote.diagnostic;
+            fprintf(stderr, "glTF headless load failed: %s (%s) [%s%s%s]\n",
+                diag->reason[0] != '\0' ? diag->reason : sulfur_status_string(status),
+                diag->source[0] != '\0' ? diag->source : target_url, diagnostic_kind_name(diag->kind),
+                diag->subject[0] != '\0' ? " · " : "", diag->subject);
         }
     }
     if (status == SULFUR_STATUS_SUCCESS && !activate_scene_document(state, &remote, false)) {
         status = SULFUR_STATUS_INVALID_ARGUMENT;
     }
     const uint32_t total = limit != 0U ? limit : 1U;
-    uint32_t rendered = 0U;
-    for (uint32_t f = 0; f < total && status == SULFUR_STATUS_SUCCESS; ++f) {
-        if (f != 0U && animation_active(state) && state->document_runtime != NULL) {
+    const sulfur_scene_asset *asset = state->instance != NULL ? sulfur_scene_instance_get_asset(state->instance) : NULL;
+    const uint64_t clip_frames = exercise && asset != NULL ? (uint64_t)asset->clip_count * 3U : 0U;
+    const uint32_t variants = exercise && asset != NULL ? asset->material_variant_count : 0U;
+    const uint32_t cameras = exercise && state->camera_count > 1U ? state->camera_count : 0U;
+    const size_t pixel_bytes = (size_t)width * height * 4U;
+    uint8_t *pixels = NULL;
+    uint64_t pixels_hash = UINT64_C(14695981039346656037), rendered = 0U, draws = 0U;
+    if (exercise && status == SULFUR_STATUS_SUCCESS) {
+        pixels = malloc(pixel_bytes);
+        if (pixels == NULL) {
+            status = SULFUR_STATUS_ALLOCATION_FAILED;
+        }
+    }
+    for (uint64_t f = 0; f < total + clip_frames + variants + cameras && status == SULFUR_STATUS_SUCCESS; ++f) {
+        if (f >= total) {
+            const uint64_t index = f - total;
+            if (index < clip_frames) {
+                const uint32_t clip_index = (uint32_t)(index / 3U);
+                const sulfur_animation_clip *clip = &asset->clips[clip_index];
+                const sulfur_animation_playback sample = {
+                    .time = clip->start + (clip->end - clip->start) * (double)(index % 3U) * .5,
+                    .paused = true,
+                };
+                status = sulfur_scene_document_runtime_play_animation(state->document_runtime, clip_index, &sample);
+            } else if (index < clip_frames + variants) {
+                status = sulfur_scene_instance_set_material_variant(state->instance, (uint32_t)(index - clip_frames));
+            } else {
+                status = sulfur_scene_document_runtime_select_viewpoint(state->document_runtime,
+                    (uint32_t)(index - clip_frames - variants), viewport_aspect(state), state->runtime_now);
+            }
+        }
+        if (f != 0U && status == SULFUR_STATUS_SUCCESS && (exercise || animation_active(state))) {
             state->runtime_now += 1.0 / 60.0;
             status = sulfur_scene_document_runtime_step(state->document_runtime, state->runtime_now,
                 (float)width / (float)height);
@@ -2275,9 +2320,25 @@ static int run_headless(gallery *state, uint32_t limit)
         }
         if (status == SULFUR_STATUS_SUCCESS) {
             ++rendered;
+            if (pixels != NULL) {
+                draws += state->mesh_draw_calls;
+                status = sulfur_graphics_target_read_rgba8(offscreen, pixels, pixel_bytes);
+                if (status == SULFUR_STATUS_SUCCESS) {
+                    pixels_hash = sulfur_example_framebuffer_hash(pixels_hash, pixels, pixel_bytes);
+                }
+            }
         }
     }
-    (void)release_scene(state);
+    if (exercise && status == SULFUR_STATUS_SUCCESS) {
+        printf("glTF exercise scene %zu/%zu · %" PRIu64 " clip samples · %u variants · %u cameras · "
+            "%" PRIu64 " mesh draws · framebuffer checksum %016" PRIx64 "\n",
+            state->active_scene + 1U, remote.metadata.scene_count, clip_frames, variants, cameras, draws, pixels_hash);
+    }
+    free(pixels);
+    const sulfur_status released = release_scene(state);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = released;
+    }
     gltf_remote_close(&remote);
     destroy_environments(state);
     sulfur_graphics_target_destroy(offscreen);
@@ -2292,14 +2353,14 @@ static int run_headless(gallery *state, uint32_t limit)
         fprintf(stderr, "glTF gallery headless failed: %s\n", sulfur_status_string(status));
         return 1;
     }
-    printf("Rendered %u glTF frames offscreen\n", rendered);
+    printf("Rendered %" PRIu64 " glTF frames offscreen\n", rendered);
     return 0;
 }
 
 static void print_usage(void)
 {
     fputs("Usage: gltf [--model N|NAME] [--scene N] [--format VARIANT] [--url URL | --file PATH]\n"
-          "            [--catalog URL|PATH] [--frames N] [--once] [--window] [--headless] [--help]\n",
+          "            [--catalog URL|PATH] [--frames N] [--once] [--window] [--headless [--exercise]] [--help]\n",
           stderr);
 }
 
@@ -2323,7 +2384,7 @@ int main(int argc, char **argv)
     uint32_t limit = 0U;
     uint32_t model_index = 0U;
     uint32_t scene_index = 0U;
-    bool headless = false;
+    bool headless = false, exercise = false;
 
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--help") == 0) {
@@ -2334,6 +2395,8 @@ int main(int argc, char **argv)
             continue;
         } else if (strcmp(argv[i], "--headless") == 0) {
             headless = true;
+        } else if (strcmp(argv[i], "--exercise") == 0) {
+            exercise = true;
         } else if (strcmp(argv[i], "--once") == 0) {
             limit = 1U;
         } else if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc &&
@@ -2365,18 +2428,21 @@ int main(int argc, char **argv)
         }
     }
 
+    if (exercise && !headless) {
+        print_usage();
+        gltf_catalog_destroy(&state.catalog);
+        return 2;
+    }
     if (model_index > 0U && (size_t)(model_index - 1U) < state.catalog.count) {
         state.selected_model = (size_t)(model_index - 1U);
     }
-    if (scene_index > 0U) {
-        state.active_scene = (size_t)(scene_index - 1U);
-    }
+    state.scene_selection = scene_index;
     if (!state.direct_mode && state.selected_model < state.catalog.count) {
         state.selected_variant = gltf_catalog_find_variant(
             &state.catalog.entries[state.selected_model], state.preferred_format);
     }
     if (headless) {
-        return run_headless(&state, limit);
+        return run_headless(&state, limit, exercise);
     }
 
     sulfur_event_context *events = NULL;
@@ -2463,7 +2529,7 @@ int main(int argc, char **argv)
     STEP(setup_layout(&state, pane));
     STEP(sync_layout_bounds(&state, &info));
     if (status == SULFUR_STATUS_SUCCESS) {
-        select_model(&state, state.selected_model, state.selected_variant, state.active_scene, false);
+        select_model(&state, state.selected_model, state.selected_variant, state.scene_selection, false);
     }
 
     uint32_t frames = 0U;

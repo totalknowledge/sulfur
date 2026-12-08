@@ -1750,6 +1750,26 @@ static void test_animation_pointer_validation(void **state)
     sulfur_gltf_document_destroy(document);
 }
 
+static void test_khr_meshopt_buffer(void **state)
+{
+    (void)state;
+    const char json[] = "{\"asset\":{\"version\":\"2.0\"},"
+        "\"extensionsUsed\":[\"KHR_meshopt_compression\"],\"extensionsRequired\":[\"KHR_meshopt_compression\"],"
+        "\"buffers\":[{\"uri\":\"data:application/octet-stream;base64,oaoAAAAAAAAAAAAAAAAAAAAAAAAAAACgPwA=\","
+        "\"byteLength\":26},{\"byteLength\":4}],"
+        "\"bufferViews\":[{\"buffer\":1,\"byteLength\":4,\"extensions\":{\"KHR_meshopt_compression\":{"
+        "\"buffer\":0,\"byteLength\":26,\"byteStride\":4,\"count\":1,\"mode\":\"ATTRIBUTES\"}}}],"
+        "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":1,\"type\":\"SCALAR\"}]}";
+    sulfur_gltf_document *document = NULL;
+    sulfur_gltf_diagnostic diagnostic;
+    assert_int_equal(load(json, NULL, &diagnostic, &document), SUCCESS);
+    assert_int_equal(sulfur_gltf_document_validate(document, &diagnostic), SUCCESS);
+    float value;
+    assert_int_equal(sulfur_gltf_accessor_read_f32(document, 0, 0, 1, &value, 1), SUCCESS);
+    assert_float_equal(value, 1.25f, 0.f);
+    sulfur_gltf_document_destroy(document);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {cmocka_unit_test(test_asset), cmocka_unit_test(test_asset_transfer_budget), cmocka_unit_test(test_asset_url_alternatives), cmocka_unit_test(test_resolver),
@@ -1762,6 +1782,7 @@ int main(void)
         cmocka_unit_test(test_optical_materials),
         cmocka_unit_test(test_webp_texture_sources),
         cmocka_unit_test(test_basis_texture_sources),
+        cmocka_unit_test(test_khr_meshopt_buffer),
         cmocka_unit_test(test_draco_geometry),
         cmocka_unit_test(test_animation_pointers),
         cmocka_unit_test(test_animation_pointer_validation)};

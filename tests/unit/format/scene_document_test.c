@@ -890,6 +890,16 @@ static void test_failures(void **state)
     assert_int_not_equal(diagnostic.kind, SULFUR_SCENE_DOCUMENT_DIAGNOSTIC_NONE);
     assert_true(diagnostic.reason[0] != '\0');
 
+    const char over_budget[] = "{\"asset\":{\"version\":\"2.0\"},"
+        "\"buffers\":[{\"uri\":\"data:application/octet-stream;base64,AAAAAAAAAAA=\",\"byteLength\":8}]}";
+    const sulfur_gltf_config gltf_limits = {.limits.max_resource_bytes = 4};
+    const sulfur_model_config model_limits = {.gltf = &gltf_limits};
+    const sulfur_scene_document_config bounded = {.model = &model_limits};
+    assert_int_equal(sulfur_scene_document_load_memory(over_budget, sizeof(over_budget) - 1U, "budget.gltf",
+        &bounded, &diagnostic, &document), SULFUR_STATUS_INVALID_RANGE);
+    assert_int_equal(diagnostic.kind, SULFUR_SCENE_DOCUMENT_DIAGNOSTIC_LIMIT);
+    assert_string_equal(diagnostic.subject, "buffers");
+
     const sulfur_scene_document_config forced = {.format = SULFUR_SCENE_DOCUMENT_OBJ};
     assert_int_not_equal(sulfur_scene_document_load_memory(x3d_scene, sizeof(x3d_scene) - 1U, NULL, &forced, &diagnostic,
         &document), SUCCESS);

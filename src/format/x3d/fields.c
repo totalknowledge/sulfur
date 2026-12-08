@@ -582,6 +582,7 @@ static const node_type node_types[] = {
     NODE(TransformSensor, children, ENVIRONMENT_SENSOR, SENSOR_POSE, IO(targetObject, SFNODE)),
     NODE(BooleanFilter, children, INPUT(set_boolean, SFBOOL), OUTPUT(inputTrue, SFBOOL), OUTPUT(inputFalse, SFBOOL),
         OUTPUT(inputNegate, SFBOOL)),
+    NODE(BooleanToggle, children, INPUT(set_boolean, SFBOOL), IO(toggle, SFBOOL)),
     NODE(TimeTrigger, children, INPUT(set_boolean, SFBOOL), OUTPUT(triggerTime, SFTIME)),
     NODE(BooleanTrigger, children, INPUT(set_triggerTime, SFTIME), OUTPUT(triggerTrue, SFBOOL)),
     NODE(IntegerTrigger, children, INPUT(set_boolean, SFBOOL), IO(integerKey, SFINT32), OUTPUT(triggerValue, SFINT32)),

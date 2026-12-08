@@ -393,7 +393,11 @@ static void render_animated_glb(void)
         sulfur_graphics_scene_stats stats;
         assert(sulfur_graphics_scene_renderer_get_stats(renderer, &stats) == SULFUR_STATUS_SUCCESS);
         assert(stats.draw_sections == 1 && stats.deformers == 2);
+        assert(sulfur_graphics_scene_renderer_destroy(renderer) == SULFUR_STATUS_RESOURCE_BUSY);
         assert(sulfur_graphics_end(target) == SULFUR_STATUS_SUCCESS);
+        if (i == 1) {
+            assert(sulfur_graphics_scene_renderer_destroy(renderer) == SULFUR_STATUS_SUCCESS);
+        }
         assert(sulfur_graphics_target_read_rgba8(target, i == 0 ? cpu : gpu, sizeof(cpu)) == SULFUR_STATUS_SUCCESS);
     }
     unsigned visible = 0;
@@ -406,7 +410,6 @@ static void render_animated_glb(void)
         fprintf(stderr, "Animated GLB pixels: %u visible, comparison %d\n", visible, memcmp(cpu, gpu, sizeof(cpu)));
     }
     assert(visible > 50 && memcmp(cpu, gpu, sizeof(cpu)) == 0);
-    assert(sulfur_graphics_scene_renderer_destroy(renderer) == SULFUR_STATUS_SUCCESS);
     sulfur_graphics_target_destroy(target);
     sulfur_scene_instance_destroy(pose);
     assert(sulfur_graphics_context_destroy(context) == SULFUR_STATUS_SUCCESS);

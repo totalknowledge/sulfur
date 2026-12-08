@@ -293,7 +293,7 @@ bool x3d_internal_hanim_transform(const char *type)
 
 bool x3d_internal_event_utility(const char *type)
 {
-    return x3d_internal_token_in("BooleanFilter TimeTrigger BooleanTrigger IntegerTrigger IntegerSequencer", type);
+    return x3d_internal_token_in("BooleanFilter BooleanToggle TimeTrigger BooleanTrigger IntegerTrigger IntegerSequencer", type);
 }
 
 sulfur_status x3d_internal_spatial_definition(struct conversion *conversion, const sulfur_x3d_node *source,

@@ -319,14 +319,15 @@ static sulfur_status destroy_occurrence(sulfur_graphics_scene_renderer *renderer
     sulfur_status result = SULFUR_STATUS_SUCCESS;
     if (item->deformer != NULL) {
         const sulfur_status status = sulfur_graphics_mesh_deformer_destroy(item->deformer);
-        if (status != SULFUR_STATUS_SUCCESS) return status;
+        if (status != SULFUR_STATUS_SUCCESS && status != SULFUR_STATUS_DEVICE_LOST) return status;
+        result = status;
         --renderer->stats.deformers;
         item->deformer = NULL;
     }
     if (item->variant != NULL) {
         const sulfur_status status = sulfur_graphics_mesh_destroy(item->variant);
         if (status != SULFUR_STATUS_SUCCESS && status != SULFUR_STATUS_DEVICE_LOST) return status;
-        result = status;
+        if (status != SULFUR_STATUS_SUCCESS) result = status;
         --renderer->stats.material_variants;
         item->variant = NULL;
     }

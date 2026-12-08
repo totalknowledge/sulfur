@@ -18,6 +18,7 @@ enum {
 
 static const char *const supported_extensions[] = {
     "KHR_mesh_quantization",
+    "KHR_meshopt_compression",
     "EXT_meshopt_compression",
     "EXT_mesh_gpu_instancing",
     "EXT_texture_webp",
@@ -818,6 +819,12 @@ sulfur_status gltf_catalog_parse_json(const char *json, size_t size, const char 
     return SULFUR_STATUS_SUCCESS;
 }
 
+static bool is_remote_url(const char *location)
+{
+    return location != NULL && (strncasecmp(location, "https:", 6U) == 0 ||
+        strncasecmp(location, "http:", 5U) == 0 || strncmp(location, "//", 2U) == 0);
+}
+
 sulfur_status gltf_catalog_fetch(const sulfur_http_config *http, const char *index_url,
     bool (*cancelled)(void *), void *cancel_user, gltf_catalog *catalog, char diagnostic[256])
 {
@@ -829,7 +836,8 @@ sulfur_status gltf_catalog_fetch(const sulfur_http_config *http, const char *ind
     }
     const char *target = index_url != NULL && index_url[0] != '\0' ? index_url : GLTF_SAMPLE_ASSETS_INDEX_URL;
     const sulfur_asset_load_options options = {
-        .http = http, .cancelled = cancelled, .cancel_user = cancel_user, .max_duration_ms = 15000,
+        .http = is_remote_url(target) ? http : NULL,
+        .cancelled = cancelled, .cancel_user = cancel_user, .max_duration_ms = 15000,
     };
     sulfur_asset_resource resource = {0};
     sulfur_asset_location location = {0};
@@ -1417,7 +1425,7 @@ static sulfur_status resolve_gallery_asset(const char *source, const char *refer
         return SULFUR_STATUS_SUCCESS;
     }
     const sulfur_asset_load_options options = {
-        .http = &scene->http,
+        .http = is_remote_url(source) || is_remote_url(reference) ? &scene->http : NULL,
         .cancelled = remote_cancelled,
         .cancel_user = scene,
     };
@@ -1464,12 +1472,6 @@ static sulfur_status resolve_gallery_asset(const char *source, const char *refer
     *resource = fetched;
     *location = fetched_loc;
     return SULFUR_STATUS_SUCCESS;
-}
-
-static bool is_remote_url(const char *location)
-{
-    return location != NULL && (strncasecmp(location, "https://", 8U) == 0 ||
-        strncasecmp(location, "http://", 7U) == 0);
 }
 
 static sulfur_status load_document_from_root(gltf_remote_scene *job, size_t scene_selection)
@@ -1536,7 +1538,7 @@ sulfur_status gltf_remote_open(gltf_remote_scene *job, const char *location, siz
     job->deadline_ms = started != 0U ? started + LOAD_DEADLINE_MS : 0U;
 
     const sulfur_asset_load_options options = {
-        .http = &job->http,
+        .http = is_remote_url(location) ? &job->http : NULL,
         .cancelled = remote_cancelled,
         .cancel_user = job,
     };

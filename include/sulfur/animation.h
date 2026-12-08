@@ -131,6 +131,7 @@ typedef enum sulfur_animation_appearance_property {
     SULFUR_ANIMATION_LIGHT_OUTER_CONE,
     SULFUR_ANIMATION_MATERIAL_BASE_COLOR,
     SULFUR_ANIMATION_MATERIAL_NORMALIZED_SHININESS,
+    SULFUR_ANIMATION_MATERIAL_AMBIENT_INTENSITY,
 } sulfur_animation_appearance_property;
 
 sulfur_status sulfur_animation_apply_material_value(sulfur_mesh_material *material,

@@ -264,6 +264,48 @@ static int x3d_network(int argc, char **argv, const char *runfiles)
     return 0;
 }
 
+static bool gltf_exercise(char *demo)
+{
+    char path[] = "/tmp/sulfur-gltf-exercise-XXXXXX";
+    const int fd = mkstemp(path);
+    if (fd < 0) {
+        return false;
+    }
+    FILE *fixture = fdopen(fd, "w");
+    if (fixture == NULL) {
+        close(fd);
+        unlink(path);
+        return false;
+    }
+    const bool written = fputs("{\"asset\":{\"version\":\"2.0\"},"
+        "\"accessors\":[{\"count\":1,\"componentType\":5126,\"type\":\"VEC3\",\"min\":[0,0,0],\"max\":[0,0,0]}],"
+        "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"mode\":0}]}],"
+        "\"nodes\":[{\"mesh\":0}],\"scenes\":[{\"nodes\":[0]},{}],\"scene\":1}", fixture) >= 0;
+    bool success = fclose(fixture) == 0 && written;
+    FILE *trace = tmpfile();
+    if (success && trace != NULL) {
+        char *args[] = {demo, "--headless", "--exercise", "--file", path, "--scene", "1", "--frames", "2", NULL};
+        success = case_exit_status(demo, args, trace, STDOUT_FILENO) == 0;
+        rewind(trace);
+        char line[4096];
+        bool matched = false;
+        while (fgets(line, sizeof(line), trace) != NULL) {
+            matched |= strstr(line, "glTF exercise scene 1/2 · 0 clip samples · 0 variants · 0 cameras · "
+                "2 mesh draws · framebuffer checksum") != NULL;
+        }
+        success &= matched;
+        if (!success) {
+            print_diagnostics(trace);
+        }
+    } else {
+        success = false;
+    }
+    if (trace != NULL) {
+        fclose(trace);
+    }
+    return unlink(path) == 0 && success;
+}
+
 static int gltf_network(int argc, char **argv, const char *runfiles)
 {
     const char *display = getenv("SULFUR_TEST_WAYLAND_DISPLAY");
@@ -273,6 +315,10 @@ static int gltf_network(int argc, char **argv, const char *runfiles)
     char demo[PATH_MAX];
     if (argc != 3 || !example_path(runfiles, argv[2], demo) || !native_environment(display)) {
         fputs("glTF network integration needs a Wayland display.\n", stderr);
+        return 1;
+    }
+    if (!gltf_exercise(demo)) {
+        fputs("glTF headless scene selection and framebuffer check failed.\n", stderr);
         return 1;
     }
     const char *const models[] = {"DamagedHelmet", "BoxAnimated", "MaterialsVariantsShoe"};
