@@ -1,161 +1,95 @@
-# User Interface Subsystem
+# UI Controls, Pane Layout, Decorations, and Scrolling
 
-**Umbrella Header**: `<sulfur/ui.h>`
-**Component Headers** — `<sulfur/ui/{control,style,theme,button,checkbox,slider,modal,dropdown,pane_decorations}.h>`
-**Build** — `//:sulfur_ui` or SDK `sulfur-ui`. Add Window for native presentation.
+Prefer Sulfur's declarative pane layout (`sulfur_pane`) and built-in Vulkan UI controls (`<sulfur/ui.h>`) before drawing manual 2D quads or custom hit testing. Never introduce GTK, Qt, Dear ImGui, Nuklear, or HTML/CSS webviews when Sulfur UI meets the need.
 
-Never introduce GTK, Qt, Dear ImGui, Nuklear, or HTML/CSS webviews when Sulfur UI controls satisfy the requirement.
+## Targets, Packages, and Headers
 
-UI provides buttons, checkboxes, sliders, and pane-based modals. Controls share
-`sulfur_ui_control` for bounds, hit testing, focus, content and accessibility.
-Panes provide row and column layout and scroll viewports.
+| Capability | Bazel Target | SDK Package | Public Headers |
+| --- | --- | --- | --- |
+| UI Context, Controls, Modals, Collections, Decorations | `//:sulfur_ui` | `sulfur-ui` | `<sulfur/ui.h>`, `<sulfur/ui/{control,style,theme,button,checkbox,selection_group,radio_button,switch,slider,dropdown,modal,pane_decorations,collection,progress}.h>` |
+| Virtual Panes, Row/Column Layout & Scrolling (no Wayland) | `//:sulfur_pane` | `sulfur-pane` | `<sulfur/window.h>` *(pane APIs live in `<sulfur/window.h>`; there is no separate `<sulfur/pane.h>` header)* |
+| Native Wayland Window Presentation (optional) | `//:sulfur_window` | `sulfur-window` | `<sulfur/window.h>` |
 
-## Use generic control artwork
+UI can render into any offscreen target or virtual pane without initializing Wayland windowing. Add `//:sulfur_window` only when presenting a native desktop window (see [graphics.md](graphics.md)).
 
-Load `sulfur_visual` with `sulfur_visual_load` or `sulfur_visual_load_memory` from `<sulfur/format.h>`. Use `<sulfur/ui/control.h>` and `//:sulfur_ui` or SDK `sulfur-ui`. UI can render into existing targets and virtual panes. Add native Window only when presenting a native window.
+## 1. High-Level API: UI Context & Pane Layout
 
-- `sulfur_ui_control_set_icon(control, visual, width, height)` accepts raster or SVG artwork. Passing zero for both dimensions requests intrinsic size, and a null visual with zero dimensions clears the icon.
-- `sulfur_ui_control_set_skin(control, &artwork, visual)` selects a layer and appearance on controls supporting that layer. Use `sulfur_ui_control_set_skin_file` for an owned skin loaded directly from a location and `sulfur_ui_control_set_skin_memory` for self-contained bytes. These operations accept raster and SVG. Element IDs require SVG, which also supports vector hit testing where the control provides it.
-- Keep a visual passed into the borrowed icon or skin setters alive until replacement or control destruction. For a skin the simplest owned pattern is `sulfur_ui_control_set_skin_file(control, &artwork, "theme://controls/toggle.svg")` once the `theme` provider is registered. Use the ordinary SVG-specific operations when working directly with an SVG document or its elements.
-
-```c
-#include <sulfur/ui/control.h>
-
-sulfur_status set_control_artwork(sulfur_ui_control *control,
-    const sulfur_ui_artwork *appearance, const char *location)
-{
-    return sulfur_ui_control_set_skin_file(control, appearance, location);
-}
-```
-
-The [UI rendering test](../../../../tests/integration/ui/selection_render_test.c) exercises raster icons, raster and SVG skins, intrinsic sizing and provider-backed artwork.
-
-## 1. UI Contexts, Input Routing, and Rendering (`<sulfur/ui.h>`)
-
+### UI Context Setup (`<sulfur/ui.h>`)
 ```c
 sulfur_ui_config cfg = {
     .events = events,           /* Required borrowed sulfur_event_context */
     .input = input,             /* Optional borrowed sulfur_input_context (auto-subscribes) */
-    .loop = loop,               /* Optional borrowed sulfur_event_loop (needed for button repeat) */
-    .graphics = gfx,            /* Optional borrowed sulfur_graphics_context (needed to render/SVG alpha hit) */
-    .context_id = 1U,           /* Nonzero application-chosen ID */
-    .window_id = win_info.id,   /* Filters multi-window input events (0 matches headless/zero window_id) */
-    .input_priority = 100,      /* Higher priority UI contexts intercept overlapping panes first */
+    .loop = loop,               /* Optional borrowed sulfur_event_loop (button repeat, modal timers, animations) */
+    .graphics = gfx,            /* Optional borrowed sulfur_graphics_context (rendering, SVG alpha hit test) */
+    .context_id = 1U,           /* Nonzero caller-chosen ID */
+    .window_id = win_info.id,   /* Filters multi-window input (0 for headless/virtual) */
+    .input_priority = 100,      /* Higher priority intercepts overlapping regions first */
     .origin_x = 0.0, .origin_y = 0.0,
     .width = win_info.logical_width, .height = win_info.logical_height,
-    .invalidate = on_ui_dirty,  /* Optional callback (e.g., sulfur_runtime_request_render) */
-    .invalidate_user = app_state,
+    .invalidate = on_ui_dirty,  /* e.g. sulfur_runtime_request_render */
+    .invalidate_user = app,
 };
 sulfur_ui_context *ui = NULL;
 sulfur_ui_context_create(&cfg, &ui);
 ```
-- **Region & Pane Integration**: One window can host multiple `sulfur_ui_context`s (e.g., one per direct, buffered, or virtual pane!). Update region/window mapping on resize via `sulfur_ui_set_region(ui, window_id, x, y, w, h)`. For virtual panes composited into a window, map coordinates or feed events explicitly with `sulfur_ui_handle_input(ui, &input_event, &handled)`.
-- **Rendering**: Inside an active Graphics frame, set a logical-pixel orthographic projection (`sulfur_graphics_set_orthographic(target, 0, logical_w, 0, logical_h)`) and call `sulfur_ui_render(ui, target, info.display_scale)`. `sulfur_ui_render` preserves and restores caller Graphics mapping/clip state. Check dirty state with `sulfur_ui_is_dirty(ui)` and clear it after drawing with `sulfur_ui_clear_dirty(ui)`.
-- **Semantic Event Dispatch**: UI subscribes to `sulfur_input_event_type` and **enqueues** semantic events containing numeric `{ context_id, control_id }` (never raw pointers!). Always run `sulfur_event_dispatch` (or `sulfur_event_loop_dispatch`) **after** input dispatch so semantic UI events are delivered cleanly after control state transitions finish.
+- **Resize & Multiple Contexts**: Update bounds on window configure with `sulfur_ui_set_region(ui, window_id, x, y, w, h)`. One window can host multiple `sulfur_ui_context`s (e.g., per pane); for virtual panes composited into a window, route mapped events via `sulfur_ui_handle_input(ui, &ev, &handled)`.
+- **Rendering**: Inside an active Graphics frame, set logical pixels (`sulfur_graphics_set_orthographic(target, 0, logical_w, 0, logical_h)`) and call `sulfur_ui_render(ui, target, info.display_scale)`. Preserves/restores Graphics mapping and clip state. Track redraws with `sulfur_ui_is_dirty` / `sulfur_ui_clear_dirty`; check `sulfur_ui_last_error`.
+- **Semantic Events**: Controls enqueue semantic events carrying numeric `{ context_id, control_id }` (never raw pointers) onto `events`. Run `sulfur_event_dispatch` after input dispatch so semantic events deliver cleanly (see [events-loop-time.md](events-loop-time.md)).
 
-## 2. Shared Control Operations, Hit Testing, Focus, Styles, and Themes
+### Row/Column Pane Layout & Scrolling (`<sulfur/window.h>`)
+Build responsive layouts with `sulfur_pane_set_layout` instead of manual coordinate math:
+- **Roots**: Native windows provide a default root (`sulfur_window_get_default_pane`); virtual panes size via `sulfur_pane_set_size`; detached layout roots use `sulfur_pane_create_detached` + `sulfur_pane_arrange(root, bounds)` (draw background with `sulfur_pane_draw_background`).
+- **Layout Modes (`sulfur_pane_layout`)**: `SULFUR_PANE_LAYOUT_{ABSOLUTE,ROW,COLUMN}`, `horizontal` (`LEFT`, `CENTER`, `RIGHT`, `STRETCH_X`), `vertical` (`TOP`, `MIDDLE`, `BOTTOM`, `STRETCH_Y`), `overflow` (`CLIP`, `SCROLL`, `VISIBLE`), `wrap`, `gap`, `line_gap`, `padding`/`border`/`margin` (`sulfur_layout_insets_{uniform,axes}`), min/max/preferred dimensions.
+- **Children & Sizing (`sulfur_layout_item`)**: Insert child panes (`sulfur_pane_insert_pane`) or controls (`sulfur_pane_insert_control`) with `SULFUR_LAYOUT_SIZE_{CONTENT,FIXED,PERCENT,FILL}` (`value` = fill weight for `FILL`), opt-in `shrink`, `absolute` positioning, and per-item alignment.
+  - Width/height include padding and borders; margins and gaps are additional.
+  - Query resolved bounds with `sulfur_pane_resolve_layout` and `sulfur_pane_get_layout_bounds(pane, &outer, &content)`.
+- **Scrolling & Custom Pane Input**: Scrollable panes expose `sulfur_pane_get_scroll` / `sulfur_pane_set_scroll` and handle unhandled scroll wheel events via `sulfur_pane_scroll_at`. Attach custom pane input handlers with `sulfur_pane_set_input_handler`, `sulfur_pane_focus_input`, and `sulfur_pane_route_input`.
 
-Obtain the base `sulfur_ui_control *` via `sulfur_ui_button_control(btn)`, `sulfur_ui_checkbox_control(cb)`, or `sulfur_ui_slider_control(sl)`:
+### Pane Decorations (`<sulfur/ui/pane_decorations.h>`)
+Attach chrome directly to layout panes; events publish on `sulfur_ui_pane_event_type` (`TAB_SELECTED`, `TAB_CLOSE_REQUESTED`, `TAB_REORDERED`, `SPLITTER_RESIZED`, `PANE_SCROLLED`):
+- **Tabs**: `sulfur_ui_tabs_create(ui, host_pane, &cfg, &tabs)` (`TOP`/`BOTTOM`/`LEFT`/`RIGHT`, optional `drag_reorder`), `insert` / `remove` / `move` / `select` / `selected` / `count` / `control`. Handle `SULFUR_UI_TAB_CLOSE_REQUESTED` by calling `sulfur_ui_tabs_remove`.
+- **Splitters**: `sulfur_ui_splitter_create(ui, first, second, &cfg, &splitter)` for adjacent panes in an unwrapped row/column (`resize`, `collapse`, `restore`, `reset`, `control`).
+- **Scrollbars**: `sulfur_ui_scrollbar_create(ui, host_pane, vertical, &cfg, &sb)` (`AUTO`/`ALWAYS`/`HIDDEN`, `overlay`, optional step `buttons`, `configure`, `get_geometry`, `control`).
 
-- **Bounds & Sizing (`control.h`)**: `sulfur_ui_control_id`, `sulfur_ui_control_set_bounds` / `get_bounds`, `sulfur_ui_control_set_size_limits`, `set_padding`, `set_margin`, `set_stacking` (higher `int32_t` draws/hits on top), `set_visible`, `set_enabled`, `set_focusable`, `set_user_data` / `user_data`.
-  - Passing `width == 0` or `height == 0` in `sulfur_ui_button_set_bounds` (or querying `sulfur_ui_{button,checkbox,slider}_measure`) uses measured preferred size!
-- **Hit Shapes**: `sulfur_ui_control_set_hit_shape(ctrl, SULFUR_UI_HIT_{RECTANGLE,ROUNDED,ELLIPSE,SVG_ALPHA,CALLBACK}, radius)`, `sulfur_ui_control_set_hit_callback`, or GPU-rasterized `sulfur_ui_control_set_hit_svg(ctrl, borrowed_svg, element_id, alpha_threshold)`. Context-level query: `sulfur_ui_hit_test(ui, x, y, &ctrl)`.
-- **Keyboard & Controller Focus**: `Tab` / `Shift+Tab` (or custom `sulfur_ui_input_bindings` including controller codes) traverse focusable visible enabled controls; programmatic control via `sulfur_ui_focus_next(ui, reverse)`, `sulfur_ui_focus_control(ui, ctrl, focus_visible)`, `sulfur_ui_get_focus(ui, &ctrl)`.
-- **Accessibility Metadata**: `sulfur_ui_control_set_accessibility(ctrl, name, desc)` / `get_accessibility` populates `sulfur_ui_accessibility` (`role`, `name`, `bounds`, `focused`, `selected`, `mixed`, numeric slider values). *(Note: OS D-Bus/AT-SPI screen-reader integration is not implemented.)*
-- **Themes & Styles (`theme.h`, `style.h`)**:
-  - Switch context theme via `sulfur_ui_set_theme(ui, SULFUR_UI_THEME_{LIGHT,DARK})`.
-  - Initialize per-control styles via `sulfur_ui_style_init(&style, SULFUR_UI_STYLE_{STANDARD,SUGGESTED,DESTRUCTIVE,FLAT,PILL,CIRCULAR})` and override specific `SULFUR_UI_STYLE_*` bitmask fields per `sulfur_ui_visual_state` (`NORMAL`, `SELECTED`, `HOVERED`, `PRESSED`, `DISABLED`, `SELECTED_HOVERED`, `SELECTED_PRESSED`, `FOCUS`).
+## 2. Built-In Controls, Artwork, Themes, and Accessibility
 
-### Controls in pane layouts
+All controls expose a base `sulfur_ui_control *` (`sulfur_ui_<kind>_control(c)`), sharing bounds, sizing (`measure`, `set_size_limits`, `set_padding`, `set_margin`), visibility/enabled/focus/stacking/navigation order, `sulfur_ui_control_set_style`, accessibility (`sulfur_ui_control_{set,get}_accessibility`), and generic artwork:
+- **Themes & Styles (`<sulfur/ui/theme.h>`, `<sulfur/ui/style.h>`)**: `sulfur_ui_set_theme(ui, SULFUR_UI_THEME_{LIGHT,DARK})`, `sulfur_ui_set_animations_enabled`. Per-control overrides via `sulfur_ui_style_init(&style, SULFUR_UI_STYLE_{STANDARD,SUGGESTED,DESTRUCTIVE,FLAT,PILL,CIRCULAR})` + `SULFUR_UI_STYLE_*` field bitmasks per `sulfur_ui_visual_state`.
+- **Generic Raster & SVG Artwork (`<sulfur/ui/control.h>`)**:
+  - Icons: `sulfur_ui_control_set_icon(ctrl, visual, w, h)` (`0, 0` = intrinsic size; `NULL` clears).
+  - Skins: `sulfur_ui_control_set_skin(ctrl, &artwork, visual)` (borrows `visual`), or owned location/byte loaders `sulfur_ui_control_set_skin_{file,memory}` (supports registered resource providers, `STRETCH`/`CONTAIN`/`COVER`/`NATURAL`/`NINE_SLICE`; SVG element IDs require SVG).
 
-Insert controls with `sulfur_pane_insert_control` to share a pane's fixed, content, percentage, and weighted fill sizing. Use one UI context for a window's nested layout when controls share window coordinates. Control membership borrows the control. The UI context retains ownership, and destroying the control or its pane detaches it. Resolve pending geometry with `sulfur_pane_resolve_layout` when needed between API calls.
+### Control Catalog
+- **Labels (`<sulfur/ui/control.h>`)**: `sulfur_ui_label_create` / `destroy` (non-focusable/non-hit-testable by default; uses shared text/image/style/layout setters).
+- **Buttons (`<sulfur/ui/button.h>`)**: `sulfur_ui_button_create`, text/image/SVG icons, `set_toggle`, `set_selected`, `set_default`, `set_repeat` (needs `cfg.loop`), `set_group`, connected button bars (`sulfur_ui_pane_set_buttons_connected`). Emits `sulfur_ui_event_type`.
+- **Checkboxes (`<sulfur/ui/checkbox.h>`)**: 2-state or 3-state (`UNCHECKED`, `CHECKED`, `INDETERMINATE`), `set_three_state`, `set_placement`, layered skins. Emits `sulfur_ui_event_type` + `sulfur_ui_checkbox_event_type`.
+- **Selection Groups & Radio Buttons (`<sulfur/ui/selection_group.h>`, `<sulfur/ui/radio_button.h>`)**: `sulfur_ui_selection_group_create` (`REQUIRED`/`OPTIONAL` policy, arrow-key navigation + wrap), `sulfur_ui_radio_button_create` / `set_group`. Emits `sulfur_ui_selection_event_type`.
+- **Switches (`<sulfur/ui/switch.h>`)**: `sulfur_ui_switch_create`, `set_value` / `toggle`, `set_track_text`, `set_transition_duration`. Emits `sulfur_ui_switch_event_type`.
+- **Sliders (`<sulfur/ui/slider.h>`)**: Horizontal/vertical, `set_range`, `set_step`, `LIVE` vs `COMMIT_ON_RELEASE`, `TRACK_JUMP` vs `TRACK_PAGE`, keyboard/page/wheel increments (wheel off until nonzero), ticks & value labels, layered skins. Emits `sulfur_ui_slider_event_type`.
+- **Text Fields (`<sulfur/ui/control.h>`)**: `sulfur_ui_text_field_create` / `configure` (single-line or multiline, wrapping, `max_characters`, `placeholder`, `validate` callback, grapheme-boundary UTF-8 selection, native Input text sessions & clipboard; viewport pane via `sulfur_ui_text_field_viewport`). Emits `TEXT_CHANGED` / `TEXT_SELECTION_CHANGED` on `sulfur_ui_event_type`.
+- **Dropdowns (`<sulfur/ui/dropdown.h>`)**: `MENU`, `SELECT`, or `TYPEAHEAD` modes (`sulfur_ui_dropdown_create`); hierarchical submenus (list parents before children, stable nonzero item IDs), custom filter/values, async item loading (`set_async` + `REQUEST_ITEMS` -> `sulfur_ui_dropdown_supply` on owner thread). Emits `sulfur_ui_dropdown_event_type`.
+- **Virtualized Collections (`<sulfur/ui/collection.h>`)**: List or tree (`tree = true`), model callback (`set_model`) or incremental `insert`/`update`/`remove`/`move`, view filter/sort (`set_view`), multi-select, checkboxes, lazy branch loading (`REQUEST_CHILDREN`), drag reorder, custom `render_item`. Emits `sulfur_ui_collection_event_type`.
+- **Progress Indicators (`<sulfur/ui/progress.h>`)**: `DETERMINATE`, `INDETERMINATE`, or `SPINNER`; states (`NORMAL`, `ACTIVE`, `PAUSED`, `COMPLETED`, `WARNING`, `ERROR`); label format (`TEXT`, `PERCENT`, `NUMBER`). Emits `sulfur_ui_progress_event_type`.
+- **Modals, Dialogs, Popovers, Tooltips, Notifications & Cards (`<sulfur/ui/modal.h>`)**:
+  - `sulfur_ui_modal_create` + `sulfur_ui_modal_configure` (variants: `TOOLTIP`, `DIALOG`, `CARD`, `POPOVER`, `NOTIFICATION`; tones: `INFORMATION`, `SUCCESS`, `WARNING`, `ERROR`, `CONFIRMATION`).
+  - Layout regions: `sulfur_ui_modal_get_pane` (root) and `sulfur_ui_modal_get_regions(modal, &header, &body, &footer)`. Add footer buttons with `sulfur_ui_modal_add_action` (emits `sulfur_ui_modal_result_event_type`).
+  - Positioning: `EXPLICIT`, `ANCHORED` (`set_anchor` / `set_anchor_pane` / `set_anchor_rect` with flip/shift boundary behavior), `POINTER`, `CENTERED`; dismissal policies (`outside_press`, `escape`, `controller_cancel`, `timeout_ns`).
+  - Inline non-modal cards: `sulfur_ui_card_configure(pane, header, body, footer, &appearance)`.
 
-UI input and rendering honor ancestor visibility and clipping. Controls handle wheel and keyboard input first, and layout can scroll eligible ancestors with unhandled input. Use `sulfur_ui_modal_get_pane` for the modal-owned layout root and `sulfur_ui_modal_set_content_size` to size the modal from its contents. The modal keeps its own presentation boundary.
+## 3. Low-Level Escape Hatches
 
-## 3. Control Types and SVG Skinning
+- **Custom Hit Shapes**: `sulfur_ui_control_set_hit_shape` (`RECTANGLE`, `ROUNDED`, `ELLIPSE`, `SVG_ALPHA`, `CALLBACK`), `sulfur_ui_control_set_hit_callback`, `sulfur_ui_control_set_hit_svg`, and context-level `sulfur_ui_hit_test`.
+- **Custom Modal / Collection Drawing**: Supply `sulfur_ui_modal_set_render` or `sulfur_ui_collection_config.render_item` callbacks to record direct `<sulfur/graphics.h>` draws inside managed layout bounds (see [graphics.md](graphics.md)).
+- **Manual Focus & Bindings**: Customize keyboard/controller codes in `sulfur_ui_config.bindings`; drive focus programmatically via `sulfur_ui_focus_{next,control}` and `sulfur_ui_get_focus`.
 
-### Labels (`<sulfur/ui/control.h>`)
+## 4. Resource Lifetime & Thread-Safety Rules
 
-Create a static label with `sulfur_ui_label_create`. The returned control uses shared text and image content, sizing, alignment, styles, and pane layout. Labels use `SULFUR_UI_ROLE_LABEL` and default their accessible name to their text. They skip focus and hit testing by default. Use `sulfur_ui_label_destroy` for early removal or destroy the owning UI context.
-
-### Buttons (`<sulfur/ui/button.h>`)
-- `sulfur_ui_button_create` / `destroy`, `set_text`, `set_image` (borrowed `sulfur_graphics_texture *`), `set_image_data` (borrowed `const sulfur_image *`), `set_svg_icon` (borrowed `const sulfur_svg *`), `set_content_layout` (`TEXT_ONLY`, `IMAGE_ONLY`, `IMAGE_{BEFORE,AFTER,ABOVE,BELOW}_TEXT`), `set_alignment`, `set_style`, `set_toggle`, `set_selected`, `set_default`, `set_repeat(btn, delay_ns, interval_ns)` *(requires `cfg.loop != NULL`)*, `activate`, `get_state`.
-- **SVG Skins & Overlays**: `sulfur_ui_button_set_{skin,overlay}_{svg,memory,file}` with `SULFUR_UI_SKIN_{STRETCH,CONTAIN,COVER,NATURAL,NINE_SLICE}`. (`_svg` borrows `const sulfur_svg *` and auto-refreshes when `sulfur_svg_revision` changes; `_memory` and `_file` parse an internally owned document!)
-- **Events**: Emits `sulfur_ui_event_type` (`POINTER_ENTER/LEAVE`, `PRESSED`, `RELEASED`, `CANCELLED`, `ACTIVATED`, `FOCUS_GAINED/LOST`, `SELECTED_CHANGED`).
-
-### Checkboxes (`<sulfur/ui/checkbox.h>`)
-- `sulfur_ui_checkbox_create` / `destroy`, `get_value` / `set_value(cb, SULFUR_UI_CHECKBOX_{UNCHECKED,CHECKED,INDETERMINATE}, notify)`, `toggle`, `set_three_state`, `set_text`, `set_image[_data]`, `set_svg_icon`, `set_content_layout`, `set_alignment`, `set_placement` (`LEADING`, `TRAILING`, `ABOVE`, `BELOW`), `set_indicator_geometry`, `set_style`, `measure`.
-- **Layered SVG Skins**: `sulfur_ui_checkbox_set_skin_{svg,memory,file}` across `INDICATOR`, `MARK`, `BACKGROUND`, and `OVERLAY` layers keyed by `(value, appearance)`.
-- **Events**: Emits both generic `sulfur_ui_event_type` and `sulfur_ui_checkbox_event_type` (`previous`, `value`, `source`).
-
-### Sliders (`<sulfur/ui/slider.h>`)
-- `sulfur_ui_slider_create` / `destroy`, `set_range(sl, min, max)` (default `0..100`), `set_step` (`0.0` = continuous; `> 0.0` snaps from `min` with `max` always reachable), `get_value` / `get_preview` / `set_value(sl, val, notify)`, `set_orientation` (`HORIZONTAL`, `VERTICAL`), `set_reversed`, `set_keyboard_increment`, `set_page_increment`, `set_wheel_increment` *(wheel disabled until nonzero increment set)*, `set_update_mode` (`LIVE` vs `COMMIT_ON_RELEASE`), `set_track_click` (`TRACK_JUMP` vs `TRACK_PAGE`), `set_geometry`, `set_ticks(sl, count, show_labels)`, `set_value_display`, `set_style`, `measure`.
-- **Layered SVG Skins**: `sulfur_ui_slider_set_skin_{svg,memory,file}` across `BACKGROUND`, `TRACK`, `FILLED_TRACK` (cached full SVG clipped dynamically to handle position!), `HANDLE`, `TICK`, `FOREGROUND`, `FOCUS_INDICATOR`.
-- **Events**: Emits `sulfur_ui_slider_event_type` (`DRAG_STARTED`, `PREVIEW_CHANGED`, `VALUE_CHANGED`, `DRAG_COMPLETED`, `DRAG_CANCELLED`, `VALUE_COMMITTED`).
-
-### Pane-based modals (`<sulfur/ui/modal.h>`)
-
-Create a modal with `sulfur_ui_modal_create` and populate its borrowed root
-via `sulfur_ui_modal_get_pane`. Use explicit, anchored, pointer or centered
-positioning with fixed or content sizing. Configure blocking or passive
-behavior, initial focus and dismissal before calling `sulfur_ui_modal_open`.
-Subscribe to `sulfur_ui_modal_event_type` for lifecycle and geometry changes.
-See `examples/ui/modals.c` and `examples/ui/layout.c`.
-
-### Dropdown menus, selects, and typeahead (`<sulfur/ui/dropdown.h>`)
-
-Use `sulfur_ui_dropdown_create` with menu, select, or typeahead mode. The
-trigger and each borrowed item control share pane sizing, style, and SVG
-artwork. Popups use modal-owned scroll panes and restore trigger focus.
-List submenu parents before children and use stable nonzero item IDs.
-Menus queue action events. Selects keep a committed ID and application value,
-with optional empty selection. Typeahead keeps the Input edit buffer and
-highlight separate from the committed choice, supports custom filtering and
-values, and uses native Input text sessions and clipboard events. For async
-providers, listen for request events and return matching request IDs through
-`sulfur_ui_dropdown_supply` on the owner thread. Copy event labels if needed
-after dispatch and retain borrowed SVG documents for the lifetime of their
-use. See `//examples/ui:dropdowns`, `//tests/unit/ui:dropdown_test`, and
-`//tests/integration/ui:dropdown_render_test`.
-
-### Pane decorations (`<sulfur/ui/pane_decorations.h>`)
-
-Use the existing UI context for each host. Attach tabs to a pane with
-`sulfur_ui_tabs_create`. The group borrows each tab's content pane, and
-the active pane fills the available application region. Removing a tab or
-destroying its decoration detaches the pane. The application destroys the pane.
-Handle `SULFUR_UI_TAB_CLOSE_REQUESTED` with `sulfur_ui_tabs_remove` to approve
-the request.
-
-Use `sulfur_ui_splitter_create` for adjacent panes in an unwrapped row or
-column. It updates existing layout sizes and keeps proportional Fill weights
-by default. Scrollbars visualize and modify the host's pane scroll state.
-Reserve space or overlay the content and choose automatic, always-visible,
-or hidden bars. Obtain the borrowed decoration controls to configure style,
-images and SVG artwork. The UI context or host pane destroys its decorations.
-Observe changes through `sulfur_ui_pane_event_type`, which carries pane IDs.
-
-See `//examples/ui:pane_decorations`, `//tests/unit/ui:pane_decorations_test`,
-and `//tests/integration/ui:pane_decorations_render_test`.
-
-### Text fields, modal variations, collections, and progress
-
-Use `sulfur_ui_text_field_create` with `<sulfur/ui/control.h>` for single-line
-or multiline editing. The typeahead uses the same native Input sessions and
-editor. Content height follows the wrapped line count within configured line
-limits. Pane scrollbars handle overflow. Text byte offsets are grapheme
-boundaries. Existing line breaks survive mode changes and display as spaces
-in single-line mode.
-
-Use `sulfur_ui_modal_configure` and the existing modal setters for tooltips,
-dialogs, floating cards, popovers, and notifications. Get borrowed layout
-regions with `sulfur_ui_modal_get_regions`. Arrange ordinary card panes with
-`sulfur_ui_card_configure`. An Event Loop drives delays, timeouts and animations.
-Dialog actions and notification actions use `sulfur_ui_modal_result_event_type`.
-
-Use `<sulfur/ui/collection.h>` for a virtualized list or tree. Insert parents
-before children. The collection copies text and borrows artwork and any
-optional detached content pane. Filter and sort the view without replacing
-item IDs. Use `<sulfur/ui/progress.h>` for determinate bars, animated bars
-and spinners. See `//examples/ui:showcase`, `//examples/ui:modal_variations`,
-`//examples/ui:collections` and `//examples/ui:progress`.
+- **Thread Affinity**: Single owner thread matching its borrowed `sulfur_input_context` and `sulfur_event_loop` (see [input.md](input.md) and [events-loop-time.md](events-loop-time.md)).
+- **Ownership & Borrowing**:
+  - `sulfur_ui_context` owns all controls, modals, groups, and decorations created on it; `sulfur_ui_context_destroy` destroys remaining children and releases GPU skin textures.
+  - Pane hierarchy membership **borrows** child panes and controls; removing a child or destroying a parent detaches without freeing the child.
+  - Borrowed visuals (`set_icon`, `set_skin`, `set_skin_svg`, `set_image`, `set_image_data`) and `sulfur_graphics_font *` in styles must outlive their use; `*_set_skin_{file,memory}` parse internally owned artwork.
+  - Event strings (e.g., dropdown query/labels) are valid only during dispatch; copy if retaining.
+- **Strict Destruction Order**:
+  1. End active Graphics frames and invalidate retained panes.
+  2. Destroy `sulfur_ui_context_destroy(ui)` **before** destroying borrowed `sulfur_graphics_context`, `sulfur_window_context`, `sulfur_input_context`, `sulfur_event_loop`, `sulfur_event_context`, or borrowed `sulfur_visual` / `sulfur_svg` / `sulfur_image` assets.

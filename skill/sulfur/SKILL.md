@@ -1,32 +1,60 @@
 ---
 name: sulfur
-description: Build applications with the Sulfur C23 framework or extend its public APIs. Use for resource loading, Math and geometry, Scene and Animation, Vulkan rendering and Compute, desktop UI, media, networking and embedded scripts.
+description: Build native C23 applications, engines, and extensions with the modular Sulfur SDK. Use for Sulfur C23, Vulkan 2D/3D rendering, scenes, animation, compute, scientific math, physics simulation, Wayland windowing, desktop UI, input, event loops, audio, video, or media tasks.
 ---
 
-# Sulfur
+# Sulfur C23 SDK
 
-Use the simplest Sulfur capability that fulfills the task. The [Architectural Contract](../../website/guides/technical-reference.md#architectural-contract) governs new designs. Applications supply resources, intent and constraints. Sulfur owns format and adapter dispatch, placement, transfers and synchronization. Extend shared functionality in its foundational owner and keep optional integrations and runtimes out of unrelated dependencies.
+Sulfur is a modular, capability-based C23 application and engine SDK. Applications declare their intent, formats, and constraints; Sulfur resolves adapters, devices, memory placement, transfers, and Vulkan synchronization under the Sulfur Architectural Contract (`website/guides/technical-reference.md#architectural-contract`).
 
-## Choose an API in this order
+Apply the core rules below on every task, then read **only** the `references/*.md` file(s) matching the active subsystem before writing code.
 
-1. **High-level generic.** Use the common loader or integrated operation when it meets the need. For example, use `sulfur_scene_load` even when the source is known to be X3D, and `sulfur_visual_load` with `sulfur_graphics_draw_visual` for raster or vector artwork.
-2. **Low-level generic.** Compose the existing Scene, Mesh, Math, Animation, Graphics, Audio, Video, Embed, Compute, Memory, Event or other foundational operations. Use native Math for headless mathematical work and Scheduler for custom workloads that need workload distribution.
-3. **Specialized.** Use a format, codec, language, device, or backend interface when the task requires behavior the generic APIs do not offer. An input format or language can identify the data without determining the application workflow.
+## Core Architectural & Best-Practices Rules
 
-Check signatures and ownership in `include/sulfur/`, behavior and limitations in `src/`, and working patterns in `examples/` and `tests/`. Select public Bazel targets from `BUILD.bazel` and SDK packages from `src/distribution/libraries.bzl`. The README connects these sources. If an operation is missing, identify the gap. A declaration alone does not establish working support.
+### 1. Highest-Level API First
+Always choose Sulfur's highest-level, domain-native API before dropping down to lower-level primitives:
+- **Scenes & 3D**: Use `sulfur_scene_load` (`<sulfur/format/scene_document.h>`) + `sulfur_graphics_scene_renderer` (`<sulfur/graphics_scene.h>`) before manual mesh/pipeline draws or format-specific parsers.
+- **2D Visuals & UI**: Use `sulfur_visual_load` + `sulfur_graphics_draw_visual` for raster/SVG artwork, and `sulfur_ui` + `sulfur_pane` row/column layout before manual 2D quad batching or custom hit testing.
+- **Audio & Video**: Use `sulfur_audio_load`, `sulfur_audio_sound`, `sulfur_audio_renderer` / `sulfur_scene_audio`, `sulfur_video_load`, and `sulfur_video_recording` before raw stream, buffer, codec, or container manipulation.
+- **Escape Hatches**: Drop down to low-level `<sulfur/graphics.h>` draws, managed SPIR-V shaders, raw Vulkan interop, or explicit device/memory APIs **only** when a concrete requirement cannot be expressed at the higher level. Never add competing rendering engines, UI toolkits, or software rasterization fallbacks.
 
-Prefer capability-sized dependencies and the bundled SDK when its breadth suits the application. Graphics can render directly with Vulkan, including offscreen, and native Math is available without Vulkan. Bring in Scene, native windowing, an event loop, codecs or script runtimes when the operation requires them. Use Bazel with Bzlmod and C23. Apply the [C skill](../c/SKILL.md) when writing C and the [Vulkan skill](../vulkan/SKILL.md) when writing Vulkan or SPIR-V.
+### 2. Math First, Compute Only When Necessary
+Always use `<sulfur/math.h>` first for scalar, vector, matrix, quaternion, transform, coordinate, geometry, primitive/NURBS, reduction, statistics, sorting, compaction, FFT, convolution, ODE, hashing, and physics/field simulation work:
+- Link `//:sulfur_math_native` (zero Vulkan/pthreads, `-lm` only) when context-free native Math suffices.
+- Link `//:sulfur` and pass a `sulfur_math_context *` for bulk workloads—Sulfur Math already handles native CPU worker pools, device-resident multi-stage pipelines, and adaptive multi-device Vulkan scheduling automatically.
+- Drop down to explicit `<sulfur/compute.h>` / `<sulfur/scheduler.h>` and custom precompiled SPIR-V shaders **only** when the workload requires specialized custom kernels that `<sulfur/math.h>` does not provide.
 
-## Read the reference for the task
+### 3. Subsystem Independence, Error Handling, and Resource Ownership
+- **Minimal Dependencies**: Never initialize Windowing, Graphics, or Vulkan for headless or CPU-only tasks (`//:sulfur_math_native`, `//:sulfur_audio`, `//:sulfur_event`, `//:sulfur_runtime`, `//:sulfur_input`, `//:sulfur_scene`, or headless `//:sulfur_format_*` loaders).
+- **Strict Status Checking**: Check every returned `sulfur_status` against `SULFUR_STATUS_SUCCESS` and report failures via `sulfur_status_string(status)`. Handle `SULFUR_STATUS_RESOURCE_BUSY` and `SULFUR_STATUS_UNSUPPORTED` explicitly.
+- **Explicit Creation/Destruction Ordering**: Destroy resources in strict reverse dependency order. Never `free()` or `*_destroy()` borrowed handles (e.g., `sulfur_window_context_get_graphics`, `sulfur_window_get_default_pane`, `sulfur_runtime_get_events`, `sulfur_runtime_get_event_loop`).
+- **GPU Synchronization Before Teardown**: End active frames (`sulfur_window_frame_end` / `sulfur_graphics_end`), invalidate retained direct panes (`sulfur_pane_invalidate`), and call `sulfur_graphics_target_wait(target)` before destroying active render targets, updating in-flight resources, or freeing custom Vulkan interop objects.
+- **Lazy Graphics Device Init**: Always create at least one target (`sulfur_window_create`, `sulfur_graphics_offscreen_target_create[_hdr]`, or `sulfur_pane_create_virtual`) before creating GPU geometries, textures, meshes, environments, or shaders on a `sulfur_graphics_context`.
 
-| Task | Reference |
+### 4. Build, Verification, and Standards
+- Use Bazel (Bzlmod) and C23 (`TMPDIR=/media/windows/tmp` on machines with small `/tmp`):
+  ```bash
+  TMPDIR=/media/windows/tmp bazel build //...
+  TMPDIR=/media/windows/tmp bazel test //...
+  ```
+- Run targeted unit/integration tests while iterating, verify C changes under ASan/UBSan (`bazel test --config=asan <target>`), and enable Vulkan validation (`VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation`) for GPU work.
+- Ordinary visual examples must open a native Wayland window, render with Vulkan, and support `--frames N` (plus `--headless` where appropriate). Claim visual verification only after pixel readback or direct inspection. Run `//tests/integration/math:math_architecture_test` whenever changing subsystem dependency boundaries.
+- Apply the project C and Vulkan skills alongside this skill when writing C23 or SPIR-V/Vulkan code.
+
+## On-Demand Subsystem Routing Table
+
+Read **only** the reference file(s) required for the current task before writing code:
+
+| Task / Subsystem | Reference File |
 | --- | --- |
-| Load locations or memory, add a resource provider, play audio or video, record output | [Resource loading and media](references/formats.md) |
-| Load, instantiate, animate, interact with or compose scenes | [Scene](references/scene.md), [Animation](references/animation.md), [Coordinate systems](references/coordinate-systems.md) |
-| Draw visuals, meshes and scenes, or render to a target | [Graphics](references/graphics.md), [Appearance](references/appearance.md), [Materials and lighting](references/materials-and-lighting.md) |
-| Compute, generate geometry or build meshes | [Math](references/mathematics.md), [Physics](references/physics.md), [Primitives](references/primitive-geometry.md), [Mesh construction](references/mesh-construction.md), [Compute and Memory](references/device-memory-compute.md), [Scheduler](references/scheduler.md) |
-| Add control artwork, virtual panes, windows or input | [UI](references/ui.md), [Panes and windows](references/windowing.md), [Input](references/input.md), [Event and Runtime](references/event-and-runtime.md) |
-| Load and run scripts, bind native functions or isolate execution | [Embedding](references/embedding.md) |
-| Select dependencies, check ownership, or run a working example | [Build and SDK packages](references/build-and-dependencies.md), [Architecture](references/architecture.md), [Resource lifecycle](references/resource-lifecycle.md), [Examples](references/examples.md), [Testing](references/testing-and-benchmarks.md) |
+| Native & scheduled `<sulfur/math.h>`, geometry/primitives/NURBS, coordinate frames, rigid-body & field physics, and fallback `<sulfur/compute.h>` / `<sulfur/scheduler.h>` / `<sulfur/memory.h>` / `<sulfur/device.h>` | [references/math-compute.md](references/math-compute.md) |
+| Unified 2D/3D `<sulfur/graphics.h>`, surfaces/materials/PBR/IBL/shadows/HDR, `<sulfur/scene.h>`, `<sulfur/format/scene_document.h>`, `<sulfur/graphics_scene.h>`, `<sulfur/animation.h>`, SVG/image visuals, and Wayland window/pane presentation (`<sulfur/window.h>`) | [references/graphics.md](references/graphics.md) |
+| `<sulfur/event.h>` typed pub/sub & endpoint graphs, Linux `epoll`/`timerfd` `sulfur_event_loop` (in `<sulfur/event.h>`), shared `CLOCK_MONOTONIC`/stream clocks, and the 13-phase `<sulfur/runtime.h>` | [references/events-loop-time.md](references/events-loop-time.md) |
+| `<sulfur/ui.h>` controls (buttons, checkboxes, radio/selection groups, switches, sliders, text fields, dropdowns, collections, progress, modals/cards) and `sulfur_pane` row/column layout, decorations, and scrolling (`<sulfur/window.h>`, `<sulfur/ui/pane_decorations.h>`) | [references/ui.md](references/ui.md) |
+| `<sulfur/input.h>` device discovery, keyboard/pointer/touch/controller events, per-window text sessions, `<sulfur/clipboard.h>`, and `SULFUR_INPUT_BACKEND_APPLICATION` virtual devices | [references/input.md](references/input.md) |
+| `<sulfur/audio.h>`, `<sulfur/format/audio.h>`, resources/sources/sounds, real-time lock-free node graphs, channel/object/Ambisonics/HRTF/binaural rendering, acoustics/reverb/physical synthesis, `<sulfur/scene_audio.h>`, and PipeWire (`//:sulfur_audio_pipewire`) | [references/audio.md](references/audio.md) |
+| `<sulfur/video.h>`, `<sulfur/video_playback.h>`, `<sulfur/format/video/recording.h>`, `<sulfur/graphics_video.h>`, Vulkan Video AV1 discovery (`<sulfur/video_vulkan.h>`), automatic `libaom` fallback, WebM mux/demux, and `sulfur_audio_video_sync` A/V timing | [references/video.md](references/video.md) |
 
-This revision was checked against commit `ebd66a2` and SDK `3.26.1202`. Recheck the active checkout when applying it.
+## Cross-Cutting Verification Sources
+
+For capabilities outside the 7 primary guides above (such as `<sulfur/embed.h>` scripting runtimes, `<sulfur/network.h>` HTTP/WebTransport, or `<sulfur/format/asset.h>` custom URI providers), inspect the authoritative headers in `include/sulfur/`, public targets in `BUILD.bazel`, SDK package definitions in `src/distribution/libraries.bzl`, and runnable examples in `examples/`. Always verify actual implementation coverage and limits in `src/`—a header declaration alone does not guarantee runtime support.

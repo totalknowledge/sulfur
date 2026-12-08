@@ -1,160 +1,125 @@
-# Graphics Subsystem
+# Graphics, Scenes, Materials, Animation, Visuals, and Windows
 
-**Headers**: `<sulfur/graphics.h>`, `<sulfur/graphics_mesh.h>`, `<sulfur/graphics_scene.h>`, `<sulfur/graphics_svg.h>`
-**Bazel Targets**: `//:sulfur_graphics`, `//:sulfur_graphics_mesh`, `//:sulfur_graphics_scene`, `//:sulfur_graphics_svg`, `//:sulfur_graphics_obj`
+Vulkan is Sulfur's **sole** rendering backend. Prefer the highest-level rendering surface that fits: `sulfur_scene_document` + `sulfur_graphics_scene_renderer` for 3D scenes, `sulfur_visual` + `sulfur_graphics_draw_visual` for 2D raster/SVG artwork, and `sulfur_window` / `sulfur_pane` for native presentation.
 
-Vulkan is Sulfur's **sole** rendering backend. Graphics owns one `VkInstance` and logical `sulfur_device` per `sulfur_graphics_context`, selected lazily when the **first target** (window surface, offscreen target, HDR target, or shadow atlas) is created!
+## Targets, Packages, and Headers
 
-> **Critical Initialization Rule**: Always create at least one target (`sulfur_window_create`, `sulfur_graphics_offscreen_target_create[_hdr]`, or `sulfur_pane_create_virtual`) **before** calling `sulfur_graphics_geometry_create`, `sulfur_graphics_texture_create*`, `sulfur_graphics_mesh_create`, `sulfur_graphics_environment_create`, `sulfur_graphics_get_native`, or `sulfur_graphics_get_device`! Before a target selects the physical device, device-backed resource creation has no logical device.
+| Capability | Bazel Target | SDK Package | Public Headers |
+| --- | --- | --- | --- |
+| Unified Scene Loader (glTF/GLB/FBX/OBJ + X3D plugin) | `//:sulfur_format_scene_document` (+ `//:sulfur_format_x3d_static_scene` for X3D) | `sulfur-format-scene` (+ `sulfur-format-x3d`) | `<sulfur/format/scene_document.h>` |
+| Native Scene, Mesh, Appearance, Animation, Text (headless) | `//:sulfur_scene`, `//:sulfur_mesh`, `//:sulfur_appearance`, `//:sulfur_animation`, `//:sulfur_text` | `sulfur-scene` | `<sulfur/scene.h>`, `<sulfur/mesh.h>`, `<sulfur/appearance.h>`, `<sulfur/animation.h>`, `<sulfur/text.h>` |
+| Visual Loading (PNG/JPEG/WebP/BMP/PGM/PPM/HDR/KTX2/SVG, headless) | `//:sulfur_format_visual` (`//:sulfur_format_image`, `//:sulfur_format_svg`) | `sulfur-format-svg`, `sulfur-format-image` | `<sulfur/format.h>`, `<sulfur/format/image.h>`, `<sulfur/format/svg.h>` |
+| Format-Independent Scene Renderer & Mesh Bridge | `//:sulfur_graphics_scene`, `//:sulfur_graphics_mesh` | `sulfur-graphics` | `<sulfur/graphics_scene.h>`, `<sulfur/graphics_mesh.h>` |
+| Direct 2D/3D Vulkan Graphics & SVG Rendering | `//:sulfur_graphics`, `//:sulfur_graphics_visual` (`//:sulfur_graphics_svg`) | `sulfur-graphics`, `sulfur-graphics-svg` | `<sulfur/graphics.h>`, `<sulfur/graphics_svg.h>` |
+| Virtual Panes & Layout (windowless) / Wayland Windows | `//:sulfur_pane` / `//:sulfur_window` | `sulfur-pane` / `sulfur-window` | `<sulfur/window.h>` |
 
-## Draw a visual, display a scene or upload Math geometry
+> **Critical Graphics Initialization Rule**: `sulfur_graphics_context` selects its Vulkan physical/logical device lazily on the **first target** creation (`sulfur_window_create`, `sulfur_graphics_offscreen_target_create[_hdr]`, or `sulfur_pane_create_virtual`). Always create at least one target before creating geometries, textures, meshes, environments, shaders, or querying native handles.
 
-Load artwork with `sulfur_visual_load` or `sulfur_visual_load_memory` from `<sulfur/format.h>`. Use `//:sulfur_format_visual` or SDK `sulfur-format-svg` for loading without Vulkan. Add `//:sulfur_graphics_visual` or SDK `sulfur-graphics-svg` for drawing. Within an active frame, call `sulfur_graphics_draw_visual` from `<sulfur/graphics.h>`. Raster images use textures and SVG retains vector rendering. Keep a loaded visual for repeated draws and release it with `sulfur_visual_destroy`.
+## 1. High-Level Workflows First
 
+### A. Load, Animate, and Render Any 3D Scene
+Use `<sulfur/format/scene_document.h>` (`//:sulfur_format_scene_document`) + `<sulfur/graphics_scene.h>` (`//:sulfur_graphics_scene`). X3D, glTF, GLB, OBJ, and FBX share one path:
 ```c
-#include <sulfur/format.h>
-#include <sulfur/graphics.h>
+sulfur_scene_document *doc = NULL;
+sulfur_scene_instance *inst = NULL;
+sulfur_scene_document_runtime *rt = NULL;
+sulfur_graphics_scene_renderer *renderer = NULL;
 
-sulfur_status draw_artwork(sulfur_graphics_target *active_target, const char *location,
-    float width, float height)
-{
-    sulfur_visual *visual = NULL;
-    sulfur_status status = sulfur_visual_load(location, &visual);
-    if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_graphics_draw_visual(active_target, visual, 0, 0, width, height);
-        sulfur_visual_destroy(visual);
-    }
-    return status;
-}
+sulfur_scene_load(location, &doc);                          /* File, HTTP(S), data:, or provider URI */
+sulfur_scene_document_instance_create(doc, &inst);          /* Applies initial bindings & default viewpoint */
+sulfur_scene_document_runtime_create(doc, inst, NULL, &rt); /* Optional: animations, X3D routes, sensors */
+sulfur_graphics_scene_renderer_create(gfx, inst, &renderer);
+
+/* Per frame (BEFORE sulfur_graphics_begin / sulfur_window_frame_begin): */
+sulfur_scene_document_runtime_step(rt, seconds, aspect);
+sulfur_graphics_scene_renderer_prepare(renderer, SULFUR_DEFORMATION_AUTO);
+
+sulfur_graphics_scene_camera cam;
+sulfur_graphics_scene_camera_prepare(inst, cam_occ, aspect, &cam);
+
+/* Inside active target frame: */
+sulfur_graphics_scene_draw draw = { .camera = cam, .depth = { .test = true, .write = true, .cull = SULFUR_GRAPHICS_CULL_BACK }, .draw_background = true };
+sulfur_graphics_scene_renderer_draw(renderer, target, &draw);
 ```
+- **Multiple Clips & Viewpoints**: `sulfur_scene_document_runtime_set_animation(rt, index, &playback, weight)` blends clips concurrently; `sulfur_scene_document_runtime_play_animation` selects one (`SULFUR_SCENE_DOCUMENT_NONE` stops all). Use `sulfur_scene_document_runtime_select_viewpoint` and `sulfur_scene_document_runtime_{pointer,key,input,cancel_input}` for interactive scenes.
+- **Diagnostics & Deferred Loads**: Inspect `sulfur_scene_document_get_info` and `sulfur_scene_document_get_diagnostic` (including recovered diagnostics). For async nested loads (e.g., X3D Inline), drain with `sulfur_scene_document_runtime_take_load`, run `sulfur_scene_document_load_run` (or `_submit`) off-thread, and finish with `_complete_load` on the runtime thread.
+- **Audio & Physics Bridges**: Attach `sulfur_audio_renderer` via `sulfur_scene_document_runtime_set_audio` (see [audio.md](audio.md)) or bind rigid bodies via `sulfur_scene_physics` (see [math-compute.md](math-compute.md)).
 
-Load before opening a frame when retrieval may be slow. See the [SVG Graphics integration test](../../../../tests/integration/format/svg_graphics_test.c) for both raster and vector draw calls. Use specialized SVG APIs for document inspection or element-specific rendering. Use the neutral image and texture APIs for applications creating or editing pixels directly.
+### B. Load and Draw 2D Raster or SVG Artwork
+Use `<sulfur/format.h>` + `<sulfur/graphics.h>` (`//:sulfur_graphics_visual`):
+- `sulfur_visual_load(location, &visual)` / `sulfur_visual_load_memory(bytes, size, source, &visual)` auto-detects PNG, JPEG, WebP (including animated), BMP, PGM/PPM, Radiance HDR, KTX2 (Basis UASTC/ETC1S), and SVG without requiring Vulkan at load time.
+- Draw inside an active frame with `sulfur_graphics_draw_visual(target, visual, x, y, w, h)`. Retain `visual` across frames; destroy with `sulfur_visual_destroy`.
+- Use `<sulfur/format/svg.h>` + `<sulfur/graphics_svg.h>` (`sulfur_graphics_draw_svg[_with_font]`, `sulfur_graphics_texture_create_from_svg[_options]`, `sulfur_graphics_svg_{rasterize,hit_test,get_ink_bounds}`) only when inspecting SVG DOM elements, applying CSS (`sulfur_svg_set_stylesheet`), or rendering specific element IDs.
 
-Use `sulfur_graphics_push_state(target)` to save the active mapping and clips. Match it with `sulfur_graphics_pop_state(target)` to restore state and keep the recorded draws or `sulfur_graphics_discard_state(target)` to roll back draws and their retained resources. Close scopes before ending the frame or pane, or clearing the target.
+### C. Native Wayland Windows and Panes (`<sulfur/window.h>`)
+- **Create Window & Borrow Graphics**:
+  ```c
+  sulfur_window_context *win_ctx = NULL;
+  sulfur_window_context_create(&win_ctx);
+  sulfur_graphics_context *gfx = NULL;
+  sulfur_window_context_get_graphics(win_ctx, &gfx); /* Borrowed! Do NOT destroy gfx */
 
-For imported scenes follow the [Scene document workflow](scene.md) and render the evaluated instance with the format-independent renderer below. For Math primitives, use `sulfur_graphics_mesh_create_from_primitive` from `<sulfur/graphics_mesh.h>` with `//:sulfur_graphics_mesh` or SDK `sulfur-graphics`. The upload consumes neutral attributes and indices. Destroy the CPU primitive after upload and draw with `sulfur_graphics_draw_mesh`. Use the neutral Mesh API if supplying custom material associations before upload. See [Primitives](primitive-geometry.md) for the alternatives. For video textures or frame capture, use the [optional Graphics-Video bridge](formats.md#play-video).
+  sulfur_window_config cfg;
+  sulfur_window_config_default(&cfg); /* 1280x720, resizable, visible, decorated */
+  cfg.title = "Sulfur App";
+  sulfur_window *win = NULL;
+  sulfur_window_create(win_ctx, &cfg, &win);
+  ```
+- **Event & Input Wiring**: Either poll standalone (`sulfur_window_poll_events` / `sulfur_window_wait_events`) or integrate with Event Loop and Input (`sulfur_window_attach_event_loop`, `sulfur_window_attach_input`; emits `sulfur_window_event_type`: `CONFIGURED`, `CLOSE_REQUESTED`). See [events-loop-time.md](events-loop-time.md) and [input.md](input.md).
+- **Frame Loop**: `sulfur_window_frame_begin(win, &target)` -> draw -> `sulfur_window_frame_end(win)` (or `sulfur_window_frame_present(win, &presented)` for event-driven redraws: if `presented == false`, keep redraw pending and process events before retrying).
+- **Logical vs Framebuffer Size**: Query `sulfur_window_get_info(win, &info)`. Use `logical_width`/`logical_height` for pane bounds, orthographic projections, and input coordinates; `framebuffer_width`/`framebuffer_height` track `logical * display_scale`.
+- **Panes (`sulfur_pane`)**:
+  - Default pane: `sulfur_window_get_default_pane(win, &pane)` (owned by window; **never** destroy it).
+  - Additional panes (`sulfur_pane_create`): direct immediate, direct retained (`sulfur_pane_frame_reuse`), buffered (`buffered = true`, cached GPU image), or automatic hybrid retention (`sulfur_graphics_set_retention_preference`, `sulfur_pane_set_retention_override`).
+  - Virtual windowless panes (`//:sulfur_pane`, no Wayland): `sulfur_pane_create_virtual(gfx, w, h, &vpane)` -> `sulfur_pane_frame_begin`/`end` -> borrow texture via `sulfur_pane_get_texture(vpane, &tex)`.
+  - Pane row/column layout and scrolling are covered in [ui.md](ui.md).
+- **Wayland Limits**: No absolute desktop positioning; `sulfur_window_set_visible(win, false)` and `sulfur_window_request_restore(win)` return `SULFUR_STATUS_UNSUPPORTED`; fullscreen/maximized/minimize are compositor-advisory.
 
-## 1. Contexts, Targets, and Frame Recording Order
+## 2. Authoring Native Scenes, Meshes, Appearance, and Animation
 
-### Standalone vs Windowed Contexts
-- **Standalone / Headless**: `sulfur_graphics_context_create(&gfx)` -> `sulfur_graphics_offscreen_target_create(gfx, w, h, &target)` (sRGB `RGBA8`, premultiplied linear-light blending) or `sulfur_graphics_offscreen_target_create_hdr(gfx, w, h, &target)` (linear `RGBA32F`).
-- **Windowed (`<sulfur/window.h>`)**: `sulfur_window_context` creates and owns its `sulfur_graphics_context`; borrow it via `sulfur_window_context_get_graphics(win_ctx, &gfx)` (never destroy a borrowed `gfx`!).
-- **Custom `VkSurfaceKHR`**: `sulfur_graphics_target_create(gfx, borrowed_vk_surface, &target)` (caller owns `VkSurfaceKHR` and must call `sulfur_graphics_target_destroy(target)` before destroying the surface).
+### Native Scene Graph (`<sulfur/scene.h>`, `//:sulfur_scene`)
+- **Author & Seal**: `sulfur_scene_create(coords, &scene)` -> register shared resources (`add_mesh`, `add_material`, `add_camera`, `add_light`, `set_environment`) -> build definition DAG (`add_definition`, `add_definition_child`, `copy_definition`) -> expand occurrences (`instantiate`) -> seal via `sulfur_scene_get_asset(scene)` (topology becomes immutable).
+- **Instances & 4-Tier Override Precedence**: `sulfur_scene_instance_create(asset, &inst)`. Overrides resolve as: (1) authored defaults -> (2) instance-wide definition/shared overrides (`set_definition_*`, `set_shared_material`, `set_light`) -> (3) explicit occurrence overrides (`set_local[_f64]`, `set_placement`, `set_visible`, `set_hidden`, `set_occurrence_{material,light}`, `set_morph`) -> (4) hierarchical parent composition.
+- **Evaluation & Spatial Queries**: Call `sulfur_scene_instance_update[_at](inst, time)` (sparse dirty-subtree evaluation; promotes to FP64 when placements/frames/`_f64` setters are used). Use `sulfur_scene_instance_get_render_transform(inst, occ, camera_origin, &mat4f)` for large-world precision, `sulfur_scene_instance_find_occurrence`, `sulfur_scene_instance_pick[_viewport]`, `sulfur_scene_instance_ray_cast`, `sulfur_scene_camera_navigate[_hit]`, and `sulfur_scene_drag_{begin,move,end}`.
+- **Subscene Composition**: `sulfur_scene_instance_replace_subscene` converts child/parent axes and units automatically.
 
-### Frame Lifecycle & Strict Recording Order
-Only **one frame** may be active on a given `sulfur_graphics_target` at a time:
+### Meshes (`<sulfur/mesh.h>`, `//:sulfur_mesh`)
+- **Upload Math Primitives Directly**: `sulfur_graphics_mesh_create_from_primitive(gfx, prim, &gpu_mesh)` (`<sulfur/graphics_mesh.h>`).
+- **Custom Authored Meshes**: Build with `sulfur_mesh_builder_{create,append,finish,destroy}` (supports polygon triangulation, welding/deduplication, normal/tangent generation, multiple UV/color attribute sets, and memory limits). Inspect/edit with `sulfur_mesh_view`, `sulfur_mesh_get_edit`, `sulfur_mesh_asset_validate`, `sulfur_mesh_generate_{normals,tangents}`, `sulfur_mesh_transform`.
 
-1. **Pre-Frame Passes** (*must* execute **before** beginning the receiver frame):
-   - Offscreen / virtual pane updates (`sulfur_pane_frame_begin` ... `sulfur_pane_frame_end`) whose textures will be sampled in the main frame.
-   - Shadow atlas updates (`sulfur_graphics_shadow_render`).
-   - Deformer updates (`sulfur_graphics_mesh_deformer_update` / `sulfur_graphics_scene_renderer_prepare`).
-   - Environment preprocessing (`sulfur_graphics_environment_create` / `_replace`).
-   - Animated image uploads (`sulfur_graphics_texture_update_image_frame`) reuse an existing texture created from the first canvas.
-2. **Begin Frame**:
-   - Raw target: `sulfur_graphics_begin(target, logical_w, logical_h, integer_scale)`
-   - Window default frame: `sulfur_window_frame_begin(window, &target)`
-   - Individual pane frame: `sulfur_pane_frame_begin(pane, &target)`
-3. **Record Ordered Commands** (all draws share one primary command buffer & submission in call order):
-   - Optional clear: `sulfur_graphics_clear(target, rgba)` (depth is cleared to `1.0f` automatically at frame/pane start).
-   - Optional skybox: `sulfur_graphics_draw_environment(...)`.
-   - Spatial 3D geometry, meshes, or `sulfur_graphics_scene_renderer_draw(...)` (`sulfur_graphics_depth_state { test, write, cull, clockwise_front }`; note `write = true` requires `test = true`!).
-   - Planar 2D overlays, shapes, gradients, SVG, text, or `sulfur_ui_render(...)` (planar draws neither test nor write depth, so recording them after 3D draws layers crisp overlays on top!).
-4. **End / Present Frame**:
-   - Raw/offscreen target: `sulfur_graphics_end(target)` (or `sulfur_graphics_present(target)`).
-   - Window frame: `sulfur_window_frame_end(window)` (composites visible panes and presents swapchain).
-   - Pane frame: `sulfur_pane_frame_end(pane)` (followed by `sulfur_window_frame_begin` / `sulfur_window_frame_end` when presenting a window).
-5. **Readback / Synchronization**:
-   - `sulfur_graphics_target_wait(target)` — waits on the target's most recent submission fence (rejected if frame is still active).
-   - `sulfur_graphics_target_read_rgba8(target, pixels, bytes)` (returns straight-alpha sRGB `RGBA8`) or `sulfur_graphics_target_read_rgba32f(target, floats, float_count)` (linear premultiplied `RGBA32F` on HDR targets).
-   - Borrow offscreen GPU texture without CPU readback: `sulfur_graphics_target_get_texture(target, &borrowed_tex)` (or transfer ownership to caller with `sulfur_graphics_target_take_texture(target, &owned_tex)`), or copy into an existing texture with `sulfur_graphics_texture_copy_from_target`.
+### Materials, PBR, IBL, Shadows, and HDR (`<sulfur/appearance.h>`, `<sulfur/graphics.h>`)
+- **Shading Models (`sulfur_shading_model`)**: `UNLIT`, `LAMBERT`, `TRADITIONAL` (specular/shininess), and `PBR` (metallic-roughness plus `sulfur_pbr_layers`: specular, clearcoat, sheen, anisotropy, transmission/volume/IOR, iridescence, dispersion).
+- **Coverage**: `OPAQUE`, `MASKED` (`alpha_cutoff`), `BLENDED` (sorted back-to-front by `sulfur_graphics_scene_renderer` / `sulfur_graphics_draw_mesh`).
+- **Lights & Shadows**: `AMBIENT`, `DIRECTIONAL`, `POINT`, `SPOT`, `AREA` (`RECTANGLE`/`DISK`/`SPHERE`), `ENVIRONMENT`; `sulfur_graphics_shadow_atlas_create`, `sulfur_graphics_shadow_{views,pack,render,invalidate}`.
+- **IBL & HDR**: `sulfur_graphics_environment_create` (`UNIFORM`, `PROCEDURAL`, `PANORAMA`, `CUBEMAP`, `SPHERE`, `BACKDROP`) and `sulfur_graphics_draw_environment`. Render HDR into `sulfur_graphics_offscreen_target_create_hdr` (`RGBA32F`), tone-map (`NONE`, `REINHARD`, `ACES`, `exposure_ev`) with `sulfur_graphics_draw_tone_mapped`, and read back via `sulfur_graphics_target_read_rgba32f` (or `_read_rgba8` on SDR targets).
 
-## 2. Direct, Retained, Buffered, and Hybrid Pane Rendering
+### Animation & Skinning (`<sulfur/animation.h>`, `//:sulfur_animation`)
+- Advance clips with `sulfur_animation_playback_advance`, retarget with `sulfur_animation_bind[_with_diagnostic]`, evaluate with `sulfur_animation_apply` or multi-layer `sulfur_animation_apply_layers` (transforms, morphs, appearance properties, UV transforms).
+- Time sensors (`sulfur_time_sensors_{prepare,step,deadline}`), interpolators (`sulfur_animation_interpolator_*`), and skeletal/morph deformation (`sulfur_scene_deform_cpu`, or GPU/auto via `sulfur_graphics_mesh_deformer_{create,update,destroy}` in `<sulfur/graphics_mesh.h>`).
 
-Sulfur supports four rendering retention strategies across `<sulfur/graphics.h>` and `<sulfur/window.h>`:
+## 3. Low-Level Escape Hatches (`<sulfur/graphics.h>`)
 
-- **Direct Immediate**: Record commands every frame into a non-buffered pane (`buffered = false`).
-- **Direct Retained Command Replay**: Call `sulfur_pane_frame_reuse(pane)` on a direct pane in a subsequent window frame—Sulfur replays the recorded command snapshot against the new swapchain image (counts as both a `cache_hit` and a `pane_redraw`). **All geometry, textures, fonts, meshes, and native callback data referenced by that pane must remain alive until `sulfur_pane_invalidate(pane)` or `sulfur_pane_destroy(pane)`!**
-- **Buffered Pane (`sulfur_pane_config.buffered = true`)**: Renders into a dedicated GPU image on `sulfur_pane_frame_begin`/`end`; subsequent `sulfur_pane_frame_reuse(pane)` composites the cached GPU texture without re-rasterizing geometry! Moving or restacking a buffered pane preserves its cache; resizing, scale changes, updating a sampled texture, or `sulfur_pane_invalidate` marks it dirty (`sulfur_pane_frame_reuse` returns `SULFUR_STATUS_RESOURCE_BUSY` until redrawn).
-- **Virtual Pane (`sulfur_pane_create_virtual(gfx, w, h, &pane)`)**: Windowless offscreen pane (`sulfur_pane_get_window` is `NULL`). Sample its borrowed texture via `sulfur_pane_get_texture(pane, &tex)`. Feedback loops (sampling into itself or while active) are rejected with `INVALID_ARGUMENT` / `RESOURCE_BUSY`.
-- **Hybrid Automatic Retention**: `sulfur_graphics_set_retention_preference(gfx, 0.0f..1.0f)` (and per-pane `sulfur_pane_set_retention_override` / `clear_retention_override`) dynamically promotes high-cost, frequently reused visible panes to buffered GPU images within a memory budget (`min(64 MiB, largest_device_local_heap / 16)`). Inspect stats via `sulfur_pane_get_render_stats` and `sulfur_window_get_render_stats`.
+Drop down here only when Scene Renderer / Visual / UI cannot express the draw:
+- **Direct 2D Vector, Gradients, Clips, Masks, Filters, Text**:
+  - State stack: `sulfur_graphics_{push,pop,discard}_state`, `sulfur_graphics_set_orthographic`, `set_mapping`, `set_clip`, `push_clip_{path,union}` / `pop_clip_path`.
+  - Shapes & gradients: `fill_{rect,rounded_rect,ellipse,path}`, `stroke_{line,rect,path}`, `*_gradient` (`LINEAR`/`RADIAL`), `draw_masked`, `draw_pattern_masked`, `apply_filter` (12 filter ops).
+  - Fonts: `sulfur_graphics_get_default_font` (borrowed) or `sulfur_graphics_font_create` (TrueType BMP `glyf`/`loca`), `sulfur_graphics_draw_font_text`. For headless outlines or 3D extruded text meshes, use `<sulfur/text.h>` (`//:sulfur_text`, `sulfur_spatial_text_build`).
+  - Direct meshes & instancing: `sulfur_graphics_geometry_create`, `sulfur_graphics_polygon_create`, `sulfur_graphics_sprite_geometry_create*`, `sulfur_graphics_draw[_spatial,_textured,_lit]`, `sulfur_graphics_draw_mesh[_instances]`.
+- **Managed SPIR-V Shaders**: `sulfur_graphics_shader_create[_with_buffers]` / `sulfur_graphics_compute_shader_create`, drawn via `sulfur_graphics_draw_{shader,spatial_shader,post_process}`, `sulfur_graphics_shader_dispatch_compute` + `_wait`, or bound per scene occurrence via `sulfur_graphics_scene_renderer_set_occurrence_shader`.
+- **Raw Vulkan Interop** (last resort):
+  - Borrow Vulkan handles via `sulfur_graphics_get_native(gfx, &native)`, `sulfur_graphics_get_device(gfx, &dev)`, `sulfur_graphics_geometry_get_native`, `sulfur_graphics_texture_get_native`.
+  - Record inline inside an active render pass with `sulfur_graphics_draw_native(target, record_cb, user)`. Never begin/end render passes, submit the command buffer, or change attachment layouts inside `record_cb`.
 
-## 3. Planar & Spatial Drawing, Shapes, Gradients, Clips, Masks, Filters, Text, and Sprites
+## 4. Frame Ordering, Synchronization, Lifetime & Thread-Safety Rules
 
-- **Planar Mappings & Scissor Clips**:
-  - `sulfur_graphics_set_orthographic(target, left, right, top, bottom)`, `sulfur_graphics_set_mapping`, `sulfur_graphics_get_mapping`, `sulfur_graphics_apply_transform`, `sulfur_graphics_convert(target, from_space, to_space, pt, &out)` (`GEOMETRY_SPACE`, `PANE_SPACE`, `WINDOW_SPACE`, `FRAMEBUFFER_SPACE`).
-  - Rectangular clip: `sulfur_graphics_set_clip` / `sulfur_graphics_get_clip`.
-  - Arbitrary vector clip stack: `sulfur_graphics_push_clip_path`, `sulfur_graphics_push_clip_union`, `sulfur_graphics_pop_clip_path`.
-- **Reusable Geometry & Polygons**:
-  - `sulfur_graphics_geometry_create(gfx, &desc, &geom)` (`position_components` = `2` or `3`; `TRIANGLES`, `TRIANGLE_STRIP`, `LINES`, `LINE_STRIP`, `POINTS`; optional `colors`, `texcoords`, `normals`, `indices`).
-  - Concave polygons with holes: `sulfur_graphics_polygon_create(gfx, &poly_desc, &geom)` (contour 0 = outer, contours `1..N-1` = holes; optional `generate_texcoords`).
-  - Draw: planar `sulfur_graphics_draw` / `sulfur_graphics_draw_textured`; spatial `sulfur_graphics_draw_spatial`, `sulfur_graphics_draw_spatial_textured`, `sulfur_graphics_draw_spatial_normals`, `sulfur_graphics_draw_spatial_material[_lights]`, `sulfur_graphics_draw_spatial_lit`.
-- **2D Vector Primitives, Gradients, Masks & Filters**:
-  - Solid: `sulfur_graphics_fill_rect`, `sulfur_graphics_fill_rounded_rect`, `sulfur_graphics_fill_ellipse`, `sulfur_graphics_fill_path`, `sulfur_graphics_stroke_line`, `sulfur_graphics_stroke_rect`, `sulfur_graphics_stroke_path`.
-  - Gradients (`LINEAR` / `RADIAL`, `PAD` / `REPEAT` / `REFLECT`): `sulfur_graphics_fill_{rect,ellipse,path}_gradient`, `sulfur_graphics_stroke_path_gradient`.
-  - Masking & Effects: `sulfur_graphics_draw_masked` (`ALPHA` / `LUMINANCE`), `sulfur_graphics_draw_pattern_masked`, `sulfur_graphics_apply_filter` (`FLOOD`, `OFFSET`, `GAUSSIAN_BLUR_H/V`, `COLOR_MATRIX`, `COMPONENT_TRANSFER`, `BLEND`, `COMPOSITE`, `MORPHOLOGY`, `CONVOLVE_MATRIX`, `DISPLACEMENT_MAP`, `LIGHTING`).
-- **Textures & Silhouette Sprite Meshes**:
-  - `sulfur_graphics_texture_create[_from_image]`, partial updates `sulfur_graphics_texture_update[_from_image]` (automatically invalidates panes referencing that texture), `sulfur_graphics_texture_destroy`.
-  - KTX2 uploads preserve authored levels and Vulkan image view types. `sulfur_graphics_texture_get_native` borrows the view type and combined image sampler descriptor for Vulkan interop. Graphics applies swizzle through sampled views and normalizes compressed orientation in a Vulkan compute pass.
-  - Basis UASTC texture uploads prefer ASTC, followed by BC7 and ETC2. ETC1S texture uploads prefer ETC2. Graphics checks Vulkan format, image shape, and sampling support before uploading and uses RGBA8 when needed.
-  - Tight alpha-silhouette meshes: `sulfur_graphics_sprite_geometry_create[_from_image]` / `_from_svg`, `_update[_from_svg]`, `_get_mesh`, `_get_geometry` (borrowed), `_destroy`. Returns `SULFUR_STATUS_INVALID_RANGE` with `*required_vertices` if `settings.max_vertices` is too small.
-- **TrueType Fonts & GPU Text**:
-  - Default font: `sulfur_graphics_get_default_font(gfx, &borrowed_font)` (do not destroy) or custom `.ttf` in memory: `sulfur_graphics_font_create(gfx, ttf_bytes, len, &font)` / `sulfur_graphics_font_destroy(font)`.
-  - Metrics & Draw: `sulfur_graphics_font_get_metrics`, `sulfur_graphics_font_measure`, `sulfur_graphics_font_has_glyph`, `sulfur_graphics_font_text_contours`, `sulfur_graphics_draw_font_text` (`LEFT`/`CENTER`/`RIGHT`, `max_width > 0` ellipsis truncation), or default-font convenience `sulfur_graphics_draw_text` / `sulfur_graphics_text_measure` / `sulfur_graphics_text_baseline`.
-  - Supports TrueType `glyf`/`loca` quadratic outlines and Unicode BMP `cmap` format 4 (`U+0000..U+FFFF`), rasterized on Vulkan with 4×4 supersampled coverage. OpenType CFF, WOFF/WOFF2, color fonts, kerning/shaping, and `U+10000+` are unsupported.
-
-### CPU text outlines and spatial text
-
-Use `<sulfur/text.h>` and `//:sulfur_text` for TrueType metrics, contours
-and mesh generation without a Graphics context. `sulfur_font_create`
-copies font bytes into an owned font. `sulfur_font_cache_resolve` returns
-a cache-owned installed font. Release outline arrays with
-`sulfur_contours_free_f64`.
-
-Use `sulfur_spatial_text_build` to generate a mesh and per-line layout
-from UTF-8 strings, justification and direction options. Release the result
-with `sulfur_spatial_text_destroy`. Use the Graphics font and draw APIs for
-Vulkan rendering of planar text, or upload the generated spatial mesh.
-
-## 4. Mesh & Format-Independent Scene Rendering (`graphics_mesh.h`, `graphics_scene.h`)
-
-- **Individual Meshes / Occurrences (`//:sulfur_graphics_mesh`)**: `sulfur_graphics_draw_mesh` or camera-relative `sulfur_graphics_draw_scene_mesh(target, gpu_mesh, scene_inst, occ, camera_origin, &draw)`. Opaque/masked sections draw first; blended sections sort back-to-front per mesh by view-space bounds center.
-- **Whole-Scene Renderer (`//:sulfur_graphics_scene`)**:
-  1. `sulfur_graphics_scene_renderer_create(gfx, scene_inst, &renderer)` (borrows `gfx`, `scene_inst`, and CPU asset resources).
-  2. Each frame (before `sulfur_graphics_begin`): evaluate `scene_inst`, then call `sulfur_graphics_scene_renderer_prepare(renderer, deformation_policy)`.
-  3. Build camera via `sulfur_graphics_scene_camera_prepare(scene_inst, cam_occ, aspect, &cam)` or fill `cam` manually (`view`, `projection`, FP64 `origin`, `near_plane`, `far_plane`).
-  4. Inside an active target frame: call `sulfur_graphics_scene_renderer_draw(renderer, target, &scene_draw)` (optional `draw_background`, `shadow_atlas_size`, `additional_lights`, `fallback_lights`, `tone_map`, `mesh_filter`, global cross-scene back-to-front transparent section sorting).
-  5. End frames and invalidate retained panes before `sulfur_graphics_scene_renderer_destroy(renderer)`.
-
-## 5. Native Vulkan Interoperability
-
-This section documents current Vulkan interoperability for maintenance. Under
-the [Sulfur Architectural Contract](../../../website/guides/technical-reference.md#architectural-contract),
-public rendering capabilities keep Vulkan synchronization inside Sulfur.
-
-1. Borrow handles after first target creation: `sulfur_graphics_get_native(gfx, &native)` (`VkInstance`, `VkPhysicalDevice`, `VkDevice`, `VkQueue`, `queue_family`) and `sulfur_graphics_geometry_get_native(geom, &native_geom)` (`VkBuffer vertices/indices`, stride `36` without normals or `48` with normals at `SULFUR_GRAPHICS_VERTEX_*_OFFSET`).
-2. Inline custom Vulkan draws inside an active Sulfur render pass via `sulfur_graphics_draw_native(target, record_cb, user)`:
-   - Callback receives `const sulfur_graphics_recording *` (`command_buffer`, `render_pass`, `color_format`, `depth_format`, `extent`, pane `viewport`, clipped `scissor`) inside subpass 0 (1x sample).
-   - **Never** end/begin render passes, end/submit the command buffer, or alter attachment image layouts inside `record_cb`.
-   - Call `sulfur_graphics_target_wait(target)` after `sulfur_graphics_end` before destroying custom pipelines/buffers used in `record_cb` (and invalidate any retained direct pane first!).
-
-See `examples/window/vulkan_interop.c`, `examples/window/virtual_pane.c`, and `examples/graphics/graphics_demo.c`.
-
-## Managed graphics shaders
-
-Create a `sulfur_graphics_shader` from validated Vulkan SPIR-V after the first
-target initializes the Graphics device. Use `sulfur_graphics_draw_shader`
-for planar geometry, `sulfur_graphics_draw_spatial_shader` for spatial geometry,
-and `sulfur_graphics_draw_post_process` to write a sampled offscreen image into
-another target. Programs use the shared 128-byte push block and up to four
-sampled textures. Build shader source with Bazel's GLSL compiler and
-`spirv-val`. See the README for the push layout and vertex and fragment
-interfaces. The managed pipeline uses Sulfur's rectangular clip, Vulkan
-render passes, pipeline caching and frame references.
-
-Use `sulfur_graphics_scene_renderer_set_occurrence_shader` with a stable
-occurrence ID and a zero-based mesh section to bind a managed geometry shader
-in the shared scene renderer. The binding applies to that occurrence when its
-assigned mesh and section are present. It covers both sides of split sections.
-Pass `NULL` to clear it. Changes affect the next draw without preparing again.
-Shader overrides share uploaded geometry and use the authored material for
-shadow casting.
+- **Strict Pre-Frame Order**: Run virtual/offscreen pane renders, shadow atlas passes (`sulfur_graphics_shadow_render`), scene preparation/deformers (`sulfur_graphics_scene_renderer_prepare`), environment updates, and animated texture uploads **before** opening the receiving target frame. Only one frame may be active on a target at a time.
+- **Thread Safety**: `sulfur_graphics_context`, `sulfur_graphics_target`, `sulfur_window_context`, `sulfur_window`, and `sulfur_scene_instance` are externally synchronized (single host thread per context/instance).
+- **Synchronization Before Teardown / Reuse**:
+  - End active frames (`sulfur_window_frame_end` / `sulfur_graphics_end`) and call `sulfur_pane_invalidate(pane)` on any retained direct pane before checked destruction of geometries, textures, fonts, meshes, or shaders referenced by that frame (otherwise destroy returns `SULFUR_STATUS_RESOURCE_BUSY`).
+  - Call `sulfur_graphics_target_wait(target)` after `sulfur_graphics_end` before destroying custom native Vulkan resources or overwriting in-flight dynamic buffers/textures.
+  - To drop application ownership of busy geometries/textures safely, use `sulfur_graphics_{geometry,texture}_release`.
+- **Strict Destruction Order**:
+  1. End active frames, invalidate retained panes, `sulfur_graphics_target_wait` if needed.
+  2. Destroy GPU objects (`sulfur_graphics_scene_renderer`, `sulfur_graphics_mesh_deformer`, `sulfur_graphics_mesh`, `sulfur_graphics_environment`, `sulfur_graphics_shader`, `sulfur_graphics_geometry`, `sulfur_graphics_texture`, `sulfur_graphics_font`, custom/virtual `sulfur_pane`, shadow atlases).
+  3. Detach Input and Event Loop from Window context; call `sulfur_window_destroy_checked` -> `sulfur_window_context_destroy_checked` (or destroy standalone offscreen targets -> `sulfur_graphics_context_destroy`).
+  4. Destroy `sulfur_scene_document_runtime` -> `sulfur_scene_instance` -> `sulfur_scene_document` (or `sulfur_model`/`sulfur_fbx`/`sulfur_x3d`/`sulfur_scene`) and borrowed CPU `sulfur_image` / `sulfur_primitive_mesh` **last**.
