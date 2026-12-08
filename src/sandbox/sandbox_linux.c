@@ -40,6 +40,8 @@ struct sulfur_sandbox {
     sulfur_event_source source;
     sulfur_sandbox_ready_fn ready;
     void *ready_user;
+    void *request_state;
+    void (*release_request_state)(void *);
     sandbox_packet packet;
 };
 
@@ -701,6 +703,22 @@ bool sulfur_sandbox_allows(const sulfur_sandbox *sandbox, sulfur_execution_acces
     return sandbox != NULL && sulfur_execution_policy_allows(sandbox->policy, access, name, identity);
 }
 
+size_t sandbox_resource_limit(const sulfur_sandbox *sandbox)
+{
+    return sandbox->policy->limits.resources;
+}
+
+void *sandbox_request_state(const sulfur_sandbox *sandbox)
+{
+    return sandbox->request_state;
+}
+
+void sandbox_set_request_state(sulfur_sandbox *sandbox, void *state, void (*release)(void *))
+{
+    sandbox->request_state = state;
+    sandbox->release_request_state = release;
+}
+
 void sulfur_sandbox_destroy(sulfur_sandbox *sandbox)
 {
     if (sandbox == NULL || sulfur_sandbox_detach(sandbox) != SULFUR_STATUS_SUCCESS) {
@@ -712,5 +730,8 @@ void sulfur_sandbox_destroy(sulfur_sandbox *sandbox)
     close(sandbox->pidfd);
     close(sandbox->socket);
     sulfur_execution_policy_destroy(sandbox->policy);
+    if (sandbox->release_request_state != NULL) {
+        sandbox->release_request_state(sandbox->request_state);
+    }
     free(sandbox);
 }

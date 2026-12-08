@@ -1,3 +1,5 @@
+#define _DEFAULT_SOURCE
+
 #include <sulfur/embed/sandbox.h>
 #include "embed_internal.h"
 
@@ -11,6 +13,7 @@
 #include <sulfur/embed/javascript.h>
 #endif
 
+#include <endian.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,12 +28,77 @@ typedef struct script_name {
     char name[];
 } script_name;
 
+typedef struct worker_callback {
+    struct worker_callback *next;
+    uint64_t id;
+    sulfur_embed_value value;
+} worker_callback;
+
 struct script_worker {
     sulfur_embed_context *context;
     sulfur_sandbox_worker *active;
     script_name *bindings, *modules;
     const char *loading_module;
+    worker_callback *callbacks;
+    uint64_t next_callback;
+    size_t callback_count, callback_limit;
 };
+
+static void callbacks_pop(script_worker *state, worker_callback **entry)
+{
+    worker_callback *removed = *entry;
+    *entry = removed->next;
+    sulfur_embed_value_release(&removed->value);
+    free(removed);
+    --state->callback_count;
+}
+
+static worker_callback **find_callback(script_worker *state, uint64_t id)
+{
+    worker_callback **entry = &state->callbacks;
+    while (*entry != NULL && (*entry)->id != id) {
+        entry = &(*entry)->next;
+    }
+    return entry;
+}
+
+static sulfur_status decode_callback(const void *data, size_t size, sulfur_embed_value *value, void *user)
+{
+    uint64_t id;
+    if (size != sizeof(id)) {
+        return SULFUR_STATUS_INVALID_PROGRAM;
+    }
+    memcpy(&id, data, sizeof(id));
+    const worker_callback *callback = *find_callback(user, id);
+    return callback != NULL ? sulfur_embed_value_retain(&callback->value, value) : SULFUR_STATUS_UNSUPPORTED;
+}
+
+static sulfur_status encode_callback(const sulfur_embed_value *value, const void **data, size_t *size, void *user)
+{
+    script_worker *state = user;
+    if (state->callback_limit == 0 || value->as.runtime_object.context != state->context) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    if (state->callback_count >= state->callback_limit || state->next_callback == UINT64_MAX) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    worker_callback *callback = calloc(1, sizeof(*callback));
+    if (callback == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    const sulfur_status status = sulfur_embed_value_retain(value, &callback->value);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        free(callback);
+        return status;
+    }
+    callback->id = htole64(++state->next_callback);
+    callback->next = state->callbacks;
+    state->callbacks = callback;
+    ++state->callback_count;
+    *data = &callback->id;
+    *size = sizeof(callback->id);
+    return SULFUR_STATUS_SUCCESS;
+}
 
 static bool name_valid(const sulfur_embed_value *value)
 {
@@ -204,10 +272,29 @@ static sulfur_status load_module(script_worker *state, const sulfur_embed_reques
 static sulfur_status execute(script_worker *state, const sulfur_embed_value *input, sulfur_embed_value *value,
     sulfur_embed_diagnostic *diagnostic)
 {
-    if (input->kind != SULFUR_EMBED_ARRAY || input->as.array.count != 4) {
+    if (input->kind != SULFUR_EMBED_ARRAY || (input->as.array.count != 4 && input->as.array.count != 6)) {
         return SULFUR_STATUS_INVALID_PROGRAM;
     }
     const sulfur_embed_value *fields = input->as.array.items;
+    state->callback_limit = 0;
+    if (input->as.array.count == 6) {
+        const size_t size = fields[5].kind == SULFUR_EMBED_BYTES ? fields[5].as.bytes.size : 0;
+        if (fields[4].kind != SULFUR_EMBED_U64 || fields[4].as.u64 > SIZE_MAX ||
+            fields[5].kind != SULFUR_EMBED_BYTES || size % sizeof(uint64_t) != 0 ||
+            size / sizeof(uint64_t) > fields[4].as.u64) {
+            return SULFUR_STATUS_INVALID_PROGRAM;
+        }
+        state->callback_limit = (size_t)fields[4].as.u64;
+        const unsigned char *ids = fields[5].as.bytes.data;
+        for (size_t i = 0; i < size; i += sizeof(uint64_t)) {
+            uint64_t id;
+            memcpy(&id, ids + i, sizeof(id));
+            worker_callback **callback = find_callback(state, id);
+            if (*callback != NULL) {
+                callbacks_pop(state, callback);
+            }
+        }
+    }
     if (fields[0].kind != SULFUR_EMBED_U64 || fields[0].as.u64 >= SULFUR_EMBED_OPERATION_COUNT) {
         return SULFUR_STATUS_INVALID_PROGRAM;
     }
@@ -251,10 +338,13 @@ static sulfur_status execute(script_worker *state, const sulfur_embed_value *inp
     case SULFUR_EMBED_REGISTER_TYPED_BINDING:
         return export_binding(state, fields, request.operation == SULFUR_EMBED_REGISTER_TYPED_BINDING);
     case SULFUR_EMBED_CALL:
-        if (name == NULL || fields[2].kind != SULFUR_EMBED_ARRAY) {
+        if ((name == NULL && fields[1].kind != SULFUR_EMBED_CALLABLE) || fields[2].kind != SULFUR_EMBED_ARRAY) {
             return SULFUR_STATUS_INVALID_PROGRAM;
         }
         request.as.call.name = name;
+        if (name == NULL) {
+            request.as.call.callable = &fields[1];
+        }
         request.as.call.arguments = fields[2].as.array.items;
         request.as.call.count = fields[2].as.array.count;
         break;
@@ -294,7 +384,7 @@ static sulfur_status handle(sulfur_sandbox_worker *worker, const void *request, 
     }
     script_worker *state = user;
     sulfur_embed_value input = {0}, result = {0};
-    sulfur_status status = sulfur_embed_value_decode(request, request_size, &input);
+    sulfur_status status = embed_value_decode(request, request_size, &input, decode_callback, state);
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
@@ -306,13 +396,14 @@ static sulfur_status handle(sulfur_sandbox_worker *worker, const void *request, 
         if (diagnostic.kind == SULFUR_EMBED_ERROR_NONE) {
             diagnostic = *sulfur_embed_last_diagnostic(state->context);
         }
-    } else if (result.kind > SULFUR_EMBED_BUFFER) {
+    } else if (result.kind > SULFUR_EMBED_BUFFER &&
+        (result.kind != SULFUR_EMBED_CALLABLE || state->callback_limit == 0)) {
         sulfur_embed_value_release(&result);
         status = SULFUR_STATUS_UNSUPPORTED;
         diagnostic.kind = SULFUR_EMBED_ERROR_CONVERSION;
         snprintf(diagnostic.message, sizeof(diagnostic.message), "Result type cannot cross the sandbox boundary");
     }
-    const sulfur_embed_value fields[] = {
+    sulfur_embed_value fields[] = {
         result,
         {.kind = SULFUR_EMBED_U64, .as.u64 = diagnostic.kind},
         {.kind = SULFUR_EMBED_I64, .as.i64 = diagnostic.native_code},
@@ -320,7 +411,22 @@ static sulfur_status handle(sulfur_sandbox_worker *worker, const void *request, 
         {.kind = SULFUR_EMBED_STRING, .as.string = {diagnostic.detail, strlen(diagnostic.detail)}},
     };
     const sulfur_embed_value encoded = {.kind = SULFUR_EMBED_ARRAY, .as.array = {fields, 5}};
-    const sulfur_status written = embed_sandbox_encode_packet(&encoded, reply, capacity, reply_size);
+    worker_callback *previous = state->callbacks;
+    sulfur_status written = embed_value_encode(&encoded, reply, capacity, reply_size, encode_callback, state);
+    if (written != SULFUR_STATUS_SUCCESS) {
+        while (state->callbacks != previous) {
+            callbacks_pop(state, &state->callbacks);
+        }
+        if (written == SULFUR_STATUS_RESOURCE_BUSY || written == SULFUR_STATUS_UNSUPPORTED) {
+            status = written;
+            fields[0] = (sulfur_embed_value){0};
+            fields[1].as.u64 = SULFUR_EMBED_ERROR_CONVERSION;
+            static const char message[] = "Could not retain worker callback";
+            fields[3].as.string.data = message;
+            fields[3].as.string.size = sizeof(message) - 1;
+            written = embed_sandbox_encode_packet(&encoded, reply, capacity, reply_size);
+        }
+    }
     sulfur_embed_value_release(&result);
     sulfur_embed_value_release(&input);
     return written == SULFUR_STATUS_SUCCESS ? status : written;
@@ -352,6 +458,9 @@ int main(int argc, char **argv)
     const int result = sulfur_sandbox_worker_run_with_setup(argc, argv, setup, handle, &state);
 #endif
     if (state.context != NULL) {
+        while (state.callbacks != NULL) {
+            callbacks_pop(&state, &state.callbacks);
+        }
         (void)sulfur_embed_context_destroy(state.context);
     }
     names_destroy(state.modules);

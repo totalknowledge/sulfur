@@ -265,12 +265,35 @@ static JSValue export_buffer(javascript_state *state, const sulfur_embed_value *
     JSContext *js = state->js;
     const sulfur_embed_buffer *buffer = &value->as.buffer;
     size_t length = 0U;
-    size_t width = sulfur_embed_element_size(buffer->element);
+    const size_t width = sulfur_embed_element_size(buffer->element);
+    const uint16_t one = 1;
+    const sulfur_embed_byte_order native_order = *(const uint8_t *)&one == 1 ?
+        SULFUR_EMBED_LITTLE_ENDIAN : SULFUR_EMBED_BIG_ENDIAN;
+    const bool native = width == 1 || buffer->byte_order == SULFUR_EMBED_NATIVE_ENDIAN ||
+        buffer->byte_order == native_order;
     if (sulfur_embed_buffer_contiguous(buffer, &length) != SULFUR_STATUS_SUCCESS ||
-        buffer->byte_order != SULFUR_EMBED_NATIVE_ENDIAN || buffer->dimensions != 1U ||
-        !buffer->writable || length > INT32_MAX ||
-        (((uintptr_t)buffer->data + buffer->offset) % width) != 0U || value->owner == NULL) {
-        return JS_ThrowTypeError(js, "Typed arrays require owned, writable, aligned contiguous native-endian vectors");
+        buffer->dimensions != 1U || length > INT32_MAX) {
+        return JS_ThrowTypeError(js, "Typed arrays require contiguous vectors");
+    }
+    uint8_t *address = buffer->data == NULL ? NULL : (uint8_t *)buffer->data + buffer->offset;
+    if (!native || !buffer->writable || (uintptr_t)address % width != 0U || value->owner == NULL) {
+        JSValue copy = JS_NewArrayBufferCopy(js, address, length);
+        if (JS_IsException(copy)) {
+            return copy;
+        }
+        if (!native && length != 0) {
+            size_t capacity;
+            uint8_t *bytes = JS_GetArrayBuffer(js, &capacity, copy);
+            for (size_t i = 0; i < capacity; i += width) {
+                for (size_t j = 0; j < width; ++j) {
+                    bytes[i + j] = address[i + width - j - 1];
+                }
+            }
+        }
+        JSValue arguments[] = {copy, JS_UNDEFINED, JS_UNDEFINED};
+        JSValue converted = JS_NewTypedArray(js, 3, arguments, typed_arrays[buffer->element]);
+        JS_FreeValue(js, copy);
+        return converted;
     }
     javascript_export *retained = calloc(1U, sizeof(*retained));
     if (retained == NULL) {
@@ -281,7 +304,6 @@ static JSValue export_buffer(javascript_state *state, const sulfur_embed_value *
         free(retained);
         return JS_ThrowTypeError(js, "Could not retain typed-array storage");
     }
-    uint8_t *address = buffer->data == NULL ? NULL : (uint8_t *)buffer->data + buffer->offset;
     JSValue array_buffer = JS_NewArrayBuffer(js, address, length, release_export, retained, false);
     if (JS_IsException(array_buffer)) {
         release_export(NULL, retained, NULL);

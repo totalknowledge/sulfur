@@ -1,8 +1,168 @@
 #include <sulfur/embed/sandbox.h>
 #include <sulfur/math/hash.h>
 
+#include "adapter_internal.h"
+#include "embed_internal.h"
+#include "src/sandbox/transport.h"
+
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+
+typedef struct sandbox_callbacks sandbox_callbacks;
+
+typedef struct sandbox_callback {
+    struct sandbox_callback *next;
+    sandbox_callbacks *session;
+    uint64_t id;
+} sandbox_callback;
+
+struct sandbox_callbacks {
+    mtx_t lock;
+    sandbox_callback *released;
+    size_t live, pending;
+    bool closed;
+};
+
+static void free_released(sandbox_callbacks *session)
+{
+    while (session->released != NULL) {
+        sandbox_callback *callback = session->released;
+        session->released = callback->next;
+        free(callback);
+    }
+    session->pending = 0;
+}
+
+static void close_callbacks(void *user)
+{
+    sandbox_callbacks *session = user;
+    mtx_lock(&session->lock);
+    session->closed = true;
+    free_released(session);
+    const bool destroy = session->live == 0;
+    mtx_unlock(&session->lock);
+    if (destroy) {
+        mtx_destroy(&session->lock);
+        free(session);
+    }
+}
+
+static void release_callback(void *user)
+{
+    sandbox_callback *callback = user;
+    sandbox_callbacks *session = callback->session;
+    mtx_lock(&session->lock);
+    --session->live;
+    const bool closed = session->closed;
+    const bool destroy = closed && session->live == 0;
+    if (!closed) {
+        callback->next = session->released;
+        session->released = callback;
+        ++session->pending;
+    }
+    mtx_unlock(&session->lock);
+    if (closed) {
+        free(callback);
+    }
+    if (destroy) {
+        mtx_destroy(&session->lock);
+        free(session);
+    }
+}
+
+static sulfur_status encode_callback(const sulfur_embed_value *value, const void **data, size_t *size, void *user)
+{
+    const sandbox_callback *callback = sulfur_embed_value_owner_data(value, NULL, release_callback);
+    if (callback == NULL || callback->session != sandbox_request_state(user)) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    *data = &callback->id;
+    *size = sizeof(callback->id);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status decode_callback(const void *data, size_t size, sulfur_embed_value *value, void *user)
+{
+    sulfur_sandbox *sandbox = user;
+    uint64_t id;
+    if (size != sizeof(id) || sandbox_resource_limit(sandbox) == 0) {
+        return SULFUR_STATUS_INVALID_PROGRAM;
+    }
+    memcpy(&id, data, sizeof(id));
+    if (id == 0) {
+        return SULFUR_STATUS_INVALID_PROGRAM;
+    }
+    sandbox_callbacks *session = sandbox_request_state(sandbox);
+    if (session == NULL) {
+        session = calloc(1, sizeof(*session));
+        if (session == NULL) {
+            return SULFUR_STATUS_ALLOCATION_FAILED;
+        }
+        if (mtx_init(&session->lock, mtx_plain) != thrd_success) {
+            free(session);
+            return SULFUR_STATUS_INITIALIZATION_FAILED;
+        }
+        sandbox_set_request_state(sandbox, session, close_callbacks);
+    }
+    mtx_lock(&session->lock);
+    const bool full = session->live + session->pending >= sandbox_resource_limit(sandbox);
+    mtx_unlock(&session->lock);
+    if (full) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    sandbox_callback *callback = malloc(sizeof(*callback));
+    if (callback == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    *callback = (sandbox_callback){.session = session, .id = id};
+    sulfur_embed_value handle = {.kind = SULFUR_EMBED_CALLABLE, .as.runtime_object.object = callback};
+    const sulfur_status status = sulfur_embed_value_own(&handle, release_callback, callback);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        free(callback);
+        return status;
+    }
+    mtx_lock(&session->lock);
+    ++session->live;
+    mtx_unlock(&session->lock);
+    *value = handle;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status submit_execution(sulfur_sandbox *sandbox, sulfur_embed_value fields[6])
+{
+    const size_t allowance = sandbox_resource_limit(sandbox);
+    const sulfur_embed_value packet = {.kind = SULFUR_EMBED_ARRAY, .as.array = {fields, allowance != 0 ? 6 : 4}};
+    if (allowance == 0) {
+        return sulfur_embed_sandbox_submit(sandbox, &packet);
+    }
+    fields[4] = (sulfur_embed_value){.kind = SULFUR_EMBED_U64, .as.u64 = allowance};
+    fields[5] = (sulfur_embed_value){.kind = SULFUR_EMBED_BYTES};
+    sandbox_callbacks *session = sandbox_request_state(sandbox);
+    if (session == NULL) {
+        return embed_sandbox_submit_packet(sandbox, &packet, encode_callback, sandbox);
+    }
+
+    mtx_lock(&session->lock);
+    uint64_t *ids = session->pending == 0 ? NULL : calloc(session->pending, sizeof(*ids));
+    if (session->pending != 0 && ids == NULL) {
+        mtx_unlock(&session->lock);
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    size_t count = 0;
+    for (const sandbox_callback *callback = session->released; callback != NULL; callback = callback->next) {
+        ids[count++] = callback->id;
+    }
+    fields[5].as.bytes.data = ids;
+    fields[5].as.bytes.size = count * sizeof(*ids);
+    const sulfur_status status = embed_sandbox_submit_packet(sandbox, &packet, encode_callback, sandbox);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        free_released(session);
+    }
+    free(ids);
+    mtx_unlock(&session->lock);
+    return status;
+}
 
 static sulfur_embed_value string(const char *value)
 {
@@ -59,7 +219,7 @@ sulfur_status sulfur_embed_sandbox_submit_request(sulfur_sandbox *sandbox, const
     if (sandbox == NULL || request == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    sulfur_embed_value fields[4] = {{.kind = SULFUR_EMBED_U64, .as.u64 = request->operation}};
+    sulfur_embed_value fields[6] = {{.kind = SULFUR_EMBED_U64, .as.u64 = request->operation}};
     sulfur_embed_value types[33], binding_space[2];
     switch (request->operation) {
     case SULFUR_EMBED_EVALUATE:
@@ -92,10 +252,14 @@ sulfur_status sulfur_embed_sandbox_submit_request(sulfur_sandbox *sandbox, const
         break;
     }
     case SULFUR_EMBED_CALL:
-        if (request->as.call.name == NULL || *request->as.call.name == '\0' || request->as.call.callable != NULL) {
+        if ((request->as.call.name == NULL) == (request->as.call.callable == NULL) ||
+            (request->as.call.name != NULL && *request->as.call.name == '\0')) {
             return SULFUR_STATUS_UNSUPPORTED;
         }
-        fields[1] = string(request->as.call.name);
+        if (request->as.call.callable != NULL && request->as.call.callable->kind != SULFUR_EMBED_CALLABLE) {
+            return SULFUR_STATUS_UNSUPPORTED;
+        }
+        fields[1] = request->as.call.callable == NULL ? string(request->as.call.name) : *request->as.call.callable;
         fields[2] = (sulfur_embed_value){.kind = SULFUR_EMBED_ARRAY,
             .as.array = {request->as.call.arguments, request->as.call.count}};
         break;
@@ -149,8 +313,7 @@ sulfur_status sulfur_embed_sandbox_submit_request(sulfur_sandbox *sandbox, const
     default:
         return SULFUR_STATUS_UNSUPPORTED;
     }
-    const sulfur_embed_value encoded = {.kind = SULFUR_EMBED_ARRAY, .as.array = {fields, 4}};
-    return sulfur_embed_sandbox_submit(sandbox, &encoded);
+    return submit_execution(sandbox, fields);
 }
 
 sulfur_status sulfur_embed_sandbox_export_wasm_import(sulfur_sandbox *sandbox,
@@ -182,8 +345,17 @@ sulfur_status sulfur_embed_sandbox_take_execution(sulfur_sandbox *sandbox, sulfu
     if (diagnostic != NULL) {
         *diagnostic = (sulfur_embed_diagnostic){0};
     }
+    sulfur_sandbox_reply reply;
+    sulfur_status status = sulfur_sandbox_take_reply(sandbox, &reply);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    *operation = reply.status;
+    if (reply.size == 0) {
+        return SULFUR_STATUS_SUCCESS;
+    }
     sulfur_embed_value packet = {0};
-    sulfur_status status = sulfur_embed_sandbox_take_reply(sandbox, operation, &packet);
+    status = embed_value_decode(reply.data, reply.size, &packet, decode_callback, sandbox);
     if (status == SULFUR_STATUS_SUCCESS && packet.kind != SULFUR_EMBED_NULL) {
         if (packet.kind != SULFUR_EMBED_ARRAY || packet.as.array.count != 5) {
             status = SULFUR_STATUS_INVALID_PROGRAM;

@@ -136,6 +136,8 @@
     sulfur_embed_source_suffix;
     sulfur_embed_value_own_context;
     sulfur_embed_value_owner_data;
+    embed_value_encode;
+    embed_value_decode;
     sulfur_font_advance;
     sulfur_font_cached_outline;
     sulfur_font_glyph;

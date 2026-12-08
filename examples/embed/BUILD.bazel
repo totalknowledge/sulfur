@@ -42,6 +42,15 @@ genrule(
 )
 
 genrule(
+    name = "webassembly_structured_workload",
+    srcs = ["workload.c"],
+    outs = ["structured_workload.wasm"],
+    cmd = "clang --target=wasm32 -std=c23 -DSULFUR_TYPED_WORKLOAD -DSULFUR_STRUCTURED_WORKLOAD -O2 -nostdlib -Wl,--no-entry,--export=__sulfur_embed_scratch_v1,--max-memory=1048576 $< -o $@",
+    target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
+    visibility = ["//tests/integration/embed:__pkg__"],
+)
+
+genrule(
     name = "webassembly_workload",
     srcs = ["workload.c"],
     outs = ["workload.wasm"],

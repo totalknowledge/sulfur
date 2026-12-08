@@ -400,6 +400,153 @@ static bool get_operand(const wasm_val_t *operand, sulfur_embed_value *value)
     }
 }
 
+static const char structured_prefix[] = "__sulfur_embed_v1_";
+static const char scratch_export[] = "__sulfur_embed_scratch_v1";
+
+static void *guest_span(wasm_module_inst_t instance, uint32_t offset, uint32_t size);
+
+static sulfur_status find_export(wasm_state *state, const char *name, wasm_function_inst_t *function, bool *structured)
+{
+    const size_t length = strlen(name);
+    if (length == 0 || strcmp(name, scratch_export) == 0 ||
+        strncmp(name, structured_prefix, sizeof(structured_prefix) - 1) == 0) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (length > UINT32_MAX - sizeof(structured_prefix) ||
+        length > state->memory_limit - sizeof(structured_prefix)) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    char local[256];
+    const size_t size = sizeof(structured_prefix) + length;
+    char *exported = size <= sizeof(local) ? local : wasm_runtime_malloc((uint32_t)size);
+    if (exported == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    memcpy(exported, structured_prefix, sizeof(structured_prefix) - 1);
+    memcpy(exported + sizeof(structured_prefix) - 1, name, length + 1);
+    *function = wasm_runtime_lookup_function(state->instance, exported);
+    if (exported != local) {
+        wasm_runtime_free(exported);
+    }
+    *structured = *function != NULL;
+    if (!*structured) {
+        *function = wasm_runtime_lookup_function(state->instance, name);
+    }
+    return *function != NULL ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_INVALID_PROGRAM;
+}
+
+static sulfur_status encode_callable(const sulfur_embed_value *value, const void **data, size_t *size, void *user)
+{
+    const char *name = sulfur_embed_value_owner_data(value, user, free);
+    if (name == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *data = name;
+    *size = strlen(name);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status decode_callable(const void *data, size_t size, sulfur_embed_value *value, void *user)
+{
+    wasm_state *state = user;
+    if (size == 0 || memchr(data, 0, size) != NULL || !wasm_check_utf8_str(data, (uint32_t)size)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    char *name = sulfur_embed_copy_source(data, size);
+    if (name == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    wasm_function_inst_t function;
+    bool structured;
+    sulfur_status status = find_export(state, name, &function, &structured);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_embed_value_runtime_object(state->context, SULFUR_EMBED_CALLABLE, name, free, name, value);
+    }
+    if (status != SULFUR_STATUS_SUCCESS) {
+        free(name);
+    }
+    return status;
+}
+
+static bool structured_signature(wasm_state *state, wasm_function_inst_t function)
+{
+    if (wasm_func_get_param_count(function, state->instance) != 2 ||
+        wasm_func_get_result_count(function, state->instance) != 1) {
+        return false;
+    }
+    wasm_valkind_t types[2], actual;
+    wasm_func_get_param_types(function, state->instance, types);
+    wasm_func_get_result_types(function, state->instance, &actual);
+    return types[0] == WASM_I32 && types[1] == WASM_I32 && actual == WASM_I64;
+}
+
+static sulfur_status execution_failed(wasm_state *state, sulfur_embed_diagnostic *diagnostic)
+{
+    if (atomic_exchange(&state->interrupted, false)) {
+        diagnostic->kind = SULFUR_EMBED_ERROR_INTERRUPTED;
+        return SULFUR_STATUS_INVALID_PROGRAM;
+    }
+    const char *error = wasm_runtime_get_exception(state->instance);
+    return report(diagnostic, SULFUR_STATUS_INVALID_PROGRAM, error != NULL ? error : "WebAssembly execution failed");
+}
+
+static sulfur_status call_structured(wasm_state *state, wasm_function_inst_t function,
+    const sulfur_embed_request *request, sulfur_embed_value *value, sulfur_embed_diagnostic *diagnostic)
+{
+    wasm_global_inst_t scratch;
+    if (!structured_signature(state, function) ||
+        !wasm_runtime_get_export_global_inst(state->instance, scratch_export, &scratch) ||
+        scratch.kind != WASM_I32 || scratch.is_mutable || scratch.global_data == NULL) {
+        return report(diagnostic, SULFUR_STATUS_INVALID_PROGRAM, "Invalid WebAssembly structured export signature");
+    }
+    const sulfur_embed_value input = {.kind = SULFUR_EMBED_ARRAY,
+        .as.array = {request->as.call.arguments, request->as.call.count}};
+    size_t size;
+    sulfur_status status = embed_value_encode(&input, NULL, 0, &size, encode_callable, state->context);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    uint32_t descriptor_offset;
+    memcpy(&descriptor_offset, scratch.global_data, sizeof(descriptor_offset));
+    const uint8_t *descriptor = guest_span(state->instance, descriptor_offset, 8);
+    if (descriptor == NULL) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    const uint32_t offset = (uint32_t)descriptor[0] | (uint32_t)descriptor[1] << 8 |
+        (uint32_t)descriptor[2] << 16 | (uint32_t)descriptor[3] << 24;
+    const uint32_t capacity = (uint32_t)descriptor[4] | (uint32_t)descriptor[5] << 8 |
+        (uint32_t)descriptor[6] << 16 | (uint32_t)descriptor[7] << 24;
+    if (size > capacity) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    void *memory = guest_span(state->instance, offset, (uint32_t)size);
+    if (memory == NULL) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    status = embed_value_encode(&input, memory, size, &size, encode_callable, state->context);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+
+    wasm_val_t arguments[] = {{.kind = WASM_I32, .of.i32 = (int32_t)offset},
+        {.kind = WASM_I32, .of.i32 = (int32_t)size}};
+    wasm_val_t returned;
+    if (!wasm_runtime_call_wasm_a(state->environment, function, 1, &returned, 2, arguments) ||
+        atomic_load(&state->interrupted)) {
+        return execution_failed(state, diagnostic);
+    }
+    const uint64_t span = (uint64_t)returned.of.i64;
+    const uint32_t bytes = (uint32_t)(span >> 32);
+    if (bytes == 0 || bytes > SULFUR_EMBED_PORTABLE_MAX_BYTES) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    const void *result = guest_span(state->instance, (uint32_t)span, bytes);
+    if (result == NULL) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    return embed_value_decode(result, bytes, value, decode_callable, state);
+}
+
 static sulfur_status call(wasm_state *state, const sulfur_embed_request *request, sulfur_embed_value *value,
     sulfur_embed_diagnostic *diagnostic)
 {
@@ -410,9 +557,20 @@ static sulfur_status call(wasm_state *state, const sulfur_embed_request *request
     if (state->module == NULL || name == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    wasm_function_inst_t function = wasm_runtime_lookup_function(state->instance, name);
-    if (function == NULL) {
-        return report(diagnostic, SULFUR_STATUS_INVALID_PROGRAM, "Unknown WebAssembly function");
+    wasm_function_inst_t function;
+    bool structured;
+    const sulfur_status status = find_export(state, name, &function, &structured);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return report(diagnostic, status, "Unknown or invalid WebAssembly function");
+    }
+    wasm_runtime_clear_exception(state->instance);
+    wasm_runtime_set_instruction_count_limit(state->environment, (int)state->config.instruction_limit);
+    if (atomic_exchange(&state->interrupted, false)) {
+        diagnostic->kind = SULFUR_EMBED_ERROR_INTERRUPTED;
+        return SULFUR_STATUS_INVALID_PROGRAM;
+    }
+    if (structured) {
+        return call_structured(state, function, request, value, diagnostic);
     }
     const unsigned count = wasm_func_get_param_count(function, state->instance);
     const unsigned results = wasm_func_get_result_count(function, state->instance);
@@ -427,20 +585,9 @@ static sulfur_status call(wasm_state *state, const sulfur_embed_request *request
             return SULFUR_STATUS_INVALID_ARGUMENT;
         }
     }
-    wasm_runtime_clear_exception(state->instance);
-    wasm_runtime_set_instruction_count_limit(state->environment, (int)state->config.instruction_limit);
-    if (atomic_exchange(&state->interrupted, false)) {
-        diagnostic->kind = SULFUR_EMBED_ERROR_INTERRUPTED;
-        return SULFUR_STATUS_INVALID_PROGRAM;
-    }
     const bool executed = wasm_runtime_call_wasm_a(state->environment, function, results, returned, count, arguments);
-    if (atomic_exchange(&state->interrupted, false)) {
-        diagnostic->kind = SULFUR_EMBED_ERROR_INTERRUPTED;
-        return SULFUR_STATUS_INVALID_PROGRAM;
-    }
-    if (!executed) {
-        const char *error = wasm_runtime_get_exception(state->instance);
-        return report(diagnostic, SULFUR_STATUS_INVALID_PROGRAM, error != NULL ? error : "WebAssembly execution failed");
+    if (!executed || atomic_load(&state->interrupted)) {
+        return execution_failed(state, diagnostic);
     }
     sulfur_embed_value values[WASM_ARGUMENT_LIMIT];
     for (unsigned i = 0; i < results; ++i) {
@@ -588,7 +735,7 @@ static sulfur_status typed_argument(const wasm_import_binding *binding, wasm_mod
     const char *bytes = size == 0 ? "" : guest_span(instance, (uint32_t)slots[0], size);
     if (structured_kind(kind)) {
         *value = (sulfur_embed_value){0};
-        const sulfur_status status = sulfur_embed_value_decode(bytes, size, value);
+        const sulfur_status status = embed_value_decode(bytes, size, value, decode_callable, binding->context->state);
         if (status != SULFUR_STATUS_SUCCESS) return status;
         return value->kind == kind ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_INVALID_ARGUMENT;
     }
@@ -596,14 +743,8 @@ static sulfur_status typed_argument(const wasm_import_binding *binding, wasm_mod
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     if (kind == SULFUR_EMBED_CALLABLE) {
-        if (size == 0 || memchr(bytes, 0, size) != NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
-        char *name = sulfur_embed_copy_source(bytes, size);
-        if (name == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
-        const sulfur_status status = wasm_runtime_lookup_function(instance, name) == NULL ?
-            SULFUR_STATUS_INVALID_ARGUMENT : sulfur_embed_value_runtime_object(binding->context,
-                SULFUR_EMBED_CALLABLE, name, free, name, value);
-        if (status != SULFUR_STATUS_SUCCESS) free(name);
-        return status;
+        *value = (sulfur_embed_value){0};
+        return decode_callable(bytes, size, value, binding->context->state);
     }
     sulfur_embed_value borrowed = {.kind = kind};
     if (kind == SULFUR_EMBED_BYTES) {
@@ -638,12 +779,12 @@ static sulfur_status typed_result(const wasm_import_binding *binding, wasm_modul
     const uint32_t capacity = (uint32_t)slots[consumed + 1];
     if (structured_kind(kind)) {
         size_t size;
-        sulfur_status status = sulfur_embed_value_encode(result, NULL, 0, &size);
+        sulfur_status status = embed_value_encode(result, NULL, 0, &size, encode_callable, binding->context);
         if (status != SULFUR_STATUS_SUCCESS) return status;
         if (size > capacity) return SULFUR_STATUS_INVALID_RANGE;
         void *target = guest_span(instance, (uint32_t)slots[consumed], (uint32_t)size);
         if (target == NULL) return SULFUR_STATUS_INVALID_RANGE;
-        status = sulfur_embed_value_encode(result, target, size, &size);
+        status = embed_value_encode(result, target, size, &size, encode_callable, binding->context);
         if (status == SULFUR_STATUS_SUCCESS) slots[0] = size;
         return status;
     }

@@ -35,6 +35,30 @@ public final class Workload {
         return input;
     }
 
+    public static Object roundTrip(Object input) throws ReflectiveOperationException {
+        var bridge = Class.forName("SulfurJavaBridge");
+        var call = bridge.getMethod("call", String.class, Object[].class);
+        return call.invoke(null, "engine.tools.portable", new Object[] {input});
+    }
+
+    public static Function<Object[], Object> makeStructuredCallback() {
+        return args -> {
+            try {
+                return roundTrip(args[0]);
+            } catch (ReflectiveOperationException exception) {
+                throw new IllegalStateException(exception);
+            }
+        };
+    }
+
+    public static Object structuredCallback(Object input) {
+        return callWithCallback(makeStructuredCallback(), input);
+    }
+
+    public static Object callWithCallback(Function<Object[], Object> callback, Object input) {
+        return callback.apply(new Object[] {input});
+    }
+
     public static Object[] values(String text, long[] numbers) {
         return new Object[] {text, numbers, true};
     }

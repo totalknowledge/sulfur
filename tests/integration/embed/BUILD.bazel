@@ -23,6 +23,7 @@ cc_test(
         "//:sulfur_embed_python_worker",
         "//:sulfur_embed_webassembly_worker",
         "//examples/embed:webassembly_workload",
+        "//examples/embed:webassembly_structured_workload",
         "//examples/embed:webassembly_typed_workload",
         "//examples/embed:java_workload",
     ],

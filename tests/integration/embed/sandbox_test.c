@@ -608,6 +608,241 @@ static sulfur_status portable_binding(sulfur_embed_context *context, void *objec
     return sulfur_embed_value_retain(&args[0], result);
 }
 
+static const int32_t structured_samples[] = {-1234, 5678};
+static const uint8_t structured_bytes[] = {0, 255, 7};
+static const char structured_text[] = "café\0世界";
+
+static void assert_structured(const sulfur_embed_value *value)
+{
+    assert_int_equal(value->kind, SULFUR_EMBED_MAP);
+    assert_int_equal(value->as.map.count, 1);
+    const sulfur_embed_pair *pair = value->as.map.items;
+    assert_int_equal(pair->key_size, 7);
+    assert_memory_equal(pair->key, "payload", 7);
+    assert_int_equal(pair->value.kind, SULFUR_EMBED_ARRAY);
+    assert_int_equal(pair->value.as.array.count, 5);
+    const sulfur_embed_value *items = pair->value.as.array.items;
+    assert_int_equal(items[0].kind, SULFUR_EMBED_STRING);
+    assert_int_equal(items[0].as.string.size, sizeof(structured_text) - 1);
+    assert_memory_equal(items[0].as.string.data, structured_text, sizeof(structured_text) - 1);
+    assert_int_equal(items[1].kind, SULFUR_EMBED_BYTES);
+    assert_int_equal(items[1].as.bytes.size, sizeof(structured_bytes));
+    assert_memory_equal(items[1].as.bytes.data, structured_bytes, sizeof(structured_bytes));
+    assert_int_equal(items[2].kind, SULFUR_EMBED_BOOL);
+    assert_true(items[2].as.boolean);
+    assert_int_equal(items[3].kind, SULFUR_EMBED_BOOL);
+    assert_false(items[3].as.boolean);
+    assert_int_equal(items[4].kind, SULFUR_EMBED_BUFFER);
+    const sulfur_embed_buffer *buffer = &items[4].as.buffer;
+    assert_int_equal(buffer->element, SULFUR_EMBED_I32_ELEMENT);
+    assert_int_equal(buffer->dimensions, 1);
+    assert_int_equal(buffer->shape[0], 2);
+    size_t length;
+    assert_int_equal(sulfur_embed_buffer_contiguous(buffer, &length), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(length, sizeof(structured_samples));
+    assert_memory_equal((const uint8_t *)buffer->data + buffer->offset, structured_samples, length);
+}
+
+static sulfur_status structured_binding(sulfur_embed_context *context, void *object, const sulfur_embed_value *args,
+    size_t count, sulfur_embed_value *result, sulfur_embed_diagnostic *diagnostic, void *user)
+{
+    assert_int_equal(count, 1);
+    assert_structured(args);
+    ++*(unsigned *)user;
+    return portable_binding(context, object, args, count, result, diagnostic, user);
+}
+
+static sulfur_status structured_request(sulfur_embed_context *context, sulfur_sandbox *sandbox,
+    const sulfur_embed_request *request, sulfur_embed_value *value)
+{
+    sulfur_embed_diagnostic diagnostic;
+    const sulfur_status status = sandbox != NULL ? script_request(sandbox, request, value, &diagnostic) :
+        sulfur_embed_execute(context, request, value);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        if (sandbox == NULL) {
+            diagnostic = *sulfur_embed_last_diagnostic(context);
+        }
+        print_error("Embed operation %d (%s): %s (%s)\n", request->operation,
+            request->operation == SULFUR_EMBED_CALL && request->as.call.name != NULL ? request->as.call.name : "",
+            diagnostic.message, sulfur_status_string(status));
+    }
+    return status;
+}
+
+static void test_structured_interoperability(void **unused)
+{
+    (void)unused;
+    const char *languages[] = {"javascript", "python", "webassembly", "java"};
+    const char *paths[] = {javascript_path, python_path, webassembly_path, java_path};
+    const char *source[] = {
+        "function roundTrip(input) { return globalThis['engine.tools'].portable(input); }\n"
+        "function makeStructuredCallback() { return input => roundTrip(input); }\n"
+        "globalThis.structuredCallback = makeStructuredCallback();\n"
+        "function callWithCallback(callback, input) { return callback(input); }\n"
+        "function updateBuffer(input) { input.payload[4][0] = 42; return input.payload[4]; }\n",
+        "def roundTrip(input): return globals()['engine.tools'].portable(input)\n"
+        "def makeStructuredCallback(): return lambda input: roundTrip(input)\n"
+        "structuredCallback = makeStructuredCallback()\n"
+        "def callWithCallback(callback, input): return callback(input)\n",
+    };
+    char wasm_path[4096];
+    assert_true(snprintf(wasm_path, sizeof(wasm_path), "%s/%s/examples/embed/structured_workload.wasm",
+        getenv("TEST_SRCDIR"), getenv("TEST_WORKSPACE")) < (int)sizeof(wasm_path));
+    const char *artifacts[] = {wasm_path, java_class_path};
+    static const size_t shape = 2;
+    void *samples = malloc(sizeof(structured_samples));
+    assert_non_null(samples);
+    memcpy(samples, structured_samples, sizeof(structured_samples));
+    sulfur_embed_value items[] = {
+        {.kind = SULFUR_EMBED_STRING, .as.string = {structured_text, sizeof(structured_text) - 1}},
+        {.kind = SULFUR_EMBED_BYTES, .as.bytes = {structured_bytes, sizeof(structured_bytes)}},
+        {.kind = SULFUR_EMBED_BOOL, .as.boolean = true},
+        {.kind = SULFUR_EMBED_BOOL, .as.boolean = false},
+        {.kind = SULFUR_EMBED_BUFFER, .as.buffer = {.data = samples,
+            .size = sizeof(structured_samples), .element = SULFUR_EMBED_I32_ELEMENT,
+            .alignment = alignof(int32_t), .dimensions = 1, .shape = &shape}},
+    };
+    assert_int_equal(sulfur_embed_value_own(&items[4], free, samples), SULFUR_STATUS_SUCCESS);
+    const sulfur_embed_pair pair = {"payload", 7,
+        {.kind = SULFUR_EMBED_ARRAY, .as.array = {items, sizeof(items) / sizeof(*items)}}};
+    const sulfur_embed_value input = {.kind = SULFUR_EMBED_MAP, .as.map = {&pair, 1}};
+    const sulfur_embed_value_kind types[] = {SULFUR_EMBED_MAP, SULFUR_EMBED_ARRAY};
+    const sulfur_embed_signature signature = {.parameters = types, .count = 2, .optional_count = 1,
+        .result = SULFUR_EMBED_MAP};
+    sulfur_embed_value stale_callback = {0};
+    for (size_t i = 0; i < sizeof(languages) / sizeof(*languages); ++i) {
+        sulfur_embed_request load = {.operation = SULFUR_EMBED_EVALUATE};
+        uint8_t program[8192];
+        if (i < 2) {
+            load.as.evaluate.source = source[i];
+            load.as.evaluate.size = strlen(source[i]);
+        } else {
+            FILE *file = fopen(artifacts[i - 2], "rb");
+            assert_non_null(file);
+            const size_t size = fread(program, 1, sizeof(program), file);
+            assert_true(size > 4 && size < sizeof(program));
+            assert_int_equal(fclose(file), 0);
+            load = (sulfur_embed_request){.operation = SULFUR_EMBED_LOAD_ARTIFACT, .as.artifact = {program, size}};
+        }
+        for (unsigned isolated = 0; isolated <= 1; ++isolated) {
+            if (isolated && i == 3 && sulfur_sandbox_discover().landlock_abi < 8) {
+                continue;
+            }
+            print_message("Structured Embed round trip: %s (%s)\n", languages[i], isolated ? "worker" : "in-process");
+            unsigned calls = 0;
+            const sulfur_embed_binding binding = {.kind = SULFUR_EMBED_BIND_FUNCTION,
+                .name = "portable", .space = "engine.tools", .as.function = {structured_binding, &calls}};
+            const sulfur_embed_request define = {.operation = SULFUR_EMBED_REGISTER_TYPED_BINDING,
+                .as.typed_binding = {&binding, &signature}};
+            sulfur_embed_context *context = NULL;
+            sulfur_sandbox *sandbox = NULL;
+            sulfur_embed_sandbox_broker *broker = NULL;
+            if (isolated) {
+                sulfur_execution_policy policy;
+                assert_int_equal(sulfur_execution_policy_default_with_lifetime(
+                    SULFUR_EXECUTION_GAME_MOD, SULFUR_EXECUTION_PERSISTENT, &policy), SULFUR_STATUS_SUCCESS);
+                const sulfur_execution_grant grants[] = {
+                    {.access = SULFUR_EXECUTION_MODULE, .name = "engine", .descendants = true},
+                    {.access = SULFUR_EXECUTION_BINDING, .name = "engine.tools.portable"},
+                };
+                policy.grants = grants;
+                policy.grant_count = sizeof(grants) / sizeof(*grants);
+                policy.limits.resources = 1;
+                if (i == 1) {
+                    policy.limits.memory_bytes = (size_t)1 << 30;
+                }
+                if (i == 3) {
+                    policy.limits.memory_bytes = (size_t)1536 << 20;
+                    policy.session.startup_wall_ns = 4000000000U;
+                    policy.session.startup_cpu_ns = 2000000000U;
+                    policy.session.cpu_ns.burst = 2000000000U;
+                }
+                assert_int_equal(sulfur_embed_sandbox_broker_create(&policy, &broker), SULFUR_STATUS_SUCCESS);
+                assert_int_equal(sulfur_embed_sandbox_broker_add_typed(broker, &binding, &signature),
+                    SULFUR_STATUS_SUCCESS);
+                sandbox = start_worker(paths[i], &policy);
+                assert_int_equal(sulfur_sandbox_set_broker(sandbox, sulfur_embed_sandbox_broker_handle, broker),
+                    SULFUR_STATUS_SUCCESS);
+                if (stale_callback.kind == SULFUR_EMBED_CALLABLE) {
+                    const sulfur_embed_request stale = {.operation = SULFUR_EMBED_CALL,
+                        .as.call = {.callable = &stale_callback, .arguments = &input, .count = 1}};
+                    assert_int_equal(sulfur_embed_sandbox_submit_request(sandbox, &stale), SULFUR_STATUS_UNSUPPORTED);
+                    sulfur_embed_value_release(&stale_callback);
+                }
+            } else {
+                assert_int_equal(sulfur_embed_context_open(languages[i], NULL, &context, NULL), SULFUR_STATUS_SUCCESS);
+            }
+            assert_int_equal(structured_request(context, sandbox, &define, NULL), SULFUR_STATUS_SUCCESS);
+            assert_int_equal(structured_request(context, sandbox, &load, NULL), SULFUR_STATUS_SUCCESS);
+            sulfur_embed_value result = {0};
+            sulfur_embed_request call = {.operation = SULFUR_EMBED_CALL, .as.call = {"roundTrip", NULL, &input, 1}};
+            assert_int_equal(structured_request(context, sandbox, &call, &result), SULFUR_STATUS_SUCCESS);
+            assert_structured(&result);
+            sulfur_embed_value_release(&result);
+            call.as.call.name = "structuredCallback";
+            assert_int_equal(structured_request(context, sandbox, &call, &result), SULFUR_STATUS_SUCCESS);
+            assert_structured(&result);
+            sulfur_embed_value_release(&result);
+            assert_int_equal(calls, 2);
+            sulfur_embed_value callback = {0};
+            call.as.call = (typeof(call.as.call)){.name = "makeStructuredCallback"};
+            assert_int_equal(structured_request(context, sandbox, &call, &callback), SULFUR_STATUS_SUCCESS);
+            assert_int_equal(callback.kind, SULFUR_EMBED_CALLABLE);
+            call.as.call = (typeof(call.as.call)){NULL, &callback, &input, 1};
+            assert_int_equal(structured_request(context, sandbox, &call, &result), SULFUR_STATUS_SUCCESS);
+            assert_structured(&result);
+            sulfur_embed_value_release(&result);
+            const sulfur_embed_value args[] = {callback, input};
+            call.as.call = (typeof(call.as.call)){"callWithCallback", NULL, args, 2};
+            assert_int_equal(structured_request(context, sandbox, &call, &result), SULFUR_STATUS_SUCCESS);
+            assert_structured(&result);
+            sulfur_embed_value_release(&result);
+            assert_int_equal(calls, 4);
+            if (sandbox != NULL) {
+                call.as.call = (typeof(call.as.call)){.name = "makeStructuredCallback"};
+                assert_int_equal(script_request(sandbox, &call, NULL, NULL), SULFUR_STATUS_RESOURCE_BUSY);
+                sulfur_embed_value_release(&callback);
+                assert_int_equal(structured_request(NULL, sandbox, &call, &callback), SULFUR_STATUS_SUCCESS);
+            }
+            if (i == 2) {
+                call.as.call = (typeof(call.as.call)){.name = "invalidResult"};
+                const sulfur_status invalid = sandbox != NULL ? script_request(sandbox, &call, NULL, NULL) :
+                    sulfur_embed_execute(context, &call, NULL);
+                assert_int_equal(invalid, SULFUR_STATUS_INVALID_RANGE);
+                const uint8_t large[8192] = {0};
+                const sulfur_embed_value oversize = {.kind = SULFUR_EMBED_BYTES, .as.bytes = {large, sizeof(large)}};
+                call.as.call = (typeof(call.as.call)){"roundTrip", NULL, &oversize, 1};
+                assert_int_equal(sandbox != NULL ? script_request(sandbox, &call, NULL, NULL) :
+                    sulfur_embed_execute(context, &call, NULL), SULFUR_STATUS_INVALID_RANGE);
+                call.as.call = (typeof(call.as.call)){"roundTrip", NULL, &input, 1};
+                assert_int_equal(structured_request(context, sandbox, &call, &result), SULFUR_STATUS_SUCCESS);
+                assert_structured(&result);
+                sulfur_embed_value_release(&result);
+            }
+            if (i == 0) {
+                call.as.call = (typeof(call.as.call)){"updateBuffer", NULL, &input, 1};
+                assert_int_equal(structured_request(context, sandbox, &call, &result), SULFUR_STATUS_SUCCESS);
+                assert_int_equal(result.kind, SULFUR_EMBED_BUFFER);
+                const sulfur_embed_buffer *buffer = &result.as.buffer;
+                const int32_t updated[] = {42, 5678};
+                assert_memory_equal((const uint8_t *)buffer->data + buffer->offset, updated, sizeof(updated));
+                assert_memory_equal(samples, structured_samples, sizeof(structured_samples));
+                sulfur_embed_value_release(&result);
+            }
+            if (sandbox != NULL) {
+                sulfur_sandbox_destroy(sandbox);
+                stale_callback = callback;
+                sulfur_embed_sandbox_broker_destroy(broker);
+            } else {
+                sulfur_embed_value_release(&callback);
+                assert_int_equal(sulfur_embed_context_destroy(context), SULFUR_STATUS_SUCCESS);
+            }
+        }
+    }
+    sulfur_embed_value_release(&stale_callback);
+    sulfur_embed_value_release(&items[4]);
+}
+
 static void compile_artifact(bool python, sulfur_embed_value *artifact)
 {
     if (python) {
@@ -1245,6 +1480,7 @@ int main(void)
         cmocka_unit_test(test_typed_broker), cmocka_unit_test(test_script_workers), cmocka_unit_test(test_portable_worker_values),
         cmocka_unit_test(test_webassembly),
         cmocka_unit_test(test_typed_wasm_contexts), cmocka_unit_test(test_typed_dynamic_contexts),
-        cmocka_unit_test(test_java_contexts), cmocka_unit_test(test_java)};
+        cmocka_unit_test(test_java_contexts), cmocka_unit_test(test_java),
+        cmocka_unit_test(test_structured_interoperability)};
     return cmocka_run_group_tests(tests, NULL, NULL);
 }
