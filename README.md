@@ -70,6 +70,21 @@ bazel test //...
 
 [Build prerequisites](https://totalknowledge.github.io/sulfur/technical-reference.html#building) · [Repository examples](examples/) · [Technical documentation](https://totalknowledge.github.io/sulfur/technical-reference.html)
 
+## Run on Windows
+
+The native window and graphics build supports x64 Windows 10 (version 1703 or later) and Windows 11 with a Vulkan-capable graphics driver. It builds the `sulfur_window` library and a demo using the Win32 window backend and the existing Vulkan renderer. The build includes panes, keyboard and mouse input, and local TrueType fonts.
+
+Open an MSYS2 CLANG64 shell in the checkout. Install the build tools once, then build and run the demo.
+
+```sh
+pacman -S --needed mingw-w64-clang-x86_64-{clang,cmake,ninja,shaderc,spirv-tools,vulkan-headers,vulkan-loader}
+cmake -S . -B build/windows -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_BUILD_TYPE=Release
+cmake --build build/windows
+./build/windows/sulfur_window_demo.exe
+```
+
+You can launch the built executable from Explorer or PowerShell. It uses the Vulkan runtime installed by your graphics driver. Run it with `--smoke` to present a frame and close automatically. The full SDK release, existing showcase, and Linux services use the Linux build above.
+
 ## Explore the graphics showcase
 
 Run `bazel run //examples/graphics:showcase` on a Wayland desktop. Use the arrow buttons or Page Up and Page Down to browse the seven Graphics pages in one window. Start a Window demonstration with `--demo NAME`, for example `--demo virtual_pane`.

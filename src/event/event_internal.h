@@ -54,7 +54,7 @@ struct sulfur_event_context {
     size_t pending;
     size_t queue_capacity;
     size_t dispatch_limit;
-    int wake_fd;
+    sulfur_event_loop *loop;
     pthread_t owner;
     sulfur_event_endpoint_record *endpoints;
     sulfur_event_connection_info *connections;
@@ -65,5 +65,9 @@ struct sulfur_event_context {
     sulfur_event_cascade *latest, *delivering;
     bool once_per_timestamp, ordered_connected;
 };
+
+#ifdef _WIN32
+void sulfur_event_loop_report_status(sulfur_event_loop *loop, sulfur_status status);
+#endif
 
 #endif

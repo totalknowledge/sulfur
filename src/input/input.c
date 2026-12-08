@@ -62,7 +62,7 @@ struct sulfur_input_context {
     sulfur_event_timer retry_timer;
     uint64_t retry_delay_ns;
     bool application_initialized;
-    bool wayland_initialized;
+    bool native_initialized;
     input_text_session *text_sessions;
     size_t text_session_count;
     size_t text_session_capacity;
@@ -503,15 +503,23 @@ sulfur_status sulfur_input_detach_event_loop(sulfur_input_context *context)
     return SULFUR_STATUS_SUCCESS;
 }
 
+static bool is_native_backend(sulfur_input_backend backend)
+{
+#ifdef _WIN32
+    return backend == SULFUR_INPUT_BACKEND_WIN32;
+#else
+    return backend == SULFUR_INPUT_BACKEND_WAYLAND;
+#endif
+}
+
 sulfur_status sulfur_input_backend_available(sulfur_input_backend backend,
                                               bool *available)
 {
     if (available == NULL || backend < SULFUR_INPUT_BACKEND_APPLICATION ||
-        backend > SULFUR_INPUT_BACKEND_EVDEV) {
+        backend > SULFUR_INPUT_BACKEND_WIN32) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    *available = backend == SULFUR_INPUT_BACKEND_APPLICATION ||
-                 backend == SULFUR_INPUT_BACKEND_WAYLAND;
+    *available = backend == SULFUR_INPUT_BACKEND_APPLICATION || is_native_backend(backend);
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -521,11 +529,11 @@ sulfur_status sulfur_input_backend_initialize(sulfur_input_context *context,
     if (context == NULL || !owner_thread(context)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    if (backend != SULFUR_INPUT_BACKEND_APPLICATION && backend != SULFUR_INPUT_BACKEND_WAYLAND) {
+    if (backend != SULFUR_INPUT_BACKEND_APPLICATION && !is_native_backend(backend)) {
         return SULFUR_STATUS_UNSUPPORTED;
     }
     bool *initialized = backend == SULFUR_INPUT_BACKEND_APPLICATION
-        ? &context->application_initialized : &context->wayland_initialized;
+        ? &context->application_initialized : &context->native_initialized;
     if (*initialized) {
         return SULFUR_STATUS_RESOURCE_BUSY;
     }
@@ -542,7 +550,7 @@ sulfur_status sulfur_input_device_register(sulfur_input_context *context,
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     if (!((info->backend == SULFUR_INPUT_BACKEND_APPLICATION && context->application_initialized) ||
-          (info->backend == SULFUR_INPUT_BACKEND_WAYLAND && context->wayland_initialized))) {
+          (is_native_backend(info->backend) && context->native_initialized))) {
         return SULFUR_STATUS_UNSUPPORTED;
     }
     if (info->physical_device && info->virtual_device) {

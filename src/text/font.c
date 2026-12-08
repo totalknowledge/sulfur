@@ -1,6 +1,10 @@
 #define _POSIX_C_SOURCE 200809L
 
+#ifdef _WIN32
+#include <windows.h>
+#else
 #include <sulfur/format/asset.h>
+#endif
 #include "font_internal.h"
 
 #include <dirent.h>
@@ -138,18 +142,74 @@ sulfur_status sulfur_font_create(const void *data, size_t size, sulfur_font **ou
     return SULFUR_STATUS_SUCCESS;
 }
 
+#ifdef _WIN32
+static FILE *open_font_file(const char *path)
+{
+    if (path == NULL) {
+        return NULL;
+    }
+    wchar_t wide[4096];
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide,
+                            sizeof(wide) / sizeof(*wide)) == 0) {
+        return NULL;
+    }
+    return _wfopen(wide, L"rb");
+}
+
+static bool system_fonts_directory(char *out, size_t capacity)
+{
+    wchar_t directory[MAX_PATH];
+    UINT length = GetWindowsDirectoryW(directory, MAX_PATH);
+    if (length == 0U || length >= MAX_PATH) {
+        return false;
+    }
+    char windows[MAX_PATH * 4];
+    if (WideCharToMultiByte(CP_UTF8, 0, directory, -1, windows, sizeof(windows),
+                            NULL, NULL) == 0) {
+        return false;
+    }
+    int written = snprintf(out, capacity, "%s/Fonts", windows);
+    return written > 0 && (size_t)written < capacity;
+}
+#endif
+
 sulfur_status sulfur_font_load(const char *location, sulfur_font **out)
 {
     if (out == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     *out = NULL;
+#ifdef _WIN32
+    if (location == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    FILE *file = open_font_file(location);
+    if (file == NULL) {
+        return SULFUR_STATUS_TRANSFER_FAILED;
+    }
+    const long limit = 16L << 20;
+    long length = fseek(file, 0, SEEK_END) == 0 ? ftell(file) : -1L;
+    sulfur_status status = SULFUR_STATUS_TRANSFER_FAILED;
+    if (length > limit) {
+        status = SULFUR_STATUS_INVALID_RANGE;
+    } else if (length > 0 && fseek(file, 0, SEEK_SET) == 0) {
+        void *bytes = malloc((size_t)length);
+        if (bytes == NULL) {
+            status = SULFUR_STATUS_ALLOCATION_FAILED;
+        } else if (fread(bytes, 1U, (size_t)length, file) == (size_t)length) {
+            status = sulfur_font_create(bytes, (size_t)length, out);
+        }
+        free(bytes);
+    }
+    fclose(file);
+#else
     sulfur_asset_resource resource;
     sulfur_status status = sulfur_asset_load(location, 16U << 20, &resource);
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_font_create(resource.data, resource.size, out);
     }
     sulfur_asset_resource_release(&resource);
+#endif
     return status;
 }
 
@@ -162,6 +222,24 @@ static sulfur_status font_open(const char *path, sulfur_font **out)
 
 sulfur_status sulfur_font_load_default(sulfur_font **font)
 {
+#ifdef _WIN32
+    if (font == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *font = NULL;
+    char directory[4096], path[4096];
+    if (!system_fonts_directory(directory, sizeof(directory))) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    const char *const names[] = {"segoeui.ttf", "arial.ttf"};
+    for (size_t i = 0U; i < sizeof(names) / sizeof(*names); ++i) {
+        int written = snprintf(path, sizeof(path), "%s/%s", directory, names[i]);
+        if (written > 0 && (size_t)written < sizeof(path)) {
+            sulfur_status status = font_open(path, font);
+            if (status != SULFUR_STATUS_UNSUPPORTED) return status;
+        }
+    }
+#else
     static const char *const paths[] = {
         "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
@@ -174,6 +252,7 @@ sulfur_status sulfur_font_load_default(sulfur_font **font)
         const sulfur_status status = font_open(paths[i], font);
         if (status != SULFUR_STATUS_UNSUPPORTED) return status;
     }
+#endif
     return SULFUR_STATUS_UNSUPPORTED;
 }
 
@@ -871,7 +950,11 @@ static bool font_name_matches(FILE *file, uint32_t offset, uint32_t size, const 
 
 static int font_named_face(const char *path, const char *family)
 {
+#ifdef _WIN32
+    FILE *file = open_font_file(path);
+#else
     FILE *file = fopen(path, "rb");
+#endif
     if (file == NULL) return -1;
     unsigned char bytes[16];
     const sulfur_font view = {.data = bytes, .size = sizeof(bytes)};
@@ -915,15 +998,21 @@ static void font_search_directory(struct font_search *search, const char *direct
         const int written = snprintf(path, sizeof(path), "%s/%s", directory, entry->d_name);
         if (written < 0 || (size_t)written >= sizeof(path)) continue;
         struct stat info;
+#ifdef _WIN32
+        if (stat(path, &info) != 0) continue;
+#else
         if (lstat(path, &info) != 0) continue;
+#endif
         if (S_ISDIR(info.st_mode) && depth != 0) {
             font_search_directory(search, path, depth - 1);
             continue;
         }
         const size_t length = strlen(entry->d_name);
-        if ((!S_ISREG(info.st_mode) && !S_ISLNK(info.st_mode)) || length < 5 ||
+#ifndef _WIN32
+        if (S_ISLNK(info.st_mode) && stat(path, &info) != 0) continue;
+#endif
+        if (!S_ISREG(info.st_mode) || length < 5 ||
             strcmp(entry->d_name + length - 4, ".ttf") != 0) continue;
-        if (S_ISLNK(info.st_mode) && (stat(path, &info) != 0 || !S_ISREG(info.st_mode))) continue;
         char name[128];
         const size_t prefix = strlen(search->family);
         const char *tail = font_key(entry->d_name, length - 4, name) != 0 &&
@@ -947,6 +1036,12 @@ static void font_search_directory(struct font_search *search, const char *direct
 static void font_search_installed(struct font_search *search)
 {
     search->remaining = 8192;
+#ifdef _WIN32
+    char directory[4096];
+    if (system_fonts_directory(directory, sizeof(directory))) {
+        font_search_directory(search, directory, 0);
+    }
+#else
     font_search_directory(search, "/usr/share/fonts", 5);
     font_search_directory(search, "/usr/local/share/fonts", 5);
     const char *home = getenv("HOME");
@@ -955,6 +1050,7 @@ static void font_search_installed(struct font_search *search)
         const int written = snprintf(path, sizeof(path), "%s/.local/share/fonts", home);
         if (written > 0 && (size_t)written < sizeof(path)) font_search_directory(search, path, 5);
     }
+#endif
 }
 
 static sulfur_status resolve_font_family(sulfur_font_cache *cache, const char *family, sulfur_font_style style,

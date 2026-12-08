@@ -7,12 +7,18 @@
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+
+#ifdef _WIN32
+#include <windows.h>
+#else
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
 #include <sys/timerfd.h>
-#include <time.h>
 #include <unistd.h>
+#endif
 
+#ifndef _WIN32
 typedef struct loop_source {
     sulfur_event_source id;
     int fd;
@@ -26,6 +32,7 @@ typedef struct loop_source {
     bool prepared;
 } loop_source;
 
+#endif
 typedef struct loop_timer {
     sulfur_event_timer id;
     uint64_t deadline;
@@ -38,6 +45,12 @@ typedef struct loop_timer {
 struct sulfur_event_loop {
     sulfur_event_context *events;
     pthread_t owner;
+#ifdef _WIN32
+    HANDLE wake;
+    sulfur_status message_status;
+    sulfur_event_clock_fn clock;
+    void *clock_user;
+#else
     int epoll_fd;
     int wake_fd;
     int timer_fd;
@@ -47,6 +60,7 @@ struct sulfur_event_loop {
     size_t source_count;
     size_t source_capacity;
     sulfur_event_source next_source;
+#endif
     loop_timer *timers;
     size_t timer_count;
     size_t timer_capacity;
@@ -74,6 +88,7 @@ bool sulfur_event_loop_is_owner_thread(const sulfur_event_loop *loop)
     return owner_thread(loop);
 }
 
+#ifndef _WIN32
 static uint32_t epoll_interest(uint32_t interest)
 {
     uint32_t flags = EPOLLERR | EPOLLHUP;
@@ -111,6 +126,7 @@ static loop_source *find_source(sulfur_event_loop *loop, sulfur_event_source id)
     return NULL;
 }
 
+#endif
 static loop_timer *find_timer(sulfur_event_loop *loop, sulfur_event_timer id)
 {
     for (size_t i = 0U; i < loop->timer_count; ++i) {
@@ -126,6 +142,9 @@ static sulfur_status arm_timer(sulfur_event_loop *loop)
     if (loop->clock != monotonic_now) {
         return SULFUR_STATUS_SUCCESS;
     }
+#ifdef _WIN32
+    return SULFUR_STATUS_SUCCESS;
+#else
     uint64_t deadline = UINT64_MAX;
     for (size_t i = 0U; i < loop->timer_count; ++i) {
         if (loop->timers[i].active && loop->timers[i].deadline < deadline) {
@@ -143,6 +162,7 @@ static sulfur_status arm_timer(sulfur_event_loop *loop)
     return timerfd_settime(loop->timer_fd, TFD_TIMER_ABSTIME,
                            &spec, NULL) == 0
         ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_INITIALIZATION_FAILED;
+#endif
 }
 
 static sulfur_status process_timers(sulfur_event_loop *loop)
@@ -186,15 +206,24 @@ sulfur_status sulfur_event_loop_create(sulfur_event_context *context,
     }
     created->events = context;
     created->owner = pthread_self();
+#ifndef _WIN32
     created->epoll_fd = -1;
     created->wake_fd = -1;
     created->timer_fd = -1;
     created->next_source = 2U;
+#endif
     created->next_timer = 1U;
     created->clock = config != NULL && config->clock != NULL
         ? config->clock : monotonic_now;
     created->clock_user = config != NULL ? config->clock_user : NULL;
     atomic_init(&created->stopped, false);
+#ifdef _WIN32
+    created->wake = CreateEventW(NULL, FALSE, FALSE, NULL);
+    if (created->wake == NULL) {
+        sulfur_event_loop_destroy(created);
+        return SULFUR_STATUS_INITIALIZATION_FAILED;
+    }
+#else
     created->epoll_fd = epoll_create1(EPOLL_CLOEXEC);
     created->wake_fd = eventfd(0U, EFD_CLOEXEC | EFD_NONBLOCK);
     created->timer_fd = timerfd_create(CLOCK_MONOTONIC,
@@ -219,13 +248,14 @@ sulfur_status sulfur_event_loop_create(sulfur_event_context *context,
         sulfur_event_loop_destroy(created);
         return SULFUR_STATUS_INITIALIZATION_FAILED;
     }
+#endif
     (void)pthread_mutex_lock(&context->mutex);
-    if (context->wake_fd >= 0) {
+    if (context->loop != NULL) {
         (void)pthread_mutex_unlock(&context->mutex);
         sulfur_event_loop_destroy(created);
         return SULFUR_STATUS_RESOURCE_BUSY;
     }
-    context->wake_fd = created->wake_fd;
+    context->loop = created;
     (void)pthread_mutex_unlock(&context->mutex);
     *loop = created;
     return SULFUR_STATUS_SUCCESS;
@@ -238,11 +268,16 @@ void sulfur_event_loop_destroy(sulfur_event_loop *loop)
     }
     if (loop->events != NULL) {
         (void)pthread_mutex_lock(&loop->events->mutex);
-        if (loop->events->wake_fd == loop->wake_fd) {
-            loop->events->wake_fd = -1;
+        if (loop->events->loop == loop) {
+            loop->events->loop = NULL;
         }
         (void)pthread_mutex_unlock(&loop->events->mutex);
     }
+#ifdef _WIN32
+    if (loop->wake != NULL) {
+        CloseHandle(loop->wake);
+    }
+#else
     for (size_t i = 0U; i < loop->source_count; ++i) {
         if (loop->sources[i].active && loop->sources[i].prepared &&
             loop->sources[i].cancel != NULL) {
@@ -250,7 +285,6 @@ void sulfur_event_loop_destroy(sulfur_event_loop *loop)
         }
     }
     free(loop->sources);
-    free(loop->timers);
     if (loop->timer_fd >= 0) {
         (void)close(loop->timer_fd);
     }
@@ -260,6 +294,8 @@ void sulfur_event_loop_destroy(sulfur_event_loop *loop)
     if (loop->epoll_fd >= 0) {
         (void)close(loop->epoll_fd);
     }
+#endif
+    free(loop->timers);
     free(loop);
 }
 
@@ -278,6 +314,80 @@ sulfur_status sulfur_event_loop_get_events(sulfur_event_loop *loop,
     return SULFUR_STATUS_SUCCESS;
 }
 
+#ifdef _WIN32
+sulfur_status sulfur_event_loop_add_source(sulfur_event_loop *loop, int fd,
+    uint32_t interest, sulfur_event_source_prepare_fn prepare,
+    sulfur_event_source_ready_fn ready, sulfur_event_source_cancel_fn cancel,
+    void *user, sulfur_event_source *source)
+{
+    (void)fd;
+    (void)interest;
+    (void)prepare;
+    (void)ready;
+    (void)cancel;
+    (void)user;
+    return owner_thread(loop) && source != NULL ? SULFUR_STATUS_UNSUPPORTED
+                                               : SULFUR_STATUS_INVALID_ARGUMENT;
+}
+
+sulfur_status sulfur_event_loop_update_source(sulfur_event_loop *loop,
+    sulfur_event_source source, uint32_t interest)
+{
+    (void)source;
+    (void)interest;
+    return owner_thread(loop) ? SULFUR_STATUS_UNSUPPORTED : SULFUR_STATUS_INVALID_ARGUMENT;
+}
+
+sulfur_status sulfur_event_loop_remove_source(sulfur_event_loop *loop,
+    sulfur_event_source source)
+{
+    (void)source;
+    return owner_thread(loop) ? SULFUR_STATUS_UNSUPPORTED : SULFUR_STATUS_INVALID_ARGUMENT;
+}
+
+void sulfur_event_loop_report_status(sulfur_event_loop *loop, sulfur_status status)
+{
+    if (loop != NULL && loop->message_status == SULFUR_STATUS_SUCCESS) {
+        loop->message_status = status;
+    }
+}
+
+static sulfur_status collect_messages(sulfur_event_loop *loop, int timeout_ms)
+{
+    DWORD timeout = timeout_ms < 0 ? INFINITE : (DWORD)timeout_ms;
+    if (loop->clock == monotonic_now) {
+        uint64_t now = loop->clock(loop->clock_user);
+        for (size_t i = 0U; i < loop->timer_count; ++i) {
+            const loop_timer *timer = &loop->timers[i];
+            if (timer->active) {
+                uint64_t delay = timer->deadline > now ? timer->deadline - now : 0U;
+                uint64_t ms = delay / 1000000U + (delay % 1000000U != 0U);
+                if (ms < timeout) {
+                    timeout = (DWORD)ms;
+                }
+            }
+        }
+    }
+    if (loop->message_status == SULFUR_STATUS_SUCCESS &&
+        MsgWaitForMultipleObjectsEx(1U, &loop->wake, timeout, QS_ALLINPUT,
+            MWMO_INPUTAVAILABLE) == WAIT_FAILED) {
+        return SULFUR_STATUS_INITIALIZATION_FAILED;
+    }
+    MSG message;
+    while (PeekMessageW(&message, NULL, 0, 0, PM_REMOVE)) {
+        if (message.message == WM_QUIT) {
+            atomic_store(&loop->stopped, true);
+            break;
+        }
+        TranslateMessage(&message);
+        DispatchMessageW(&message);
+    }
+    sulfur_status status = loop->message_status;
+    loop->message_status = SULFUR_STATUS_SUCCESS;
+    return status;
+}
+
+#else
 sulfur_status sulfur_event_loop_add_source(sulfur_event_loop *loop, int fd,
     uint32_t interest, sulfur_event_source_prepare_fn prepare,
     sulfur_event_source_ready_fn ready, sulfur_event_source_cancel_fn cancel,
@@ -367,6 +477,7 @@ sulfur_status sulfur_event_loop_remove_source(sulfur_event_loop *loop,
         ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_INITIALIZATION_FAILED;
 }
 
+#endif
 static sulfur_status collect(sulfur_event_loop *loop, int timeout_ms)
 {
     if (!owner_thread(loop)) {
@@ -387,6 +498,9 @@ static sulfur_status collect(sulfur_event_loop *loop, int timeout_ms)
     if (pending != 0U) {
         timeout_ms = 0;
     }
+#ifdef _WIN32
+    status = collect_messages(loop, timeout_ms);
+#else
     size_t count = loop->source_count;
     sulfur_event_source *snapshot = count == 0U
         ? NULL : malloc(count * sizeof(*snapshot));
@@ -459,6 +573,7 @@ static sulfur_status collect(sulfur_event_loop *loop, int timeout_ms)
         }
     }
     free(snapshot);
+#endif
     if (status == SULFUR_STATUS_SUCCESS) {
         status = process_timers(loop);
     }
@@ -496,11 +611,15 @@ sulfur_status sulfur_event_loop_wake(sulfur_event_loop *loop)
     if (loop == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
+#ifdef _WIN32
+    return SetEvent(loop->wake) ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_INITIALIZATION_FAILED;
+#else
     uint64_t signal = 1U;
     ssize_t written = write(loop->wake_fd, &signal, sizeof(signal));
     return written == (ssize_t)sizeof(signal) ||
            (written < 0 && errno == EAGAIN)
         ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_INITIALIZATION_FAILED;
+#endif
 }
 
 sulfur_status sulfur_event_loop_stop(sulfur_event_loop *loop)

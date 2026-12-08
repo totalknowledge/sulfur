@@ -20,6 +20,7 @@ typedef enum sulfur_input_backend {
     SULFUR_INPUT_BACKEND_APPLICATION = 1,
     SULFUR_INPUT_BACKEND_WAYLAND,
     SULFUR_INPUT_BACKEND_EVDEV,
+    SULFUR_INPUT_BACKEND_WIN32,
 } sulfur_input_backend;
 
 typedef enum sulfur_input_connection {

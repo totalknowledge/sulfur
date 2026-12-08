@@ -3,7 +3,6 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 
 static bool valid_type(const sulfur_event_type *type, const void *payload)
 {
@@ -74,7 +73,6 @@ sulfur_status sulfur_event_context_create(const sulfur_event_config *config,
     created->cascade_limit = config != NULL && config->cascade_limit != 0 ? config->cascade_limit : 16384;
     created->once_per_timestamp = config != NULL && config->once_per_timestamp;
     created->ordered_connected = config != NULL && config->ordered_connected;
-    created->wake_fd = -1;
     *context = created;
     return SULFUR_STATUS_SUCCESS;
 }
@@ -281,9 +279,8 @@ static void append_queue(sulfur_event_context *context, sulfur_event_queued *hea
         context->tail = tail;
     }
     context->pending += count;
-    if (context->wake_fd >= 0) {
-        const uint64_t signal = 1U;
-        (void)write(context->wake_fd, &signal, sizeof(signal));
+    if (context->loop != NULL) {
+        (void)sulfur_event_loop_wake(context->loop);
     }
 }
 

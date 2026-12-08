@@ -1,0 +1,6 @@
+file(READ "${INPUT}" bytes HEX)
+string(REGEX REPLACE "(..)" "0x\\1," bytes "${bytes}")
+string(REPEAT "0x..," 12 line)
+string(REGEX REPLACE "(${line})" "\\1\n    " bytes "${bytes}")
+file(WRITE "${OUTPUT}.tmp" "alignas(4) static const unsigned char ${SYMBOL}[] = {\n    ${bytes}\n};\n")
+file(RENAME "${OUTPUT}.tmp" "${OUTPUT}")

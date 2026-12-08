@@ -181,7 +181,7 @@ cc_binary(
 
 cc_library(
     name = "sulfur_event",
-    srcs = ["src/event/event.c", "src/event/loop_linux.c"],
+    srcs = ["src/event/event.c", "src/event/loop.c"],
     hdrs = ["include/sulfur/event.h", "include/sulfur/device.h", "src/event/event_internal.h"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include", "src"],
@@ -1599,6 +1599,7 @@ cc_library(
     name = "sulfur_window",
     srcs = [
         "src/window/wayland.c",
+        "src/window/window_context.c",
         ":xdg_shell_protocol_source",
         ":xdg_toplevel_icon_protocol_source",
         ":xdg_decoration_protocol_source",
