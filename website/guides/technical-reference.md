@@ -4525,6 +4525,12 @@ returns `SULFUR_STATUS_UNSUPPORTED` from add; change it with
 `SULFUR_STATUS_RESOURCE_BUSY`. Only create and destroy allocate, so add,
 remove and render are real-time safe.
 
+Read the configured linear gains with `sulfur_audio_renderer_get_output_gain`
+and `sulfur_audio_renderer_get_gain_bus_gain`. Both default to unity and
+reflect successful setters immediately. The bus getter requires a live bus
+owned by the renderer. Serialize these queries with other renderer control
+calls.
+
 Each input channel of a channel-based element takes its direction from
 `sulfur_audio_layout_from_format` and reaches the output as in the EAR
 Direct Speakers renderer that OAR uses:

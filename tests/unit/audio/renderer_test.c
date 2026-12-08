@@ -807,6 +807,45 @@ static void test_element_bands(void **state)
     sulfur_audio_sound_destroy(sound);
 }
 
+static void test_renderer_gain_inspection(void **state)
+{
+    (void)state;
+    const sulfur_audio_layout layout = standard_layout(SULFUR_AUDIO_LAYOUT_MONO);
+    sulfur_audio_renderer *renderer = NULL;
+    sulfur_audio_renderer *other = NULL;
+    sulfur_audio_gain_bus *bus = NULL;
+    sulfur_audio_gain_bus *other_bus = NULL;
+    assert_int_equal(sulfur_audio_renderer_create(&layout, SAMPLE_RATE, 1U, &renderer), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_renderer_create(&layout, SAMPLE_RATE, 1U, &other), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_renderer_create_gain_bus(renderer, &bus), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_renderer_create_gain_bus(renderer, &other_bus), SULFUR_STATUS_SUCCESS);
+
+    float gain = -1.0f;
+    assert_int_equal(sulfur_audio_renderer_get_output_gain(renderer, &gain), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(gain, 1.0f, 0.0f);
+    assert_int_equal(sulfur_audio_renderer_get_gain_bus_gain(renderer, bus, &gain), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(gain, 1.0f, 0.0f);
+    assert_int_equal(sulfur_audio_renderer_set_output_gain(renderer, 0.0f), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_renderer_set_gain_bus_gain(renderer, bus, 0.25f), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_renderer_get_output_gain(renderer, &gain), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(gain, 0.0f, 0.0f);
+    assert_int_equal(sulfur_audio_renderer_get_gain_bus_gain(renderer, other_bus, &gain), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(gain, 1.0f, 0.0f);
+    assert_int_equal(sulfur_audio_renderer_get_gain_bus_gain(renderer, bus, &gain), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(gain, 0.25f, 0.0f);
+
+    assert_int_equal(sulfur_audio_renderer_get_output_gain(NULL, &gain), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_renderer_get_output_gain(renderer, NULL), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_renderer_get_gain_bus_gain(NULL, bus, &gain), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_renderer_get_gain_bus_gain(renderer, NULL, &gain), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_renderer_get_gain_bus_gain(renderer, bus, NULL), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_renderer_get_gain_bus_gain(other, bus, &gain), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_float_equal(gain, 0.25f, 0.0f);
+
+    sulfur_audio_renderer_destroy(other);
+    sulfur_audio_renderer_destroy(renderer);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -820,6 +859,7 @@ int main(void)
         cmocka_unit_test(test_scene_rendering),
         cmocka_unit_test(test_multiple_listeners),
         cmocka_unit_test(test_element_bands),
+        cmocka_unit_test(test_renderer_gain_inspection),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

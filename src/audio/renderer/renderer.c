@@ -394,6 +394,16 @@ sulfur_status sulfur_audio_renderer_set_gain_bus_gain(sulfur_audio_renderer *ren
     return SULFUR_STATUS_SUCCESS;
 }
 
+sulfur_status sulfur_audio_renderer_get_gain_bus_gain(const sulfur_audio_renderer *renderer,
+    const sulfur_audio_gain_bus *bus, float *gain)
+{
+    if (gain == NULL || !sulfur_audio_renderer_has_gain_bus(renderer, bus)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *gain = bus->gain;
+    return SULFUR_STATUS_SUCCESS;
+}
+
 sulfur_status sulfur_audio_renderer_set_element_gain_bus(sulfur_audio_renderer *renderer, sulfur_audio_element *element,
     sulfur_audio_gain_bus *bus)
 {
@@ -933,6 +943,15 @@ sulfur_status sulfur_audio_renderer_set_output_gain(sulfur_audio_renderer *rende
 {
     if (renderer == NULL || !isfinite(gain) || gain < 0.f) return SULFUR_STATUS_INVALID_ARGUMENT;
     renderer->output_gain = gain;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_audio_renderer_get_output_gain(const sulfur_audio_renderer *renderer, float *gain)
+{
+    if (renderer == NULL || gain == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *gain = renderer->output_gain;
     return SULFUR_STATUS_SUCCESS;
 }
 

@@ -421,6 +421,7 @@ sulfur_status sulfur_audio_renderer_create(const sulfur_audio_layout *layout, ui
 void sulfur_audio_renderer_destroy(sulfur_audio_renderer *renderer);
 sulfur_status sulfur_audio_renderer_get_layout(const sulfur_audio_renderer *renderer, sulfur_audio_layout *layout);
 sulfur_status sulfur_audio_renderer_set_output_gain(sulfur_audio_renderer *renderer, float gain);
+sulfur_status sulfur_audio_renderer_get_output_gain(const sulfur_audio_renderer *renderer, float *gain);
 sulfur_status sulfur_audio_renderer_set_listener(sulfur_audio_renderer *renderer, const sulfur_audio_listener *listener);
 sulfur_status sulfur_audio_renderer_get_listener(const sulfur_audio_renderer *renderer, sulfur_audio_listener *listener);
 sulfur_status sulfur_audio_renderer_add(sulfur_audio_renderer *renderer, sulfur_audio_element *element);
@@ -429,6 +430,8 @@ sulfur_status sulfur_audio_renderer_create_gain_bus(sulfur_audio_renderer *rende
 sulfur_status sulfur_audio_renderer_remove_gain_bus(sulfur_audio_renderer *renderer, sulfur_audio_gain_bus *bus);
 sulfur_status sulfur_audio_renderer_set_gain_bus_gain(sulfur_audio_renderer *renderer, sulfur_audio_gain_bus *bus,
     float gain);
+sulfur_status sulfur_audio_renderer_get_gain_bus_gain(const sulfur_audio_renderer *renderer,
+    const sulfur_audio_gain_bus *bus, float *gain);
 bool sulfur_audio_renderer_has_gain_bus(const sulfur_audio_renderer *renderer, const sulfur_audio_gain_bus *bus);
 sulfur_status sulfur_audio_renderer_set_element_gain_bus(sulfur_audio_renderer *renderer, sulfur_audio_element *element,
     sulfur_audio_gain_bus *bus);
