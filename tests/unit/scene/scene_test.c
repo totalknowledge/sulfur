@@ -577,6 +577,24 @@ static void test_shared_appearance(void **state)
     assert_int_equal(sulfur_scene_instance_resolve_material(first, sibling, 0, NULL, &resolved_material), SULFUR_STATUS_SUCCESS);
     assert_float_equal(resolved_material->pbr.roughness, .5f, 0.f);
 
+    uint32_t definitions[] = {UINT32_MAX, UINT32_MAX, UINT32_MAX};
+    assert_int_equal(sulfur_scene_get_occurrence_definition(asset, root, &definitions[0]), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_get_occurrence_definition(asset, sibling, &definitions[1]), SULFUR_STATUS_SUCCESS);
+    material.pbr.roughness = .75f;
+    uint64_t revision = sulfur_scene_instance_material_revision(first);
+    assert_int_equal(sulfur_scene_instance_set_definitions_material(first, definitions, 3, &material), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_scene_instance_material_revision(first), revision);
+    assert_int_equal(sulfur_scene_instance_resolve_material(first, sibling, 0, NULL, &resolved_material), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(resolved_material->pbr.roughness, .5f, 0.f);
+    assert_int_equal(sulfur_scene_instance_set_definitions_material(first, definitions, 2, &material), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_material_revision(first), revision + 1);
+    assert_int_equal(sulfur_scene_instance_resolve_material(first, root, 0, NULL, &resolved_material), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(resolved_material->pbr.roughness, .75f, 0.f);
+    assert_int_equal(sulfur_scene_instance_resolve_material(first, sibling, 0, NULL, &resolved_material), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(resolved_material->pbr.roughness, .75f, 0.f);
+    assert_int_equal(sulfur_scene_instance_resolve_material(second, sibling, 0, NULL, &resolved_material), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(resolved_material->pbr.roughness, 1.f, 0.f);
+
     environment.settings.background_visible = true;
     assert_int_equal(sulfur_scene_instance_set_environment(first, &environment), SULFUR_STATUS_SUCCESS);
     assert_true(sulfur_scene_instance_get_environment(first)->settings.background_visible);

@@ -29,6 +29,28 @@ uint32_t sulfur_animation_frame_advance(uint32_t frame,uint32_t first,uint32_t l
     return low+(uint32_t)((next%size+size)%size);
 }
 
+sulfur_status sulfur_animation_validate_transform_frames(sulfur_animation_frames frames, uint32_t first_channel,
+    const uint8_t *components, size_t count, double maximum_magnitude, bool require_positive_scale)
+{
+    if (first_channel > frames.channel_count || count > frames.channel_count - first_channel ||
+        (count != 0 && components == NULL) ||
+        (frames.frame_count != 0 && sulfur_animation_frame_values(frames, 0) == NULL) ||
+        !(isfinite(maximum_magnitude) && maximum_magnitude > 0)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    for (size_t channel = 0; channel < count; ++channel) {
+        if (components[channel] > SULFUR_ANIMATION_SCALE_Z) return SULFUR_STATUS_INVALID_ARGUMENT;
+        for (uint32_t frame = 0; frame < frames.frame_count; ++frame) {
+            const double value = frames.values[(size_t)frame * frames.channel_count + first_channel + channel];
+            if (!isfinite(value) || fabs(value) > maximum_magnitude ||
+                (require_positive_scale && components[channel] >= SULFUR_ANIMATION_SCALE_X && value <= 0)) {
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            }
+        }
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
 sulfur_status sulfur_animation_frame_transform(sulfur_animation_frames frames, uint32_t frame,
     uint32_t first_channel, const uint8_t *components, size_t count, const bool *enabled, size_t enabled_count,
     double angle_turn, sulfur_quatd rotation_baseline, sulfur_spatial_transform *transform, bool *changed)
@@ -519,9 +541,12 @@ static sulfur_status apply_light_property(sulfur_scene_light *light,
     }
 }
 
-static sulfur_status apply_material_property(sulfur_mesh_material *material,
+sulfur_status sulfur_animation_apply_material_value(sulfur_mesh_material *material,
     sulfur_animation_appearance_property property, sulfur_vec4f value)
 {
+    if (material == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
     const bool pbr = material->shading == SULFUR_SHADING_PBR;
     switch (property) {
     case SULFUR_ANIMATION_MATERIAL_COLOR: material->diffuse = (sulfur_vec3f){value.x, value.y, value.z}; return SULFUR_STATUS_SUCCESS;
@@ -531,6 +556,14 @@ static sulfur_status apply_material_property(sulfur_mesh_material *material,
         material->opacity = value.w;
         return SULFUR_STATUS_SUCCESS;
     case SULFUR_ANIMATION_MATERIAL_EMISSIVE_COLOR: material->emissive = (sulfur_vec3f){value.x, value.y, value.z}; return SULFUR_STATUS_SUCCESS;
+    case SULFUR_ANIMATION_MATERIAL_NORMALIZED_SHININESS:
+        if (material->shading != SULFUR_SHADING_TRADITIONAL || !(value.x >= 0.f && value.x <= 1.f)) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        material->normalized_shininess = value.x;
+        material->normalized_shininess_explicit = true;
+        material->shininess = 128.f * value.x;
+        return SULFUR_STATUS_SUCCESS;
     case SULFUR_ANIMATION_MATERIAL_METALLIC:
         if (!pbr) return SULFUR_STATUS_INVALID_ARGUMENT;
         material->pbr.metallic = value.x;
@@ -751,7 +784,7 @@ sulfur_status sulfur_animation_apply_appearance(sulfur_scene_instance *instance,
     sulfur_mesh_material material;
     status = load_target_material(instance, target, index, section, &material);
     if (status != SULFUR_STATUS_SUCCESS) return status;
-    status = apply_material_property(&material, property, value);
+    status = sulfur_animation_apply_material_value(&material, property, value);
     if (status != SULFUR_STATUS_SUCCESS) return status;
     return store_target_material(instance, target, index, section, &material);
 }
@@ -1290,6 +1323,11 @@ static sulfur_status read_authored_property(const sulfur_scene_instance *instanc
     case SULFUR_ANIMATION_MATERIAL_COLOR: *out = (sulfur_vec4f){m->diffuse.x, m->diffuse.y, m->diffuse.z, 0}; return SULFUR_STATUS_SUCCESS;
     case SULFUR_ANIMATION_MATERIAL_OPACITY: *out = (sulfur_vec4f){m->opacity, 0, 0, 0}; return SULFUR_STATUS_SUCCESS;
     case SULFUR_ANIMATION_MATERIAL_BASE_COLOR: *out = (sulfur_vec4f){m->diffuse.x, m->diffuse.y, m->diffuse.z, m->opacity}; return SULFUR_STATUS_SUCCESS;
+    case SULFUR_ANIMATION_MATERIAL_NORMALIZED_SHININESS:
+        if (m->shading != SULFUR_SHADING_TRADITIONAL) return SULFUR_STATUS_INVALID_ARGUMENT;
+        *out = (sulfur_vec4f){.x = m->normalized_shininess_explicit ? m->normalized_shininess :
+            fminf(1.f, m->shininess / 128.f)};
+        return SULFUR_STATUS_SUCCESS;
     case SULFUR_ANIMATION_MATERIAL_EMISSIVE_COLOR: *out = (sulfur_vec4f){m->emissive.x, m->emissive.y, m->emissive.z, 0}; return SULFUR_STATUS_SUCCESS;
     case SULFUR_ANIMATION_MATERIAL_METALLIC: *out = (sulfur_vec4f){m->pbr.metallic, 0, 0, 0}; return SULFUR_STATUS_SUCCESS;
     case SULFUR_ANIMATION_MATERIAL_ROUGHNESS: *out = (sulfur_vec4f){m->pbr.roughness, 0, 0, 0}; return SULFUR_STATUS_SUCCESS;
@@ -1459,7 +1497,7 @@ static sulfur_status commit_property_edits(sulfur_scene_instance *instance, stru
                 edit->committed = true;
                 status = edit->kind == SULFUR_ANIMATION_TEXTURE_TRANSFORM ?
                     apply_material_texture_property(&material, edit->binding, edit->texture_property, edit->first) :
-                    apply_material_property(&material, edit->property, edit->first);
+                    sulfur_animation_apply_material_value(&material, edit->property, edit->first);
                 if (status != SULFUR_STATUS_SUCCESS) return status;
             }
             status = store_target_material(instance, target, index, section, &material);
@@ -2784,8 +2822,8 @@ static double array_distance(const double *a, const double *b, unsigned count)
     return length;
 }
 
-sulfur_status sulfur_animation_interpolator_create(const sulfur_animation_interpolator_desc *description,
-    sulfur_animation_interpolator **out)
+static sulfur_status create_interpolator(const sulfur_animation_interpolator_desc *description,
+    double radians_per_unit, sulfur_animation_interpolator **out)
 {
     if (out == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -2797,6 +2835,7 @@ sulfur_status sulfur_animation_interpolator_create(const sulfur_animation_interp
     }
     sulfur_animation_interpolator_desc d = *description;
     const bool rotation = d.mode == SULFUR_ANIMATION_INTERPOLATE_ROTATION || d.mode == SULFUR_ANIMATION_INTERPOLATE_SQUAD;
+    const bool axis_angle = radians_per_unit != 0;
     const bool normal = d.mode == SULFUR_ANIMATION_INTERPOLATE_NORMALS;
     const bool color = d.mode == SULFUR_ANIMATION_INTERPOLATE_COLOR;
     const bool easing = d.mode == SULFUR_ANIMATION_INTERPOLATE_EASE;
@@ -2806,7 +2845,7 @@ sulfur_status sulfur_animation_interpolator_create(const sulfur_animation_interp
         return SULFUR_STATUS_INVALID_RANGE;
     }
     const uint32_t tuples = d.key_count == 0 ? 0 : d.value_count/d.key_count;
-    if ((rotation && d.components != 4) || ((normal || color) && d.components != 3) ||
+    if ((axis_angle && !rotation) || (rotation && d.components != 4) || ((normal || color) && d.components != 3) ||
         (easing && d.components != 2) || (!rotation && !normal && !color && !easing && d.components > 3) ||
         (d.key_count == 0 ? d.value_count != 0 : d.value_count % d.key_count != 0) ||
         ((d.mode != SULFUR_ANIMATION_INTERPOLATE_LINEAR && !normal) && d.key_count != 0 && tuples != 1) ||
@@ -2819,8 +2858,9 @@ sulfur_status sulfur_animation_interpolator_create(const sulfur_animation_interp
     }
     const size_t values = (size_t)d.value_count*d.components;
     const size_t velocities = (size_t)d.velocity_count*d.components;
+    const double maximum_value = axis_angle ? DBL_MAX : color || easing ? 1 : FLT_MAX;
     if (!interpolator_finite(d.keys,d.key_count,-DBL_MAX/4,DBL_MAX/4) ||
-        !interpolator_finite(d.values,values,color || easing ? 0 : -FLT_MAX,color || easing ? 1 : FLT_MAX) ||
+        !interpolator_finite(d.values,values,color || easing ? 0 : -maximum_value,maximum_value) ||
         !interpolator_finite(d.velocities,velocities,-FLT_MAX,FLT_MAX)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
@@ -2858,8 +2898,18 @@ sulfur_status sulfur_animation_interpolator_create(const sulfur_animation_interp
                     memcpy(value,(double[]){unit.x,unit.y,unit.z},3*sizeof(double));
                 }
             } else {
+                sulfur_quatd quaternion = animation_quat(value);
+                if (axis_angle) {
+                    const double radians = value[3] * radians_per_unit;
+                    quaternion = sulfur_quatd_identity();
+                    if (!isfinite(radians) || (radians != 0 &&
+                        sulfur_quatd_from_axis_angle(animation_vec3(value), radians, &quaternion) != SULFUR_STATUS_SUCCESS)) {
+                        free(interpolator);
+                        return SULFUR_STATUS_INVALID_ARGUMENT;
+                    }
+                }
                 sulfur_quatd unit;
-                status = sulfur_quatd_normalize(animation_quat(value),&unit);
+                status = sulfur_quatd_normalize(quaternion,&unit);
                 if (status == SULFUR_STATUS_SUCCESS) {
                     memcpy(value,(double[]){unit.x,unit.y,unit.z,unit.w},4*sizeof(double));
                 }
@@ -2883,6 +2933,22 @@ sulfur_status sulfur_animation_interpolator_create(const sulfur_animation_interp
     interpolator->description = d;
     *out = interpolator;
     return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_animation_interpolator_create(const sulfur_animation_interpolator_desc *description,
+    sulfur_animation_interpolator **out)
+{
+    return create_interpolator(description, 0, out);
+}
+
+sulfur_status sulfur_animation_interpolator_create_axis_angle(const sulfur_animation_interpolator_desc *description,
+    double radians_per_unit, sulfur_animation_interpolator **out)
+{
+    if (!(radians_per_unit > 0 && isfinite(radians_per_unit))) {
+        if (out != NULL) *out = NULL;
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    return create_interpolator(description, radians_per_unit, out);
 }
 
 void sulfur_animation_interpolator_destroy(sulfur_animation_interpolator *interpolator)
@@ -3205,4 +3271,62 @@ sulfur_status sulfur_animation_interpolator_sample(const sulfur_animation_interp
         (void)sulfur_scheduler_run_native(interpolator->tuples,work,interpolate_batch,&batch);
     }
     return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_animation_rotation_axis_angle(sulfur_quatd rotation, double radians_per_unit, float result[4])
+{
+    if (result == NULL || !(isfinite(radians_per_unit) && radians_per_unit > 0)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_vec3d axis;
+    double radians;
+    const sulfur_status status = sulfur_quatd_to_axis_angle(rotation, &axis, &radians);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    const double angle = radians / radians_per_unit;
+    if (!isfinite(angle) || fabs(angle) > FLT_MAX) return SULFUR_STATUS_INVALID_RANGE;
+    memcpy(result, (float[]){(float)axis.x, (float)axis.y, (float)axis.z, (float)angle}, 4 * sizeof(float));
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_animation_interpolator_sample_axis_angle(const sulfur_animation_interpolator *interpolator,
+    double fraction, double radians_per_unit, float result[4])
+{
+    if (interpolator == NULL || result == NULL || !isfinite(fraction) ||
+        !(isfinite(radians_per_unit) && radians_per_unit > 0) ||
+        (interpolator->description.mode != SULFUR_ANIMATION_INTERPOLATE_ROTATION &&
+            interpolator->description.mode != SULFUR_ANIMATION_INTERPOLATE_SQUAD)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (interpolator->description.key_count == 0) return SULFUR_STATUS_SUCCESS;
+    float rotation[4];
+    const sulfur_status status = sulfur_animation_interpolator_sample(interpolator, fraction, rotation, 4);
+    return status == SULFUR_STATUS_SUCCESS ? sulfur_animation_rotation_axis_angle(
+        (sulfur_quatd){rotation[0], rotation[1], rotation[2], rotation[3]}, radians_per_unit, result) : status;
+}
+
+sulfur_status sulfur_animation_sample_curve(const sulfur_nurbs_curve *curve, sulfur_vec2d domain, double parameter,
+    const sulfur_vec3d *forward, sulfur_vec3d *position, sulfur_quatd *orientation)
+{
+    if (!isfinite(parameter) || !isfinite(domain.x) || !isfinite(domain.y) || domain.x > domain.y ||
+        (position == NULL && orientation == NULL) || (orientation != NULL && forward == NULL)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_nurbs_curve_result evaluated;
+    sulfur_status status = sulfur_nurbs_curve_evaluate_f64(curve, fmax(domain.x, fmin(domain.y, parameter)), &evaluated);
+    if (status == SULFUR_STATUS_SUCCESS && orientation != NULL) {
+        status = sulfur_animation_direction_rotation(*forward, evaluated.derivative, orientation);
+    }
+    if (status == SULFUR_STATUS_SUCCESS && position != NULL) *position = evaluated.position;
+    return status;
+}
+
+sulfur_status sulfur_animation_sample_surface(const sulfur_nurbs_surface *surface, sulfur_vec2d lower,
+    sulfur_vec2d upper, sulfur_vec2d parameter, sulfur_nurbs_surface_result *result)
+{
+    if (!isfinite(parameter.x) || !isfinite(parameter.y) || !isfinite(lower.x) || !isfinite(lower.y) ||
+        !isfinite(upper.x) || !isfinite(upper.y) || lower.x > upper.x || lower.y > upper.y) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const sulfur_vec2d clamped = {fmax(lower.x, fmin(upper.x, parameter.x)), fmax(lower.y, fmin(upper.y, parameter.y))};
+    return sulfur_nurbs_surface_evaluate_f64(surface, clamped, result);
 }

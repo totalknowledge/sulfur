@@ -766,6 +766,20 @@ static void test_nurbs_trimming_and_boundaries(void **state)
     assert_true(sulfur_nurbs_boundaries_match(&surface,SULFUR_NURBS_MAX_U,&neighbor,SULFUR_NURBS_MIN_U));
     assert_false(sulfur_nurbs_boundaries_match(&surface,SULFUR_NURBS_MAX_U,&neighbor,SULFUR_NURBS_MAX_U));
 
+    sulfur_nurbs_subdivision_plan *plan;
+    assert_int_equal(sulfur_nurbs_subdivision_plan_create(3, &plan), SULFUR_STATUS_SUCCESS);
+    const sulfur_nurbs_patch_subdivisions patches[] = {{&surface, 0, 3, 4}, {&neighbor, 1, 2, 8}};
+    assert_int_equal(sulfur_nurbs_subdivision_plan_connect(plan, patches, 2, NULL, NULL), SULFUR_STATUS_SUCCESS);
+    const sulfur_nurbs_patch_subdivisions later[] = {{&neighbor, 1, 2, 12}};
+    assert_int_equal(sulfur_nurbs_subdivision_plan_connect(plan, later, 1, NULL, NULL), SULFUR_STATUS_SUCCESS);
+    uint32_t subdivisions[2];
+    assert_int_equal(sulfur_nurbs_subdivision_plan_get(plan, 0, subdivisions), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(subdivisions[0], 3);
+    assert_int_equal(subdivisions[1], 12);
+    assert_int_equal(sulfur_nurbs_subdivision_plan_get(plan, 2, subdivisions), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(subdivisions[0] + subdivisions[1], 0);
+    sulfur_nurbs_subdivision_plan_destroy(plan);
+
     sulfur_vec2d outside[] = {{0,0},{1,0},{1,1},{0,1}};
     sulfur_vec2d inside[] = {{.25,.25},{.25,.75},{.75,.75},{.75,.25}};
     const sulfur_contour_f64 loops[] = {{outside,4,true},{inside,4,true}};
@@ -818,10 +832,34 @@ static void test_nurbs_contour_assembly(void **state)
     free(contour.points);
 }
 
+static void test_planar_generation(void **state)
+{
+    (void)state;
+    sulfur_vec3f positions[4];
+    sulfur_vec2f uv[6];
+    uint32_t count;
+    assert_int_equal(sulfur_geometry_circle_arc_xy_f32(2, 0, SULFUR_MATH_PI_F64 / 2, 2,
+        true, positions, uv, 4, &count), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(count, 4);
+    assert_float_equal(positions[2].y, 2, .00001f);
+    assert_float_equal(uv[2].y, 1, 0);
+    assert_float_equal(uv[3].x, .5f, 0);
+    assert_int_equal(sulfur_geometry_circle_arc_xy_f32(2, 0, 2 * SULFUR_MATH_PI_F64, 4,
+        false, positions, NULL, 3, &count), SULFUR_STATUS_INVALID_RANGE);
+    const sulfur_vec3f triangles[] = {{0,0,0}, {0,1,0}, {2,0,0}, {0,0,0}, {1,1,0}, {2,2,0}};
+    uint32_t indices[6];
+    assert_int_equal(sulfur_geometry_planar_triangles_xy_f32(triangles, 6, uv, indices, &count), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(count, 3);
+    assert_int_equal(indices[1], 2);
+    assert_int_equal(indices[2], 1);
+    assert_float_equal(uv[1].y, .5f, 0);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_basic_primitives),
+        cmocka_unit_test(test_planar_generation),
         cmocka_unit_test(test_other_primitives),
         cmocka_unit_test(test_elevation_primitive), cmocka_unit_test(test_elevation_frame),
         cmocka_unit_test(test_nurbs_curves), cmocka_unit_test(test_nurbs_surfaces), cmocka_unit_test(test_nurbs_trimming_and_boundaries), cmocka_unit_test(test_nurbs_contour_assembly),

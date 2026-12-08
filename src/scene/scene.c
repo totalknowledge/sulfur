@@ -2713,10 +2713,9 @@ sulfur_status sulfur_scene_instance_set_shared_material(sulfur_scene_instance *i
     return SULFUR_STATUS_SUCCESS;
 }
 
-static sulfur_status set_occurrence_surface(sulfur_scene_instance *instance, uint32_t occurrence,
+static sulfur_status validate_occurrence_surface(const sulfur_scene_mesh *mesh,
     uint32_t section, bool back, const sulfur_mesh_material *value)
 {
-    const sulfur_scene_mesh *mesh = sulfur_scene_node_mesh(instance, occurrence);
     if (mesh == NULL || section >= mesh->geometry.section_count ||
         (back && mesh->geometry.sections[section].topology != SULFUR_MESH_TRIANGLES)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -2724,17 +2723,33 @@ static sulfur_status set_occurrence_surface(sulfur_scene_instance *instance, uin
     if (value != NULL) {
         const sulfur_status status = sulfur_mesh_material_validate(value, mesh->geometry.image_count);
         if (status != SULFUR_STATUS_SUCCESS) return status;
-        const sulfur_status coordinates = sulfur_mesh_material_validate_texcoords(value, &mesh->geometry,
+        return sulfur_mesh_material_validate_texcoords(value, &mesh->geometry,
             &mesh->geometry.sections[section]);
-        if (coordinates != SULFUR_STATUS_SUCCESS) return coordinates;
     }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static struct section_material_edit **section_material_slot(struct section_material_edit **entry,
+    uint32_t section, bool back)
+{
+    while (*entry != NULL && ((*entry)->section != section || (*entry)->back != back)) {
+        entry = &(*entry)->next;
+    }
+    return entry;
+}
+
+static sulfur_status set_occurrence_surface(sulfur_scene_instance *instance, uint32_t occurrence,
+    uint32_t section, bool back, const sulfur_mesh_material *value)
+{
+    const sulfur_status status = validate_occurrence_surface(sulfur_scene_node_mesh(instance, occurrence),
+        section, back, value);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
     if (instance->section_materials == NULL) {
         if (value == NULL) return SULFUR_STATUS_SUCCESS;
         instance->section_materials = calloc(instance->asset->node_count, sizeof(*instance->section_materials));
         if (instance->section_materials == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
     }
-    struct section_material_edit **entry = &instance->section_materials[occurrence];
-    while (*entry != NULL && ((*entry)->section != section || (*entry)->back != back)) entry = &(*entry)->next;
+    struct section_material_edit **entry = section_material_slot(&instance->section_materials[occurrence], section, back);
     if (value != NULL) {
         if (*entry == NULL) {
             *entry = calloc(1U, sizeof(**entry));
@@ -2758,6 +2773,83 @@ sulfur_status sulfur_scene_instance_set_occurrence_material(sulfur_scene_instanc
     uint32_t section, const sulfur_mesh_material *value)
 {
     return set_occurrence_surface(instance, occurrence, section, false, value);
+}
+
+sulfur_status sulfur_scene_instance_set_definitions_material(sulfur_scene_instance *instance,
+    const uint32_t *definitions, uint32_t count, const sulfur_mesh_material *value)
+{
+    if (instance == NULL || (count != 0 && definitions == NULL) || value == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const sulfur_scene_asset *asset = instance->asset;
+    struct section_material_edit **pending = NULL;
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    bool changed = false;
+    for (uint32_t i = 0; i < count && status == SULFUR_STATUS_SUCCESS; ++i) {
+        if (definitions[i] >= sulfur_scene_definition_slots(asset)) {
+            status = SULFUR_STATUS_INVALID_ARGUMENT;
+            break;
+        }
+        for (uint32_t node = sulfur_scene_next_occurrence(asset, definitions[i], UINT32_MAX);
+            node != UINT32_MAX && status == SULFUR_STATUS_SUCCESS;
+            node = sulfur_scene_next_occurrence(asset, definitions[i], node)) {
+            const sulfur_scene_mesh *mesh = sulfur_scene_node_mesh(instance, node);
+            for (uint32_t section = 0; mesh != NULL && section < mesh->geometry.section_count; ++section) {
+                status = validate_occurrence_surface(mesh, section, false, value);
+                if (status != SULFUR_STATUS_SUCCESS) break;
+                changed = true;
+                if (instance->section_materials != NULL &&
+                    *section_material_slot(&instance->section_materials[node], section, false) != NULL) continue;
+                if (pending == NULL) {
+                    pending = calloc(asset->node_count, sizeof(*pending));
+                    if (pending == NULL) {
+                        status = SULFUR_STATUS_ALLOCATION_FAILED;
+                        break;
+                    }
+                }
+                struct section_material_edit **slot = section_material_slot(&pending[node], section, false);
+                if (*slot == NULL) {
+                    *slot = calloc(1, sizeof(**slot));
+                    if (*slot == NULL) {
+                        status = SULFUR_STATUS_ALLOCATION_FAILED;
+                        break;
+                    }
+                    (*slot)->section = section;
+                }
+            }
+        }
+    }
+    if (status == SULFUR_STATUS_SUCCESS && changed) {
+        if (instance->section_materials == NULL) {
+            instance->section_materials = pending;
+            pending = NULL;
+        } else if (pending != NULL) {
+            for (uint32_t node = 0; node < asset->node_count; ++node) {
+                struct section_material_edit **tail = &pending[node];
+                while (*tail != NULL) tail = &(*tail)->next;
+                *tail = instance->section_materials[node];
+                instance->section_materials[node] = pending[node];
+            }
+            free(pending);
+            pending = NULL;
+        }
+        const struct material_edit edit = {*value, ++instance->material_revision};
+        ++instance->revision;
+        for (uint32_t i = 0; i < count; ++i) {
+            for (uint32_t node = sulfur_scene_next_occurrence(asset, definitions[i], UINT32_MAX); node != UINT32_MAX;
+                node = sulfur_scene_next_occurrence(asset, definitions[i], node)) {
+                const sulfur_scene_mesh *mesh = sulfur_scene_node_mesh(instance, node);
+                for (uint32_t section = 0; mesh != NULL && section < mesh->geometry.section_count; ++section) {
+                    (*section_material_slot(&instance->section_materials[node], section, false))->material = edit;
+                }
+            }
+        }
+    }
+    if (pending != NULL) {
+        for (uint32_t node = 0; node < asset->node_count; ++node) clear_section_materials(pending[node]);
+        free(pending);
+    }
+    return status;
 }
 
 sulfur_status sulfur_scene_instance_set_occurrence_back_material(sulfur_scene_instance *instance, uint32_t occurrence,

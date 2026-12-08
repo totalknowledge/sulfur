@@ -1282,3 +1282,90 @@ bool sulfur_nurbs_boundaries_match(const sulfur_nurbs_surface *a, sulfur_nurbs_b
         left.axis->count == right.axis->count && left.axis->order == right.axis->order &&
         (nurbs_edges_equal(&left,&right,false) || nurbs_edges_equal(&left,&right,true));
 }
+
+struct nurbs_subdivision_axis {
+    uint32_t parent, divisions;
+};
+
+struct sulfur_nurbs_subdivision_plan {
+    uint32_t count;
+    struct nurbs_subdivision_axis axes[];
+};
+
+sulfur_status sulfur_nurbs_subdivision_plan_create(uint32_t patch_count, sulfur_nurbs_subdivision_plan **plan)
+{
+    if (plan == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    *plan = NULL;
+    if (patch_count > UINT32_MAX / 2 ||
+        (uint64_t)patch_count * 2 * sizeof(struct nurbs_subdivision_axis) > SIZE_MAX - sizeof(**plan)) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    const uint32_t count = 2 * patch_count;
+    sulfur_nurbs_subdivision_plan *created = malloc(sizeof(*created) + (size_t)count * sizeof(*created->axes));
+    if (created == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    created->count = count;
+    for (uint32_t i = 0; i < count; ++i) created->axes[i] = (struct nurbs_subdivision_axis){.parent = i};
+    *plan = created;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+void sulfur_nurbs_subdivision_plan_destroy(sulfur_nurbs_subdivision_plan *plan)
+{
+    free(plan);
+}
+
+static uint32_t subdivision_root(struct nurbs_subdivision_axis *axes, uint32_t index)
+{
+    uint32_t root = index;
+    while (axes[root].parent != root) root = axes[root].parent;
+    while (index != root) {
+        const uint32_t next = axes[index].parent;
+        axes[index].parent = root;
+        index = next;
+    }
+    return root;
+}
+
+sulfur_status sulfur_nurbs_subdivision_plan_connect(sulfur_nurbs_subdivision_plan *plan,
+    const sulfur_nurbs_patch_subdivisions *patches, uint32_t count, bool (*cancelled)(void *user), void *user)
+{
+    if (plan == NULL || (count != 0 && patches == NULL)) return SULFUR_STATUS_INVALID_ARGUMENT;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (patches[i].patch >= plan->count / 2 || patches[i].surface == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    struct nurbs_subdivision_axis *axes = plan->axes;
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t u = subdivision_root(axes, 2 * patches[i].patch);
+        const uint32_t v = subdivision_root(axes, 2 * patches[i].patch + 1);
+        if (axes[u].divisions < patches[i].u) axes[u].divisions = patches[i].u;
+        if (axes[v].divisions < patches[i].v) axes[v].divisions = patches[i].v;
+    }
+    for (uint32_t a = 0; a < count; ++a) {
+        for (uint32_t b = a + 1; b < count; ++b) {
+            if (cancelled != NULL && cancelled(user)) return SULFUR_STATUS_RESOURCE_BUSY;
+            if (patches[a].patch == patches[b].patch) continue;
+            for (unsigned i = SULFUR_NURBS_MIN_U; i <= SULFUR_NURBS_MAX_V; ++i) {
+                for (unsigned j = SULFUR_NURBS_MIN_U; j <= SULFUR_NURBS_MAX_V; ++j) {
+                    if (!sulfur_nurbs_boundaries_match(patches[a].surface, i, patches[b].surface, j)) continue;
+                    const uint32_t left = subdivision_root(axes, 2 * patches[a].patch + (i <= SULFUR_NURBS_MAX_U));
+                    const uint32_t right = subdivision_root(axes, 2 * patches[b].patch + (j <= SULFUR_NURBS_MAX_U));
+                    if (left == right) continue;
+                    const uint32_t first = left < right ? left : right, second = left < right ? right : left;
+                    axes[second].parent = first;
+                    if (axes[first].divisions < axes[second].divisions) axes[first].divisions = axes[second].divisions;
+                }
+            }
+        }
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_nurbs_subdivision_plan_get(sulfur_nurbs_subdivision_plan *plan, uint32_t patch,
+    uint32_t subdivisions[2])
+{
+    if (plan == NULL || subdivisions == NULL || patch >= plan->count / 2) return SULFUR_STATUS_INVALID_ARGUMENT;
+    for (unsigned i = 0; i < 2; ++i) {
+        subdivisions[i] = plan->axes[subdivision_root(plan->axes, 2 * patch + i)].divisions;
+    }
+    return SULFUR_STATUS_SUCCESS;
+}

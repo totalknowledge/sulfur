@@ -404,6 +404,10 @@ typedef struct sulfur_primitive_disk_desc {
 
 sulfur_status sulfur_circle_arc_sample_f32(float radius, double start, double sweep,
     uint32_t segments, sulfur_vec2f *points);
+sulfur_status sulfur_geometry_circle_arc_xy_f32(float radius, double start, double sweep, uint32_t segments,
+    bool close_to_center, sulfur_vec3f *positions, sulfur_vec2f *texcoords, uint32_t capacity, uint32_t *count);
+sulfur_status sulfur_geometry_planar_triangles_xy_f32(const sulfur_vec3f *positions, uint32_t count,
+    sulfur_vec2f *texcoords, uint32_t *indices, uint32_t *index_count);
 
 enum { SULFUR_NURBS_MAX_ORDER = 32 };
 
@@ -484,6 +488,19 @@ typedef enum sulfur_nurbs_boundary {
 
 bool sulfur_nurbs_boundaries_match(const sulfur_nurbs_surface *a, sulfur_nurbs_boundary a_edge,
     const sulfur_nurbs_surface *b, sulfur_nurbs_boundary b_edge);
+
+typedef struct sulfur_nurbs_subdivision_plan sulfur_nurbs_subdivision_plan;
+typedef struct sulfur_nurbs_patch_subdivisions {
+    const sulfur_nurbs_surface *surface;
+    uint32_t patch, u, v;
+} sulfur_nurbs_patch_subdivisions;
+
+sulfur_status sulfur_nurbs_subdivision_plan_create(uint32_t patch_count, sulfur_nurbs_subdivision_plan **plan);
+void sulfur_nurbs_subdivision_plan_destroy(sulfur_nurbs_subdivision_plan *plan);
+sulfur_status sulfur_nurbs_subdivision_plan_connect(sulfur_nurbs_subdivision_plan *plan,
+    const sulfur_nurbs_patch_subdivisions *patches, uint32_t count, bool (*cancelled)(void *user), void *user);
+sulfur_status sulfur_nurbs_subdivision_plan_get(sulfur_nurbs_subdivision_plan *plan, uint32_t patch,
+    uint32_t subdivisions[2]);
 
 typedef enum sulfur_elevation_diagonal {
     SULFUR_ELEVATION_DIAGONAL_FORWARD,

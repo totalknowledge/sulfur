@@ -181,6 +181,34 @@ static void test_shared_interpolator(void **state)
     sulfur_animation_interpolator_destroy(sampler);
 
     const double pi = SULFUR_MATH_PI_F64;
+    description = (sulfur_animation_interpolator_desc){.mode = SULFUR_ANIMATION_INTERPOLATE_ROTATION,
+        .components = 4, .keys = (double[]){0, 1}, .key_count = 2,
+        .values = (double[]){0, 0, 0, 0, 0, 0, 2, 90}, .value_count = 2};
+    assert_int_equal(sulfur_animation_interpolator_create_axis_angle(&description, pi / 180, &sampler), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_animation_interpolator_sample_axis_angle(sampler, .5, pi / 180, value), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(value[2], 1, .00001f);
+    assert_float_equal(value[3], 45, .00001f);
+    sulfur_animation_interpolator_destroy(sampler);
+
+    const sulfur_nurbs_curve curve = {.axis = {(double[]){0, 0, 1, 1}, 2, 2, 4},
+        .control_points = (sulfur_vec3d[]){{0, 0, 0}, {1, 0, 0}}};
+    sulfur_vec3d position;
+    sulfur_quatd orientation;
+    assert_int_equal(sulfur_animation_sample_curve(&curve, (sulfur_vec2d){0, 1}, 2, &(const sulfur_vec3d){0, 0, 1},
+        &position, &orientation), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(position.x, 1, 0);
+    assert_int_equal(sulfur_animation_rotation_axis_angle(orientation, pi / 180, value), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(value[3], 90, .00001f);
+
+    sulfur_mesh_material material = sulfur_mesh_material_default(SULFUR_SHADING_TRADITIONAL);
+    assert_int_equal(sulfur_animation_apply_material_value(&material, SULFUR_ANIMATION_MATERIAL_NORMALIZED_SHININESS,
+        (sulfur_vec4f){.x = .25f}), SULFUR_STATUS_SUCCESS);
+    assert_true(material.normalized_shininess_explicit);
+    assert_float_equal(material.shininess, 32, 0);
+    assert_int_equal(sulfur_animation_apply_material_value(&material, SULFUR_ANIMATION_MATERIAL_NORMALIZED_SHININESS,
+        (sulfur_vec4f){.x = 2}), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_float_equal(material.shininess, 32, 0);
+
     description = (sulfur_animation_interpolator_desc){.mode = SULFUR_ANIMATION_INTERPOLATE_SQUAD,
         .components = 4, .keys = (double[]){0,1,3}, .key_count = 3,
         .values = (double[]){0,0,0,1,0,0,sin(pi/12),cos(pi/12),0,0,-sin(pi/3),-cos(pi/3)}, .value_count = 3};
@@ -247,6 +275,11 @@ static void test_frame_player(void **state)
 
     const sulfur_animation_frames frames = {(double[]){3, SULFUR_MATH_PI_F64 / 2, 42}, 1, 3};
     const uint8_t components[] = {SULFUR_ANIMATION_TRANSLATE_X, SULFUR_ANIMATION_ROTATE_Z, SULFUR_ANIMATION_SCALE_Y};
+    assert_int_equal(sulfur_animation_validate_transform_frames(frames, 0, components, 3, 50, true), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_animation_validate_transform_frames(frames, 0, components, 3, 20, true), SULFUR_STATUS_INVALID_ARGUMENT);
+    const sulfur_animation_frames mirrored = {(double[]){-1}, 1, 1};
+    assert_int_equal(sulfur_animation_validate_transform_frames(mirrored, 0, &components[2], 1, 50, false), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_animation_validate_transform_frames(mirrored, 0, &components[2], 1, 50, true), SULFUR_STATUS_INVALID_ARGUMENT);
     const bool enabled[] = {true, true, false};
     sulfur_spatial_transform transform = {.translation = {1, 2, 3}, .scale = {1, 1, 1}, .rotation = {0, 0, 0, 1}};
     bool changed;

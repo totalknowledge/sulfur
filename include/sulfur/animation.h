@@ -39,10 +39,19 @@ typedef struct sulfur_animation_interpolator_desc {
 
 sulfur_status sulfur_animation_interpolator_create(const sulfur_animation_interpolator_desc *description,
     sulfur_animation_interpolator **out);
+sulfur_status sulfur_animation_interpolator_create_axis_angle(const sulfur_animation_interpolator_desc *description,
+    double radians_per_unit, sulfur_animation_interpolator **out);
 void sulfur_animation_interpolator_destroy(sulfur_animation_interpolator *interpolator);
 size_t sulfur_animation_interpolator_output_size(const sulfur_animation_interpolator *interpolator);
 sulfur_status sulfur_animation_interpolator_sample(const sulfur_animation_interpolator *interpolator,
     double fraction, float *result, size_t capacity);
+sulfur_status sulfur_animation_interpolator_sample_axis_angle(const sulfur_animation_interpolator *interpolator,
+    double fraction, double radians_per_unit, float result[4]);
+sulfur_status sulfur_animation_rotation_axis_angle(sulfur_quatd rotation, double radians_per_unit, float result[4]);
+sulfur_status sulfur_animation_sample_curve(const sulfur_nurbs_curve *curve, sulfur_vec2d domain, double parameter,
+    const sulfur_vec3d *forward, sulfur_vec3d *position, sulfur_quatd *orientation);
+sulfur_status sulfur_animation_sample_surface(const sulfur_nurbs_surface *surface, sulfur_vec2d lower,
+    sulfur_vec2d upper, sulfur_vec2d parameter, sulfur_nurbs_surface_result *result);
 sulfur_status sulfur_animation_rgb_to_hsv(sulfur_vec3d rgb, sulfur_vec3d *hsv);
 sulfur_status sulfur_animation_hsv_to_rgb(sulfur_vec3d hsv, sulfur_vec3d *rgb);
 sulfur_status sulfur_animation_direction_slerp(sulfur_vec3d a, sulfur_vec3d b, double fraction, sulfur_vec3d *out);
@@ -121,7 +130,11 @@ typedef enum sulfur_animation_appearance_property {
     SULFUR_ANIMATION_LIGHT_INNER_CONE,
     SULFUR_ANIMATION_LIGHT_OUTER_CONE,
     SULFUR_ANIMATION_MATERIAL_BASE_COLOR,
+    SULFUR_ANIMATION_MATERIAL_NORMALIZED_SHININESS,
 } sulfur_animation_appearance_property;
+
+sulfur_status sulfur_animation_apply_material_value(sulfur_mesh_material *material,
+    sulfur_animation_appearance_property property, sulfur_vec4f value);
 
 typedef enum sulfur_animation_texture_binding {
     SULFUR_ANIMATION_TEXTURE_DIFFUSE,
@@ -360,6 +373,9 @@ typedef enum sulfur_animation_transform_component {
     SULFUR_ANIMATION_ROTATE_X, SULFUR_ANIMATION_ROTATE_Y, SULFUR_ANIMATION_ROTATE_Z,
     SULFUR_ANIMATION_SCALE_X, SULFUR_ANIMATION_SCALE_Y, SULFUR_ANIMATION_SCALE_Z,
 } sulfur_animation_transform_component;
+
+sulfur_status sulfur_animation_validate_transform_frames(sulfur_animation_frames frames, uint32_t first_channel,
+    const uint8_t *components, size_t count, double maximum_magnitude, bool require_positive_scale);
 
 sulfur_status sulfur_animation_frame_transform(sulfur_animation_frames frames, uint32_t frame,
     uint32_t first_channel, const uint8_t *components, size_t count, const bool *enabled, size_t enabled_count,

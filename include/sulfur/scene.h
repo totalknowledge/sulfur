@@ -364,6 +364,8 @@ sulfur_status sulfur_scene_instance_set_material_variant(sulfur_scene_instance *
 uint32_t sulfur_scene_instance_get_material_variant(const sulfur_scene_instance *instance);
 sulfur_status sulfur_scene_instance_set_occurrence_material(sulfur_scene_instance *instance, uint32_t occurrence,
     uint32_t section, const sulfur_mesh_material *value);
+sulfur_status sulfur_scene_instance_set_definitions_material(sulfur_scene_instance *instance,
+    const uint32_t *definitions, uint32_t count, const sulfur_mesh_material *value);
 sulfur_status sulfur_scene_instance_resolve_material(const sulfur_scene_instance *instance, uint32_t occurrence,
     uint32_t section, uint32_t *shared, const sulfur_mesh_material **value);
 sulfur_status sulfur_scene_instance_resolve_material_at_revision(const sulfur_scene_instance *instance, uint32_t occurrence,

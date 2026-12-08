@@ -291,6 +291,13 @@ static sulfur_vec2f primitive_circle(double angle)
     return (sulfur_vec2f){(float)cos(angle), (float)-sin(angle)};
 }
 
+static sulfur_vec2f arc_sample_point(float radius, double start, double sweep, uint32_t segments, uint32_t index)
+{
+    const double offset = index == segments && sweep == 2 * SULFUR_MATH_PI_F64 ? 0 : sweep * index / segments;
+    const sulfur_vec2f p = primitive_circle(start + offset);
+    return (sulfur_vec2f){radius * p.x, -radius * p.y};
+}
+
 sulfur_status sulfur_circle_arc_sample_f32(float radius, double start, double sweep,
     uint32_t segments, sulfur_vec2f *points)
 {
@@ -301,9 +308,61 @@ sulfur_status sulfur_circle_arc_sample_f32(float radius, double start, double sw
     }
     start = remainder(start, turn);
     for (uint32_t i = 0; i <= segments; ++i) {
-        const double offset = i == segments && sweep == turn ? 0 : sweep * i / segments;
-        const sulfur_vec2f p = primitive_circle(start + offset);
-        points[i] = (sulfur_vec2f){radius * p.x, -radius * p.y};
+        points[i] = arc_sample_point(radius, start, sweep, segments, i);
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_geometry_circle_arc_xy_f32(float radius, double start, double sweep, uint32_t segments,
+    bool close_to_center, sulfur_vec3f *positions, sulfur_vec2f *texcoords, uint32_t capacity, uint32_t *count)
+{
+    const double turn = 2 * SULFUR_MATH_PI_F64;
+    if (count == NULL || positions == NULL || !primitive_dimension(radius) || !primitive_segments(segments, 1) ||
+        !isfinite(start) || !(isfinite(sweep) && sweep > 0 && sweep <= turn)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const uint32_t samples = segments + (sweep != turn);
+    if (capacity < samples + close_to_center) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    start = remainder(start, turn);
+    for (uint32_t i = 0; i < samples; ++i) {
+        const sulfur_vec2f p = arc_sample_point(radius, start, sweep, segments, i);
+        positions[i] = (sulfur_vec3f){p.x, p.y, 0};
+        if (texcoords != NULL) {
+            texcoords[i] = (sulfur_vec2f){.5f + .5f * p.x / radius, .5f + .5f * p.y / radius};
+        }
+    }
+    if (close_to_center) {
+        positions[samples] = (sulfur_vec3f){0};
+        if (texcoords != NULL) {
+            texcoords[samples] = (sulfur_vec2f){.5f, .5f};
+        }
+    }
+    *count = samples + close_to_center;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_geometry_planar_triangles_xy_f32(const sulfur_vec3f *positions, uint32_t count,
+    sulfur_vec2f *texcoords, uint32_t *indices, uint32_t *index_count)
+{
+    if (index_count == NULL || count % 3 != 0 ||
+        (count != 0 && (positions == NULL || texcoords == NULL || indices == NULL))) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *index_count = 0;
+    for (uint32_t i = 0; i < count; i += 3) {
+        const sulfur_vec3f a = positions[i], b = positions[i + 1], c = positions[i + 2];
+        const double cross = ((double)b.x - a.x) * ((double)c.y - a.y) - ((double)b.y - a.y) * ((double)c.x - a.x);
+        if (cross == 0) continue;
+        const double x = fmin(a.x, fmin(b.x, c.x)), y = fmin(a.y, fmin(b.y, c.y));
+        const double extent = fmax(fmax(a.x, fmax(b.x, c.x)) - x, fmax(a.y, fmax(b.y, c.y)) - y);
+        for (uint32_t j = i; j < i + 3; ++j) {
+            texcoords[j] = (sulfur_vec2f){(float)((positions[j].x - x) / extent), (float)((positions[j].y - y) / extent)};
+        }
+        indices[(*index_count)++] = i;
+        indices[(*index_count)++] = i + (cross > 0 ? 1U : 2U);
+        indices[(*index_count)++] = i + (cross > 0 ? 2U : 1U);
     }
     return SULFUR_STATUS_SUCCESS;
 }
