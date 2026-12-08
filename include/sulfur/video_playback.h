@@ -72,6 +72,7 @@ sulfur_status sulfur_video_playback_step(sulfur_video_playback *playback, sulfur
 sulfur_status sulfur_video_playback_update(sulfur_video_playback *playback, uint64_t now_ns,
     const sulfur_audio_clock *active_audio, sulfur_video_frame **frame);
 sulfur_video_playback_state sulfur_video_playback_get_state(const sulfur_video_playback *playback);
+const char *sulfur_video_playback_backend(const sulfur_video_playback *playback);
 uint64_t sulfur_video_playback_position(const sulfur_video_playback *playback);
 uint64_t sulfur_video_playback_duration(const sulfur_video_playback *playback);
 

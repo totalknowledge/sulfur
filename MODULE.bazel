@@ -17,6 +17,98 @@ http_archive(
     sha256 = "19e45a5a7192d690565229983dad900e76b513a02306c12053fb9a262cbeca7d",
     strip_prefix = "libaom-3.13.1",
     build_file = "//tools/dependencies/libaom:BUILD.libaom.bazel",
+    patch_cmds = ["""python3 - <<'PY'
+from pathlib import Path
+
+def replace(path, old, new):
+    file = Path(path)
+    text = file.read_text()
+    if text.count(old) != 1:
+        raise ValueError(f"{path}: libaom parser hook anchor changed")
+    file.write_text(text.replace(old, new))
+
+replace("av1/decoder/decoder.h", "typedef struct AV1Decoder {", '''
+typedef struct AV1Decoder {
+  aom_codec_err_t (*sulfur_picture)(struct AV1Decoder *, const uint8_t *,
+                                    const uint8_t *, void *);
+  void *sulfur_picture_user;
+  const uint8_t *sulfur_header;
+  const uint8_t *sulfur_tile_data[MAX_TILES];
+  size_t sulfur_tile_size[MAX_TILES];
+  int sulfur_existing_index;
+  int sulfur_size_override;
+  int sulfur_short_signaling;
+''')
+replace("av1/av1_dx_iface.c", "static inline void check_resync(", '''
+aom_codec_err_t aom_sulfur_set_picture_parser(
+    aom_codec_ctx_t *codec,
+    aom_codec_err_t (*picture)(AV1Decoder *, const uint8_t *, const uint8_t *,
+                                void *),
+    void *user) {
+  aom_codec_alg_priv_t *ctx = (aom_codec_alg_priv_t *)codec->priv;
+  if (ctx->frame_worker == NULL) {
+    const aom_codec_err_t status = init_decoder(ctx);
+    if (status != AOM_CODEC_OK) return status;
+  }
+  FrameWorkerData *worker = (FrameWorkerData *)ctx->frame_worker->data1;
+  worker->pbi->sulfur_picture = picture;
+  worker->pbi->sulfur_picture_user = user;
+  return AOM_CODEC_OK;
+}
+
+static inline void check_resync(''')
+replace("av1/decoder/obu.c", "          frame_header = data;", '''
+          pbi->sulfur_header = data - bytes_read;
+          frame_header = data;
+''')
+replace("av1/decoder/decodeframe.c",
+        "      const int existing_frame_idx = aom_rb_read_literal(rb, 3);",
+        "      const int existing_frame_idx = aom_rb_read_literal(rb, 3);\\n"
+        "      pbi->sulfur_existing_index = existing_frame_idx;")
+replace("av1/decoder/decodeframe.c",
+        "    frame_size_override_flag = frame_is_sframe(cm) ? 1 : aom_rb_read_bit(rb);",
+        "    frame_size_override_flag = frame_is_sframe(cm) ? 1 : aom_rb_read_bit(rb);\\n"
+        "    pbi->sulfur_size_override = frame_size_override_flag;")
+replace("av1/decoder/decodeframe.c", "      if (frame_refs_short_signaling) {",
+        "      pbi->sulfur_short_signaling = frame_refs_short_signaling;\\n"
+        "      if (frame_refs_short_signaling) {")
+replace("av1/decoder/decodeframe.c",
+        "  read_uncompressed_header(pbi, rb);",
+        "  pbi->sulfur_size_override = pbi->sulfur_short_signaling = 0;\\n"
+        "  read_uncompressed_header(pbi, rb);")
+replace("av1/decoder/decodeframe.c", "  if (initialize_flag) setup_frame_info(pbi);", '''
+  if (pbi->sulfur_picture) {
+    if (end_tile >= MAX_TILES || tiles->large_scale)
+      aom_internal_error(&pbi->error, AOM_CODEC_UNSUP_BITSTREAM,
+                         "Unsupported hardware tile layout.");
+    for (int i = start_tile; i <= end_tile; ++i) {
+      if (data >= data_end)
+        aom_internal_error(&pbi->error, AOM_CODEC_CORRUPT_FRAME, "Missing tile.");
+      TileBufferDec tile;
+      get_tile_buffer(data_end, pbi->tile_size_bytes, i == end_tile, &pbi->error,
+                      &data, &tile);
+      pbi->sulfur_tile_data[i] = tile.data;
+      pbi->sulfur_tile_size[i] = tile.size;
+    }
+    *p_data_end = data;
+    cm->cur_frame->frame_context = *cm->fc;
+    return;
+  }
+  if (initialize_flag) setup_frame_info(pbi);
+''')
+replace("av1/decoder/decoder.c", "  update_frame_buffers(pbi, frame_decoded);", '''
+  if (frame_decoded && pbi->sulfur_picture) {
+    pbi->error.error_code = pbi->sulfur_picture(
+        pbi, source, *psource, pbi->sulfur_picture_user);
+    if (pbi->error.error_code != AOM_CODEC_OK) {
+      release_current_frame(pbi);
+      pbi->error.setjmp = 0;
+      return 1;
+    }
+  }
+  update_frame_buffers(pbi, frame_decoded);
+''')
+PY"""],
 )
 
 http_archive(

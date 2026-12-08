@@ -36,6 +36,8 @@ struct sulfur_buffer {
 
 sulfur_status sulfur_buffer_create_on_device(sulfur_device *device, const sulfur_buffer_desc *desc,
     sulfur_buffer **buffer);
+sulfur_status sulfur_buffer_create_shared_queue(sulfur_device *device, uint32_t family,
+    const sulfur_buffer_desc *desc, sulfur_buffer **buffer);
 sulfur_status sulfur_buffer_create_budgeted(sulfur_device *device,
     const sulfur_buffer_desc *desc, struct sulfur_memory_budget *budget,
     sulfur_buffer **buffer);

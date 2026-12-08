@@ -25,6 +25,11 @@ struct sulfur_video_recording {
     bool finalizing, finalized;
 };
 
+const char *sulfur_video_recording_backend(const sulfur_video_recording *recording)
+{
+    return recording ? sulfur_video_encoder_backend(recording->video) : NULL;
+}
+
 void sulfur_video_recording_config_default(sulfur_video_recording_config *config)
 {
     if (config) {

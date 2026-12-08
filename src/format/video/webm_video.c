@@ -8,6 +8,7 @@
 
 sulfur_status sulfur_video_av1_prepend_configuration(sulfur_video_packet *packet, const void *configuration,
     size_t configuration_size, size_t maximum, void **owned);
+void sulfur_video_playback_set_backend_query(sulfur_video_playback *playback, const char *(*query)(void *));
 
 struct sulfur_webm_video_stream {
     sulfur_webm_reader *reader;
@@ -77,6 +78,11 @@ void sulfur_webm_video_stream_destroy(sulfur_webm_video_stream *stream)
         sulfur_video_decoder_destroy(stream->decoder);
         free(stream);
     }
+}
+
+const char *sulfur_webm_video_stream_backend(const sulfur_webm_video_stream *stream)
+{
+    return stream ? sulfur_video_decoder_backend(stream->decoder) : NULL;
 }
 
 sulfur_status sulfur_webm_video_stream_seek(sulfur_webm_video_stream *stream, uint64_t timestamp_ns)
@@ -163,6 +169,12 @@ typedef struct webm_playback {
     sulfur_webm_audio_stream *audio;
     uint64_t minimum_time, frame_duration;
 } webm_playback;
+
+static const char *playback_backend(void *user)
+{
+    const webm_playback *source = user;
+    return sulfur_webm_video_stream_backend(source->video);
+}
 
 static void close_playback(void *user)
 {
@@ -258,12 +270,16 @@ static sulfur_status initialize_playback(webm_playback *source, const sulfur_web
     const sulfur_video_playback_source input = {
         .read_video = read_video, .read_audio = source->audio ? read_audio : NULL, .destroy = close_playback,
     };
-    return sulfur_video_playback_create_with_source(&(sulfur_video_playback_config){
+    status = sulfur_video_playback_create_with_source(&(sulfur_video_playback_config){
         .queue_frames = 4, .preload_frames = 2,
         .duration_ns = info->duration_ns, .default_frame_duration_ns = source->frame_duration,
         .seek = seek_playback, .user = source,
         .events = options ? options->events : NULL, .event_id = options ? options->event_id : 0,
     }, &input, options ? options->audio : NULL, playback);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        sulfur_video_playback_set_backend_query(*playback, playback_backend);
+    }
+    return status;
 }
 
 static void release_playback_memory(const void *data, void *user)

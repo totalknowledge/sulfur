@@ -6,7 +6,7 @@ layout(std430, binding = 1) writeonly buffer Output { uint result[]; };
 layout(push_constant) uniform Conversion {
     uint width, height, chroma_width, chroma_height;
     uint step_x, step_y, depth, full_range;
-    uint transfer, to_video, premultiplied;
+    uint transfer, to_video, premultiplied, packed_input;
     float kr, kb;
 } config;
 
@@ -14,6 +14,13 @@ vec3 srgb_encode(vec3 linear)
 {
     return mix(1.055 * pow(linear, vec3(1.0 / 2.4)) - 0.055,
                12.92 * linear, lessThanEqual(linear, vec3(0.0031308)));
+}
+
+uint unpack_sample(uint offset)
+{
+    uint packed = source[offset / 4u];
+    uint value = packed >> ((offset % 4u) * 8u);
+    return config.depth == 8u ? value & 255u : (value & 65535u) >> 6u;
 }
 
 vec3 srgb_decode(vec3 encoded)
@@ -78,9 +85,21 @@ void main()
     float uv_offset = 128.0 * scale;
     float kg = 1.0 - config.kr - config.kb;
     if (config.to_video == 0u) {
-        float y = (float(source[index]) - y_offset) / y_scale;
-        float u = (float(source[pixels + chroma]) - uv_offset) / uv_scale;
-        float v = (float(source[pixels + chroma_pixels + chroma]) - uv_offset) / uv_scale;
+        uint y_sample, u_sample, v_sample;
+        if (config.packed_input != 0u) {
+            uint step = config.depth == 8u ? 1u : 2u;
+            uint chroma_offset = ((pixels * step + 3u) & ~3u) + 2u * chroma * step;
+            y_sample = unpack_sample(index * step);
+            u_sample = unpack_sample(chroma_offset);
+            v_sample = unpack_sample(chroma_offset + step);
+        } else {
+            y_sample = source[index];
+            u_sample = source[pixels + chroma];
+            v_sample = source[pixels + chroma_pixels + chroma];
+        }
+        float y = (float(y_sample) - y_offset) / y_scale;
+        float u = (float(u_sample) - uv_offset) / uv_scale;
+        float v = (float(v_sample) - uv_offset) / uv_scale;
         float r = y + 2.0 * (1.0 - config.kr) * v;
         float b = y + 2.0 * (1.0 - config.kb) * u;
         vec3 rgb = vec3(r, (y - config.kr * r - config.kb * b) / kg, b);

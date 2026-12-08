@@ -12,6 +12,8 @@ struct sulfur_video_frame {
     atomic_uint references;
     void *native;
     sulfur_video_native_release_fn release;
+    size_t (*read_planes)(void *, sulfur_video_plane[3]);
+    sulfur_status (*transfer)(void *, void *);
     bool pooled;
 };
 
@@ -143,6 +145,23 @@ bool sulfur_video_frame_retain(sulfur_video_frame *frame)
     return false;
 }
 
+sulfur_status sulfur_video_frame_wrap_storage(const sulfur_video_frame_desc *desc, void *native,
+    sulfur_video_native_release_fn release, size_t (*read)(void *, sulfur_video_plane[3]),
+    sulfur_status (*transfer)(void *, void *), sulfur_video_frame **frame)
+{
+    const sulfur_status status = sulfur_video_frame_wrap_native(desc, native, release, frame);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        (*frame)->read_planes = read;
+        (*frame)->transfer = transfer;
+    }
+    return status;
+}
+
+sulfur_status sulfur_video_frame_transfer_storage(const sulfur_video_frame *frame, void *destination)
+{
+    return frame && frame->transfer ? frame->transfer(frame->native, destination) : SULFUR_STATUS_UNSUPPORTED;
+}
+
 void sulfur_video_frame_release(sulfur_video_frame *frame)
 {
     if (frame) {
@@ -170,6 +189,9 @@ size_t sulfur_video_frame_planes(const sulfur_video_frame *frame, sulfur_video_p
 {
     if (!frame || !planes) {
         return 0;
+    }
+    if (frame->read_planes) {
+        return frame->read_planes(frame->native, planes);
     }
     memcpy(planes, frame->planes, frame->plane_count * sizeof(*planes));
     return frame->plane_count;

@@ -14,7 +14,12 @@ typedef struct video_codec_instance {
 } video_codec_instance;
 
 struct sulfur_video_encoder { video_codec_instance instance; };
-struct sulfur_video_decoder { video_codec_instance instance; };
+struct sulfur_video_decoder {
+    video_codec_instance instance;
+    sulfur_video_backend fallback;
+    sulfur_video_codec_config config;
+    bool submitted;
+};
 
 void sulfur_video_codec_config_default(sulfur_video_codec_config *config)
 {
@@ -155,6 +160,16 @@ sulfur_status sulfur_video_decoder_create(const sulfur_video_context *context, c
         free(created);
         return status;
     }
+    if (allow_fallback && created->instance.backend.hardware) {
+        for (size_t i = 0; i < context->count; ++i) {
+            const sulfur_video_backend *backend = &context->backends[i];
+            if (!backend->hardware && backend->submit_packet) {
+                created->fallback = *backend;
+                created->config = *config;
+                break;
+            }
+        }
+    }
     *decoder = created;
     return SULFUR_STATUS_SUCCESS;
 }
@@ -222,7 +237,19 @@ sulfur_status sulfur_video_decoder_submit(sulfur_video_decoder *decoder, const s
     if (!decoder || !packet || !packet->data || !packet->size || packet->duration_ns > UINT64_MAX - packet->timestamp_ns) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    return decoder->instance.backend.submit_packet(decoder->instance.state, packet);
+    sulfur_status status = decoder->instance.backend.submit_packet(decoder->instance.state, packet);
+    if (status == SULFUR_STATUS_UNSUPPORTED && decoder->fallback.open && (!decoder->submitted || packet->keyframe)) {
+        void *fallback_state = NULL;
+        status = decoder->fallback.open(decoder->fallback.user, false, &decoder->config, &fallback_state);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            decoder->instance.backend.close(decoder->instance.state);
+            decoder->instance = (video_codec_instance){decoder->fallback, fallback_state};
+            decoder->fallback = (sulfur_video_backend){0};
+            status = decoder->instance.backend.submit_packet(decoder->instance.state, packet);
+        }
+    }
+    decoder->submitted |= status == SULFUR_STATUS_SUCCESS;
+    return status;
 }
 
 sulfur_status sulfur_video_decoder_receive(sulfur_video_decoder *decoder, sulfur_video_frame **frame)
@@ -241,5 +268,12 @@ sulfur_status sulfur_video_decoder_drain(sulfur_video_decoder *decoder)
 
 sulfur_status sulfur_video_decoder_reset(sulfur_video_decoder *decoder)
 {
-    return decoder ? decoder->instance.backend.reset(decoder->instance.state) : SULFUR_STATUS_INVALID_ARGUMENT;
+    if (!decoder) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const sulfur_status status = decoder->instance.backend.reset(decoder->instance.state);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        decoder->submitted = false;
+    }
+    return status;
 }

@@ -8,10 +8,12 @@
 #include "graphics_internal.h"
 #include "graphics/video_spirv.h"
 
+sulfur_status sulfur_video_frame_transfer_storage(const sulfur_video_frame *frame, void *destination);
+
 typedef struct video_conversion {
     uint32_t width, height, chroma_width, chroma_height;
     uint32_t step_x, step_y, depth, full_range;
-    uint32_t transfer, to_video, premultiplied;
+    uint32_t transfer, to_video, premultiplied, packed_input;
     float kr, kb;
 } video_conversion;
 
@@ -185,9 +187,31 @@ static void transfer_planes(uint32_t *data, sulfur_video_plane planes[3], size_t
 sulfur_status sulfur_graphics_video_update(sulfur_graphics_video *video, const sulfur_video_frame *frame)
 {
     const sulfur_video_frame_desc *desc = sulfur_video_frame_description(frame);
+    if (!video || !desc || desc->width != video->width || desc->height != video->height) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (sulfur_video_frame_native(frame) && (desc->format == SULFUR_VIDEO_NV12 || desc->format == SULFUR_VIDEO_P010)) {
+        video_conversion conversion;
+        sulfur_status status = conversion_for(desc, false, &conversion);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_video_frame_transfer_storage(frame, video->input);
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            conversion.packed_input = 1;
+            status = convert(video, &conversion);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                status = graphics_texture_upload_rgba_buffer(video->context, video->width, video->height,
+                    video->output, &video->texture);
+            }
+            return status;
+        }
+        if (status != SULFUR_STATUS_UNSUPPORTED) {
+            return status;
+        }
+    }
     sulfur_video_plane planes[3];
     const size_t count = sulfur_video_frame_planes(frame, planes);
-    if (!video || !desc || !count || desc->width != video->width || desc->height != video->height) {
+    if (!count) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     sulfur_status status = SULFUR_STATUS_SUCCESS;

@@ -36,6 +36,7 @@ sulfur_status sulfur_video_recording_submit_audio(sulfur_video_recording *record
 sulfur_status sulfur_video_recording_capture(sulfur_video_recording *recording, sulfur_video_capture_source source,
     uint64_t timestamp_ns, uint64_t duration_ns);
 sulfur_status sulfur_video_recording_finalize(sulfur_video_recording *recording);
+const char *sulfur_video_recording_backend(const sulfur_video_recording *recording);
 void sulfur_video_recording_destroy(sulfur_video_recording *recording);
 
 #ifdef __cplusplus

@@ -2037,8 +2037,10 @@ cc_library(
     hdrs = ["include/sulfur/format/video/av1.h"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
+    local_defines = ["SULFUR_VIDEO_SDK_ABI=%s" % SULFUR_RELEASE_MAJOR],
+    linkopts = ["-ldl"],
     deps = [":sulfur_video"],
-    implementation_deps = ["@libaom"],
+    implementation_deps = [":device_internal_headers", ":sulfur_video_vulkan", "@libaom"],
     visibility = ["//visibility:public"],
 )
 
@@ -2092,12 +2094,13 @@ cc_library(
 
 cc_library(
     name = "sulfur_video_vulkan",
+    alwayslink = True,
     srcs = ["src/device/video.c"],
     hdrs = ["include/sulfur/video_vulkan.h"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include", "src/device"],
-    deps = [":sulfur", "@vulkan_sdk_tools//:vulkan_headers"],
-    implementation_deps = [":device_internal_headers"],
+    deps = [":sulfur_execution_runtime", ":sulfur_video", "@vulkan_sdk_tools//:vulkan_headers"],
+    implementation_deps = [":device_internal_headers", ":memory_internal_headers"],
     visibility = ["//visibility:public"],
 )
 

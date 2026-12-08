@@ -17,6 +17,249 @@
     } \
 } while (false)
 
+#ifdef SULFUR_TEST_VULKAN_VIDEO
+#include <sulfur/format/video/recording.h>
+#include <sulfur/format/video/webm.h>
+#include <sulfur/graphics_video.h>
+#include <sulfur/video_vulkan.h>
+
+bool sulfur_vulkan_av1_decode_available(void);
+
+static bool hardware_encode_available(uint32_t width, uint32_t height)
+{
+    sulfur_device_context *devices = NULL;
+    if (sulfur_device_init(&devices) != SULFUR_STATUS_SUCCESS) {
+        return false;
+    }
+    const sulfur_vulkan_video_av1_profile profile = {.encode = true, .profile = STD_VIDEO_AV1_PROFILE_MAIN,
+        .chroma = VK_VIDEO_CHROMA_SUBSAMPLING_420_BIT_KHR, .depth = VK_VIDEO_COMPONENT_BIT_DEPTH_8_BIT_KHR};
+    bool available = false;
+    size_t count;
+    CHECK(sulfur_device_count(devices, &count));
+    for (size_t i = 0; i < count; ++i) {
+        sulfur_device_info device;
+        CHECK(sulfur_device_get(devices, i, &device));
+        if (device.type == SULFUR_DEVICE_TYPE_CPU) {
+            continue;
+        }
+        sulfur_vulkan_video_queues queues;
+        sulfur_vulkan_video_av1_capabilities caps;
+        CHECK(sulfur_vulkan_video_discover(devices, i, &queues));
+        if (queues.encode_queue_mask && queues.synchronization2 &&
+            sulfur_vulkan_video_get_av1(devices, i, &profile, &caps) == SULFUR_STATUS_SUCCESS &&
+            (caps.rate_control_modes & VK_VIDEO_ENCODE_RATE_CONTROL_MODE_DISABLED_BIT_KHR) &&
+            width >= caps.video.minCodedExtent.width && width <= caps.video.maxCodedExtent.width &&
+            height >= caps.video.minCodedExtent.height && height <= caps.video.maxCodedExtent.height &&
+            width % caps.coded_alignment.width == 0 && height % caps.coded_alignment.height == 0) {
+            available = true;
+            break;
+        }
+    }
+    sulfur_device_destroy(devices);
+    return available;
+}
+
+static void verify_recording_backends(const char *path)
+{
+    sulfur_video_recording_config config;
+    sulfur_video_recording_config_default(&config);
+    config.video.frame.width = 640;
+    config.video.frame.height = 384;
+    config.video.keyframe_interval = 3;
+    config.video.quality = 20;
+    const bool encoding_available = hardware_encode_available(config.video.frame.width, config.video.frame.height);
+    const bool decoding_available = sulfur_vulkan_av1_decode_available();
+    sulfur_video_recording *recording = NULL;
+    CHECK(sulfur_video_recording_create(&config, NULL, path, &recording));
+    assert(strcmp(sulfur_video_recording_backend(recording), encoding_available ? "vulkan-av1-encode" : "libaom") == 0);
+    if (!encoding_available) {
+        fprintf(stderr, "Skipped physical AV1 encoding and hardware-to-software interoperability: no compatible encode profile\n");
+        assert(!getenv("SULFUR_TEST_REQUIRE_AV1_ENCODE"));
+    }
+    for (unsigned i = 0; i < 5; ++i) {
+        sulfur_video_frame_desc desc = config.video.frame;
+        desc.timestamp_ns = i * 40000000ULL;
+        desc.duration_ns = 40000000;
+        sulfur_video_frame *source = NULL;
+        CHECK(sulfur_video_frame_create(&desc, config.video.max_frame_bytes, &source));
+        sulfur_video_plane planes[3];
+        assert(sulfur_video_frame_planes(source, planes) == 3);
+        memset(planes[0].data, 72 + 12 * i, planes[0].stride * planes[0].rows);
+        memset(planes[1].data, 96, planes[1].stride * planes[1].rows);
+        memset(planes[2].data, 160, planes[2].stride * planes[2].rows);
+        CHECK(sulfur_video_recording_submit_frame(recording, source));
+        sulfur_video_frame_release(source);
+    }
+    CHECK(sulfur_video_recording_finalize(recording));
+    fprintf(stderr, "AV1 recording backend: %s\n", sulfur_video_recording_backend(recording));
+    sulfur_video_recording_destroy(recording);
+
+    sulfur_webm_reader *reader = NULL;
+    CHECK(sulfur_webm_reader_open_file(path, &config.limits, &reader));
+    sulfur_video_context *context = NULL;
+    CHECK(sulfur_video_av1_context_create(&context));
+    sulfur_webm_video_stream *stream = NULL;
+    CHECK(sulfur_webm_video_stream_create(reader, 1, context, &config.video, "libaom", false, &stream));
+    sulfur_video_context_destroy(context);
+    for (unsigned i = 0; i < 5; ++i) {
+        sulfur_video_frame *frame = NULL;
+        bool eof = false;
+        CHECK(sulfur_webm_video_stream_read(stream, 8, &frame, &eof));
+        assert(frame && !eof);
+        const sulfur_video_frame_desc *desc = sulfur_video_frame_description(frame);
+        assert(desc->timestamp_ns == i * 40000000ULL && desc->duration_ns == 40000000);
+        sulfur_video_plane planes[3];
+        assert(sulfur_video_frame_planes(frame, planes) == 3);
+        const int expected = 72 + 12 * (int)i;
+        const uint8_t *luma = planes[0].data;
+        size_t sum = 0;
+        const size_t pixels = planes[0].stride * planes[0].rows;
+        for (size_t j = 0; j < pixels; ++j) {
+            sum += luma[j];
+        }
+        assert(abs((int)(sum / pixels) - expected) < 8);
+        sulfur_video_frame_release(frame);
+    }
+    sulfur_video_frame *end = NULL;
+    bool eof = false;
+    CHECK(sulfur_webm_video_stream_read(stream, 8, &end, &eof));
+    assert(!end && eof);
+    assert(strcmp(sulfur_webm_video_stream_backend(stream), "libaom") == 0);
+    sulfur_webm_video_stream_destroy(stream);
+    sulfur_webm_reader_destroy(reader);
+
+    sulfur_video_playback *playback = NULL;
+    CHECK(sulfur_video_load(path, &playback));
+    CHECK(sulfur_video_playback_step(playback, &end));
+    assert(end && sulfur_video_frame_description(end)->timestamp_ns == 0);
+    sulfur_video_frame_release(end);
+    fprintf(stderr, "AV1 playback backend: %s\n", sulfur_video_playback_backend(playback));
+    assert(strcmp(sulfur_video_playback_backend(playback), decoding_available ? "vulkan-av1-decode" : "libaom") == 0);
+    CHECK(sulfur_video_playback_seek(playback, 160000000));
+    CHECK(sulfur_video_playback_step(playback, &end));
+    assert(end && sulfur_video_frame_description(end)->timestamp_ns == 160000000);
+    sulfur_video_frame_release(end);
+    sulfur_video_playback_destroy(playback);
+}
+
+static void verify_hardware_decode(void)
+{
+    const bool available = sulfur_vulkan_av1_decode_available();
+    if (!available) {
+        fprintf(stderr, "Skipped physical AV1 decoding: no compatible decode queue\n");
+        assert(!getenv("SULFUR_TEST_REQUIRE_AV1_DECODE"));
+    }
+    sulfur_graphics_context *graphics = NULL;
+    sulfur_graphics_video *display = NULL;
+    sulfur_graphics_target *target = NULL;
+    sulfur_graphics_geometry *quad = NULL;
+    sulfur_video_frame *retained = NULL;
+    sulfur_video_context *context = NULL;
+    sulfur_video_encoder *encoder = NULL;
+    sulfur_video_decoder *decoder = NULL;
+    sulfur_video_codec_config codec;
+    sulfur_video_codec_config_default(&codec);
+    codec.frame.width = 160;
+    codec.frame.height = 128;
+    codec.rate_control = SULFUR_VIDEO_RATE_LOSSLESS;
+    codec.keyframe_interval = 4;
+    CHECK(sulfur_video_av1_context_create(&context));
+    CHECK(sulfur_video_encoder_create(context, &codec, "libaom", false, &encoder));
+    CHECK(sulfur_video_decoder_create(context, &codec, NULL, true, &decoder));
+    sulfur_video_context_destroy(context);
+    if (available) {
+        const sulfur_status status = sulfur_graphics_context_create(&graphics);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            CHECK(sulfur_graphics_offscreen_target_create(graphics, codec.frame.width, codec.frame.height, &target));
+            CHECK(sulfur_graphics_video_create(graphics, codec.frame.width, codec.frame.height, &display));
+            const float positions[] = {0, 0, 160, 0, 160, 128, 0, 128};
+            const float texcoords[] = {0, 0, 1, 0, 1, 1, 0, 1};
+            const uint32_t indices[] = {0, 1, 2, 0, 2, 3};
+            const sulfur_graphics_geometry_desc shape = {.positions = positions, .position_components = 2,
+                .vertex_count = 4, .texcoords = texcoords, .indices = indices, .index_count = 6,
+                .topology = SULFUR_GRAPHICS_TRIANGLES};
+            CHECK(sulfur_graphics_geometry_create(graphics, &shape, &quad));
+        } else {
+            assert(status == SULFUR_STATUS_UNSUPPORTED || status == SULFUR_STATUS_NO_PHYSICAL_DEVICES);
+        }
+    }
+    for (unsigned i = 0; i < 5; ++i) {
+        sulfur_video_frame_desc desc = codec.frame;
+        desc.timestamp_ns = i * 40000000ULL;
+        desc.duration_ns = 40000000;
+        sulfur_video_frame *source = NULL;
+        CHECK(sulfur_video_frame_create(&desc, codec.max_frame_bytes, &source));
+        sulfur_video_plane planes[3];
+        assert(sulfur_video_frame_planes(source, planes) == 3);
+        for (unsigned plane = 0; plane < 3; ++plane) {
+            memset(planes[plane].data, 48 + 32 * plane + i, planes[plane].stride * planes[plane].rows);
+        }
+        uint8_t *original = planes[0].data;
+        for (size_t y = 0; y < desc.height; ++y) {
+            for (size_t x = 0; x < desc.width; ++x) {
+                original[y * planes[0].stride + x] = 32 + (uint8_t)(((x + 3 * i) / 8 + y / 8) % 8) * 20;
+            }
+        }
+        CHECK(sulfur_video_encoder_submit(encoder, source));
+        sulfur_video_packet packet;
+        CHECK(sulfur_video_encoder_receive(encoder, &packet));
+        CHECK(sulfur_video_decoder_submit(decoder, &packet));
+        sulfur_video_frame *decoded = NULL;
+        CHECK(sulfur_video_decoder_receive(decoder, &decoded));
+        assert(strcmp(sulfur_video_decoder_backend(decoder), available ? "vulkan-av1-decode" : "libaom") == 0);
+        const sulfur_video_frame_desc *result = sulfur_video_frame_description(decoded);
+        assert(result->timestamp_ns == desc.timestamp_ns && result->duration_ns == desc.duration_ns);
+        if (display) {
+            assert(sulfur_video_frame_native(decoded));
+            CHECK(sulfur_graphics_video_update(display, decoded));
+            assert(sulfur_graphics_video_texture(display));
+            if (i == 0) {
+                CHECK(sulfur_graphics_begin(target, desc.width, desc.height, 1));
+                CHECK(sulfur_graphics_draw_textured(target, quad, sulfur_graphics_video_texture(display), NULL,
+                    SULFUR_GRAPHICS_FILTER_NEAREST, (sulfur_graphics_color){1, 1, 1, 1}));
+                CHECK(sulfur_graphics_end(target));
+                uint8_t pixels[160 * 128 * 4];
+                CHECK(sulfur_graphics_target_read_rgba8(target, pixels, sizeof(pixels)));
+                const size_t first = (10 * 160 + 5) * 4, second = first + 32 * 4;
+                assert(pixels[first + 3] == 255 && pixels[second + 3] == 255 && pixels[first + 1] != pixels[second + 1]);
+            }
+        }
+        assert(sulfur_video_frame_planes(decoded, planes) == (available ? 2U : 3U));
+        const uint8_t *luma = planes[0].data;
+        for (size_t j = 0; j < planes[0].stride * planes[0].rows; ++j) {
+            if (luma[j] != original[j]) {
+                fprintf(stderr, "AV1 luma mismatch at frame %u, sample %zu (%u expected %u)\n", i, j, luma[j], original[j]);
+                abort();
+            }
+        }
+        sulfur_video_frame_release(source);
+        if (i == 0) {
+            assert(sulfur_video_frame_retain(decoded));
+            retained = decoded;
+        }
+        sulfur_video_frame_release(decoded);
+        if (i == 3) {
+            CHECK(sulfur_video_decoder_reset(decoder));
+        }
+    }
+    CHECK(sulfur_video_decoder_drain(decoder));
+    CHECK(sulfur_video_encoder_drain(encoder));
+    fprintf(stderr, "AV1 decode backend: %s\n", sulfur_video_decoder_backend(decoder));
+    sulfur_video_decoder_destroy(decoder);
+    sulfur_video_encoder_destroy(encoder);
+    sulfur_video_plane old[3];
+    assert(sulfur_video_frame_planes(retained, old) == (available ? 2U : 3U));
+    assert(*(const uint8_t *)old[0].data == 32);
+    sulfur_video_frame_release(retained);
+    sulfur_graphics_video_destroy(display);
+    if (graphics) {
+        CHECK(sulfur_graphics_geometry_destroy(quad));
+        sulfur_graphics_target_destroy(target);
+        CHECK(sulfur_graphics_context_destroy(graphics));
+    }
+}
+#endif
+
 typedef struct fixture_resource {
     unsigned char *data;
     size_t size;
@@ -275,6 +518,10 @@ int main(int argc, char **argv)
     round_trip(path, SULFUR_VIDEO_I422);
     round_trip(path, SULFUR_VIDEO_I444);
     verify_codec_private(path);
+#ifdef SULFUR_TEST_VULKAN_VIDEO
+    verify_hardware_decode();
+    verify_recording_backends(path);
+#endif
     assert(!unlink(path));
     return EXIT_SUCCESS;
 }

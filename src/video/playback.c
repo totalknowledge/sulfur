@@ -7,6 +7,7 @@ struct sulfur_video_playback {
     sulfur_video_playback_config config;
     sulfur_video_playback_state state;
     sulfur_video_playback_source source;
+    const char *(*backend)(void *source);
     sulfur_audio_context *audio_context;
     sulfur_audio_stream *audio;
     sulfur_audio_buffer_view audio_pending;
@@ -84,6 +85,16 @@ sulfur_status sulfur_video_playback_create_with_source(const sulfur_video_playba
 sulfur_status sulfur_video_playback_create(const sulfur_video_playback_config *config, sulfur_video_playback **playback)
 {
     return sulfur_video_playback_create_with_source(config, NULL, NULL, playback);
+}
+
+void sulfur_video_playback_set_backend_query(sulfur_video_playback *playback, const char *(*query)(void *))
+{
+    playback->backend = query;
+}
+
+const char *sulfur_video_playback_backend(const sulfur_video_playback *playback)
+{
+    return playback && playback->backend ? playback->backend(playback->config.user) : NULL;
 }
 
 static void reset_audio(sulfur_video_playback *playback)

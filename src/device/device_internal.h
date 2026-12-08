@@ -77,6 +77,9 @@ bool sulfur_extension_available(VkPhysicalDevice device, const char *required_ex
 sulfur_status sulfur_device_init_graphics(sulfur_device_context **context);
 sulfur_status sulfur_device_open_graphics(sulfur_device_context *context, size_t index,
                                           VkSurfaceKHR surface, sulfur_device **device);
+sulfur_status sulfur_device_open_video_queue(sulfur_device_context *context, size_t index, uint32_t family,
+    VkVideoCodecOperationFlagBitsKHR operation, sulfur_device **device);
+uint32_t sulfur_device_video_queue_mask(VkPhysicalDevice physical, VkVideoCodecOperationFlagBitsKHR operation);
 
 sulfur_status sulfur_device_reuse_graphics(sulfur_device_context *context, size_t index,
     VkSurfaceKHR surface, sulfur_device **device);
@@ -92,6 +95,7 @@ sulfur_status sulfur_device_place(sulfur_compute_capabilities features, bool com
     sulfur_device_place_fn place, void *user, sulfur_device **device);
 sulfur_status sulfur_device_share(const sulfur_device *source, sulfur_device **device);
 bool sulfur_device_shares_queue(const sulfur_device *a, const sulfur_device *b);
+uint32_t sulfur_device_graphics_queue_family(const sulfur_device *device);
 
 sulfur_status sulfur_device_open_scheduled(sulfur_device_context *context, size_t index,
     sulfur_compute_capabilities required, sulfur_device **device);
@@ -110,5 +114,39 @@ void sulfur_device_free_memory(sulfur_device *device, VkDeviceMemory memory);
 
 sulfur_device_type sulfur_device_type_from_vulkan(VkPhysicalDeviceType type);
 uint32_t sulfur_device_decode_vulkan_version(uint32_t encoded_version);
+
+struct sulfur_video_codec_config;
+struct sulfur_video_frame;
+struct sulfur_video_packet;
+struct sulfur_video_backend;
+typedef struct sulfur_vulkan_av1_session sulfur_vulkan_av1_session;
+
+typedef struct sulfur_vulkan_av1_decode_picture {
+    const StdVideoAV1SequenceHeader *sequence;
+    const StdVideoDecodeAV1PictureInfo *picture;
+    const void *bitstream;
+    size_t bytes;
+    uint32_t header_offset, tile_count;
+    const uint32_t *tile_offsets, *tile_sizes;
+    VkExtent2D coded, visible;
+    int8_t reference_indices[VK_MAX_VIDEO_AV1_REFERENCES_PER_FRAME_KHR];
+    bool show, existing;
+    uint8_t existing_index;
+} sulfur_vulkan_av1_decode_picture;
+
+bool sulfur_vulkan_av1_decode_available(void);
+sulfur_status sulfur_vulkan_av1_decode_picture_submit(sulfur_vulkan_av1_session **session,
+    sulfur_device_context *devices,
+    const struct sulfur_video_codec_config *config, const sulfur_vulkan_av1_decode_picture *picture,
+    const struct sulfur_video_packet *packet, struct sulfur_video_frame **frame);
+void sulfur_vulkan_av1_session_destroy(sulfur_vulkan_av1_session *session);
+typedef struct sulfur_vulkan_av1_operations {
+    bool (*decode_available)(sulfur_device_context **devices);
+    void (*release_devices)(sulfur_device_context *devices);
+    typeof(sulfur_vulkan_av1_decode_picture_submit) *decode;
+    typeof(sulfur_vulkan_av1_session_destroy) *destroy;
+    const struct sulfur_video_backend *encoder;
+} sulfur_vulkan_av1_operations;
+const sulfur_vulkan_av1_operations *sulfur_vulkan_av1_backend(void);
 
 #endif

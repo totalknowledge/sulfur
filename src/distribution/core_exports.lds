@@ -119,6 +119,16 @@
     sulfur_device_open_graphics;
     sulfur_device_pipeline_cache;
     sulfur_device_queue_present;
+    sulfur_device_open_video_queue;
+    sulfur_device_share;
+    sulfur_device_graphics_queue_family;
+    sulfur_device_video_queue_mask;
+    sulfur_video_playback_set_backend_query;
+    sulfur_select_memory_type;
+    sulfur_buffer_create_shared_queue;
+    sulfur_video_frame_wrap_storage;
+    sulfur_video_frame_transfer_storage;
+    sulfur_vulkan_av1_backend;
     sulfur_device_queue_submit;
     sulfur_device_queue_wait_idle;
     sulfur_device_reuse_graphics;

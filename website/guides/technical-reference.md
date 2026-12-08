@@ -864,6 +864,10 @@ bytes directly. Scene memory loads can use a URL or provider URI as their
 source when relative dependencies need a base. The generic scene, image
 and audio loaders identify the encoding from the content.
 
+AV1 loading, playback, and WebM recording select Vulkan Video automatically when the installed adapter, device, and codec configuration support the operation. Encode and decode are negotiated independently. The optional `sulfur-video-vulkan` SDK library supplies acceleration and libaom handles configurations outside the hardware path. Current native paths support 8-bit and 10-bit 4:2:0. Lossless encoding and streams with AV1 film grain use libaom. Vulkan encoding supports constant quality and uses CBR or VBR when the device supports the requested mode. The decoder selects its session after reading the stream's sequence header.
+
+Use `sulfur_video_playback_backend` after reading a frame and `sulfur_video_recording_backend` to inspect the active codec. On a shared Vulkan device, Graphics converts hardware-decoded frames from a GPU buffer. Accessing the frame's CPU planes triggers readback. Recording CPU-backed input uploads the frame to the encoder.
+
 Register a custom URI scheme once with `sulfur_asset_provider_register`
 from `<sulfur/format/asset.h>`. For example, register `catalog` and pass
 `catalog://project/models/room.gltf` to the scene loader. The callback

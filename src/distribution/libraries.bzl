@@ -52,7 +52,7 @@ SDK_LIBRARIES = {
     },
     "video-vulkan": {
         "owners": [":sulfur_video_vulkan"],
-        "requires": ["compute", "core"],
+        "requires": ["video", "compute", "core"],
         "linkopts": ["-l:libvulkan.so.1"],
         "symbol": "sulfur_vulkan_video_discover",
     },
@@ -117,7 +117,7 @@ SDK_LIBRARIES = {
             ":sulfur_format_webm_video", ":sulfur_video_recording", "@libaom//:libaom", "@libwebm//:libwebm",
         ],
         "requires": ["format-opus", "video-playback", "video", "audio", "network", "core"],
-        "linkopts": ["-lm", "-lstdc++", "-pthread"],
+        "linkopts": ["-ldl", "-lm", "-lstdc++", "-pthread"],
         "symbol": "sulfur_video_load",
     },
     "format-scene": {

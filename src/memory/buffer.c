@@ -10,7 +10,7 @@ static bool valid_buffer_desc(const sulfur_buffer_desc *desc)
         (unsigned)desc->preference <= SULFUR_MEMORY_READBACK;
 }
 
-sulfur_status sulfur_buffer_create_budgeted(sulfur_device *device,
+static sulfur_status create_buffer(sulfur_device *device, uint32_t sharing_family,
     const sulfur_buffer_desc *desc, struct sulfur_memory_budget *budget,
     sulfur_buffer **buffer)
 {
@@ -44,11 +44,15 @@ sulfur_status sulfur_buffer_create_budgeted(sulfur_device *device,
     if (desc->usage & SULFUR_BUFFER_INDIRECT) {
         usage |= VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
     }
+    const uint32_t families[] = {device->queue_family, sharing_family};
+    const bool shared = sharing_family != VK_QUEUE_FAMILY_IGNORED && sharing_family != device->queue_family;
     const VkBufferCreateInfo buffer_info = {
         .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
         .size = desc->size,
         .usage = usage,
-        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+        .sharingMode = shared ? VK_SHARING_MODE_CONCURRENT : VK_SHARING_MODE_EXCLUSIVE,
+        .queueFamilyIndexCount = shared ? 2 : 0,
+        .pQueueFamilyIndices = shared ? families : NULL,
     };
     VkResult result = vkCreateBuffer(device->logical, &buffer_info, NULL, &created->handle);
     if (result != VK_SUCCESS) {
@@ -116,6 +120,18 @@ sulfur_status sulfur_buffer_create_on_device(sulfur_device *device, const sulfur
                                    sulfur_buffer **buffer)
 {
     return sulfur_buffer_create_budgeted(device, desc, NULL, buffer);
+}
+
+sulfur_status sulfur_buffer_create_budgeted(sulfur_device *device,
+    const sulfur_buffer_desc *desc, struct sulfur_memory_budget *budget, sulfur_buffer **buffer)
+{
+    return create_buffer(device, VK_QUEUE_FAMILY_IGNORED, desc, budget, buffer);
+}
+
+sulfur_status sulfur_buffer_create_shared_queue(sulfur_device *device, uint32_t family,
+    const sulfur_buffer_desc *desc, sulfur_buffer **buffer)
+{
+    return create_buffer(device, family, desc, NULL, buffer);
 }
 
 struct buffer_placement {

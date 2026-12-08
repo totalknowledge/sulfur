@@ -21,6 +21,10 @@ struct sulfur_logical_device {
     VkDevice logical;
     VkQueue queue;
     uint32_t family;
+    VkVideoCodecOperationFlagBitsKHR video_operation;
+    VkQueue video_decode_queue;
+    uint32_t video_decode_family;
+    bool video_decode;
     sulfur_compute_capabilities features;
     size_t references;
     pthread_mutex_t queue_mutex;
@@ -824,10 +828,11 @@ bool sulfur_device_can_present(const sulfur_device *device, VkSurfaceKHR surface
 
 static struct sulfur_logical_device *find_logical_device(struct sulfur_device_instance *instance,
     VkPhysicalDevice physical, const sulfur_device_info *info, sulfur_compute_capabilities features,
-    bool require_graphics, bool require_compute, VkSurfaceKHR surface)
+    bool require_graphics, bool require_compute, VkSurfaceKHR surface,
+    VkVideoCodecOperationFlagBitsKHR video_operation)
 {
     for (struct sulfur_logical_device *entry = logical_devices; entry != NULL; entry = entry->next) {
-        if (entry->instance != instance || entry->physical != physical ||
+        if (entry->instance != instance || entry->physical != physical || entry->video_operation != video_operation ||
             atomic_load_explicit(&entry->lost, memory_order_relaxed) ||
             !sulfur_compute_features_supported(features, entry->features) ||
             (require_graphics && !entry->graphics) || entry->family >= info->queue_family_count ||
@@ -849,7 +854,7 @@ static sulfur_status acquire_logical_device(const struct sulfur_logical_device *
     pthread_mutex_lock(&device_registry_mutex);
     if (reuse) {
         *out = find_logical_device(request->instance, request->physical, info, request->features, require_graphics,
-            info->queue_families[request->family].compute, surface);
+            info->queue_families[request->family].compute, surface, request->video_operation);
         if (*out != NULL) {
             pthread_mutex_unlock(&device_registry_mutex);
             return SULFUR_STATUS_SUCCESS;
@@ -879,6 +884,9 @@ static sulfur_status acquire_logical_device(const struct sulfur_logical_device *
     }
 
     vkGetDeviceQueue(created->logical, created->family, 0U, &created->queue);
+    if (created->video_decode) {
+        vkGetDeviceQueue(created->logical, created->video_decode_family, 0, &created->video_decode_queue);
+    }
     created->references = 1U;
     created->next = logical_devices;
     logical_devices = created;
@@ -1049,8 +1057,8 @@ void sulfur_device_release_shader(const sulfur_device *device, VkShaderModule mo
     }
 }
 
-static sulfur_status open_device_handle(sulfur_device_context *context, size_t index,
-    struct sulfur_logical_device *shared, sulfur_device **device)
+static sulfur_status open_device_queue_handle(sulfur_device_context *context, size_t index,
+    struct sulfur_logical_device *shared, uint32_t family, VkQueue queue, sulfur_device **device)
 {
     sulfur_device *created = calloc(1U, sizeof(*created));
     if (created == NULL) {
@@ -1062,8 +1070,8 @@ static sulfur_status open_device_handle(sulfur_device_context *context, size_t i
     created->info = &context->devices[index];
     created->shared = shared;
     created->logical = shared->logical;
-    created->queue = shared->queue;
-    created->queue_family = shared->family;
+    created->queue = queue;
+    created->queue_family = family;
     created->present_fences = shared->present_fences;
     created->swapchain = shared->swapchain;
     created->wide_lines = shared->wide_lines;
@@ -1107,6 +1115,123 @@ static sulfur_status open_device_handle(sulfur_device_context *context, size_t i
     *device = created;
     return SULFUR_STATUS_SUCCESS;
 }
+
+static sulfur_status open_device_handle(sulfur_device_context *context, size_t index,
+    struct sulfur_logical_device *shared, sulfur_device **device)
+{
+    return open_device_queue_handle(context, index, shared, shared->family, shared->queue, device);
+}
+
+static sulfur_status sulfur_device_open_internal(sulfur_device_context *context, size_t index,
+    const sulfur_compute_capabilities *requested_features, VkSurfaceKHR surface,
+    bool require_graphics, bool reuse, bool prefer_graphics, sulfur_device **device);
+
+sulfur_status sulfur_device_open_video_queue(sulfur_device_context *context, size_t index, uint32_t family,
+    VkVideoCodecOperationFlagBitsKHR operation, sulfur_device **device)
+{
+    const sulfur_device_info *info = &context->devices[index];
+    VkPhysicalDevice physical = context->physical_devices[index];
+    const bool encode = operation == VK_VIDEO_CODEC_OPERATION_ENCODE_AV1_BIT_KHR;
+    if (!encode) {
+        sulfur_device *graphics = NULL;
+        if (sulfur_device_open_internal(context, index, NULL, VK_NULL_HANDLE, true, true, true, &graphics) ==
+            SULFUR_STATUS_SUCCESS) {
+            struct sulfur_logical_device *shared = graphics->shared;
+            if (shared->video_decode && shared->video_decode_family == family) {
+                pthread_mutex_lock(&device_registry_mutex);
+                ++shared->references;
+                pthread_mutex_unlock(&device_registry_mutex);
+                const sulfur_status status = open_device_queue_handle(context, index, shared, family,
+                    shared->video_decode_queue, device);
+                (void)sulfur_device_close(graphics);
+                if (status == SULFUR_STATUS_SUCCESS) {
+                    return status;
+                }
+            } else {
+                (void)sulfur_device_close(graphics);
+            }
+        }
+    }
+    VkPhysicalDeviceVideoEncodeAV1FeaturesKHR av1 = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VIDEO_ENCODE_AV1_FEATURES_KHR,
+    };
+    VkPhysicalDeviceSynchronization2Features synchronization = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES, .pNext = encode ? &av1 : NULL,
+    };
+    VkPhysicalDeviceFeatures2 features = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &synchronization,
+    };
+    vkGetPhysicalDeviceFeatures2(physical, &features);
+    if (!synchronization.synchronization2 || (encode && !av1.videoEncodeAV1)) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    const char *extensions[] = {
+        VK_KHR_VIDEO_QUEUE_EXTENSION_NAME,
+        encode ? VK_KHR_VIDEO_ENCODE_QUEUE_EXTENSION_NAME : VK_KHR_VIDEO_DECODE_QUEUE_EXTENSION_NAME,
+        encode ? VK_KHR_VIDEO_ENCODE_AV1_EXTENSION_NAME : VK_KHR_VIDEO_DECODE_AV1_EXTENSION_NAME,
+        VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME,
+    };
+    const float priority = 1.0f;
+    const VkDeviceQueueCreateInfo queue = {
+        .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
+        .queueFamilyIndex = family, .queueCount = 1, .pQueuePriorities = &priority,
+    };
+    const VkDeviceCreateInfo create = {
+        .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &synchronization,
+        .queueCreateInfoCount = 1, .pQueueCreateInfos = &queue,
+        .enabledExtensionCount = info->vulkan_api_version >= VK_API_VERSION_1_3 ? 3 : 4,
+        .ppEnabledExtensionNames = extensions,
+    };
+    const struct sulfur_logical_device request = {
+        .instance = context->owner, .physical = physical, .family = family, .video_operation = operation,
+    };
+    struct sulfur_logical_device *shared = NULL;
+    const sulfur_status status = acquire_logical_device(&request, true, false, VK_NULL_HANDLE, info, &create, &shared);
+    return status == SULFUR_STATUS_SUCCESS ? open_device_handle(context, index, shared, device) : status;
+}
+
+uint32_t sulfur_device_video_queue_mask(VkPhysicalDevice physical, VkVideoCodecOperationFlagBitsKHR operation)
+{
+    if (!sulfur_extension_available(physical, VK_KHR_VIDEO_QUEUE_EXTENSION_NAME) ||
+        (operation != VK_VIDEO_CODEC_OPERATION_DECODE_AV1_BIT_KHR &&
+         operation != VK_VIDEO_CODEC_OPERATION_ENCODE_AV1_BIT_KHR)) {
+        return 0;
+    }
+    const bool encode = operation == VK_VIDEO_CODEC_OPERATION_ENCODE_AV1_BIT_KHR;
+    const VkQueueFlags required = encode ? VK_QUEUE_VIDEO_ENCODE_BIT_KHR : VK_QUEUE_VIDEO_DECODE_BIT_KHR;
+    VkQueueFamilyVideoPropertiesKHR video[SULFUR_DEVICE_MAX_QUEUE_FAMILIES];
+    VkQueueFamilyProperties2 families[SULFUR_DEVICE_MAX_QUEUE_FAMILIES];
+    uint32_t count = SULFUR_DEVICE_MAX_QUEUE_FAMILIES;
+    for (uint32_t i = 0; i < count; ++i) {
+        video[i] = (VkQueueFamilyVideoPropertiesKHR){.sType = VK_STRUCTURE_TYPE_QUEUE_FAMILY_VIDEO_PROPERTIES_KHR};
+        families[i] = (VkQueueFamilyProperties2){.sType = VK_STRUCTURE_TYPE_QUEUE_FAMILY_PROPERTIES_2, .pNext = &video[i]};
+    }
+    vkGetPhysicalDeviceQueueFamilyProperties2(physical, &count, families);
+    uint32_t mask = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        const VkQueueFlags flags = families[i].queueFamilyProperties.queueFlags;
+        if ((flags & required) && (video[i].videoCodecOperations & operation)) {
+            mask |= UINT32_C(1) << i;
+        }
+    }
+    return mask;
+}
+
+static uint32_t graphics_decode_queue(VkPhysicalDevice physical, const sulfur_device_info *info)
+{
+    if (!sulfur_extension_available(physical, VK_KHR_VIDEO_DECODE_QUEUE_EXTENSION_NAME) ||
+        !sulfur_extension_available(physical, VK_KHR_VIDEO_DECODE_AV1_EXTENSION_NAME)) {
+        return VK_QUEUE_FAMILY_IGNORED;
+    }
+    const uint32_t mask = sulfur_device_video_queue_mask(physical, VK_VIDEO_CODEC_OPERATION_DECODE_AV1_BIT_KHR);
+    for (uint32_t i = 0; i < info->queue_family_count; ++i) {
+        if ((mask & (UINT32_C(1) << i)) && info->queue_families[i].transfer) {
+            return i;
+        }
+    }
+    return VK_QUEUE_FAMILY_IGNORED;
+}
+
 static sulfur_status sulfur_device_open_internal(
     sulfur_device_context *context, size_t index,
     const sulfur_compute_capabilities *requested_features, VkSurfaceKHR surface,
@@ -1181,7 +1306,7 @@ static sulfur_status sulfur_device_open_internal(
     VkPhysicalDeviceSwapchainMaintenance1FeaturesKHR maintenance = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_KHR,
     };
-    const char *enabled_extensions[10] = {0};
+    const char *enabled_extensions[13] = {0};
     uint32_t enabled_extension_count = 0U;
     if (swapchain) {
         enabled_extensions[enabled_extension_count++] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
@@ -1334,12 +1459,36 @@ static sulfur_status sulfur_device_open_internal(
     }
     if (maintenance.swapchainMaintenance1) {
         *chain_tail = &maintenance;
+        chain_tail = &maintenance.pNext;
     }
 
+    VkPhysicalDeviceSynchronization2Features synchronization = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES,
+    };
+    uint32_t video_family = VK_QUEUE_FAMILY_IGNORED;
+    const uint32_t base_extension_count = enabled_extension_count;
+    if (graphics && api_1_3) {
+        video_family = graphics_decode_queue(context->physical_devices[index], info);
+        if (video_family != VK_QUEUE_FAMILY_IGNORED) {
+            VkPhysicalDeviceFeatures2 query = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+                .pNext = &synchronization};
+            vkGetPhysicalDeviceFeatures2(context->physical_devices[index], &query);
+            if (synchronization.synchronization2) {
+                *chain_tail = &synchronization;
+                enabled_extensions[enabled_extension_count++] = VK_KHR_VIDEO_QUEUE_EXTENSION_NAME;
+                enabled_extensions[enabled_extension_count++] = VK_KHR_VIDEO_DECODE_QUEUE_EXTENSION_NAME;
+                enabled_extensions[enabled_extension_count++] = VK_KHR_VIDEO_DECODE_AV1_EXTENSION_NAME;
+            } else {
+                video_family = VK_QUEUE_FAMILY_IGNORED;
+            }
+        }
+    }
     struct sulfur_logical_device request = {
         .instance = context->owner,
         .physical = context->physical_devices[index],
         .family = family,
+        .video_decode = video_family != VK_QUEUE_FAMILY_IGNORED,
+        .video_decode_family = video_family,
         .features = enabled,
         .graphics = graphics,
         .swapchain = swapchain,
@@ -1348,24 +1497,32 @@ static sulfur_status sulfur_device_open_internal(
         .large_points = features.largePoints != VK_FALSE,
     };
     const float priority = 1.0f;
-    const VkDeviceQueueCreateInfo queue_info = {
-        .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
-        .queueFamilyIndex = family,
-        .queueCount = 1U,
-        .pQueuePriorities = &priority,
+    const VkDeviceQueueCreateInfo queues[] = {
+        {.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, .queueFamilyIndex = family,
+            .queueCount = 1, .pQueuePriorities = &priority},
+        {.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, .queueFamilyIndex = video_family,
+            .queueCount = 1, .pQueuePriorities = &priority},
     };
-    const VkDeviceCreateInfo create_info = {
+    VkDeviceCreateInfo create_info = {
         .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
         .pNext = feature_chain,
-        .queueCreateInfoCount = 1U,
-        .pQueueCreateInfos = &queue_info,
+        .queueCreateInfoCount = request.video_decode && video_family != family ? 2 : 1,
+        .pQueueCreateInfos = queues,
         .enabledExtensionCount = enabled_extension_count,
         .ppEnabledExtensionNames = enabled_extension_count > 0U ? enabled_extensions : NULL,
         .pEnabledFeatures = &features,
     };
     struct sulfur_logical_device *shared = NULL;
-    const sulfur_status status = acquire_logical_device(&request, reuse, require_graphics, surface,
+    sulfur_status status = acquire_logical_device(&request, reuse, require_graphics, surface,
         info, &create_info, &shared);
+    if (status != SULFUR_STATUS_SUCCESS && request.video_decode) {
+        request.video_decode = false;
+        *chain_tail = NULL;
+        create_info.pNext = feature_chain;
+        create_info.enabledExtensionCount = base_extension_count;
+        create_info.queueCreateInfoCount = 1;
+        status = acquire_logical_device(&request, reuse, require_graphics, surface, info, &create_info, &shared);
+    }
     if (status != SULFUR_STATUS_SUCCESS) {
         if (graphics && !require_graphics) {
             return sulfur_device_open_internal(context, index, requested_features, surface, false, reuse, false, device);
@@ -1477,14 +1634,19 @@ sulfur_status sulfur_device_share(const sulfur_device *source, sulfur_device **d
     }
     pthread_mutex_unlock(&device_registry_mutex);
     return lost ? SULFUR_STATUS_DEVICE_LOST :
-        open_device_handle(source->context, (size_t)(source->info - source->context->devices), shared, device);
+        open_device_queue_handle(source->context, (size_t)(source->info - source->context->devices), shared,
+            source->queue_family, source->queue, device);
 }
 
 bool sulfur_device_shares_queue(const sulfur_device *a, const sulfur_device *b)
 {
-    return a == b || (a->shared != NULL && a->shared == b->shared);
+    return a == b || (a->shared != NULL && a->shared == b->shared && a->queue == b->queue);
 }
 
+uint32_t sulfur_device_graphics_queue_family(const sulfur_device *device)
+{
+    return device->shared->graphics ? device->shared->family : device->queue_family;
+}
 sulfur_status sulfur_device_reuse_graphics(sulfur_device_context *context, size_t index,
     VkSurfaceKHR surface, sulfur_device **device)
 {
@@ -1496,7 +1658,7 @@ sulfur_status sulfur_device_reuse_graphics(sulfur_device_context *context, size_
     }
     pthread_mutex_lock(&device_registry_mutex);
     struct sulfur_logical_device *shared = find_logical_device(context->owner, context->physical_devices[index],
-        info, (sulfur_compute_capabilities){0}, true, prefer_compute, surface);
+        info, (sulfur_compute_capabilities){0}, true, prefer_compute, surface, 0);
     pthread_mutex_unlock(&device_registry_mutex);
     *device = NULL;
     return shared != NULL ? open_device_handle(context, index, shared, device) : SULFUR_STATUS_UNSUPPORTED;
