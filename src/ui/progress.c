@@ -158,12 +158,12 @@ static sulfur_status draw_progress_bar(sulfur_ui_progress *progress, const sulfu
         return SULFUR_STATUS_SUCCESS;
     }
     float clip[4];
-    status = sulfur_graphics_get_clip(target, clip, clip + 1, clip + 2, clip + 3);
+    status = sulfur_graphics_get_clip_mapped(target, clip, clip + 1, clip + 2, clip + 3);
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
     double x = fmax(clip[0], fill.x), y = fmax(clip[1], fill.y);
-    status = sulfur_graphics_set_clip(target, (float)x, (float)y,
+    status = sulfur_graphics_set_clip_mapped(target, (float)x, (float)y,
         (float)fmax(0, fmin(clip[0] + clip[2], fill.x + fill.width) - x),
         (float)fmax(0, fmin(clip[1] + clip[3], fill.y + fill.height) - y));
     if (status == SULFUR_STATUS_SUCCESS) {
@@ -174,7 +174,7 @@ static sulfur_status draw_progress_bar(sulfur_ui_progress *progress, const sulfu
                 (float)r.height, (float)fmin(style->radius, fmin(r.width, r.height) * 0.5), color);
         }
     }
-    sulfur_status restored = sulfur_graphics_set_clip(target, clip[0], clip[1], clip[2], clip[3]);
+    sulfur_status restored = sulfur_graphics_set_clip_mapped(target, clip[0], clip[1], clip[2], clip[3]);
     return status == SULFUR_STATUS_SUCCESS ? restored : status;
 }
 

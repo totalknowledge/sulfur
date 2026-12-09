@@ -1,3 +1,4 @@
+#include <sulfur/math/geometry.h>
 #include <float.h>
 #include <limits.h>
 #include <math.h>
@@ -934,6 +935,43 @@ static void test_surface_normals(void **state)
     assert_int_equal(sulfur_surface_normals_generate(&desc, &mesh), SULFUR_STATUS_INVALID_ARGUMENT);
 }
 
+static void test_triangle_volume_clip(void **state)
+{
+    (void)state;
+    sulfur_clip_vertex polygon[SULFUR_GEOMETRY_CLIP_MAX_VERTICES];
+    uint32_t count = 99;
+    const sulfur_vec4d inside[3] = {{-.5, -.5, .5, 1}, {.5, -.5, .5, 1}, {0, .5, .5, 1}};
+    assert_int_equal(sulfur_geometry_clip_triangle_volume(inside, polygon, &count), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(count, 3);
+    assert_double_equal(polygon[1].barycentric.y, 1, 1e-12);
+    const sulfur_vec4d outside[3] = {{2, 0, .5, 1}, {3, 0, .5, 1}, {2, 1, .5, 1}};
+    assert_int_equal(sulfur_geometry_clip_triangle_volume(outside, polygon, &count), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(count, 0);
+    /* A triangle larger than the volume is cut to the square |x|, |y| <= w. */
+    const sulfur_vec4d large[3] = {{-4, -4, .5, 1}, {4, -4, .5, 1}, {0, 8, .5, 1}};
+    assert_int_equal(sulfur_geometry_clip_triangle_volume(large, polygon, &count), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(count, 4);
+    double area = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        const sulfur_clip_vertex *a = &polygon[i], *b = &polygon[(i + 1) % count];
+        area += a->position.x * b->position.y - b->position.x * a->position.y;
+        assert_true(fabs(a->position.x) <= 1 + 1e-12 && fabs(a->position.y) <= 1 + 1e-12);
+        const sulfur_vec3d w = a->barycentric;
+        assert_double_equal(w.x + w.y + w.z, 1, 1e-12);
+        assert_double_equal(w.x * large[0].x + w.y * large[1].x + w.z * large[2].x, a->position.x, 1e-12);
+        assert_double_equal(w.x * large[0].y + w.y * large[1].y + w.z * large[2].y, a->position.y, 1e-12);
+    }
+    assert_double_equal(fabs(area) / 2, 4, 1e-12);
+    /* Depth planes 0 <= z <= w in homogeneous coordinates. */
+    const sulfur_vec4d deep[3] = {{0, 0, -1, 1}, {0, .5, 2, 2}, {.5, 0, 2, 2}};
+    assert_int_equal(sulfur_geometry_clip_triangle_volume(deep, polygon, &count), SULFUR_STATUS_SUCCESS);
+    assert_true(count >= 3);
+    for (uint32_t i = 0; i < count; ++i) {
+        assert_true(polygon[i].position.z >= -1e-12 && polygon[i].position.z <= polygon[i].position.w + 1e-12);
+    }
+    assert_int_equal(sulfur_geometry_clip_triangle_volume(NULL, polygon, &count), SULFUR_STATUS_INVALID_ARGUMENT);
+}
+
 static void test_normal_matrix(void **state)
 {
     (void)state;
@@ -965,6 +1003,7 @@ int main(void)
         cmocka_unit_test(test_surface_normals),
         cmocka_unit_test(test_mesh_triangulation_and_bounds),
         cmocka_unit_test(test_normal_matrix),
+        cmocka_unit_test(test_triangle_volume_clip),
         cmocka_unit_test(test_reductions_and_lazy_context),
         cmocka_unit_test(test_scientific_math_modules),
         cmocka_unit_test(test_convolution_aliasing_and_edge_cases),

@@ -9,7 +9,7 @@
 
 [**Download Sulfur SDK**](https://github.com/totalknowledge/sulfur/releases/latest/download/sulfur-linux-x86_64.tar.gz) · [SHA-256 checksum](https://github.com/totalknowledge/sulfur/releases/latest/download/sulfur-linux-x86_64.tar.gz.sha256)
 
-Sulfur is a compute-first C23 foundation for native applications. It brings together scientific computing, simulation, Vulkan rendering, desktop UI, multimedia and embedded scripting. Use it to build a numerical tool, a visualization, a desktop application or a game.
+Sulfur is a C23 foundation for native applications. It brings together scientific computing, simulation, Vulkan rendering, desktop UI, multimedia and embedded scripting. Use it to build a numerical tool, a visualization, a desktop application or a game.
 
 - Run native Math without Vulkan or use adaptive execution for supported bulk workloads.
 - Draw 2D and 3D content in Wayland windows, virtual panes or offscreen Vulkan targets.
@@ -68,7 +68,7 @@ bazel test //...
 ./scripts/distribute --monolithic --bazel-option=--config=release
 ```
 
-[Build prerequisites](website/guides/technical-reference.md#building) · [Repository examples](examples/) · [Technical documentation](website/guides/technical-reference.md)
+[Build prerequisites](https://totalknowledge.github.io/sulfur/technical-reference.html#building) · [Repository examples](examples/) · [Technical documentation](https://totalknowledge.github.io/sulfur/technical-reference.html)
 
 ## Explore the graphics showcase
 
@@ -80,11 +80,11 @@ bazel run //examples:showcase -- --demo planetary_frames --frames 120
 bazel run //examples:showcase -- --demo shared_animation --headless --frames 3
 ```
 
-[Showcase and separate model, geometry and image galleries](website/examples.md)
+[Showcase and separate model, geometry and image galleries](https://totalknowledge.github.io/sulfur/examples.html)
 
 ## Architectural Contract
 
-Applications choose capabilities and supply intent and constraints. Sulfur resolves adapters, devices, execution strategies and synchronization. The [full architectural contract](website/guides/technical-reference.md#architectural-contract) governs subsystem ownership and dependency boundaries.
+Applications choose capabilities and supply intent and constraints. Sulfur resolves adapters, devices, execution strategies and synchronization. The [full architectural contract](https://totalknowledge.github.io/sulfur/technical-reference.html#architectural-contract) governs subsystem ownership and dependency boundaries.
 
 ## Support Sulfur
 

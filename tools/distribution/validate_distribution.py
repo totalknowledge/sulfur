@@ -10,7 +10,8 @@ import sys
 
 from distribution import (
     ADAPTERS, LIBRARIES, MAJOR, PRIMARY, ROOT, LICENSE_ROOT, RUNTIME_ROOT, STANDARD, VERSION, configuration, configuration_arguments, declared_symbols,
-    elf_properties, external_runtime, inventory, license_paths, manifest, pkgconfig, public_headers, run, runtime_files, symbols,
+    REDISTRIBUTION_MANIFEST, UFBX_MIT, elf_properties, external_runtime, inventory, license_paths, manifest,
+    pkgconfig, public_headers, redistribution_notices, run, runtime_files, symbols, ufbx_mit_text,
 )
 
 
@@ -200,6 +201,13 @@ def validate(dist, config):
         checked_elf(dist / path, dependencies=set(), runtime=external_runtime(config, subsystem))
     for path in license_paths(config):
         require(regular(dist / path), f"missing license notice: {path}")
+
+    if "ufbx" in config.notices:
+        require(regular(dist / UFBX_MIT) and (dist / UFBX_MIT).read_text() == ufbx_mit_text(dist),
+                "missing or incorrect ufbx MIT option")
+    notice_manifest = dist / REDISTRIBUTION_MANIFEST
+    require(regular(notice_manifest) and json.loads(notice_manifest.read_text()) == redistribution_notices(dist, config),
+            "redistribution notice inventory differs from the staged artifacts")
 
     metadata = pkgconfig(config)
     directories = {path.parent for path in metadata}

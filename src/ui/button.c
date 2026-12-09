@@ -486,7 +486,7 @@ static sulfur_status fill_button_shape(sulfur_graphics_target *target, sulfur_ui
 {
     float clip[4];
     if (before || after) {
-        sulfur_status status = sulfur_graphics_get_clip(target, clip, clip + 1, clip + 2, clip + 3);
+        sulfur_status status = sulfur_graphics_get_clip_mapped(target, clip, clip + 1, clip + 2, clip + 3);
         if (status != SULFUR_STATUS_SUCCESS) {
             return status;
         }
@@ -504,7 +504,7 @@ static sulfur_status fill_button_shape(sulfur_graphics_target *target, sulfur_ui
         }
         joined_clip[axis] = start;
         joined_clip[axis + 2] = end - start;
-        status = sulfur_graphics_set_clip(target, joined_clip[0], joined_clip[1], joined_clip[2], joined_clip[3]);
+        status = sulfur_graphics_set_clip_mapped(target, joined_clip[0], joined_clip[1], joined_clip[2], joined_clip[3]);
         if (status != SULFUR_STATUS_SUCCESS) {
             return status;
         }
@@ -520,7 +520,7 @@ static sulfur_status fill_button_shape(sulfur_graphics_target *target, sulfur_ui
     sulfur_status status = sulfur_graphics_fill_rounded_rect(target, (float)bounds.x,
         (float)bounds.y, (float)bounds.width, (float)bounds.height, radius, color);
     if (before || after) {
-        sulfur_status restored = sulfur_graphics_set_clip(target, clip[0], clip[1], clip[2], clip[3]);
+        sulfur_status restored = sulfur_graphics_set_clip_mapped(target, clip[0], clip[1], clip[2], clip[3]);
         if (status == SULFUR_STATUS_SUCCESS) {
             status = restored;
         }

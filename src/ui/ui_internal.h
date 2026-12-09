@@ -412,6 +412,11 @@ struct sulfur_ui_context {
     bool dirty;
     bool notification_pending;
     double render_scale;
+    sulfur_ui_scaling scaling;
+    bool scaling_enabled;
+    double present_width, present_height;
+    double logical_scale_x, logical_scale_y;
+    double logical_offset_x, logical_offset_y;
     sulfur_status last_error;
     sulfur_graphics_geometry *quad;
 };

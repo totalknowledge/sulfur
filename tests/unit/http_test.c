@@ -215,8 +215,8 @@ static void *serve(void *user)
                 "{\"material\":0,\"variants\":[0]},{\"material\":1,\"variants\":[1]}]}}}]}],"
                 "\"materials\":[{\"name\":\"WarmMat\",\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":0}}},"
                 "{\"name\":\"CoolMat\",\"pbrMetallicRoughness\":{\"baseColorFactor\":[0.2,0.5,0.9,1.0]}}],"
-                "\"textures\":[{\"source\":0}],\"images\":[{\"uri\":\"textures/albedo.png\"}],"
-                "\"buffers\":[{\"uri\":\"BoxPair.bin\",\"byteLength\":60}],"
+                "\"textures\":[{\"source\":0}],\"images\":[{\"uri\":\"素材/色%20♻.png\"}],"
+                "\"buffers\":[{\"uri\":\"Box❤Pair.bin\",\"byteLength\":60}],"
                 "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},"
                 "{\"buffer\":0,\"byteOffset\":36,\"byteLength\":24}],"
                 "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\","
@@ -226,8 +226,8 @@ static void *serve(void *user)
                 "Content-Length: %zu\r\nConnection: close\r\n\r\n", sizeof(gltf_json) - 1U);
             reply(client, header);
             reply_bytes(client, gltf_json, sizeof(gltf_json) - 1U);
-        } else if (strncmp(request, "GET /gltf/BoxPair/glTF/BoxPair.bin ",
-                       sizeof("GET /gltf/BoxPair/glTF/BoxPair.bin ") - 1) == 0) {
+        } else if (strncmp(request, "GET /gltf/BoxPair/glTF/Box%E2%9D%A4Pair.bin ",
+                       sizeof("GET /gltf/BoxPair/glTF/Box%E2%9D%A4Pair.bin ") - 1) == 0) {
             static const float verts[15] = {
                 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f, 0.f,
                 0.f, 0.f, 1.f, 0.f, 0.f, 1.f,
@@ -237,8 +237,8 @@ static void *serve(void *user)
                 "Content-Length: %zu\r\nConnection: close\r\n\r\n", sizeof(verts));
             reply(client, header);
             reply_bytes(client, (const char *)verts, sizeof(verts));
-        } else if (strncmp(request, "GET /gltf/BoxPair/glTF/textures/albedo.png ",
-                       sizeof("GET /gltf/BoxPair/glTF/textures/albedo.png ") - 1) == 0) {
+        } else if (strncmp(request, "GET /gltf/BoxPair/glTF/%E7%B4%A0%E6%9D%90/%E8%89%B2%20%E2%99%BB.png ",
+                       sizeof("GET /gltf/BoxPair/glTF/%E7%B4%A0%E6%9D%90/%E8%89%B2%20%E2%99%BB.png ") - 1) == 0) {
             static const unsigned char png[] = {
                 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
                 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
@@ -777,6 +777,45 @@ static void test_url_resolution(void **state)
     }
 }
 
+static void test_unicode_url_resolution(void **state)
+{
+    (void)state;
+    const char *base = "https://example.test/素材/章 1/model.gltf?old=1#preview";
+    const struct {
+        const char *reference;
+        const char *expected;
+    } cases[] = {
+        {"../Unicode❤♻Binary.bin", "https://example.test/%E7%B4%A0%E6%9D%90/Unicode%E2%9D%A4%E2%99%BBBinary.bin"},
+        {"画%20🎨.png", "https://example.test/%E7%B4%A0%E6%9D%90/%E7%AB%A0%201/%E7%94%BB%20%F0%9F%8E%A8.png"},
+        {"/café/色.png?q=青&escaped=%2F%3F%23&plus=a+b#色",
+         "https://example.test/caf%C3%A9/%E8%89%B2.png?q=%E9%9D%92&escaped=%2F%3F%23&plus=a+b"},
+        {"?q=青&path=/a?b", "https://example.test/%E7%B4%A0%E6%9D%90/%E7%AB%A0%201/model.gltf?q=%E9%9D%92&path=/a?b"},
+        {"//other.test/café/色.png", "https://other.test/caf%C3%A9/%E8%89%B2.png"},
+        {"https://other.test/café/色%2F%23.png?q=青&literal=%25",
+         "https://other.test/caf%C3%A9/%E8%89%B2%2F%23.png?q=%E9%9D%92&literal=%25"},
+        {"https://other.test/caf%c3%a9/%E8%89%B2.png?q=%E9%9D%92&x=%252F",
+         "https://other.test/caf%c3%a9/%E8%89%B2.png?q=%E9%9D%92&x=%252F"},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+        char *url = NULL;
+        assert_int_equal(sulfur_url_resolve(base, cases[i].reference, &url), SULFUR_STATUS_SUCCESS);
+        assert_string_equal(url, cases[i].expected);
+        free(url);
+    }
+
+    sulfur_http_config http;
+    sulfur_http_config_default(&http);
+    const sulfur_asset_load_options options = {.http = &http};
+    const char expected_data[] = "❤♻?&+";
+    sulfur_asset_resource resource;
+    sulfur_asset_location location;
+    assert_int_equal(sulfur_asset_resolve(base, "data:text/plain,❤%E2%99%BB?&+", sizeof(expected_data) - 1,
+        &options, &resource, &location), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(resource.size, sizeof(expected_data) - 1);
+    assert_memory_equal(resource.data, expected_data, resource.size);
+    sulfur_asset_resource_release(&resource);
+}
+
 static sulfur_status open_local_scene(x3d_remote_scene *scene, const server *local, const char *path)
 {
     char url[128];
@@ -964,6 +1003,7 @@ int main(void)
 {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_url_resolution),
+        cmocka_unit_test(test_unicode_url_resolution),
         cmocka_unit_test_setup_teardown(test_completion, server_start, server_stop),
         cmocka_unit_test_setup_teardown(test_request_methods, server_start, server_stop),
         cmocka_unit_test_setup_teardown(test_transfer_bodies, server_start, server_stop),

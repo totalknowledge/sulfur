@@ -267,12 +267,62 @@ static void test_axis_conversion_and_double_trs(void **state)
         SULFUR_STATUS_INVALID_ARGUMENT);
 }
 
+static void test_vector_quantities(void **state)
+{
+    (void)state;
+    /* A reflection of X with a 2x change of units: polar vectors follow the basis, normals its inverse
+       transpose and axial vectors its cofactor, so a reflection reverses their sense. */
+    sulfur_mat4d basis;
+    assert_int_equal(sulfur_coordinate_axes_transform_f64((const int[]){-1, 2, 3}, (const int[]){1, 2, 3},
+        2., &basis), SULFUR_STATUS_SUCCESS);
+    basis.m[3] = 7;
+    sulfur_vec3d out;
+    assert_int_equal(sulfur_coordinate_transform_vector_f64(basis, SULFUR_COORDINATE_VELOCITY,
+        (sulfur_vec3d){1, 2, 3}, &out), SULFUR_STATUS_SUCCESS);
+    close_to(out.x, -2, 1e-15);
+    close_to(out.y, 4, 1e-15);
+    close_to(out.z, 6, 1e-15);
+    assert_int_equal(sulfur_coordinate_transform_vector_f64(basis, SULFUR_COORDINATE_DIRECTION,
+        (sulfur_vec3d){0, 0, 5}, &out), SULFUR_STATUS_SUCCESS);
+    close_to(out.z, 1, 1e-15);
+    assert_int_equal(sulfur_coordinate_transform_vector_f64(basis, SULFUR_COORDINATE_ANGULAR_VELOCITY,
+        (sulfur_vec3d){1, 2, 3}, &out), SULFUR_STATUS_SUCCESS);
+    close_to(out.x, 1, 1e-14);
+    close_to(out.y, -2, 1e-14);
+    close_to(out.z, -3, 1e-14);
+    assert_int_equal(sulfur_coordinate_transform_vector_f64(basis, SULFUR_COORDINATE_TORQUE,
+        (sulfur_vec3d){1, 0, 0}, &out), SULFUR_STATUS_SUCCESS);
+    close_to(out.x, 4, 1e-14);
+    /* The angular velocity agrees with the transformed velocity field v = w x r. */
+    const sulfur_vec3d w = {0.3, -1.1, 0.7}, r = {2, 1, -1};
+    sulfur_vec3d tw, tr, tv;
+    assert_int_equal(sulfur_coordinate_transform_vector_f64(basis, SULFUR_COORDINATE_ANGULAR_VELOCITY, w, &tw),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_coordinate_transform_vector_f64(basis, SULFUR_COORDINATE_DISPLACEMENT, r, &tr),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_coordinate_transform_vector_f64(basis, SULFUR_COORDINATE_VELOCITY,
+        sulfur_vec3d_cross(w, r), &tv), SULFUR_STATUS_SUCCESS);
+    const sulfur_vec3d expected = sulfur_vec3d_cross(tw, tr);
+    close_to(tv.x, expected.x, 1e-13);
+    close_to(tv.y, expected.y, 1e-13);
+    close_to(tv.z, expected.z, 1e-13);
+    assert_int_equal(sulfur_coordinate_transform_vector_f64(basis, SULFUR_COORDINATE_NORMAL,
+        (sulfur_vec3d){1, 1, 0}, &out), SULFUR_STATUS_SUCCESS);
+    close_to(out.x, -sqrt(0.5), 1e-15);
+    close_to(out.y, sqrt(0.5), 1e-15);
+    basis.m[0] = 0;
+    assert_int_equal(sulfur_coordinate_transform_vector_f64(basis, SULFUR_COORDINATE_FORCE,
+        (sulfur_vec3d){1, 0, 0}, &out), SULFUR_STATUS_INVALID_RANGE);
+    assert_int_equal(sulfur_coordinate_transform_vector_f64(basis, (sulfur_coordinate_quantity)99,
+        (sulfur_vec3d){1, 0, 0}, &out), SULFUR_STATUS_INVALID_ARGUMENT);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_builtins), cmocka_unit_test(test_adm_polar), cmocka_unit_test(test_geodetic),
         cmocka_unit_test(test_custom_and_geometry), cmocka_unit_test(test_frame_and_differentials),
-        cmocka_unit_test(test_axis_conversion_and_double_trs),
+        cmocka_unit_test(test_axis_conversion_and_double_trs), cmocka_unit_test(test_vector_quantities),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

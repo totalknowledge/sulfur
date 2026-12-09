@@ -67,6 +67,34 @@ RUNTIME_ROOT = Path("share/sulfur")
 LICENSE_ROOT = RUNTIME_ROOT / "licenses"
 PYTHON_NOTICES = LICENSE_ROOT / "Python-Build-Standalone"
 
+REDISTRIBUTED_NOTICES = {
+    "math": ("monocypher",),
+    "compute": ("apache",),
+    "graphics": ("apache",),
+    "graphics-svg": ("apache",),
+    "graphics-video": ("apache",),
+    "video-vulkan": ("apache",),
+    "window": ("apache", "xdg_toplevel_icon"),
+    "format-model": ("ufbx", "cgltf", "meshoptimizer", "draco"),
+    "format-svg": ("expat",),
+    "format-image": ("webp", "webp_patents", "lcms", "zstd"),
+    "format-video": ("libaom", "libaom_patents", "libaom_fastfeat", "libaom_vector", "libwebm", "libwebm_patents"),
+    "format-opus": ("ogg", "opus", "opusfile", "opusenc"),
+    "format-audio": ("vorbis", "flac", "minimp3", "vo_aacenc", "vo_aacenc_notice"),
+    "network-webtransport": ("picoquic", "picoquic_notices", "picotls_notices"),
+    "embed-javascript": ("quickjs",),
+    "embed-webassembly": ("wamr",),
+}
+EXTERNAL_RUNTIME_NOTICES = {
+    "network": ("curl",),
+    "network-webtransport": ("openssl_webtransport",),
+    "embed-python": ("cpython",),
+    "embed-java": ("temurin",),
+}
+REDISTRIBUTION_MANIFEST = "redistribution-notices.json"
+UFBX_MIT = LICENSE_ROOT / "ufbx-MIT.txt"
+
+
 
 @dataclass(frozen=True)
 class Configuration:
@@ -79,27 +107,10 @@ class Configuration:
     @property
     def notices(self):
         names = ["sulfur", "vulkan", "apache"]
-        if "math" in self.libraries:
-            names.append("monocypher")
-        if "window" in self.libraries:
-            names.append("xdg_toplevel_icon")
-        for group, notices in (
-            ("format-model", ("ufbx", "cgltf", "meshoptimizer", "draco")),
-            ("format-svg", ("expat",)),
-            ("format-image", ("webp", "webp_patents", "lcms", "zstd")),
-            ("format-video", ("libaom", "libaom_patents", "libaom_fastfeat", "libaom_vector", "libwebm", "libwebm_patents")),
-            ("format-opus", ("ogg", "opus", "opusfile", "opusenc")),
-            ("format-audio", ("vorbis", "flac", "minimp3", "vo_aacenc", "vo_aacenc_notice")),
-        ):
-            if group in self.libraries:
-                names.extend(notices)
-        if "network-webtransport" in self.libraries:
-            names.extend(("picoquic", "picoquic_notices", "picotls_notices", "openssl_webtransport"))
-        for library, notice in (("network", "curl"), ("embed-javascript", "quickjs"), ("embed-webassembly", "wamr"),
-                                ("embed-python", "cpython"), ("embed-java", "temurin")):
-            if library in self.libraries:
-                names.append(notice)
-        return names
+        for subsystem in self.libraries:
+            names.extend(name for name in REDISTRIBUTED_NOTICES.get(subsystem, ()) if name != "apache")
+            names.extend(EXTERNAL_RUNTIME_NOTICES.get(subsystem, ()))
+        return list(dict.fromkeys(names))
 
 
 @dataclass(frozen=True)
@@ -319,6 +330,48 @@ def pkgconfig(config):
             data = data.replace(f"@{key}@", value)
         contents[Path(directory) / "pkgconfig" / (name + ".pc")] = data
     return contents
+
+
+def ufbx_mit_text(dist):
+    source = (dist / LICENSE_ROOT / LICENSES["ufbx"]).read_text()
+    start = "ALTERNATIVE A - MIT License"
+    end = "ALTERNATIVE B - Public Domain"
+    if start not in source or end not in source:
+        raise ValueError("ufbx does not contain the expected MIT alternative")
+    mit = source.split(start, 1)[1].split(end, 1)[0].strip().rstrip("-").rstrip()
+    if "Copyright" not in mit or "Permission is hereby granted" not in mit:
+        raise ValueError("ufbx MIT alternative is incomplete")
+    return "MIT License\n\n" + mit + "\n"
+
+
+def redistribution_notices(dist, config):
+    artifacts = {}
+
+    def add(path, subsystems):
+        keys = ["sulfur", *(key for subsystem in subsystems
+                             for key in REDISTRIBUTED_NOTICES.get(subsystem, ()))]
+        notices = []
+        for key in dict.fromkeys(keys):
+            notice = UFBX_MIT if key == "ufbx" else LICENSE_ROOT / LICENSES[key]
+            if not (dist / notice).is_file():
+                raise ValueError(f"Missing redistribution notice: {notice}")
+            component = {"sulfur": "Sulfur", "apache": "Vulkan-Headers"}.get(key, notice.name)
+            notices.append({"component": component, "path": notice.as_posix()})
+        artifacts[path.as_posix()] = {"sha256": sha256(dist / path), "notices": notices}
+
+    for library in inventory(config):
+        subsystems = PRIMARY if library.subsystem == "monolithic" else (library.subsystem,)
+        if config.static:
+            add(library.archive, subsystems)
+        if config.shared:
+            add(library.shared, subsystems)
+            for alias in library.links:
+                artifacts[alias.as_posix()] = artifacts[library.shared.as_posix()]
+
+    for worker in runtime_files(config):
+        adapter = worker.name.removeprefix("sulfur-").removesuffix("-worker")
+        add(worker, (adapter, "embed", "network", "core"))
+    return {"format": 1, "artifacts": artifacts}
 
 
 def manifest(dist, config):

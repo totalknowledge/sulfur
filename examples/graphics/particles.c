@@ -9,6 +9,7 @@
 #include <stdlib.h>
 
 enum { SPRITE, DEBRIS, PLATFORM, MESH_COUNT, LOCAL_DUST = 0, WORLD_DUST, SPARKS, CHIPS, EMITTER_COUNT };
+enum { BLOB, MARK, DECAL_IMAGE_COUNT, SHADOW_LEFT = 0, SHADOW_RIGHT, PAINT_LOW, PAINT_HIGH, PROJECTOR, DECAL_COUNT };
 
 struct particle_demo {
     sulfur_scene *scene;
@@ -20,7 +21,12 @@ struct particle_demo {
     sulfur_mesh_section sections[MESH_COUNT][6];
     sulfur_mesh_material materials[MESH_COUNT];
     sulfur_scene_particle_emitter *emitters[EMITTER_COUNT];
-    uint32_t mounts[2];
+    sulfur_image *decal_pixels[DECAL_IMAGE_COUNT];
+    sulfur_mesh_image decal_images[DECAL_IMAGE_COUNT];
+    sulfur_mesh_material decal_material;
+    sulfur_scene_decal *decals[DECAL_COUNT];
+    uint32_t mounts[2], markers[2];
+    bool decals_hidden;
     uint64_t last_tick;
     double motion;
     float yaw;
@@ -46,6 +52,104 @@ static sulfur_status make_atlas(sulfur_image **image)
         .byte_count = sizeof(rgba), .pixel_format = SULFUR_IMAGE_RGBA8, .alpha_mode = SULFUR_IMAGE_ALPHA_STRAIGHT,
         .color_encoding = SULFUR_IMAGE_COLOR_SRGB};
     return sulfur_image_create(&info, rgba, NULL, image);
+}
+
+/* A soft round blob for shadows and a ringed target for painted and projected decals. */
+static sulfur_status make_decal_image(bool ring, sulfur_image **image)
+{
+    enum { SIZE = 64 };
+    uint8_t rgba[SIZE][SIZE][4];
+    for (uint32_t row = 0; row < SIZE; ++row) {
+        for (uint32_t column = 0; column < SIZE; ++column) {
+            const float x = ((float)column + .5f) / SIZE * 2 - 1, y = ((float)row + .5f) / SIZE * 2 - 1;
+            const float r = hypotf(x, y);
+            float alpha = fmaxf(0, 1 - r);
+            if (ring) {
+                const float bands = .5f + .5f * cosf(r * 19.f);
+                const float cross = fminf(fabsf(x), fabsf(y)) < .05f ? 1.f : 0.f;
+                alpha = r < .96f ? fmaxf(bands * bands, cross) * fminf(1, (1 - r) * 12) : 0;
+            } else {
+                alpha *= alpha;
+            }
+            rgba[row][column][0] = rgba[row][column][1] = rgba[row][column][2] = 255;
+            rgba[row][column][3] = (uint8_t)(255 * alpha);
+        }
+    }
+    const sulfur_image_info info = {.width = SIZE, .height = SIZE, .stride = sizeof(rgba[0]),
+        .byte_count = sizeof(rgba), .pixel_format = SULFUR_IMAGE_RGBA8, .alpha_mode = SULFUR_IMAGE_ALPHA_STRAIGHT,
+        .color_encoding = SULFUR_IMAGE_COLOR_SRGB};
+    return sulfur_image_create(&info, rgba, NULL, image);
+}
+
+/* A rotation that points the decal's projection axis, local -Z, along `direction`. */
+static sulfur_quatd projection_rotation(sulfur_vec3d direction)
+{
+    sulfur_vec3d z = sulfur_vec3d_scale(direction, -1 / sulfur_vec3d_length(direction));
+    sulfur_vec3d x = sulfur_vec3d_cross((sulfur_vec3d){0, 1, 0}, z);
+    if (sulfur_vec3d_length(x) < 1e-6) {
+        x = (sulfur_vec3d){1, 0, 0};
+    }
+    x = sulfur_vec3d_scale(x, 1 / sulfur_vec3d_length(x));
+    const sulfur_vec3d y = sulfur_vec3d_cross(z, x);
+    sulfur_quatd rotation = {0, 0, 0, 1};
+    (void)sulfur_quatd_from_mat3((sulfur_mat3d){{x.x, y.x, z.x, x.y, y.y, z.y, x.z, y.z, z.z}}, &rotation);
+    return rotation;
+}
+
+/* Blob shadows follow the moving mounts; two painted marks overlap in a fixed order; a perspective
+   projector throws a target across the platform. */
+static sulfur_status make_decals(struct particle_demo *demo)
+{
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    for (unsigned i = 0; i < DECAL_IMAGE_COUNT && status == SULFUR_STATUS_SUCCESS; ++i) {
+        status = make_decal_image(i == MARK, &demo->decal_pixels[i]);
+        demo->decal_images[i] = (sulfur_mesh_image){.image = demo->decal_pixels[i], .has_transparency = true};
+    }
+    demo->decal_material = sulfur_mesh_material_default(SULFUR_SHADING_UNLIT);
+    demo->decal_material.diffuse_map.image = 0;
+    demo->decal_material.diffuse_map.enabled = true;
+    demo->decal_material.diffuse_map.clamp = true;
+    for (unsigned i = 0; i < 2 && status == SULFUR_STATUS_SUCCESS; ++i) {
+        status = sulfur_scene_instance_set_decal_layers(demo->instance, demo->markers[i], 2);
+    }
+    const sulfur_quatd down = projection_rotation((sulfur_vec3d){0, -1, 0});
+    for (unsigned i = 0; i < DECAL_COUNT && status == SULFUR_STATUS_SUCCESS; ++i) {
+        sulfur_scene_decal_desc decal = sulfur_scene_decal_default();
+        decal.material = &demo->decal_material;
+        decal.images = &demo->decal_images[i <= SHADOW_RIGHT ? BLOB : MARK];
+        decal.image_count = 1;
+        decal.rotation = down;
+        uint32_t occurrence = UINT32_MAX;
+        if (i <= SHADOW_RIGHT) {
+            occurrence = demo->mounts[i];
+            decal.width = decal.height = 1.25;
+            decal.near_distance = -.1;
+            decal.far_distance = 1.4;
+            decal.distance_fade_start = .25;
+            decal.color = (sulfur_vec4f){0, 0, 0, .78f};
+            decal.receiver_exclude = 2;
+        } else if (i != PROJECTOR) {
+            const bool high = i == PAINT_HIGH;
+            decal.position = (sulfur_vec3d){high ? -.15 : -.85, -.9, high ? .55 : .15};
+            decal.width = decal.height = 1.7;
+            decal.far_distance = .5;
+            decal.color = high ? (sulfur_vec4f){.25f, .95f, 1, .9f} : (sulfur_vec4f){1, .55f, .15f, .9f};
+            decal.order = high ? 1 : 0;
+        } else {
+            decal.projection = SULFUR_SCENE_DECAL_PERSPECTIVE;
+            decal.position = (sulfur_vec3d){2.6, 1.6, 2.6};
+            decal.rotation = projection_rotation((sulfur_vec3d){-1.2, -2.7, -3.2});
+            decal.width = 3.4;
+            decal.height = 2.4;
+            decal.near_distance = .3;
+            decal.far_distance = 5.5;
+            decal.distance_fade_start = .75;
+            decal.color = (sulfur_vec4f){1, .35f, .85f, .8f};
+            decal.order = 2;
+        }
+        status = sulfur_scene_decal_create(demo->instance, occurrence, &decal, &demo->decals[i]);
+    }
+    return status;
 }
 
 static sulfur_status make_scene(struct particle_demo *demo)
@@ -106,12 +210,14 @@ static sulfur_status make_scene(struct particle_demo *demo)
         if (status == SULFUR_STATUS_SUCCESS) {
             node.mesh = meshes[DEBRIS];
             node.local = sulfur_transform_scale_f32((sulfur_vec3f){.45f,.22f,.45f});
-            uint32_t marker;
-            status = sulfur_scene_add_occurrence(demo->scene, &node, demo->mounts[i], &marker);
+            status = sulfur_scene_add_occurrence(demo->scene, &node, demo->mounts[i], &demo->markers[i]);
         }
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_scene_instance_create(sulfur_scene_get_asset(demo->scene), &demo->instance);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = make_decals(demo);
     }
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
@@ -161,6 +267,15 @@ static sulfur_status make_scene(struct particle_demo *demo)
     emitter.size_variation = .12;
     emitter.gravity.y = -4.5;
     emitter.keys = spark;
+    emitter.damping = 2.2;
+    emitter.damping_variation = .8;
+    const sulfur_scene_particle_curve_point swell[] = {
+        {0, {.2f,0,0,0}, {0}, {0}, SULFUR_SCENE_PARTICLE_SMOOTH},
+        {.12f, {1.4f,0,0,0}, {0}, {0}, SULFUR_SCENE_PARTICLE_LINEAR},
+        {.55f, {1,0,0,0}, {0}, {0}, SULFUR_SCENE_PARTICLE_CUBIC},
+        {1, {0,0,0,0}, {-3,0,0,0}, {0}, SULFUR_SCENE_PARTICLE_LINEAR},
+    };
+    emitter.size_curve = (sulfur_scene_particle_curve){swell, 4};
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_scene_particle_emitter_create(demo->instance, UINT32_MAX, &emitter, &demo->emitters[SPARKS]);
     }
@@ -169,6 +284,11 @@ static sulfur_status make_scene(struct particle_demo *demo)
     emitter.max_particles = 128;
     emitter.keys = NULL;
     emitter.key_count = 0;
+    emitter.size_curve = (sulfur_scene_particle_curve){0};
+    emitter.damping = .6;
+    emitter.damping_variation = .3;
+    emitter.angular_damping = 2.5;
+    emitter.angular_damping_variation = 1;
     emitter.size = .20;
     emitter.size_variation = .085;
     emitter.spin_axis = (sulfur_vec3d){1,1,.4};
@@ -265,8 +385,8 @@ static sulfur_status draw_demo(void *state, const showcase_frame *frame)
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_graphics_draw_text(frame->target,
-            demo->paused ? "P resume   Space burst   S start   X stop   R restart   A/D orbit" :
-            "P pause   Space burst   S start   X stop   R restart   A/D orbit",
+            demo->paused ? "P resume   Space burst   S start   X stop   R restart   G decals   A/D orbit" :
+            "P pause   Space burst   S start   X stop   R restart   G decals   A/D orbit",
             26, (float)frame->height - 23, 14, (float)frame->width - 52, white);
     }
     return status;
@@ -281,6 +401,12 @@ static sulfur_event_flow input_demo(const void *payload, void *state)
     struct particle_demo *demo = state;
     switch (event->control_index) {
         case KEY_SPACE: demo->burst = true; break;
+        case KEY_G:
+            demo->decals_hidden = !demo->decals_hidden;
+            for (unsigned i = 0; i < DECAL_COUNT; ++i) {
+                sulfur_scene_decal_set_active(demo->decals[i], !demo->decals_hidden);
+            }
+            break;
         case KEY_A: demo->yaw -= .13f; break;
         case KEY_D: demo->yaw += .13f; break;
         case KEY_P:
@@ -332,6 +458,9 @@ static sulfur_status close_demo(void *state)
         sulfur_primitive_mesh_destroy(demo->geometry[i]);
     }
     sulfur_image_destroy(demo->sprite);
+    for (unsigned i = 0; i < DECAL_IMAGE_COUNT; ++i) {
+        sulfur_image_destroy(demo->decal_pixels[i]);
+    }
     free(demo);
     return status;
 }

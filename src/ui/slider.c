@@ -823,19 +823,19 @@ static sulfur_status slider_render(sulfur_ui_control *control,
                 (float)(thickness * 0.5), fill);
         } else {
             float x, y, width, height;
-            status = sulfur_graphics_get_clip(target, &x, &y, &width, &height);
+            status = sulfur_graphics_get_clip_mapped(target, &x, &y, &width, &height);
             if (status == SULFUR_STATUS_SUCCESS) {
                 double left = fmax(x, fill_bounds.x);
                 double top = fmax(y, fill_bounds.y);
                 double right = fmin(x + width, fill_bounds.x + fill_bounds.width);
                 double bottom = fmin(y + height, fill_bounds.y + fill_bounds.height);
                 if (right > left && bottom > top) {
-                    status = sulfur_graphics_set_clip(target, (float)left, (float)top,
+                    status = sulfur_graphics_set_clip_mapped(target, (float)left, (float)top,
                         (float)(right - left), (float)(bottom - top));
                     if (status == SULFUR_STATUS_SUCCESS) {
                         status = sulfur_ui_skin_draw(slider->control.context, fill_skin,
                             track_bounds, target, scale, tint);
-                        sulfur_status restored = sulfur_graphics_set_clip(target, x, y, width, height);
+                        sulfur_status restored = sulfur_graphics_set_clip_mapped(target, x, y, width, height);
                         if (status == SULFUR_STATUS_SUCCESS) {
                             status = restored;
                         }

@@ -76,6 +76,8 @@ typedef enum sulfur_coordinate_quantity {
     SULFUR_COORDINATE_NORMAL,
     SULFUR_COORDINATE_ACCELERATION,
     SULFUR_COORDINATE_FORCE,
+    SULFUR_COORDINATE_ANGULAR_VELOCITY,
+    SULFUR_COORDINATE_TORQUE,
 } sulfur_coordinate_quantity;
 
 sulfur_status sulfur_coordinate_vector_f64(const sulfur_coordinate_system *system, sulfur_vec3d point,
@@ -85,6 +87,8 @@ sulfur_status sulfur_coordinate_measure_f64(const sulfur_coordinate_system *syst
 
 sulfur_status sulfur_coordinate_axes_transform_f64(const int from[3], const int to[3],
     double scale, sulfur_mat4d *transform);
+sulfur_status sulfur_coordinate_transform_vector_f64(sulfur_mat4d transform, sulfur_coordinate_quantity quantity,
+    sulfur_vec3d vector, sulfur_vec3d *result);
 
 typedef struct sulfur_reference_frame sulfur_reference_frame;
 typedef sulfur_status (*sulfur_reference_motion_fn)(double time, sulfur_mat4d *offset, void *user);

@@ -20,6 +20,7 @@ typedef enum sulfur_sample_shape {
 
 sulfur_vec3d sulfur_sample_shape_f64(sulfur_sample_shape shape, sulfur_vec3d dimensions, sulfur_vec3d uniform);
 sulfur_vec3d sulfur_sample_solid_angle_f64(sulfur_vec3d unit_axis, double cosine_spread, sulfur_vec2d uniform);
+sulfur_vec3d sulfur_sample_planar_angle_f64(sulfur_vec3d axis, double spread, double uniform);
 
 typedef struct sulfur_rayf {
     sulfur_vec3f origin;
@@ -761,6 +762,14 @@ sulfur_status sulfur_contours_triangulate_f64(const sulfur_contour_f64 *contours
 bool sulfur_point_in_contours_f64(sulfur_vec2d point,
                                   const sulfur_contour_f64 *contours,
                                   size_t contour_count, bool even_odd);
+
+enum { SULFUR_GEOMETRY_CLIP_MAX_VERTICES = 9 };
+typedef struct sulfur_clip_vertex {
+    sulfur_vec4d position;
+    sulfur_vec3d barycentric;
+} sulfur_clip_vertex;
+sulfur_status sulfur_geometry_clip_triangle_volume(const sulfur_vec4d triangle[3],
+    sulfur_clip_vertex polygon[SULFUR_GEOMETRY_CLIP_MAX_VERTICES], uint32_t *count);
 
 #ifdef __cplusplus
 }

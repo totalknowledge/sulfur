@@ -897,6 +897,10 @@ sulfur_status sulfur_graphics_convert(sulfur_graphics_target *target,
                                       sulfur_vec3f point, sulfur_vec3f *result);
 sulfur_status sulfur_graphics_set_clip(sulfur_graphics_target *target,
                                        float x, float y, float width, float height);
+sulfur_status sulfur_graphics_set_clip_mapped(sulfur_graphics_target *target,
+                                              float x, float y, float width, float height);
+sulfur_status sulfur_graphics_get_clip_mapped(const sulfur_graphics_target *target,
+                                              float *x, float *y, float *width, float *height);
 sulfur_status sulfur_graphics_get_clip(const sulfur_graphics_target *target,
                                        float *x, float *y, float *width,
                                        float *height);

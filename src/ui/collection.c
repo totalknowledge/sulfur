@@ -920,16 +920,16 @@ static sulfur_status draw_row(sulfur_ui_collection *collection, size_t pos, sulf
     }
     if (status == SULFUR_STATUS_SUCCESS && collection->config.render_item != NULL) {
         float previous[4];
-        status = sulfur_graphics_get_clip(target, previous, previous + 1, previous + 2, previous + 3);
+        status = sulfur_graphics_get_clip_mapped(target, previous, previous + 1, previous + 2, previous + 3);
         if (status != SULFUR_STATUS_SUCCESS) return status;
         double x = fmax(rect.x, previous[0]), y = fmax(rect.y, previous[1]);
-        status = sulfur_graphics_set_clip(target, (float)x, (float)y,
+        status = sulfur_graphics_set_clip_mapped(target, (float)x, (float)y,
             (float)fmax(0, fmin(rect.x + rect.width, previous[0] + previous[2]) - x),
             (float)fmax(0, fmin(rect.y + rect.height, previous[1] + previous[3]) - y));
         if (status == SULFUR_STATUS_SUCCESS) {
             status = collection->config.render_item(item, target, rect, scale, collection->config.render_user);
         }
-        sulfur_status restored = sulfur_graphics_set_clip(target, previous[0], previous[1], previous[2], previous[3]);
+        sulfur_status restored = sulfur_graphics_set_clip_mapped(target, previous[0], previous[1], previous[2], previous[3]);
         if (status == SULFUR_STATUS_SUCCESS) status = restored;
     }
     if (status == SULFUR_STATUS_SUCCESS && collection->config.separators) {
@@ -968,14 +968,14 @@ static sulfur_status collection_render(sulfur_ui_control *control, sulfur_graphi
     }
     float old[4];
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_graphics_get_clip(target, old, old + 1, old + 2, old + 3);
+        status = sulfur_graphics_get_clip_mapped(target, old, old + 1, old + 2, old + 3);
     }
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
     sulfur_ui_rect bounds = viewport_bounds(collection);
     double x = fmax(bounds.x, old[0]), y = fmax(bounds.y, old[1]);
-    status = sulfur_graphics_set_clip(target, (float)x, (float)y,
+    status = sulfur_graphics_set_clip_mapped(target, (float)x, (float)y,
         (float)fmax(0, fmin(bounds.x + bounds.width, old[0] + old[2]) - x),
         (float)fmax(0, fmin(bounds.y + bounds.height, old[1] + old[3]) - y));
     bool horizontal = collection->config.horizontal;
@@ -990,7 +990,7 @@ static sulfur_status collection_render(sulfur_ui_control *control, sulfur_graphi
             .vertical_alignment = SULFUR_UI_ALIGN_CENTER};
         status = sulfur_ui_content_draw(control, &label, bounds, (sulfur_ui_insets){0}, target, scale, &style);
     }
-    sulfur_status restored = sulfur_graphics_set_clip(target, old[0], old[1], old[2], old[3]);
+    sulfur_status restored = sulfur_graphics_set_clip_mapped(target, old[0], old[1], old[2], old[3]);
     if (status == SULFUR_STATUS_SUCCESS) status = restored;
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_ui_artwork_draw(&collection->binary, SULFUR_UI_ARTWORK_OVERLAY,
@@ -2733,13 +2733,13 @@ static sulfur_ui_rect intersect_rect(sulfur_ui_rect a, sulfur_ui_rect b)
 
 static sulfur_status table_clip(sulfur_graphics_target *target, sulfur_ui_rect rect, float previous[4])
 {
-    sulfur_status status = sulfur_graphics_get_clip(target, previous, previous + 1, previous + 2, previous + 3);
+    sulfur_status status = sulfur_graphics_get_clip_mapped(target, previous, previous + 1, previous + 2, previous + 3);
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
     sulfur_ui_rect clipped = intersect_rect(rect,
         (sulfur_ui_rect){previous[0], previous[1], previous[2], previous[3]});
-    return sulfur_graphics_set_clip(target, (float)clipped.x, (float)clipped.y,
+    return sulfur_graphics_set_clip_mapped(target, (float)clipped.x, (float)clipped.y,
         (float)clipped.width, (float)clipped.height);
 }
 
@@ -3148,7 +3148,7 @@ static sulfur_status visit_cell(sulfur_ui_table *table, const table_track *row, 
     sulfur_status status = table_clip(target, clip, previous);
     if (status != SULFUR_STATUS_SUCCESS) return status;
     status = draw_table_content(table, &content, &style, bounds, visual, target, scale, shaded);
-    sulfur_status restored = sulfur_graphics_set_clip(target, previous[0], previous[1], previous[2], previous[3]);
+    sulfur_status restored = sulfur_graphics_set_clip_mapped(target, previous[0], previous[1], previous[2], previous[3]);
     return status == SULFUR_STATUS_SUCCESS ? restored : status;
 }
 
@@ -3214,7 +3214,7 @@ static sulfur_status visit_track_content(sulfur_ui_table *table, table_axis *axi
         status = sulfur_ui_draw_disclosure(target, (sulfur_ui_rect){bounds.x + indent,
             bounds.y + (bounds.height - height) * 0.5, indicator_width, height}, entry->expanded ? 1.0 : 0.0, values.text);
     }
-    sulfur_status restored = sulfur_graphics_set_clip(target, previous[0], previous[1], previous[2], previous[3]);
+    sulfur_status restored = sulfur_graphics_set_clip_mapped(target, previous[0], previous[1], previous[2], previous[3]);
     return status == SULFUR_STATUS_SUCCESS ? restored : status;
 }
 

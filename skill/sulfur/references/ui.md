@@ -34,6 +34,7 @@ sulfur_ui_context_create(&cfg, &ui);
 ```
 - **Resize & Multiple Contexts**: Update bounds on window configure with `sulfur_ui_set_region(ui, window_id, x, y, w, h)`. One window can host multiple `sulfur_ui_context`s (e.g., per pane); for virtual panes composited into a window, route mapped events via `sulfur_ui_handle_input(ui, &ev, &handled)`.
 - **Rendering**: Inside an active Graphics frame, set logical pixels (`sulfur_graphics_set_orthographic(target, 0, logical_w, 0, logical_h)`) and call `sulfur_ui_render(ui, target, info.display_scale)`. Preserves/restores Graphics mapping and clip state. Track redraws with `sulfur_ui_is_dirty` / `sulfur_ui_clear_dirty`; check `sulfur_ui_last_error`.
+- **Resolution-Independent Scaling**: `sulfur_ui_set_scaling(ui, &(sulfur_ui_scaling){ref_w, ref_h, SULFUR_UI_SCALE_FIT})` lays out in logical units (modes FIXED, STRETCH, FIT, FILL, WIDTH, HEIGHT; NULL clears). Keep the window projection for the region; UI composes its logical mapping, converts input, raster scale and clips. Read `sulfur_ui_get_presentation`, convert with `sulfur_ui_to_logical`; `sulfur_ui_hit_test` takes logical coordinates. Clip in mapped space with `sulfur_graphics_set_clip_mapped`.
 - **Semantic Events**: Controls enqueue semantic events carrying numeric `{ context_id, control_id }` (never raw pointers) onto `events`. Run `sulfur_event_dispatch` after input dispatch so semantic events deliver cleanly (see [events-loop-time.md](events-loop-time.md)).
 
 ### Row/Column Pane Layout & Scrolling (`<sulfur/window.h>`)

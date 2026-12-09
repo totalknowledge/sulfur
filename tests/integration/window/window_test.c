@@ -240,6 +240,97 @@ static sulfur_status test_presentation_preferences(sulfur_event_loop *loop, sulf
     return SULFUR_STATUS_SUCCESS;
 }
 
+static sulfur_status present_paced_frames(sulfur_event_loop *loop, sulfur_window *window,
+    uint32_t frames, uint64_t *elapsed)
+{
+    struct timespec start;
+    struct timespec end = {0};
+    sulfur_status status = clock_gettime(CLOCK_MONOTONIC, &start) == 0
+        ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_INITIALIZATION_FAILED;
+    uint32_t presented_frames = 0U;
+    for (uint32_t attempt = 0U; status == SULFUR_STATUS_SUCCESS && presented_frames < frames &&
+         attempt < frames * 4U; ++attempt) {
+        sulfur_graphics_target *target = NULL;
+        status = sulfur_window_frame_begin(window, &target);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            const float shade = (float)(attempt % 8U) / 8.f;
+            status = sulfur_graphics_clear(target, (sulfur_graphics_color){shade, .2f, .4f, 1.f});
+            bool presented = false;
+            const sulfur_status end_status = sulfur_window_frame_present(window, &presented);
+            if (status == SULFUR_STATUS_SUCCESS) status = end_status;
+            presented_frames += presented ? 1U : 0U;
+        }
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_event_loop_poll(loop);
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_event_loop_dispatch(loop, 0U, NULL);
+    }
+    if (status == SULFUR_STATUS_SUCCESS && presented_frames != frames) return SULFUR_STATUS_INITIALIZATION_FAILED;
+    if (status == SULFUR_STATUS_SUCCESS && clock_gettime(CLOCK_MONOTONIC, &end) != 0) {
+        return SULFUR_STATUS_INITIALIZATION_FAILED;
+    }
+    *elapsed = (uint64_t)(end.tv_sec - start.tv_sec) * 1000000000U + (uint64_t)end.tv_nsec - (uint64_t)start.tv_nsec;
+    return status;
+}
+
+static sulfur_status test_fullscreen_presentation_pacing(sulfur_window_context *context,
+    sulfur_event_loop *loop, sulfur_window *window)
+{
+    uint32_t refresh_millihz = 0U;
+    for (size_t index = 0U; index < sulfur_window_display_count(context); ++index) {
+        sulfur_window_display_info display;
+        sulfur_status status = sulfur_window_get_display(context, index, &display);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        if (display.refresh_millihz > refresh_millihz) refresh_millihz = display.refresh_millihz;
+    }
+    const struct {
+        bool fullscreen;
+        bool maximized;
+        const char *name;
+    } phases[] = {
+        {false, false, "windowed"}, {true, false, "fullscreen"}, {false, false, "restored"},
+        {false, true, "maximized"}, {false, false, "unmaximized"}, {true, false, "fullscreen again"},
+        {false, false, "restored again"},
+    };
+    const uint32_t frames = 30U;
+    sulfur_graphics_target *content = NULL;
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    for (size_t i = 0U; status == SULFUR_STATUS_SUCCESS && i < sizeof phases / sizeof phases[0]; ++i) {
+        sulfur_window_info info;
+        status = sulfur_window_get_info(window, &info);
+        if (status == SULFUR_STATUS_SUCCESS && info.fullscreen != phases[i].fullscreen) {
+            status = sulfur_window_set_fullscreen(window, phases[i].fullscreen);
+        }
+        if (status == SULFUR_STATUS_SUCCESS && info.maximized != phases[i].maximized) {
+            status = sulfur_window_set_maximized(window, phases[i].maximized);
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = wait_for_decoration_state(loop, window, phases[i].maximized, phases[i].fullscreen);
+        }
+        if (status == SULFUR_STATUS_SUCCESS) status = paint_resized_window(loop, window, &content);
+        uint64_t elapsed = 0U;
+        if (status == SULFUR_STATUS_SUCCESS) status = present_paced_frames(loop, window, frames, &elapsed);
+        sulfur_graphics_presentation_info presentation;
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_get_presentation_info(window, &presentation);
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_get_info(window, &info);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        if (presentation.requested != SULFUR_PRESENTATION_VSYNC ||
+            presentation.effective != SULFUR_PRESENTATION_QUEUED || presentation.change_pending ||
+            info.framebuffer_width != info.logical_width * info.display_scale ||
+            info.framebuffer_height != info.logical_height * info.display_scale) {
+            fprintf(stderr, "%s presentation is inconsistent\n", phases[i].name);
+            return SULFUR_STATUS_INITIALIZATION_FAILED;
+        }
+        const uint64_t minimum = refresh_millihz == 0U ? 0U
+            : (uint64_t)(frames - 2U) * 750000000000U / refresh_millihz;
+        if (elapsed < minimum) {
+            fprintf(stderr, "%s presented %u VSync frames in %.1f ms, expected at least %.1f ms\n",
+                phases[i].name, frames, (double)elapsed / 1e6, (double)minimum / 1e6);
+            return SULFUR_STATUS_INITIALIZATION_FAILED;
+        }
+        printf("%s presented %u VSync frames in %.1f ms\n", phases[i].name, frames, (double)elapsed / 1e6);
+    }
+    return status;
+}
+
 static sulfur_status test_decoration_modes(sulfur_window_context *context)
 {
     const sulfur_window_decoration_mode modes[] = {SULFUR_WINDOW_DECORATION_NONE,
@@ -300,6 +391,9 @@ static sulfur_status test_decoration_modes(sulfur_window_context *context)
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         status = test_presentation_preferences(loop, windows[1]);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = test_fullscreen_presentation_pacing(context, loop, windows[1]);
     }
     sulfur_window *native = windows[2];
     bool native_tested = native != NULL;

@@ -1,0 +1,610 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Sulfur is a C23 development foundation for native applications.">
+<title>Gltf phase1 api · Sulfur</title>
+<link rel="icon" href="assets/sulfur.png"><link rel="stylesheet" href="assets/site.css">
+</head><body>
+<a class="skip" href="#content">Skip to content</a>
+<header class="masthead"><div class="wrap top">
+<a class="wordmark" href="index.html"><img src="assets/sulfur.png" alt="" width="35" height="35">Sulfur</a>
+<nav aria-label="Main navigation"><a href="capabilities.html">Capabilities</a><a href="getting-started.html">Get started</a><a href="api/index.html">API</a><a href="examples.html">Examples</a><a href="downloads.html">Downloads</a></nav>
+<a class="source-link" href="https://github.com/totalknowledge/sulfur">GitHub <span aria-hidden="true">↗</span></a>
+</div></header>
+<main id="content" class="layout with-toc"><aside aria-label="On this page"><div class="toc">
+<ul>
+<li><a href="#gltf-and-glb-api-inventory">glTF and GLB API inventory</a><ul>
+<li><a href="#public-interfaces">Public interfaces</a></li>
+<li><a href="#internal-and-file-private-interfaces">Internal and file-private interfaces</a></li>
+<li><a href="#source-sizes">Source sizes</a><ul>
+<li><a href="#scene-and-mesh-work-package">Scene and mesh work package</a></li>
+</ul>
+</li>
+<li><a href="#build-and-distribution">Build and distribution</a><ul>
+<li><a href="#building-geometry-from-a-gltf-or-glb-document">Building geometry from a glTF or GLB document</a></li>
+<li><a href="#scene-selection-and-ownership">Scene selection and ownership</a></li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+</div>
+</aside><article class="prose"><h1 id="gltf-and-glb-api-inventory">glTF and GLB API inventory</h1>
+<p>This guide records a glTF implementation phase. See the <a href="technical-reference.html#format-independent-scene-documents">current generic Scene API workflow</a> for application loading and SDK dependencies.</p>
+<p>The native glTF adapter is available through <code>//:sulfur_format_gltf</code>.
+The same adapter parses glTF JSON and GLB and uses the shared Mesh and Scene
+targets to build static models. Both common model loaders publish a native
+Scene asset for glTF and GLB.</p>
+<h2 id="public-interfaces">Public interfaces</h2>
+<p>The SDK stages the public headers under <code>dist/include/sulfur/</code>.</p>
+<table>
+<thead>
+<tr>
+<th>Interface</th>
+<th>Owner and implementation</th>
+<th>Consumers and compatibility</th>
+<th>Verification</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>sulfur_asset_resource</code>, <code>sulfur_asset_location</code>, <code>sulfur_asset_resolve_fn</code>, <code>sulfur_asset_resolve_relative_fn</code></td>
+<td>Asset, <code>asset.h</code></td>
+<td>Existing contracts reused by OBJ, FBX, X3D and glTF. Layouts and callback signatures are unchanged.</td>
+<td><code>gltf_test</code>, <code>obj_test</code>, <code>fbx_test</code>, <code>x3d_test</code></td>
+</tr>
+<tr>
+<td><code>sulfur_asset_limits</code>, <code>sulfur_asset_failure</code>, <code>sulfur_asset_diagnostic</code></td>
+<td>Asset, <code>asset.h</code></td>
+<td>Additive general resource policy and diagnostic types used by the glTF loader.</td>
+<td><code>gltf_test</code></td>
+</tr>
+<tr>
+<td><code>sulfur_asset_data_uri_decode</code>, <code>sulfur_asset_resource_release</code></td>
+<td>Asset, <code>asset/data_uri.c</code> and <code>asset/resource.c</code></td>
+<td>Additive binary decode and ownership APIs. Size is explicit and the result can contain zero bytes.</td>
+<td><code>gltf_test</code>, <code>image_test</code>, <code>svg_graphics_test</code></td>
+</tr>
+<tr>
+<td><code>sulfur_gltf_document</code>, <code>sulfur_gltf_config</code>, <code>sulfur_gltf_format</code>, <code>sulfur_gltf_diagnostic</code>, <code>sulfur_gltf_diagnostic_kind</code>, <code>SULFUR_GLTF_NO_INDEX</code></td>
+<td>glTF, <code>gltf.h</code></td>
+<td>Additive types for document ownership, selection, limits and failure context.</td>
+<td><code>gltf_test</code>, both distribution tests</td>
+</tr>
+<tr>
+<td><code>sulfur_gltf_config_default</code>, <code>sulfur_gltf_document_load_file</code>, <code>sulfur_gltf_document_load_memory</code>, <code>sulfur_gltf_document_destroy</code></td>
+<td>glTF, <code>gltf/gltf.c</code></td>
+<td>Additive synchronous loading and destruction. File loads transfer the source buffer directly into the handle. Memory loads make one source copy.</td>
+<td><code>gltf_test</code>, both distribution tests</td>
+</tr>
+<tr>
+<td><code>sulfur_gltf_info</code>, <code>sulfur_gltf_object_kind</code>, <code>sulfur_gltf_object_info</code>, <code>sulfur_gltf_primitive_info</code></td>
+<td>glTF, <code>gltf.h</code></td>
+<td>Additive metadata and object table descriptors.</td>
+<td><code>gltf_test</code>, both distribution tests</td>
+</tr>
+<tr>
+<td><code>sulfur_gltf_document_validate</code>, <code>sulfur_gltf_get_diagnostic</code>, <code>sulfur_gltf_get_info</code>, <code>sulfur_gltf_get_json</code>, <code>sulfur_gltf_get_extension</code>, <code>sulfur_gltf_get_object</code>, <code>sulfur_gltf_get_primitive</code>, <code>sulfur_gltf_get_attribute</code></td>
+<td>glTF, <code>gltf/inspect.c</code></td>
+<td>Additive inspection APIs. The sized JSON covers properties beyond the typed surface.</td>
+<td><code>gltf_test</code>, both distribution tests</td>
+</tr>
+<tr>
+<td><code>sulfur_gltf_buffer_info</code>, <code>sulfur_gltf_buffer_view_info</code>, <code>sulfur_gltf_accessor_info</code>, <code>sulfur_gltf_buffer_target</code>, <code>sulfur_gltf_component_type</code>, <code>sulfur_gltf_element_type</code></td>
+<td>glTF, <code>gltf.h</code></td>
+<td>Additive binary layout descriptors.</td>
+<td><code>gltf_test</code>, both distribution tests</td>
+</tr>
+<tr>
+<td><code>sulfur_gltf_get_buffer</code>, <code>sulfur_gltf_get_buffer_view</code>, <code>sulfur_gltf_get_accessor</code>, <code>sulfur_gltf_accessor_read_f32</code>, <code>sulfur_gltf_accessor_read_u32</code>, <code>sulfur_gltf_accessor_read_raw</code></td>
+<td>glTF, <code>gltf/inspect.c</code> and <code>gltf/accessor.c</code></td>
+<td>Additive borrowed buffer views and checked caller-owned output. Raw doubles retain every core component exactly.</td>
+<td><code>gltf_test</code>, both distribution tests</td>
+</tr>
+<tr>
+<td><code>sulfur_model_format</code>, <code>SULFUR_MODEL_GLTF</code>, <code>SULFUR_MODEL_GLB</code>, <code>sulfur_model_config</code>, <code>sulfur_model_diagnostic</code>, <code>sulfur_model_load_file</code>, <code>sulfur_model_load_memory</code></td>
+<td>Model, <code>model.h</code> and <code>model.c</code></td>
+<td>Existing enum values and function signatures are preserved. The two structs grow to carry glTF configuration, scene selection, and diagnostics. <strong>Existing binaries that pass either struct must recompile.</strong> Existing aggregate initialization remains source-compatible. Successful loading still returns a usable Scene asset.</td>
+<td><code>fbx_test</code>, <code>gltf_test</code></td>
+</tr>
+<tr>
+<td><code>sulfur_gltf_build_mesh</code>, <code>sulfur_gltf_build_scene</code>, <code>sulfur_gltf_build_scene_with_sources</code></td>
+<td>Format</td>
+<td>Build owned Mesh and Scene resources. Scene conversion can select an authored scene explicitly.</td>
+<td>See Bazel and SDK consumer tests.</td>
+</tr>
+<tr>
+<td><code>sulfur_gltf_node_links</code>, <code>sulfur_gltf_get_node_links</code>, <code>sulfur_gltf_animation_path</code>, <code>sulfur_gltf_animation_channel</code>, <code>sulfur_gltf_get_animation_channel</code>, <code>sulfur_gltf_get_morph_attribute</code></td>
+<td>Format</td>
+<td>Typed source-indexed inspection for future animation, camera and skin conversion.</td>
+<td>See Bazel and SDK consumer tests.</td>
+</tr>
+<tr>
+<td><code>sulfur_model_get_scene</code>, <code>sulfur_model_get_gltf_sources</code>, <code>sulfur_model_destroy</code></td>
+<td>Format</td>
+<td>Common loader owns native Scenes for OBJ and glTF/GLB. FBX imported assets retain their borrowed lifetime contract.</td>
+<td>See Bazel and SDK consumer tests.</td>
+</tr>
+<tr>
+<td><code>sulfur_mesh_section_source</code>, <code>sulfur_mesh_attribute_kind</code>, <code>sulfur_mesh_attribute_set</code>, <code>sulfur_mesh_input_attribute_set</code>, <code>sulfur_mesh_asset_get_attribute_set</code></td>
+<td>Scene, Mesh</td>
+<td>Extra sets are ordered by kind and number. Existing arrays provide set zero. A source index refers to the value in the source batch.</td>
+<td>See Bazel and SDK consumer tests.</td>
+</tr>
+<tr>
+<td><code>sulfur_mesh_generate_tangents</code>, <code>sulfur_mesh_compact_polygon_runs</code></td>
+<td>Scene, Mesh</td>
+<td>Select UVs by section, return new-to-old vertex indices, and preserve source polygon and corner indices.</td>
+<td>See Bazel and SDK consumer tests.</td>
+</tr>
+<tr>
+<td><code>sulfur_mesh_copy</code>, <code>sulfur_mesh_generate_normals</code>, <code>sulfur_mesh_recalculate_bounds</code>, <code>sulfur_mesh_asset_validate</code>, <code>sulfur_mesh_remove_unreferenced</code>, <code>sulfur_mesh_remap_vertices</code>, <code>sulfur_mesh_deduplicate</code>, <code>sulfur_mesh_combine_sections</code>, <code>sulfur_mesh_reverse_winding</code>, <code>sulfur_mesh_transform</code>, <code>sulfur_mesh_rebase_f64_to_f32</code></td>
+<td>Scene, Mesh</td>
+<td>Shared implementations preserve additional attributes and provenance. Section merging compares source identity.</td>
+<td>See Bazel and SDK consumer tests.</td>
+</tr>
+<tr>
+<td><code>sulfur_surface_tangent_desc</code>, <code>sulfur_surface_tangents_generate</code>, <code>sulfur_geometry_planar_texcoords_f32</code>, <code>sulfur_transform_decompose_trs_f32</code></td>
+<td>Math</td>
+<td>Surface tangents, planar projection, and signed TRS decomposition.</td>
+<td>See Bazel and SDK consumer tests.</td>
+</tr>
+<tr>
+<td><code>sulfur_scene_set_axes</code>, <code>sulfur_scene_set_definition_children</code>, <code>sulfur_scene_own_resource</code></td>
+<td>Scene</td>
+<td>Axes and units, batched child edges, and ownership by retained Scenes.</td>
+<td>See Bazel and SDK consumer tests.</td>
+</tr>
+<tr>
+<td><code>sulfur_sandbox_create_with_runtime</code></td>
+<td>Embed</td>
+<td>Pass a trusted external library path to a single worker at launch.</td>
+<td>See Bazel and SDK consumer tests.</td>
+</tr>
+</tbody>
+</table>
+<p>The additions grow <code>sulfur_mesh_asset</code>, <code>sulfur_mesh_section</code>,
+<code>sulfur_mesh_batch</code>, <code>sulfur_mesh_build_options</code>, <code>sulfur_mesh_attribute_lengths</code>, <code>sulfur_mesh_quality</code>,
+<code>sulfur_scene_mesh</code>, and <code>sulfur_model_config</code>. This changes their native ABI and
+the ABI of any struct embedding them by value. Rebuild consumers and SDK
+libraries together. Existing function signatures and opaque handles are
+preserved.</p>
+<p>Resolver results may transfer ownership through the existing release
+callback. Borrowed data and locations must remain valid and immutable for
+the document's lifetime. With no release callback, the loader does not
+free the caller's storage. Each accepted external URI is charged once for
+the actual bytes returned. Repeated references borrow that retained copy.
+A cancellation can be observed after the resolver returns even when the
+callback itself blocks.</p>
+<p><code>sulfur_gltf_document_validate</code> reports unsupported required extensions.
+The Phase 1 extension implementation inventory is empty. Undecoded
+extension data remains inspectable where its core representation is safe.
+The adapter covers container, resource, binary layout, hierarchy and selected
+object-schema validation. Static conversion publishes renderable geometry.
+Material and texture conversion, camera and light creation, skinning, morph
+evaluation, and animation playback remain later phases.</p>
+<h2 id="internal-and-file-private-interfaces">Internal and file-private interfaces</h2>
+<table>
+<thead>
+<tr>
+<th>Identifier or group</th>
+<th>Classification and ownership</th>
+<th>Previous location, consumers and contract</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>asset_normalize_path</code>, <code>open_asset</code>, <code>asset_read_file</code>, <code>asset_release_buffer</code></td>
+<td>Internal Asset, <code>asset/filesystem.c</code></td>
+<td>Extracted from inline <code>asset_io_internal.h</code> into one implementation. OBJ, FBX, X3D and glTF reuse the bounded filesystem paths.</td>
+</tr>
+<tr>
+<td><code>asset_relative_path</code>, <code>asset_parent_directory</code>, <code>asset_file_resource</code></td>
+<td>Internal Asset, <code>asset/filesystem.c</code></td>
+<td>New common path derivation, root comparison and owned-read result. Replaces repeated root/prefix logic in OBJ, FBX and glTF. <code>fbx_read</code> retains its format-facing boundary and delegates.</td>
+</tr>
+<tr>
+<td><code>asset_read_le</code>, <code>asset_hex_digit</code></td>
+<td>Internal Asset, <code>asset_io_internal.h</code> and <code>asset/data_uri.c</code></td>
+<td>Replaces Image's local <code>read_le16</code> and <code>read_le32</code> and repeated hexadecimal decoding. Image and glTF consume the shared utilities.</td>
+</tr>
+<tr>
+<td><code>asset_data_uri_decode</code>, <code>asset_data_uri_decode_until</code>, <code>sulfur_data_uri_decode</code></td>
+<td>Internal Asset, <code>asset/data_uri.c</code></td>
+<td>Extracted from Image. <code>sulfur_data_uri_decode</code> keeps the legacy signature and default limit for SVG Graphics. Image uses the allocation-aware path. glTF uses the deadline-aware path.</td>
+</tr>
+<tr>
+<td><code>b64_val</code>, <code>escaped_octet</code>, <code>read_until</code>, <code>valid_location</code></td>
+<td>File-private Asset</td>
+<td><code>b64_val</code> moved from Image. Percent octets, bounded reads and callback location checks are private to the owning implementation.</td>
+</tr>
+<tr>
+<td><code>asset_image_info</code></td>
+<td>Internal Image, <code>image/image.c</code></td>
+<td>Moved from <code>asset_io_internal.h</code>; OBJ, FBX and X3D continue to use Image for RGBA transparency inspection.</td>
+</tr>
+<tr>
+<td><code>asset_resolve</code>, <code>asset_diagnostic</code></td>
+<td>Internal Asset, <code>asset/resource.c</code></td>
+<td>New shared validation and rollback. Replaces duplicated callback dispatch and invalid-resource cleanup in <code>x3d_document_resolve_reference</code>, <code>resolve_runtime_inline</code>, OBJ <code>resolve</code> and <code>fbx_texture_image</code>. Format code retains its original field, line and texture context.</td>
+</tr>
+<tr>
+<td><code>asset_deadline</code>, <code>asset_deadline_start</code>, <code>asset_deadline_check</code>, <code>asset_budget</code>, <code>asset_charge</code></td>
+<td>Internal Asset, <code>asset_io_internal.h</code> and <code>asset/resource.c</code></td>
+<td>Monotonic deadline and cooperative cancellation extracted from X3D <code>composition_status</code>. Reused by X3D and glTF. OBJ shares bounded counter updates. X3D keeps its prototype, Inline and synchronized runtime counters.</td>
+</tr>
+<tr>
+<td><code>gltf_identify_json</code></td>
+<td>Internal Format, <code>gltf/dispatch.h</code> and <code>gltf/gltf.c</code></td>
+<td>Validated JSON identification for format dispatch. The model adapter never includes a cgltf header.</td>
+</tr>
+<tr>
+<td><code>gltf_failure</code>, <code>gltf_checkpoint</code>, <code>gltf_load_buffers</code>, <code>gltf_validate_structure</code>, <code>gltf_validate_layout</code>, <code>gltf_validate_values</code>, <code>gltf_component</code>, <code>gltf_inspect</code>, <code>gltf_json_valid</code>, <code>gltf_buffer</code></td>
+<td>Internal glTF, <code>gltf/gltf_internal.h</code></td>
+<td>New cross-file adapter interfaces. Ownership stays private to Format.</td>
+</tr>
+<tr>
+<td><code>container</code>, <code>parser_allocate</code>, <code>parser_free</code>, <code>parse_json</code>, <code>layout_for</code>, <code>range_fits</code>, <code>read_values</code>, <code>external_buffer</code>, <code>embedded_buffer</code>, <code>validate_graph</code></td>
+<td>File-private glTF</td>
+<td>Container scanning, parser allocation, typed layout, and safe loading and validation. No public representation depends on cgltf.</td>
+</tr>
+<tr>
+<td><code>cgltf_parse</code>, <code>cgltf_validate</code>, <code>cgltf_free</code>, <code>cgltf_component_size</code>, <code>cgltf_num_components</code></td>
+<td>Private third-party dependency</td>
+<td>Reused, pinned at <a href="https://github.com/jkuhlmann/cgltf/tree/v1.15">cgltf v1.15</a>. The local patch validates integer syntax and target values, handles JSON escapes and final matrix padding, and allows bounded Sulfur hierarchy validation. Sulfur supplies buffer storage and uses cgltf validation before assigning binary data.</td>
+</tr>
+<tr>
+<td><code>sulfur_http_resolve_url</code></td>
+<td>Public Networking, <code>network.h</code> and <code>src/network/http.c</code></td>
+<td>Unchanged. Host HTTP resolvers can reuse it under their redirect and host policies. Format and Asset have no Networking dependency.</td>
+</tr>
+</tbody>
+</table>
+<table>
+<thead>
+<tr>
+<th>Interface or implementation</th>
+<th>Owner</th>
+<th>Changes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Allocation, metadata, mesh index and section copies</td>
+<td>Mesh, <code>storage.c</code></td>
+<td>Moved allocation and destruction from the builder.</td>
+</tr>
+<tr>
+<td><code>temp_acquire</code>, <code>mesh_work</code>, <code>grow_array</code>, <code>valid_build_options</code>, <code>builder_section</code></td>
+<td>Mesh, <code>builder.c</code></td>
+<td>Shared construction accounting and integrated source section and stream registration.</td>
+</tr>
+<tr>
+<td><code>validate_attribute</code>, <code>read_attribute</code>, <code>read_corner</code>, <code>size_topology</code>, <code>add_primitive</code>, <code>emit_batch</code></td>
+<td>Mesh, <code>topology.c</code></td>
+<td>Moved existing topology and attribute sampling.</td>
+</tr>
+<tr>
+<td><code>add_vertex</code>, <code>fill_table</code>, <code>vertex_hash</code>, <code>dedup_equal</code>, <code>mesh_builder_free_vertices</code></td>
+<td>Mesh, <code>deduplication.c</code></td>
+<td>Moved hashing and welding. Extra attributes participate in vertex equality.</td>
+</tr>
+<tr>
+<td><code>mesh_builder_register_sets</code>, <code>mesh_builder_store_sets</code>, <code>mesh_copy_sets</code>, <code>mesh_validate_sets</code>, <code>mesh_set_data_size</code>, <code>mesh_free_sets</code>, <code>mesh_attribute_compare</code></td>
+<td>Mesh, <code>attributes.c</code></td>
+<td>Named streams, source mappings, and memory accounting.</td>
+</tr>
+<tr>
+<td><code>remapped_data</code>, <code>take_vertex_data</code>, <code>apply_vertex_map</code>, <code>generate_mesh_normals</code>, <code>compare_packed_position</code></td>
+<td>Mesh, <code>editing.c</code>, <code>normals.c</code>, <code>rebase.c</code></td>
+<td>Moved shared editing, normals, and rebasing.</td>
+</tr>
+<tr>
+<td><code>primitive_batch</code>, <code>generate_tangents</code>, <code>gltf_node_transform</code>, <code>add_mesh</code>, <code>release_mesh</code>, <code>validate_graph</code></td>
+<td>Format, <code>gltf</code></td>
+<td>Decode all supported sets, convert the selected hierarchy, and own each converted mesh once.</td>
+</tr>
+<tr>
+<td><code>obj_scene</code>, <code>release_obj</code>, <code>fbx_convert_mesh</code></td>
+<td>Format</td>
+<td>OBJ uses native scene publication. FBX keeps its existing hierarchy and deformation paths and retains named UV sets and source value indices.</td>
+</tr>
+<tr>
+<td><code>default_polygon_texcoords</code>, <code>recover_polygon_faces</code>, <code>additional_texcoords</code></td>
+<td>Format, X3D</td>
+<td>Delegates projection to Math and compaction to Mesh. Retains X3D policy and diagnoses unsupported coordinate generators.</td>
+</tr>
+<tr>
+<td><code>sulfur_scene_instance_replace_mesh_geometry</code>, <code>graphics_geometry_create</code></td>
+<td>Scene and Graphics</td>
+<td>Carries additional streams on replacement and supplies a GPU normal placeholder for mixed unlit topology.</td>
+</tr>
+<tr>
+<td><code>discover_python_home</code>, <code>python_platlibdir</code>, <code>java_runtime_image</code>, <code>launch_worker</code>, <code>external_runtime</code></td>
+<td>Embed and SDK tooling</td>
+<td>Resolves external runtimes and records ABI metadata. Removes SDK runtime staging groups and <code>relocate_python_runtime</code>.</td>
+</tr>
+</tbody>
+</table>
+<p>The adapted image, OBJ, FBX, and X3D paths have dedicated regression
+tests. Public signatures for those formats are unchanged by this phase.
+The legacy SVG binary-URI helper is an internal interface and retains its
+calling convention.</p>
+<h2 id="source-sizes">Source sizes</h2>
+<p>The first two tables record the Phase 1 baseline. Current Scene and Mesh
+source sizes follow.</p>
+<table>
+<thead>
+<tr>
+<th>Existing source</th>
+<th style="text-align: right;">Before</th>
+<th style="text-align: right;">After</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>src/format/asset_io_internal.h</code></td>
+<td style="text-align: right;">75</td>
+<td style="text-align: right;">75</td>
+</tr>
+<tr>
+<td><code>src/format/image/image.c</code></td>
+<td style="text-align: right;">1,574</td>
+<td style="text-align: right;">1,408</td>
+</tr>
+<tr>
+<td><code>src/format/image/image_internal.h</code></td>
+<td style="text-align: right;">33</td>
+<td style="text-align: right;">33</td>
+</tr>
+<tr>
+<td><code>src/format/obj/obj.c</code></td>
+<td style="text-align: right;">1,852</td>
+<td style="text-align: right;">1,850</td>
+</tr>
+<tr>
+<td><code>src/format/fbx/fbx.c</code></td>
+<td style="text-align: right;">543</td>
+<td style="text-align: right;">539</td>
+</tr>
+<tr>
+<td><code>src/format/fbx/material.c</code></td>
+<td style="text-align: right;">253</td>
+<td style="text-align: right;">253</td>
+</tr>
+<tr>
+<td><code>src/format/x3d/document.c</code></td>
+<td style="text-align: right;">2,181</td>
+<td style="text-align: right;">2,172</td>
+</tr>
+<tr>
+<td><code>src/format/x3d/x3d.c</code></td>
+<td style="text-align: right;">14,902</td>
+<td style="text-align: right;">14,895</td>
+</tr>
+<tr>
+<td><code>src/format/svg/graphics_svg.c</code></td>
+<td style="text-align: right;">3,420</td>
+<td style="text-align: right;">3,421</td>
+</tr>
+<tr>
+<td><code>src/format/model.c</code></td>
+<td style="text-align: right;">281</td>
+<td style="text-align: right;">228</td>
+</tr>
+</tbody>
+</table>
+<table>
+<thead>
+<tr>
+<th>New source or header</th>
+<th style="text-align: right;">Lines</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>src/format/asset/data_uri.c</code></td>
+<td style="text-align: right;">232</td>
+</tr>
+<tr>
+<td><code>src/format/asset/filesystem.c</code></td>
+<td style="text-align: right;">196</td>
+</tr>
+<tr>
+<td><code>src/format/asset/resource.c</code></td>
+<td style="text-align: right;">142</td>
+</tr>
+<tr>
+<td><code>include/sulfur/format/gltf.h</code></td>
+<td style="text-align: right;">179</td>
+</tr>
+<tr>
+<td><code>src/format/gltf/accessor.c</code></td>
+<td style="text-align: right;">431</td>
+</tr>
+<tr>
+<td><code>src/format/gltf/buffer.c</code></td>
+<td style="text-align: right;">294</td>
+</tr>
+<tr>
+<td><code>src/format/gltf/dispatch.h</code></td>
+<td style="text-align: right;">9</td>
+</tr>
+<tr>
+<td><code>src/format/gltf/gltf.c</code></td>
+<td style="text-align: right;">394</td>
+</tr>
+<tr>
+<td><code>src/format/gltf/gltf_internal.h</code></td>
+<td style="text-align: right;">41</td>
+</tr>
+<tr>
+<td><code>src/format/gltf/inspect.c</code></td>
+<td style="text-align: right;">257</td>
+</tr>
+<tr>
+<td><code>src/format/gltf/json.c</code></td>
+<td style="text-align: right;">200</td>
+</tr>
+<tr>
+<td><code>src/format/gltf/validation.c</code></td>
+<td style="text-align: right;">130</td>
+</tr>
+<tr>
+<td><code>tests/unit/format/gltf_test.c</code></td>
+<td style="text-align: right;">429</td>
+</tr>
+<tr>
+<td><code>tests/integration/format/gltf_distribution_test.c</code></td>
+<td style="text-align: right;">78</td>
+</tr>
+</tbody>
+</table>
+<h3 id="scene-and-mesh-work-package">Scene and mesh work package</h3>
+<table>
+<thead>
+<tr>
+<th>Source</th>
+<th style="text-align: right;">Physical lines</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>src/format/gltf/scene.c</code></td>
+<td style="text-align: right;">365</td>
+</tr>
+<tr>
+<td><code>src/format/gltf/mesh.c</code></td>
+<td style="text-align: right;">371</td>
+</tr>
+<tr>
+<td><code>src/format/gltf/validation.c</code></td>
+<td style="text-align: right;">162</td>
+</tr>
+<tr>
+<td><code>src/format/model.c</code></td>
+<td style="text-align: right;">281</td>
+</tr>
+<tr>
+<td><code>tests/unit/format/gltf_test.c</code></td>
+<td style="text-align: right;">678</td>
+</tr>
+<tr>
+<td><code>tests/integration/format/gltf_distribution_test.c</code></td>
+<td style="text-align: right;">178</td>
+</tr>
+<tr>
+<td><code>src/math/geometry/mesh.c</code></td>
+<td style="text-align: right;">834</td>
+</tr>
+<tr>
+<td><code>src/math/geometry/normals.c</code></td>
+<td style="text-align: right;">309</td>
+</tr>
+<tr>
+<td><code>src/math/geometry/tangents.c</code></td>
+<td style="text-align: right;">236</td>
+</tr>
+<tr>
+<td><code>src/mesh/attributes.c</code></td>
+<td style="text-align: right;">308</td>
+</tr>
+<tr>
+<td><code>src/mesh/builder.c</code></td>
+<td style="text-align: right;">382</td>
+</tr>
+<tr>
+<td><code>src/mesh/deduplication.c</code></td>
+<td style="text-align: right;">368</td>
+</tr>
+<tr>
+<td><code>src/mesh/editing.c</code></td>
+<td style="text-align: right;">361</td>
+</tr>
+<tr>
+<td><code>src/mesh/mesh_internal.h</code></td>
+<td style="text-align: right;">261</td>
+</tr>
+<tr>
+<td><code>src/mesh/normals.c</code></td>
+<td style="text-align: right;">221</td>
+</tr>
+<tr>
+<td><code>src/mesh/rebase.c</code></td>
+<td style="text-align: right;">116</td>
+</tr>
+<tr>
+<td><code>src/mesh/storage.c</code></td>
+<td style="text-align: right;">405</td>
+</tr>
+<tr>
+<td><code>src/mesh/tangents.c</code></td>
+<td style="text-align: right;">201</td>
+</tr>
+<tr>
+<td><code>src/mesh/topology.c</code></td>
+<td style="text-align: right;">461</td>
+</tr>
+<tr>
+<td><code>src/mesh/validation.c</code></td>
+<td style="text-align: right;">437</td>
+</tr>
+</tbody>
+</table>
+<h2 id="build-and-distribution">Build and distribution</h2>
+<p><code>//:sulfur-format-model</code> and <code>//:libsulfur_format_model_shared</code> build the
+model format archive and shared object. The <code>sulfur-format-model</code> pkg-config
+package brings in Scene for mesh construction and the image decoders for
+textures. Use <code>sulfur-scene</code> for native mesh construction.</p>
+<h3 id="building-geometry-from-a-gltf-or-glb-document">Building geometry from a glTF or GLB document</h3>
+<p><code>sulfur_gltf_build_mesh</code> converts one authored mesh into an owned <code>sulfur_mesh</code>.
+The mesh can outlive its document and uses the standard <code>sulfur_mesh_view</code>,
+<code>sulfur_mesh_get_mappings</code>, and <code>sulfur_mesh_destroy</code> APIs. Each authored
+primitive has a section. Its index is the section identity and source batch.
+Attribute origins identify accessor elements within a primitive.</p>
+<p>All seven primitive modes support indexed and sequential vertices.
+<code>POSITION</code>, <code>NORMAL</code>, <code>TANGENT</code>, <code>TEXCOORD_n</code> and <code>COLOR_n</code> are decoded with
+normalization, strides, and sparse overrides. The builder retains unreferenced
+authored vertices and per-primitive source associations for skin and morph
+accessors. Missing triangle normals use flat normals. The per-vertex source
+map for set zero is available through <code>sulfur_mesh_get_mappings</code>. Additional
+sets expose their source map directly. Authored tangent handedness is retained
+when normals are authored. Tangent generation for normal-textured primitives selects the
+associated UV set and uses angle-weighted surface tangents. It groups
+edge-connected corners with matching positions, normals, UVs, and orientation,
+then uses shared remapping when one indexed vertex needs multiple frames.
+A differential check against the MikkTSpace reference matched all 36
+corners within 0.00001 for direction and exactly for handedness. The fixtures
+covered welded vertices, mirrored UVs, angle weighting, UV seams, collapsed
+UVs, and degenerate geometry. <a href="https://github.com/mmikk/MikkTSpace/tree/3e895b49d05ea07e4c2133156cfa94369e19e409">MikkTSpace reference</a></p>
+<p>Phase 3 resolves section materials against the shared table while retaining each
+authored mesh, primitive and material index. See the
+<a href="gltf-phase3-api.html">Phase 3 material and texture guide</a>. Geometry origin maps and
+source node IDs link the published resources to document inspection. Scene
+conversion can retain a table of camera and skin indices and animation
+channels for the selected nodes. The common model loader retains this table
+with the Scene, so it remains available after the parsed document is released.
+Subtract one from an authored Scene node ID to recover its zero-based glTF
+node index.</p>
+<h3 id="scene-selection-and-ownership">Scene selection and ownership</h3>
+<p>Pass <code>SULFUR_GLTF_NO_INDEX</code> to <code>sulfur_gltf_build_scene</code> to select the authored
+default scene, with a fallback to the first scene. The common model loaders use
+the same fallback when <code>gltf_scene_selection</code> is zero. Set that field to the
+zero-based scene index plus one to select explicitly. Conversion visits only
+the selected scene's reachable nodes and meshes. Empty scenes publish empty
+native assets. Documents without scenes support inspection and mesh conversion and report
+the absence of a scene when asked to publish one.</p>
+<p>The converter registers each selected mesh once. Scene evaluates world
+transforms from the authored local transforms. Matrix nodes translate
+column-major values into Sulfur's row-major representation. Native scene
+instances retain the Scene and its owned geometry until the final reference
+is destroyed. The scene records glTF's right-handed axes and meters.</p>
+<p>To build and verify the Linux SDK, run <code>./scripts/distribute</code>. Use
+<code>--subsystem format</code> to stage Format and its dependencies. The SDK includes
+the complete public header tree and the cgltf license. See the
+<a href="technical-reference.html#linux-sdk-distribution">distribution instructions</a> for
+external application linking and verification.</p></article></main>
+<footer><div class="wrap footer-grid"><div><a class="wordmark" href="index.html">Sulfur</a>
+<p>C23 · Open source under the MIT license</p></div>
+<nav aria-label="Site directory"><a href="about.html">About</a><a href="capabilities.html">Capabilities</a><a href="getting-started.html">Get started</a><a href="api/index.html">API</a><a href="examples.html">Examples</a><a href="benchmarks.html">Benchmarks</a><a href="architecture.html">Architecture</a><a href="projects.html">Projects</a><a href="downloads.html">Downloads</a><a href="changelog.html">Changelog</a><a href="contributing.html">Contributing</a></nav></div></footer>
+</body></html>

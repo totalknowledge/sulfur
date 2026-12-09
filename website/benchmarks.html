@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Sulfur is a C23 development foundation for native applications.">
+<title>Benchmarks · Sulfur</title>
+<link rel="icon" href="assets/sulfur.png"><link rel="stylesheet" href="assets/site.css">
+</head><body>
+<a class="skip" href="#content">Skip to content</a>
+<header class="masthead"><div class="wrap top">
+<a class="wordmark" href="index.html"><img src="assets/sulfur.png" alt="" width="35" height="35">Sulfur</a>
+<nav aria-label="Main navigation"><a href="capabilities.html">Capabilities</a><a href="getting-started.html">Get started</a><a href="api/index.html">API</a><a href="examples.html">Examples</a><a href="downloads.html">Downloads</a></nav>
+<a class="source-link" href="https://github.com/totalknowledge/sulfur">GitHub <span aria-hidden="true">↗</span></a>
+</div></header>
+<main id="content" class="layout"><article class="prose"><h1 id="benchmarks">Benchmarks</h1>
+<p>The repository benchmarks compare validated workloads across native execution, raw Vulkan, Sulfur Compute and adaptive Sulfur Math. Use optimized mode, preserve the input and precision, and record driver, hardware, thread count and whether the run was warm or cold.</p>
+<div class="codehilite"><pre><span></span><code>bazel<span class="w"> </span>run<span class="w"> </span>--config<span class="o">=</span>release<span class="w"> </span>//benchmarks:benchmark
+</code></pre></div>
+
+<h2 id="published-measurements">Published measurements</h2>
+<p>An existing build-boundary comparison used optimized Clang 21 on a Ryzen 9 3950X with an RTX 3080 Ti and llvmpipe available. The following are historical medians from that machine.</p>
+<table>
+<thead>
+<tr>
+<th>Workload</th>
+<th>Execution path</th>
+<th style="text-align: right;">Median</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>FP64 matrix inversion</td>
+<td>Native single-threaded</td>
+<td style="text-align: right;">1.931 ms</td>
+</tr>
+<tr>
+<td>Dense FP32 matrix multiplication</td>
+<td>Sulfur Math, tiled resident GEMM</td>
+<td style="text-align: right;">0.529 ms</td>
+</tr>
+<tr>
+<td>Conversion of 1,048,576 affine points</td>
+<td>Native multithreaded</td>
+<td style="text-align: right;">1.833 ms</td>
+</tr>
+<tr>
+<td>Same affine workload, with transfers</td>
+<td>Sulfur Math, two Vulkan devices</td>
+<td style="text-align: right;">5.298 ms</td>
+</tr>
+</tbody>
+</table>
+<p>The last workload moved 48 MiB to participating devices. The comparison illustrates why adaptive execution considers transfer and launch costs. <a href="technical-reference.html#build-boundary-benchmark-comparison">Full workload matrix and rerun notes</a></p>
+<h2 id="graphics-and-scene-measurements">Graphics and scene measurements</h2>
+<p>The existing scene benchmark records renderer preparation, stale-cache versus warm behavior, and frame costs in its stated configuration. Treat measurements as workload-specific. <a href="technical-reference.html#release-benchmark-results">Scene renderer benchmark</a> · <a href="technical-reference.html#shared-scene-measurements">Coordinate and hierarchy measurements</a></p>
+<h2 id="reproducing-results">Reproducing results</h2>
+<p>Use the benchmark's verification output and inspect unsupported or skipped backend combinations. Pin the configuration and workload before comparing results. <a href="technical-reference.html#computational-benchmark-suite">Benchmark runner and methodology</a></p></article></main>
+<footer><div class="wrap footer-grid"><div><a class="wordmark" href="index.html">Sulfur</a>
+<p>C23 · Open source under the MIT license</p></div>
+<nav aria-label="Site directory"><a href="about.html">About</a><a href="capabilities.html">Capabilities</a><a href="getting-started.html">Get started</a><a href="api/index.html">API</a><a href="examples.html">Examples</a><a href="benchmarks.html">Benchmarks</a><a href="architecture.html">Architecture</a><a href="projects.html">Projects</a><a href="downloads.html">Downloads</a><a href="changelog.html">Changelog</a><a href="contributing.html">Contributing</a></nav></div></footer>
+</body></html>

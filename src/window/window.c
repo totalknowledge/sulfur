@@ -1952,7 +1952,7 @@ sulfur_status sulfur_pane_render_layout(sulfur_pane *pane, sulfur_graphics_targe
         return SULFUR_STATUS_SUCCESS;
     }
     float previous[4];
-    sulfur_status status = sulfur_graphics_get_clip(target, &previous[0], &previous[1],
+    sulfur_status status = sulfur_graphics_get_clip_mapped(target, &previous[0], &previous[1],
         &previous[2], &previous[3]);
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
@@ -1973,7 +1973,7 @@ sulfur_status sulfur_pane_render_layout(sulfur_pane *pane, sulfur_graphics_targe
             bottom = top;
         }
     }
-    status = sulfur_graphics_set_clip(target, (float)left, (float)top,
+    status = sulfur_graphics_set_clip_mapped(target, (float)left, (float)top,
         (float)fmax(0.0, right - left), (float)fmax(0.0, bottom - top));
     if (status == SULFUR_STATUS_SUCCESS &&
         (pane->has_appearance || (pane->decoration_ops != NULL && pane->decoration_ops->render_background != NULL)) &&
@@ -2026,10 +2026,10 @@ sulfur_status sulfur_pane_render_layout(sulfur_pane *pane, sulfur_graphics_targe
             right = fmin(right, content.x + content.width - offset_x);
             bottom = fmin(bottom, content.y + content.height - offset_y);
         }
-        return sulfur_graphics_set_clip(target, (float)left, (float)top,
+        return sulfur_graphics_set_clip_mapped(target, (float)left, (float)top,
             (float)fmax(0.0, right - left), (float)fmax(0.0, bottom - top));
     }
-    sulfur_status restored = sulfur_graphics_set_clip(target, previous[0], previous[1], previous[2], previous[3]);
+    sulfur_status restored = sulfur_graphics_set_clip_mapped(target, previous[0], previous[1], previous[2], previous[3]);
     return status == SULFUR_STATUS_SUCCESS ? restored : status;
 }
 
@@ -2071,7 +2071,7 @@ static sulfur_status render_pane_decoration(sulfur_pane *pane, sulfur_graphics_t
     sulfur_layout_rect clip = sulfur_pane_decoration_clip(pane);
     float previous[4], pane_clip[4];
     sulfur_mat4f mapping;
-    sulfur_status status = sulfur_graphics_get_clip(target, previous, previous + 1, previous + 2, previous + 3);
+    sulfur_status status = sulfur_graphics_get_clip_mapped(target, previous, previous + 1, previous + 2, previous + 3);
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
@@ -2081,16 +2081,16 @@ static sulfur_status render_pane_decoration(sulfur_pane *pane, sulfur_graphics_t
     }
     memcpy(pane_clip, target->pane_clip, sizeof pane_clip);
     if (target->active_pane != NULL) {
-        target->pane_clip[0] = (float)(clip.x * target->scale);
-        target->pane_clip[1] = (float)(clip.y * target->scale);
-        target->pane_clip[2] = (float)((clip.x + clip.width) * target->scale);
-        target->pane_clip[3] = (float)((clip.y + clip.height) * target->scale);
+        /* The decoration clip is in layout coordinates; the pane clip is in target pixels. */
+        const double x0 = mapping.m[0] * clip.x + mapping.m[3], x1 = mapping.m[0] * (clip.x + clip.width) + mapping.m[3];
+        const double y0 = mapping.m[5] * clip.y + mapping.m[7], y1 = mapping.m[5] * (clip.y + clip.height) + mapping.m[7];
+        target->pane_clip[0] = (float)(fmin(x0, x1) * target->scale);
+        target->pane_clip[1] = (float)(fmin(y0, y1) * target->scale);
+        target->pane_clip[2] = (float)(fmax(x0, x1) * target->scale);
+        target->pane_clip[3] = (float)(fmax(y0, y1) * target->scale);
     }
-    status = sulfur_graphics_set_clip(target, (float)(clip.x - offset_x),
+    status = sulfur_graphics_set_clip_mapped(target, (float)(clip.x - offset_x),
         (float)(clip.y - offset_y), (float)clip.width, (float)clip.height);
-    if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_graphics_set_mapping(target, sulfur_transform_scale_uniform_f32(1.0f));
-    }
     if (status == SULFUR_STATUS_SUCCESS) {
         status = pane->decoration_ops->render(pane->decoration, target, scale, offset_x, offset_y);
     }
@@ -2099,7 +2099,7 @@ static sulfur_status render_pane_decoration(sulfur_pane *pane, sulfur_graphics_t
     if (status == SULFUR_STATUS_SUCCESS) {
         status = restored;
     }
-    restored = sulfur_graphics_set_clip(target, previous[0], previous[1], previous[2], previous[3]);
+    restored = sulfur_graphics_set_clip_mapped(target, previous[0], previous[1], previous[2], previous[3]);
     return status == SULFUR_STATUS_SUCCESS ? restored : status;
 }
 

@@ -579,6 +579,49 @@ sulfur_status sulfur_coordinate_convert_f32(const sulfur_coordinate_system *from
     return sulfur_coordinate_convert_bulk_f32(from, to, input, output, 1U);
 }
 
+sulfur_status sulfur_coordinate_transform_vector_f64(sulfur_mat4d transform, sulfur_coordinate_quantity quantity,
+    sulfur_vec3d vector, sulfur_vec3d *result)
+{
+    const double v[] = {vector.x, vector.y, vector.z};
+    if (result == NULL || !finite_values(v, 3U) || !finite_values(transform.m, 16U) ||
+        quantity < SULFUR_COORDINATE_DISPLACEMENT || quantity > SULFUR_COORDINATE_TORQUE) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const sulfur_mat3d linear = {{transform.m[0], transform.m[1], transform.m[2], transform.m[4], transform.m[5],
+        transform.m[6], transform.m[8], transform.m[9], transform.m[10]}};
+    const double determinant = sulfur_mat3d_determinant(linear);
+    sulfur_mat3d inverse;
+    if (!isfinite(determinant) || determinant == 0. || sulfur_mat3d_inverse(linear, &inverse) != SULFUR_STATUS_SUCCESS) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    sulfur_vec3d value;
+    switch (quantity) {
+    case SULFUR_COORDINATE_NORMAL:
+        return sulfur_vec3d_normalize(sulfur_mat3d_mul_vec(sulfur_mat3d_transpose(inverse), vector), result);
+    case SULFUR_COORDINATE_DIRECTION:
+        return sulfur_vec3d_normalize(sulfur_mat3d_mul_vec(linear, vector), result);
+    case SULFUR_COORDINATE_ANGULAR_VELOCITY:
+    case SULFUR_COORDINATE_TORQUE: {
+        /* Axial vectors follow the cofactor matrix, so a reflection reverses their sense. An angular
+           velocity keeps its magnitude under a uniform change of length units; a torque, the product
+           of a lever arm and a force, scales with both. */
+        const double scale = quantity == SULFUR_COORDINATE_TORQUE ? 1. : cbrt(fabs(determinant));
+        value = sulfur_mat3d_mul_vec(sulfur_mat3d_transpose(inverse), vector);
+        value = sulfur_vec3d_scale(value, determinant / (scale * scale));
+        break;
+    }
+    default:
+        value = sulfur_mat3d_mul_vec(linear, vector);
+        break;
+    }
+    const double values[] = {value.x, value.y, value.z};
+    if (!finite_values(values, 3U)) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    *result = value;
+    return SULFUR_STATUS_SUCCESS;
+}
+
 sulfur_status sulfur_coordinate_vector_f64(const sulfur_coordinate_system *system, sulfur_vec3d point,
     sulfur_coordinate_quantity quantity, sulfur_vec3d native, sulfur_vec3d *cartesian)
 {

@@ -280,7 +280,7 @@ sulfur_status sulfur_ui_render_control_offset(sulfur_ui_control *control, sulfur
         return control->ops->render(control, target, scale);
     }
     float old[4];
-    sulfur_status status = sulfur_graphics_get_clip(target, old, old + 1, old + 2, old + 3);
+    sulfur_status status = sulfur_graphics_get_clip_mapped(target, old, old + 1, old + 2, old + 3);
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
@@ -294,7 +294,7 @@ sulfur_status sulfur_ui_render_control_offset(sulfur_ui_control *control, sulfur
         if (right <= left || bottom <= top) {
             return SULFUR_STATUS_SUCCESS;
         }
-        status = sulfur_graphics_set_clip(target, (float)left, (float)top, (float)(right - left),
+        status = sulfur_graphics_set_clip_mapped(target, (float)left, (float)top, (float)(right - left),
             (float)(bottom - top));
     }
     sulfur_ui_rect bounds = control->bounds;
@@ -321,7 +321,7 @@ sulfur_status sulfur_ui_render_control_offset(sulfur_ui_control *control, sulfur
                 (float)side.width, (float)side.height, control->layout_border_color);
         }
     }
-    sulfur_status restored = sulfur_graphics_set_clip(target, old[0], old[1], old[2], old[3]);
+    sulfur_status restored = sulfur_graphics_set_clip_mapped(target, old[0], old[1], old[2], old[3]);
     return status == SULFUR_STATUS_SUCCESS ? restored : status;
 }
 
@@ -1000,16 +1000,18 @@ static sulfur_status draw_texture(sulfur_ui_context *context,
     if (width <= 0.0 || height <= 0.0) return SULFUR_STATUS_SUCCESS;
     sulfur_status status = ensure_quad(context);
     if (status != SULFUR_STATUS_SUCCESS) return status;
-    sulfur_mat4f mapping = sulfur_transform_compose_f32(
+    sulfur_mat4f previous;
+    status = sulfur_graphics_get_mapping(target, &previous);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    sulfur_mat4f mapping = sulfur_transform_compose_f32(previous, sulfur_transform_compose_f32(
         sulfur_transform_translation_f32((sulfur_vec3f){(float)x, (float)y, 0.0f}),
-        sulfur_transform_scale_f32((sulfur_vec3f){(float)width, (float)height, 1.0f}));
+        sulfur_transform_scale_f32((sulfur_vec3f){(float)width, (float)height, 1.0f})));
     status = sulfur_graphics_set_mapping(target, mapping);
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_graphics_draw_textured(target, context->quad, texture,
             region, filter, tint);
     }
-    sulfur_status restore = sulfur_graphics_set_mapping(target,
-        sulfur_transform_scale_uniform_f32(1.0f));
+    sulfur_status restore = sulfur_graphics_set_mapping(target, previous);
     return status == SULFUR_STATUS_SUCCESS ? restore : status;
 }
 
@@ -1539,7 +1541,7 @@ sulfur_status sulfur_ui_content_draw(sulfur_ui_control *control, sulfur_ui_conte
         }
     }
     float previous[4];
-    status = sulfur_graphics_get_clip(target, &previous[0], &previous[1], &previous[2], &previous[3]);
+    status = sulfur_graphics_get_clip_mapped(target, &previous[0], &previous[1], &previous[2], &previous[3]);
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
@@ -1550,7 +1552,7 @@ sulfur_status sulfur_ui_content_draw(sulfur_ui_control *control, sulfur_ui_conte
     if (right <= left || bottom <= top) {
         return SULFUR_STATUS_SUCCESS;
     }
-    status = sulfur_graphics_set_clip(target, left, top, right - left, bottom - top);
+    status = sulfur_graphics_set_clip_mapped(target, left, top, right - left, bottom - top);
     if (status == SULFUR_STATUS_SUCCESS && size.has_image) {
         sulfur_graphics_texture *texture = NULL;
         sulfur_graphics_image_region region = {0};
@@ -1576,7 +1578,7 @@ sulfur_status sulfur_ui_content_draw(sulfur_ui_control *control, sulfur_ui_conte
                 (float)text_x, baseline, (float)values->font_size, max_width,
                 SULFUR_GRAPHICS_TEXT_LEFT, color);
     }
-    sulfur_status restored = sulfur_graphics_set_clip(target,
+    sulfur_status restored = sulfur_graphics_set_clip_mapped(target,
         previous[0], previous[1], previous[2], previous[3]);
     return status == SULFUR_STATUS_SUCCESS ? restored : status;
 }

@@ -1196,6 +1196,7 @@ static void xdg_surface_configure_event(void *data, struct xdg_surface *xdg_surf
                 native->configured = true;
                 return;
             }
+            wl_subsurface_set_desync(native->content_subsurface);
             native->presentation_status = create_graphics_surface(
                 context, native->content_surface, &native->vulkan_content_surface,
                 &native->graphics_content_target);
@@ -1279,6 +1280,7 @@ static void xdg_surface_configure_event(void *data, struct xdg_surface *xdg_surf
             ? SULFUR_WINDOW_DECORATION_AUTO : SULFUR_WINDOW_DECORATION_SULFUR;
     }
     window->confirmed.minimized = native->pending_suspended;
+    native->decoration_rendered = false;
     bool size_changed = previous_width != window->confirmed.logical_width ||
         previous_height != window->confirmed.logical_height;
     if (!native->custom_content && window->confirmed.visible && !window->confirmed.minimized && (size_changed ||
@@ -3157,8 +3159,21 @@ sulfur_status sulfur_window_frame_present(sulfur_window *window, bool *presented
         wl_surface_set_buffer_scale(surface,
                                     (int32_t)window->confirmed.display_scale);
     }
+    bool synchronized = native->content_subsurface != NULL && !native->decoration_rendered;
+    if (synchronized) {
+        wl_subsurface_set_sync(native->content_subsurface);
+    }
     bool content_presented;
     sulfur_status status = sulfur_graphics_present_result(target, &content_presented);
+    if (content_presented && synchronized) {
+        sulfur_status decoration = redraw_decoration(window);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = decoration;
+        }
+    }
+    if (synchronized) {
+        wl_subsurface_set_desync(native->content_subsurface);
+    }
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
@@ -3177,16 +3192,6 @@ sulfur_status sulfur_window_frame_present(sulfur_window *window, bool *presented
     }
     native->content_rendered = true;
     native->libdecor_waiting_for_content = false;
-    if (native->content_surface != NULL) {
-        if (!native->decoration_rendered) {
-            status = redraw_decoration(window);
-            if (status != SULFUR_STATUS_SUCCESS) {
-                return status;
-            }
-        } else {
-            wl_surface_commit(native->surface);
-        }
-    }
     status = flush_window(window);
     if (status == SULFUR_STATUS_SUCCESS) {
         *presented = native->content_surface == NULL || native->decoration_rendered;

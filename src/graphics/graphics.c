@@ -7155,6 +7155,54 @@ sulfur_status sulfur_graphics_get_clip(const sulfur_graphics_target *target,
     return SULFUR_STATUS_SUCCESS;
 }
 
+/* Clip rectangles in geometry coordinates under an axis-aligned mapping, which scales and
+   translates each axis independently. */
+static bool axis_aligned_mapping(const sulfur_mat4f *mapping)
+{
+    return mapping->m[1] == 0.0f && mapping->m[4] == 0.0f && mapping->m[0] != 0.0f && mapping->m[5] != 0.0f &&
+        isfinite(mapping->m[0]) && isfinite(mapping->m[5]);
+}
+
+sulfur_status sulfur_graphics_set_clip_mapped(sulfur_graphics_target *target,
+                                              float x, float y, float width, float height)
+{
+    if (target == NULL || !isfinite(x) || !isfinite(y) || !isfinite(width) || !isfinite(height) ||
+        width < 0.0f || height < 0.0f) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const sulfur_mat4f *m = &target->mapping;
+    if (!axis_aligned_mapping(m)) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    float x0 = m->m[0] * x + m->m[3], x1 = m->m[0] * (x + width) + m->m[3];
+    float y0 = m->m[5] * y + m->m[7], y1 = m->m[5] * (y + height) + m->m[7];
+    return sulfur_graphics_set_clip(target, fminf(x0, x1), fminf(y0, y1), fabsf(x1 - x0), fabsf(y1 - y0));
+}
+
+sulfur_status sulfur_graphics_get_clip_mapped(const sulfur_graphics_target *target,
+                                              float *x, float *y, float *width, float *height)
+{
+    if (x == NULL || y == NULL || width == NULL || height == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    float px, py, pw, ph;
+    sulfur_status status = sulfur_graphics_get_clip(target, &px, &py, &pw, &ph);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    const sulfur_mat4f *m = &target->mapping;
+    if (!axis_aligned_mapping(m)) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    float x0 = (px - m->m[3]) / m->m[0], x1 = (px + pw - m->m[3]) / m->m[0];
+    float y0 = (py - m->m[7]) / m->m[5], y1 = (py + ph - m->m[7]) / m->m[5];
+    *x = fminf(x0, x1);
+    *y = fminf(y0, y1);
+    *width = fabsf(x1 - x0);
+    *height = fabsf(y1 - y0);
+    return SULFUR_STATUS_SUCCESS;
+}
+
 static sulfur_status graphics_add_aux(sulfur_graphics_target *target,
                                       struct sulfur_graphics_aux_vec4 value,
                                       uint8_t tag)
@@ -7306,6 +7354,26 @@ static sulfur_status graphics_shape_ex(sulfur_graphics_target *target, uint32_t 
         color.blue < 0.0f || color.blue > 1.0f ||
         color.alpha < 0.0f || color.alpha > 1.0f) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    /* Shapes follow an axis-aligned mapping, as paths, text and images do. */
+    const sulfur_mat4f *m = &target->mapping;
+    if (m->m[1] == 0.0f && m->m[4] == 0.0f && m->m[0] != 0.0f && m->m[5] != 0.0f &&
+        (m->m[0] != 1.0f || m->m[5] != 1.0f || m->m[3] != 0.0f || m->m[7] != 0.0f)) {
+        if (kind == 2U) {
+            a = m->m[0] * a + m->m[3];
+            c = m->m[0] * c + m->m[3];
+            b = m->m[5] * b + m->m[7];
+            d = m->m[5] * d + m->m[7];
+            detail *= sqrtf(fabsf(m->m[0] * m->m[5]));
+        } else {
+            const float x0 = m->m[0] * a + m->m[3], x1 = m->m[0] * (a + c) + m->m[3];
+            const float y0 = m->m[5] * b + m->m[7], y1 = m->m[5] * (b + d) + m->m[7];
+            a = fminf(x0, x1);
+            b = fminf(y0, y1);
+            c = fabsf(x1 - x0);
+            d = fabsf(y1 - y0);
+            detail *= fminf(fabsf(m->m[0]), fabsf(m->m[5]));
+        }
     }
     float scale = (float)target->scale;
     struct sulfur_graphics_primitive primitive = {

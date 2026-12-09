@@ -739,6 +739,70 @@ static void test_static_label(void **state)
     assert_ptr_equal(hit, sulfur_ui_button_control(test->first));
 }
 
+static void expect_presentation(fixture *test, sulfur_ui_scale_mode mode, double width, double height,
+    double scale_x, double scale_y, double offset_x, double offset_y)
+{
+    sulfur_ui_presentation presentation;
+    assert_int_equal(sulfur_ui_set_scaling(test->ui, &(sulfur_ui_scaling){300.0, 200.0, mode}),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_get_presentation(test->ui, &presentation), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(presentation.logical_width, width, 1e-9);
+    assert_float_equal(presentation.logical_height, height, 1e-9);
+    assert_float_equal(presentation.scale_x, scale_x, 1e-9);
+    assert_float_equal(presentation.scale_y, scale_y, 1e-9);
+    assert_float_equal(presentation.offset_x, offset_x, 1e-9);
+    assert_float_equal(presentation.offset_y, offset_y, 1e-9);
+}
+
+static void test_logical_scaling(void **state)
+{
+    fixture *test = *state;
+    /* A 300x200 interface presented in a 600x300 region at (50, 40). */
+    assert_int_equal(sulfur_ui_set_region(test->ui, 0U, 50.0, 40.0, 600.0, 300.0), SULFUR_STATUS_SUCCESS);
+    expect_presentation(test, SULFUR_UI_SCALE_FIXED, 300, 200, 1, 1, 150, 50);
+    expect_presentation(test, SULFUR_UI_SCALE_STRETCH, 300, 200, 2, 1.5, 0, 0);
+    expect_presentation(test, SULFUR_UI_SCALE_FILL, 300, 200, 2, 2, 0, -50);
+    expect_presentation(test, SULFUR_UI_SCALE_WIDTH, 300, 150, 2, 2, 0, 0);
+    expect_presentation(test, SULFUR_UI_SCALE_HEIGHT, 400, 200, 1.5, 1.5, 0, 0);
+    expect_presentation(test, SULFUR_UI_SCALE_FIT, 300, 200, 1.5, 1.5, 75, 0);
+    assert_int_equal(sulfur_ui_set_scaling(test->ui, &(sulfur_ui_scaling){0.0, 200.0, SULFUR_UI_SCALE_FIT}),
+        SULFUR_STATUS_INVALID_ARGUMENT);
+
+    /* Logical (20, 20) is presented at window (50 + 75 + 30, 40 + 30); the second button's logical
+       (130, 20) is at (320, 70). Hit testing, capture and activation all happen in logical space. */
+    double x, y;
+    assert_int_equal(sulfur_ui_to_logical(test->ui, 155.0, 70.0, &x, &y), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(x, 20.0, 1e-9);
+    assert_float_equal(y, 20.0, 1e-9);
+    input(test, SULFUR_INPUT_POINTER_MOVED, 0U, 155.0, 70.0, 0U);
+    input(test, SULFUR_INPUT_BUTTON_PRESSED, 272U, 155.0, 70.0, 0U);
+    sulfur_ui_button_state current = {0};
+    assert_int_equal(sulfur_ui_button_get_state(test->first, &current), SULFUR_STATUS_SUCCESS);
+    assert_true(current.hovered && current.pressed && current.armed);
+    /* Unscaled, window x = 155 would be logical 105, inside the first button; scaled, 320 is the second. */
+    input(test, SULFUR_INPUT_POINTER_MOVED, 0U, 320.0, 70.0, 0U);
+    assert_int_equal(sulfur_ui_button_get_state(test->first, &current), SULFUR_STATUS_SUCCESS);
+    assert_false(current.armed);
+    input(test, SULFUR_INPUT_POINTER_MOVED, 0U, 155.0, 70.0, 0U);
+    input(test, SULFUR_INPUT_BUTTON_RELEASED, 272U, 155.0, 70.0, 0U);
+    dispatch(test);
+    assert_int_equal(count_kind(test, SULFUR_UI_ACTIVATED), 1U);
+    input(test, SULFUR_INPUT_POINTER_MOVED, 0U, 320.0, 70.0, 0U);
+    assert_int_equal(sulfur_ui_button_get_state(test->second, &current), SULFUR_STATUS_SUCCESS);
+    assert_true(current.hovered);
+    /* The letterbox lies outside the interface. */
+    input(test, SULFUR_INPUT_POINTER_MOVED, 0U, 100.0, 70.0, 0U);
+    assert_int_equal(sulfur_ui_button_get_state(test->first, &current), SULFUR_STATUS_SUCCESS);
+    assert_false(current.hovered);
+
+    /* Removing the scaling returns to the presentation size. */
+    sulfur_ui_presentation presentation;
+    assert_int_equal(sulfur_ui_set_scaling(test->ui, NULL), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_get_presentation(test->ui, &presentation), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(presentation.logical_width, 600.0, 0.0);
+    assert_float_equal(presentation.scale_x, 1.0, 0.0);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -759,6 +823,7 @@ int main(void)
         cmocka_unit_test_setup_teardown(test_focus_loss_cancels_press, setup, teardown),
         cmocka_unit_test_setup_teardown(test_pointer_departure_cancels_capture, setup, teardown),
         cmocka_unit_test_setup_teardown(test_style_resolution, setup, teardown),
+        cmocka_unit_test_setup_teardown(test_logical_scaling, setup, teardown),
         cmocka_unit_test(test_explicit_repeat),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);

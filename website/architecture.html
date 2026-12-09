@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Sulfur is a C23 development foundation for native applications.">
+<title>Architecture · Sulfur</title>
+<link rel="icon" href="assets/sulfur.png"><link rel="stylesheet" href="assets/site.css">
+</head><body>
+<a class="skip" href="#content">Skip to content</a>
+<header class="masthead"><div class="wrap top">
+<a class="wordmark" href="index.html"><img src="assets/sulfur.png" alt="" width="35" height="35">Sulfur</a>
+<nav aria-label="Main navigation"><a href="capabilities.html">Capabilities</a><a href="getting-started.html">Get started</a><a href="api/index.html">API</a><a href="examples.html">Examples</a><a href="downloads.html">Downloads</a></nav>
+<a class="source-link" href="https://github.com/totalknowledge/sulfur">GitHub <span aria-hidden="true">↗</span></a>
+</div></header>
+<main id="content" class="layout with-toc"><aside aria-label="On this page"><div class="toc">
+<ul>
+<li><a href="#architecture-and-modularity">Architecture and modularity</a><ul>
+<li><a href="#foundational-ownership">Foundational ownership</a></li>
+<li><a href="#select-packages-for-your-application">Select packages for your application</a></li>
+<li><a href="#execution-capabilities">Execution capabilities</a></li>
+<li><a href="#how-a-resource-reaches-an-application">How a resource reaches an application</a></li>
+</ul>
+</li>
+</ul>
+</div>
+</aside><article class="prose"><h1 id="architecture-and-modularity">Architecture and modularity</h1>
+<p>Sulfur's foundational libraries expose reusable operations. Adapters translate formats, codecs, languages and platform services into common representations. The build or installed SDK determines adapter availability. The application works with capabilities and operational requirements.</p>
+<h2 id="foundational-ownership">Foundational ownership</h2>
+<table>
+<thead>
+<tr>
+<th>Owner</th>
+<th>Responsibility</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Math and Mesh</td>
+<td>Numerical and geometric algorithms, plus reusable mesh data and topology</td>
+</tr>
+<tr>
+<td>Scene and Animation</td>
+<td>Definitions, occurrences, spatial state, clips and evaluation</td>
+</tr>
+<tr>
+<td>Device, Memory, Compute and Scheduler</td>
+<td>Logical devices, resource placement, dispatch and workload distribution</td>
+</tr>
+<tr>
+<td>Graphics</td>
+<td>Vulkan targets, draw operations, shaders and synchronization</td>
+</tr>
+<tr>
+<td>Assets and Formats</td>
+<td>Resource identity and retrieval, format identification and adapter dispatch</td>
+</tr>
+<tr>
+<td>Audio, Video and Embed</td>
+<td>Media processing and playback, common scripting contexts and bindings</td>
+</tr>
+<tr>
+<td>Event, Input and Runtime</td>
+<td>Event delivery, user input and optional application lifecycle</td>
+</tr>
+</tbody>
+</table>
+<p>Read the <a href="technical-reference.html#architectural-contract">full architectural contract</a> for requirements on public interfaces and dependency boundaries.</p>
+<h2 id="select-packages-for-your-application">Select packages for your application</h2>
+<table>
+<thead>
+<tr>
+<th>Application</th>
+<th>Start with</th>
+<th>Add when needed</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Headless scientific computation</td>
+<td><code>sulfur-math</code></td>
+<td><code>sulfur-compute</code> for adaptive Math, custom SPIR-V or Scheduler</td>
+</tr>
+<tr>
+<td>Desktop application</td>
+<td><code>sulfur-graphics</code>, <code>sulfur-window</code></td>
+<td><code>sulfur-ui</code> for controls, <code>sulfur-graphics-svg</code> for visual resources</td>
+</tr>
+<tr>
+<td>Offscreen UI or virtual panes</td>
+<td><code>sulfur-pane</code></td>
+<td><code>sulfur-ui</code> for controls</td>
+</tr>
+<tr>
+<td>Scene or mesh processing</td>
+<td><code>sulfur-scene</code></td>
+<td><code>sulfur-format-scene</code> for import, <code>sulfur-format-x3d</code> for X3D</td>
+</tr>
+<tr>
+<td>Media processing</td>
+<td><code>sulfur-audio</code> or <code>sulfur-video</code></td>
+<td><code>sulfur-format-audio</code>, <code>sulfur-format-video</code>, and platform or rendering companions as needed</td>
+</tr>
+<tr>
+<td>Full graphics application</td>
+<td><code>sulfur-graphics</code></td>
+<td>Scene documents, native windows and individual Graphics bridges</td>
+</tr>
+<tr>
+<td>Scripting host</td>
+<td><code>sulfur-embed</code></td>
+<td>The language companion and compatible runtime</td>
+</tr>
+</tbody>
+</table>
+<p>Modular packages carry their link dependencies through pkg-config. The <code>sulfur-format</code> pkg-config bundle aggregates the installed format groups. <code>sulfur-monolithic</code> selects the bundled library while its backend and language companions remain separately selectable. <a href="technical-reference.html#linux-sdk-distribution">Distribution details</a></p>
+<h2 id="execution-capabilities">Execution capabilities</h2>
+<p>Native Math can run independently of GPU initialization. Context-taking Math selects a supported strategy based on available implementations and measured workload costs. Custom compute callers describe a shader and its buffers. Scheduler additionally accepts partitionable host workloads, reuses execution resources and balances work across compatible devices. <a href="technical-reference.html#adaptive-scheduler">Execution details</a></p>
+<h2 id="how-a-resource-reaches-an-application">How a resource reaches an application</h2>
+<div class="flow" role="list" aria-label="Scene loading flow">
+  <div role="listitem"><strong>Location</strong><span>File, URL, or application provider</span></div>
+  <div role="listitem"><strong>Assets</strong><span>Resolve, retrieve, and bound dependencies</span></div>
+  <div role="listitem"><strong>Adapter</strong><span>Translate the identified scene format</span></div>
+  <div role="listitem"><strong>Scene</strong><span>Instantiate, animate, and render through shared APIs</span></div>
+</div></article></main>
+<footer><div class="wrap footer-grid"><div><a class="wordmark" href="index.html">Sulfur</a>
+<p>C23 · Open source under the MIT license</p></div>
+<nav aria-label="Site directory"><a href="about.html">About</a><a href="capabilities.html">Capabilities</a><a href="getting-started.html">Get started</a><a href="api/index.html">API</a><a href="examples.html">Examples</a><a href="benchmarks.html">Benchmarks</a><a href="architecture.html">Architecture</a><a href="projects.html">Projects</a><a href="downloads.html">Downloads</a><a href="changelog.html">Changelog</a><a href="contributing.html">Contributing</a></nav></div></footer>
+</body></html>

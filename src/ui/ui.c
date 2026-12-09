@@ -197,6 +197,102 @@ static sulfur_event_flow input_handler(const void *payload, void *user)
     return handled ? SULFUR_EVENT_STOP : SULFUR_EVENT_CONTINUE;
 }
 
+/* Resolves the logical size and the logical-to-region transform for the presentation region. */
+static void update_presentation(sulfur_ui_context *context)
+{
+    const double width = context->present_width, height = context->present_height;
+    double logical_width = width, logical_height = height, scale_x = 1.0, scale_y = 1.0;
+    if (context->scaling_enabled) {
+        const double reference_width = context->scaling.reference_width;
+        const double reference_height = context->scaling.reference_height;
+        logical_width = reference_width;
+        logical_height = reference_height;
+        switch (context->scaling.mode) {
+        case SULFUR_UI_SCALE_FIXED:
+            break;
+        case SULFUR_UI_SCALE_STRETCH:
+            scale_x = width / reference_width;
+            scale_y = height / reference_height;
+            break;
+        case SULFUR_UI_SCALE_FIT:
+            scale_x = scale_y = fmin(width / reference_width, height / reference_height);
+            break;
+        case SULFUR_UI_SCALE_FILL:
+            scale_x = scale_y = fmax(width / reference_width, height / reference_height);
+            break;
+        case SULFUR_UI_SCALE_WIDTH:
+            scale_x = scale_y = width / reference_width;
+            logical_height = height / scale_y;
+            break;
+        case SULFUR_UI_SCALE_HEIGHT:
+            scale_x = scale_y = height / reference_height;
+            logical_width = width / scale_x;
+            break;
+        }
+    }
+    context->config.width = logical_width;
+    context->config.height = logical_height;
+    context->logical_scale_x = scale_x;
+    context->logical_scale_y = scale_y;
+    context->logical_offset_x = (width - logical_width * scale_x) * 0.5;
+    context->logical_offset_y = (height - logical_height * scale_y) * 0.5;
+}
+
+static void presentation_changed(sulfur_ui_context *context)
+{
+    update_presentation(context);
+    for (size_t i = 0; i < context->modal_count; ++i) {
+        if (context->modals[i]->open && context->modals[i]->layout_pane != NULL) {
+            sulfur_pane_layout_dirty(context->modals[i]->layout_pane);
+        }
+    }
+    for (size_t i = 0U; i < context->control_count; ++i) {
+        context->controls[i]->layout_measure_valid = false;
+    }
+}
+
+sulfur_status sulfur_ui_set_scaling(sulfur_ui_context *context, const sulfur_ui_scaling *scaling)
+{
+    if (context == NULL || (scaling != NULL && (!isfinite(scaling->reference_width) ||
+        !isfinite(scaling->reference_height) || scaling->reference_width <= 0.0 ||
+        scaling->reference_height <= 0.0 || scaling->mode < SULFUR_UI_SCALE_FIXED ||
+        scaling->mode > SULFUR_UI_SCALE_HEIGHT))) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    context->scaling_enabled = scaling != NULL;
+    if (scaling != NULL) {
+        context->scaling = *scaling;
+    }
+    ++context->operation_depth;
+    presentation_changed(context);
+    --context->operation_depth;
+    sulfur_ui_mark_dirty(context);
+    sulfur_ui_notify_dirty(context);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_ui_get_presentation(const sulfur_ui_context *context,
+    sulfur_ui_presentation *presentation)
+{
+    if (context == NULL || presentation == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *presentation = (sulfur_ui_presentation){context->config.width, context->config.height,
+        context->logical_scale_x, context->logical_scale_y, context->logical_offset_x, context->logical_offset_y};
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_ui_to_logical(const sulfur_ui_context *context, double x, double y,
+    double *logical_x, double *logical_y)
+{
+    if (context == NULL || logical_x == NULL || logical_y == NULL || !isfinite(x) || !isfinite(y)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *logical_x = (x - context->config.origin_x - context->logical_offset_x) / context->logical_scale_x;
+    *logical_y = (y - context->config.origin_y - context->logical_offset_y) / context->logical_scale_y;
+    return SULFUR_STATUS_SUCCESS;
+}
+
 sulfur_status sulfur_ui_context_create(const sulfur_ui_config *config,
                                         sulfur_ui_context **context)
 {
@@ -217,6 +313,9 @@ sulfur_status sulfur_ui_context_create(const sulfur_ui_config *config,
     created->next_group_id = 1U;
     created->next_modal_id = 1U;
     created->dirty = true;
+    created->present_width = config->width;
+    created->present_height = config->height;
+    update_presentation(created);
     if (created->config.bindings.primary_button == 0U) created->config.bindings.primary_button = 272U;
     if (created->config.bindings.tab == 0U) created->config.bindings.tab = 15U;
     if (created->config.bindings.shift_left == 0U) created->config.bindings.shift_left = 42U;
@@ -293,13 +392,9 @@ sulfur_status sulfur_ui_set_region(sulfur_ui_context *context,
     context->config.window_id = window_id;
     context->config.origin_x = x;
     context->config.origin_y = y;
-    context->config.width = width;
-    context->config.height = height;
-    for (size_t i = 0; i < context->modal_count; ++i) {
-        if (context->modals[i]->open && context->modals[i]->layout_pane != NULL) {
-            sulfur_pane_layout_dirty(context->modals[i]->layout_pane);
-        }
-    }
+    context->present_width = width;
+    context->present_height = height;
+    presentation_changed(context);
     --context->operation_depth;
     sulfur_ui_mark_dirty(context);
     sulfur_ui_notify_dirty(context);
@@ -1012,6 +1107,16 @@ sulfur_status sulfur_ui_handle_input(sulfur_ui_context *context,
         return SULFUR_STATUS_SUCCESS;
     }
 
+    /* Positions arrive in window coordinates; controls work in the logical space of the region. */
+    sulfur_input_event logical;
+    if (context->scaling_enabled) {
+        logical = *event;
+        (void)sulfur_ui_to_logical(context, isfinite(event->x) ? event->x : 0.0,
+            isfinite(event->y) ? event->y : 0.0, &logical.x, &logical.y);
+        logical.x += context->config.origin_x;
+        logical.y += context->config.origin_y;
+        event = &logical;
+    }
     sulfur_input_event_kind kind = event->kind;
     bool button = kind == SULFUR_INPUT_BUTTON_PRESSED || kind == SULFUR_INPUT_BUTTON_RELEASED;
     bool key = kind == SULFUR_INPUT_KEY_PRESSED || kind == SULFUR_INPUT_KEY_RELEASED ||
@@ -1144,7 +1249,6 @@ sulfur_status sulfur_ui_render(sulfur_ui_context *context,
             return status;
         }
     }
-    context->render_scale = scale;
     sulfur_mat4f previous = {0};
     sulfur_status status = sulfur_graphics_get_mapping(target, &previous);
     if (status != SULFUR_STATUS_SUCCESS) return status;
@@ -1154,17 +1258,35 @@ sulfur_status sulfur_ui_render(sulfur_ui_context *context,
     ++context->operation_depth;
     sulfur_ui_modal_refresh_variations(context, NULL);
     context->dirty = false;
-    status = sulfur_graphics_set_mapping(target,
-        sulfur_transform_scale_uniform_f32(1.0f));
+    /* Logical coordinates map into the region by the presentation scale and offset. The display scale
+       stays separate: it only sets the resolution at which text, SVG and images rasterize. */
+    const double raster = scale * fmax(context->logical_scale_x, context->logical_scale_y);
+    context->render_scale = raster;
+    status = sulfur_graphics_set_mapping(target, sulfur_transform_compose_f32(
+        sulfur_transform_translation_f32((sulfur_vec3f){(float)context->logical_offset_x,
+            (float)context->logical_offset_y, 0.0f}),
+        sulfur_transform_scale_f32((sulfur_vec3f){(float)context->logical_scale_x,
+            (float)context->logical_scale_y, 1.0f})));
+    if (status == SULFUR_STATUS_SUCCESS && context->scaling_enabled) {
+        float x, y, width, height;
+        status = sulfur_graphics_get_clip_mapped(target, &x, &y, &width, &height);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            const float left = fmaxf(x, 0.0f), top = fmaxf(y, 0.0f);
+            const float right = fminf(x + width, (float)context->config.width);
+            const float bottom = fminf(y + height, (float)context->config.height);
+            status = sulfur_graphics_set_clip_mapped(target, left, top, fmaxf(0.0f, right - left),
+                fmaxf(0.0f, bottom - top));
+        }
+    }
     for (size_t i = 0U; status == SULFUR_STATUS_SUCCESS &&
          i < context->control_count; ++i) {
         sulfur_ui_control *control = context->controls[i];
         if (sulfur_ui_control_modal(control) == NULL) {
-            status = sulfur_ui_render_control(control, target, scale);
+            status = sulfur_ui_render_control(control, target, raster);
         }
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_ui_modal_context_render(context, target, scale);
+        status = sulfur_ui_modal_context_render(context, target, raster);
     }
     sulfur_status restore = sulfur_graphics_set_mapping(target, previous);
     if (status == SULFUR_STATUS_SUCCESS) status = restore;

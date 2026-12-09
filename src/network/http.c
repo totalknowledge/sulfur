@@ -120,13 +120,12 @@ sulfur_status sulfur_url_resolve(const char *base, const char *reference, char *
     if (parts == NULL) {
         return SULFUR_STATUS_ALLOCATION_FAILED;
     }
-    const unsigned flags = CURLU_DISALLOW_USER | CURLU_NON_SUPPORT_SCHEME;
-    const unsigned reference_flags = flags | (strchr(reference, ' ') != NULL ? CURLU_ALLOW_SPACE | CURLU_URLENCODE : 0U);
-    CURLUcode result = curl_url_set(parts, CURLUPART_URL, reference, reference_flags);
+    const unsigned flags = CURLU_DISALLOW_USER | CURLU_NON_SUPPORT_SCHEME | CURLU_ALLOW_SPACE | CURLU_URLENCODE;
+    CURLUcode result = curl_url_set(parts, CURLUPART_URL, reference, flags);
     if ((result == CURLUE_BAD_SCHEME || result == CURLUE_NO_SCHEME) && base != NULL) {
         result = curl_url_set(parts, CURLUPART_URL, base, flags);
         if (result == CURLUE_OK) {
-            result = curl_url_set(parts, CURLUPART_URL, reference, reference_flags);
+            result = curl_url_set(parts, CURLUPART_URL, reference, flags);
         }
     }
     if (result == CURLUE_OK) {

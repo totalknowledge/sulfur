@@ -54,6 +54,16 @@ struct scene_backdrop {
     uint64_t revision;
 };
 
+struct scene_decal_resource {
+    const sulfur_scene_decal *decal;
+    sulfur_graphics_mesh *mesh;
+    uint64_t sequence, geometry_revision, material_revision;
+    sulfur_vec3d origin;
+    int32_t order;
+    uint32_t occurrence;
+    bool used, empty;
+};
+
 struct sulfur_graphics_scene_renderer {
     sulfur_graphics_context *context;
     const sulfur_scene_instance *instance;
@@ -82,6 +92,10 @@ struct sulfur_graphics_scene_renderer {
     size_t instance_style_capacity;
     sulfur_graphics_mesh *particle_billboard;
     uint64_t particle_resource_revision;
+    struct scene_decal_resource *decals;
+    size_t decal_count, decal_capacity;
+    uint64_t decal_revision;
+    bool decals_pending;
     sulfur_graphics_shadow_caster *casters;
     size_t caster_capacity;
     sulfur_graphics_target *atlas;
@@ -139,6 +153,7 @@ static void release_storage(sulfur_graphics_scene_renderer *renderer)
     free(renderer->instance_models);
     free(renderer->instance_styles);
     free(renderer->particles);
+    free(renderer->decals);
     free(renderer->lights);
     free(renderer->occurrence_index);
     free(renderer->visible);
@@ -510,6 +525,95 @@ static sulfur_status prepare_mesh(sulfur_graphics_scene_renderer *renderer, uint
     return status;
 }
 
+static int decal_order(const void *left, const void *right)
+{
+    const struct scene_decal_resource *a = left, *b = right;
+    if (a->order != b->order) return (a->order > b->order) - (a->order < b->order);
+    return (a->sequence > b->sequence) - (a->sequence < b->sequence);
+}
+
+/* Keeps one Graphics mesh for each active decal, created with its material and images and updated in
+   place when the projected geometry changes. Meshes whose decals are gone are released. */
+static sulfur_status prepare_decals(sulfur_graphics_scene_renderer *renderer)
+{
+    renderer->decals_pending = false;
+    for (size_t i = 0; i < renderer->decal_count; ++i) {
+        renderer->decals[i].used = false;
+    }
+    for (const sulfur_scene_decal *decal = sulfur_scene_instance_next_decal(renderer->instance, NULL); decal != NULL;
+         decal = sulfur_scene_instance_next_decal(renderer->instance, decal)) {
+        if (!sulfur_scene_decal_is_active(decal)) {
+            continue;
+        }
+        const uint64_t sequence = sulfur_scene_decal_sequence(decal);
+        struct scene_decal_resource *resource = NULL;
+        for (size_t i = 0; i < renderer->decal_count && resource == NULL; ++i) {
+            if (renderer->decals[i].decal == decal && renderer->decals[i].sequence == sequence) {
+                resource = &renderer->decals[i];
+            }
+        }
+        if (resource == NULL) {
+            void *storage;
+            sulfur_status status = reserve(renderer->decals, renderer->decal_count + 1, sizeof(*renderer->decals),
+                &renderer->decal_capacity, &storage);
+            if (status != SULFUR_STATUS_SUCCESS) return status;
+            renderer->decals = storage;
+            resource = &renderer->decals[renderer->decal_count++];
+            *resource = (struct scene_decal_resource){.decal = decal, .sequence = sequence};
+        }
+        resource->used = true;
+        resource->order = sulfur_scene_decal_order(decal);
+        resource->occurrence = sulfur_scene_decal_occurrence(decal);
+        const sulfur_mesh_asset *geometry;
+        sulfur_vec3d origin;
+        uint64_t revision;
+        sulfur_status status = sulfur_scene_decal_geometry(decal, &geometry, &origin, &revision);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        resource->empty = geometry->index_count == 0;
+        if (resource->empty || resource->geometry_revision == revision) {
+            continue;
+        }
+        const uint64_t material = sulfur_scene_decal_material_revision(decal);
+        if (resource->mesh == NULL || resource->material_revision != material) {
+            sulfur_graphics_mesh *mesh = NULL;
+            status = sulfur_graphics_mesh_create(renderer->context, geometry, &mesh);
+            if (status != SULFUR_STATUS_SUCCESS) return status;
+            if (resource->mesh != NULL) {
+                status = sulfur_graphics_mesh_destroy(resource->mesh);
+                if (status != SULFUR_STATUS_SUCCESS) {
+                    (void)sulfur_graphics_mesh_destroy(mesh);
+                    return status;
+                }
+            }
+            resource->mesh = mesh;
+            resource->material_revision = material;
+        } else {
+            status = sulfur_graphics_mesh_update_attributes(resource->mesh, geometry, true);
+            if (status == SULFUR_STATUS_RESOURCE_BUSY) {
+                renderer->decals_pending = true;
+                continue;
+            }
+            if (status != SULFUR_STATUS_SUCCESS) return status;
+        }
+        resource->geometry_revision = revision;
+        resource->origin = origin;
+    }
+    size_t kept = 0;
+    for (size_t i = 0; i < renderer->decal_count; ++i) {
+        struct scene_decal_resource *resource = &renderer->decals[i];
+        if (!resource->used && resource->mesh != NULL && sulfur_graphics_mesh_destroy(resource->mesh) == SULFUR_STATUS_SUCCESS) {
+            resource->mesh = NULL;
+        }
+        if (resource->used || resource->mesh != NULL) {
+            renderer->decals[kept++] = *resource;
+        }
+    }
+    renderer->decal_count = kept;
+    qsort(renderer->decals, renderer->decal_count, sizeof(*renderer->decals), decal_order);
+    renderer->decal_revision = sulfur_scene_instance_decal_revision(renderer->instance);
+    return SULFUR_STATUS_SUCCESS;
+}
+
 static sulfur_status prepare_particle_meshes(sulfur_graphics_scene_renderer *renderer, bool check_meshes)
 {
     const sulfur_scene_instance *instance = renderer->instance;
@@ -556,7 +660,8 @@ sulfur_status sulfur_graphics_scene_renderer_prepare(sulfur_graphics_scene_rende
     const uint64_t structure = sulfur_scene_instance_structure_revision(instance);
     const uint64_t particle_resources = sulfur_scene_instance_particle_resource_revision(instance);
     if (renderer->prepared && renderer->revision == revision && renderer->material_revision == materials &&
-        renderer->policy == policy && renderer->particle_resource_revision == particle_resources && !renderer->retiring_occurrences) {
+        renderer->policy == policy && renderer->particle_resource_revision == particle_resources && !renderer->retiring_occurrences &&
+        renderer->decal_revision == sulfur_scene_instance_decal_revision(instance) && !renderer->decals_pending) {
         for (uint32_t i = 0; renderer->shared_mesh_buffers && i < renderer->occurrence_count; ++i) {
             struct occurrence_resource *item = &renderer->occurrences[i];
             if (item->deformer != NULL && renderer->meshes[item->mesh]->geometry->shared_buffers) {
@@ -689,6 +794,8 @@ sulfur_status sulfur_graphics_scene_renderer_prepare(sulfur_graphics_scene_rende
     }
     storage_status = prepare_particle_meshes(renderer, check_meshes);
     if (storage_status != SULFUR_STATUS_SUCCESS) return storage_status;
+    storage_status = prepare_decals(renderer);
+    if (storage_status != SULFUR_STATUS_SUCCESS) return storage_status;
     if (check_meshes && renderer->stats.meshes != 0) {
         storage_status = retire_scene_meshes(renderer);
         if (storage_status != SULFUR_STATUS_SUCCESS) return storage_status;
@@ -757,8 +864,29 @@ static sulfur_status particle_model(const sulfur_scene_particle_sample *sample,
     frame.m[7] -= camera->origin.y;
     frame.m[11] -= camera->origin.z;
     sulfur_mat4d rotation;
+    sulfur_vec3d direction = {0};
+    if (presentation->align_velocity && sulfur_vec3d_length(sample->velocity) > 0) {
+        sulfur_mat4d inverse;
+        const sulfur_status status = sulfur_transform_inverse_f64(frame, &inverse);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+        direction = sulfur_transform_direction_f64(inverse, sample->velocity);
+    }
+    const bool aligned = sulfur_vec3d_length(direction) > 0;
     if (presentation->mode == SULFUR_SCENE_PARTICLE_MESH) {
-        const sulfur_status status = sulfur_transform_rotate_axis_f64(sample->spin_axis, sample->rotation, &rotation);
+        sulfur_status status = sulfur_transform_rotate_axis_f64(sample->spin_axis, sample->rotation, &rotation);
+        if (status == SULFUR_STATUS_SUCCESS && aligned) {
+            sulfur_quatd orientation;
+            sulfur_mat4d alignment;
+            status = sulfur_quatd_from_directions((sulfur_vec3d){0,1,0}, direction, &orientation);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                status = sulfur_transform_from_quat_f64(orientation, &alignment);
+            }
+            if (status == SULFUR_STATUS_SUCCESS) {
+                rotation = sulfur_transform_compose_f64(alignment, rotation);
+            }
+        }
         if (status != SULFUR_STATUS_SUCCESS) {
             return status;
         }
@@ -767,8 +895,8 @@ static sulfur_status particle_model(const sulfur_scene_particle_sample *sample,
         const sulfur_vec3d up = {camera_world.m[1],camera_world.m[5],camera_world.m[9]};
         const sulfur_vec3d facing = camera->projection.m[15] != 0 ? forward :
             (sulfur_vec3d){camera_world.m[3] - frame.m[3], camera_world.m[7] - frame.m[7], camera_world.m[11] - frame.m[11]};
-        const sulfur_vec3d axis = presentation->mode == SULFUR_SCENE_PARTICLE_AXIS_BILLBOARD ?
-            presentation->billboard_axis : (sulfur_vec3d){0};
+        const sulfur_vec3d axis = aligned ? direction :
+            presentation->mode == SULFUR_SCENE_PARTICLE_AXIS_BILLBOARD ? presentation->billboard_axis : (sulfur_vec3d){0};
         frame = sulfur_transform_face_f64(frame, axis, facing, up);
         rotation = sulfur_transform_rotate_z_f64(sample->rotation);
     }
@@ -792,15 +920,8 @@ static sulfur_status append_particle_items(sulfur_graphics_scene_renderer *rende
             continue;
         }
         const uint32_t occurrence = sulfur_scene_particle_emitter_occurrence(emitter);
-        if (occurrence != UINT32_MAX) {
-            bool visible;
-            const sulfur_status status = sulfur_scene_instance_get_visible(instance, occurrence, &visible);
-            if (status != SULFUR_STATUS_SUCCESS) {
-                return status;
-            }
-            if (!visible) {
-                continue;
-            }
+        if (!sulfur_scene_particle_emitter_visible(emitter)) {
+            continue;
         }
         if (presentation.mode != SULFUR_SCENE_PARTICLE_MESH && !camera_inverted) {
             const sulfur_status status = sulfur_transform_inverse_f64(sulfur_transform_widen_f32(camera->view), &camera_world);
@@ -1309,6 +1430,44 @@ static sulfur_status draw_particle_batch(sulfur_graphics_scene_renderer *rendere
     return status;
 }
 
+/* Draws the decals over the opaque surfaces they were projected onto, in their configured order. The
+   projection pulls their depth slightly toward the camera so they win the depth test against the
+   coplanar receivers without writing depth. */
+static sulfur_status draw_decals(sulfur_graphics_scene_renderer *renderer, sulfur_graphics_target *target,
+    const sulfur_graphics_scene_draw *draw, sulfur_graphics_lighting *lighting, size_t *draw_calls)
+{
+    sulfur_mat4f projection = draw->camera.projection;
+    for (unsigned column = 0; column < 4; ++column) {
+        projection.m[8 + column] -= 4e-5f * projection.m[12 + column];
+    }
+    sulfur_graphics_light resolved[64];
+    const sulfur_graphics_lighting base = *lighting;
+    for (size_t i = 0; i < renderer->decal_count; ++i) {
+        const struct scene_decal_resource *resource = &renderer->decals[i];
+        if (!resource->used || resource->empty || resource->mesh == NULL) {
+            continue;
+        }
+        sulfur_graphics_lighting decal_lighting = base;
+        decal_lighting.fog = NULL;
+        decal_lighting.lights = resolved;
+        const uint32_t occurrence = resource->occurrence != UINT32_MAX ? resource->occurrence : 0;
+        sulfur_status status = renderer->asset->node_count != 0 ?
+            recipient_lights(renderer, draw, occurrence, resolved, &decal_lighting.light_count) : SULFUR_STATUS_SUCCESS;
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        const sulfur_vec3d offset = sulfur_vec3d_sub(resource->origin, draw->camera.origin);
+        const sulfur_graphics_mesh_draw mesh_draw = {
+            .model = sulfur_transform_translation_f32((sulfur_vec3f){(float)offset.x, (float)offset.y, (float)offset.z}),
+            .view = draw->camera.view, .projection = projection, .lighting = &decal_lighting,
+            .disabled_maps = draw->disabled_maps, .unlit = draw->unlit,
+            .depth = {.test = true, .write = false, .cull = SULFUR_GRAPHICS_CULL_NONE}};
+        const size_t start = target->draw_count;
+        status = sulfur_graphics_mesh_draw_section(target, resource->mesh, 0, false, NULL, &mesh_draw, false);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        *draw_calls += target->draw_count - start;
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
 sulfur_status sulfur_graphics_scene_renderer_draw(sulfur_graphics_scene_renderer *renderer,
     sulfur_graphics_target *target, const sulfur_graphics_scene_draw *draw)
 {
@@ -1317,6 +1476,7 @@ sulfur_status sulfur_graphics_scene_renderer_draw(sulfur_graphics_scene_renderer
         renderer->revision != sulfur_scene_instance_revision(renderer->instance) ||
         renderer->material_revision != sulfur_scene_instance_material_revision(renderer->instance) ||
         renderer->particle_resource_revision != sulfur_scene_instance_particle_resource_revision(renderer->instance) ||
+        renderer->decal_revision != sulfur_scene_instance_decal_revision(renderer->instance) ||
         !isfinite(draw->camera.origin.x) || !isfinite(draw->camera.origin.y) || !isfinite(draw->camera.origin.z) ||
         draw->mesh_filter > renderer->asset->mesh_count || draw->additional_light_count > 64U || (draw->additional_light_count != 0U && draw->additional_lights == NULL) ||
         draw->fallback_light_count > 64U || (draw->fallback_light_count != 0U && draw->fallback_lights == NULL)) {
@@ -1336,9 +1496,15 @@ sulfur_status sulfur_graphics_scene_renderer_draw(sulfur_graphics_scene_renderer
     sulfur_graphics_light resolved[64];
     sulfur_graphics_fog fog;
     lighting.lights = resolved;
+    bool decals_drawn = false;
     for (size_t i = 0U; i < renderer->stats.draw_sections && status == SULFUR_STATUS_SUCCESS; ++i) {
         const struct scene_draw_item item = renderer->items[i];
         const uint32_t id = item.occurrence;
+        if (!decals_drawn && (item.coverage == SULFUR_COVERAGE_BLENDED || item.transmission)) {
+            decals_drawn = true;
+            status = draw_decals(renderer, target, draw, &lighting, &mesh_draw_calls);
+            if (status != SULFUR_STATUS_SUCCESS) break;
+        }
         if (!resolved_recipient || (previous != id && renderer->has_scoped_lights)) {
             status = recipient_lights(renderer,draw,id,resolved,&lighting.light_count);
             if (status != SULFUR_STATUS_SUCCESS) break;
@@ -1426,6 +1592,9 @@ sulfur_status sulfur_graphics_scene_renderer_draw(sulfur_graphics_scene_renderer
         }
         mesh_draw_calls += target->draw_count - batch_start;
         i = end - 1;
+    }
+    if (status == SULFUR_STATUS_SUCCESS && !decals_drawn) {
+        status = draw_decals(renderer, target, draw, &lighting, &mesh_draw_calls);
     }
     if (status != SULFUR_STATUS_SUCCESS) {
         sulfur_graphics_release_draws_from(target,first_draw);
@@ -1529,6 +1698,11 @@ sulfur_status sulfur_graphics_scene_renderer_destroy(sulfur_graphics_scene_rende
     if (renderer->particle_billboard != NULL && renderer->particle_billboard->geometry->frame_references != 0U) {
         return SULFUR_STATUS_RESOURCE_BUSY;
     }
+    for (size_t i = 0; i < renderer->decal_count; ++i) {
+        if (renderer->decals[i].mesh != NULL && renderer->decals[i].mesh->geometry->frame_references != 0U) {
+            return SULFUR_STATUS_RESOURCE_BUSY;
+        }
+    }
     renderer->prepared = false;
     renderer->items_prepared = false;
     sulfur_status result = SULFUR_STATUS_SUCCESS;
@@ -1545,6 +1719,15 @@ sulfur_status sulfur_graphics_scene_renderer_destroy(sulfur_graphics_scene_rende
         renderer->meshes[id] = NULL;
         --renderer->stats.meshes;
     }
+    for (size_t i = 0; i < renderer->decal_count; ++i) {
+        if (renderer->decals[i].mesh != NULL) {
+            const sulfur_status status = sulfur_graphics_mesh_destroy(renderer->decals[i].mesh);
+            if (status == SULFUR_STATUS_DEVICE_LOST) result = status;
+            else if (status != SULFUR_STATUS_SUCCESS) return status;
+            renderer->decals[i].mesh = NULL;
+        }
+    }
+    renderer->decal_count = 0;
     if (renderer->particle_billboard != NULL) {
         const sulfur_status status = sulfur_graphics_mesh_destroy(renderer->particle_billboard);
         if (status == SULFUR_STATUS_DEVICE_LOST) {

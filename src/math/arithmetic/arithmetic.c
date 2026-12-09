@@ -80,6 +80,15 @@ double sulfur_math_lerp_f64(double a, double b, double t)
     return a + (b - a) * t;
 }
 
+void sulfur_math_hermite_weights_f64(double t, double weights[4])
+{
+    const double squared = t * t, cubed = squared * t;
+    weights[0] = 2 * cubed - 3 * squared + 1;
+    weights[1] = 3 * squared - 2 * cubed;
+    weights[2] = cubed - 2 * squared + t;
+    weights[3] = cubed - squared;
+}
+
 bool sulfur_math_approx_equal_f32(float a, float b, float abs_tol, float rel_tol)
 {
     if (isnan(a) || isnan(b) || abs_tol < 0.0f || rel_tol < 0.0f) {

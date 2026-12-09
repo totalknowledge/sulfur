@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Sulfur is a C23 development foundation for native applications.">
+<title>Downloads · Sulfur</title>
+<link rel="icon" href="assets/sulfur.png"><link rel="stylesheet" href="assets/site.css">
+</head><body>
+<a class="skip" href="#content">Skip to content</a>
+<header class="masthead"><div class="wrap top">
+<a class="wordmark" href="index.html"><img src="assets/sulfur.png" alt="" width="35" height="35">Sulfur</a>
+<nav aria-label="Main navigation"><a href="capabilities.html">Capabilities</a><a href="getting-started.html">Get started</a><a href="api/index.html">API</a><a href="examples.html">Examples</a><a href="downloads.html" aria-current="page">Downloads</a></nav>
+<a class="source-link" href="https://github.com/totalknowledge/sulfur">GitHub <span aria-hidden="true">↗</span></a>
+</div></header>
+<main id="content" class="layout"><article class="prose"><h1 id="downloads-and-releases">Downloads and releases</h1>
+<p>The Sulfur SDK targets Linux x86-64. The current source version is <strong>0.26.1209</strong>.</p>
+<p class="actions"><a class="button primary" href="https://github.com/totalknowledge/sulfur/releases/latest/download/sulfur-linux-x86_64.tar.gz">Download the latest SDK</a><a class="button" href="https://github.com/totalknowledge/sulfur/releases/latest/download/sulfur-linux-x86_64.tar.gz.sha256">SHA-256</a><a href="https://github.com/totalknowledge/sulfur/releases">Release notes</a></p>
+<p>The Release asset is the SDK tarball itself. <a href="https://github.com/totalknowledge/sulfur/releases">All releases and release notes</a></p>
+<h2 id="verify-and-extract">Verify and extract</h2>
+<p>Download the <code>.tar.gz</code> and its matching <code>.tar.gz.sha256</code> to one directory.</p>
+<div class="codehilite"><pre><span></span><code><span class="nv">archive</span><span class="o">=</span>sulfur-linux-x86_64.tar.gz
+sha256sum<span class="w"> </span>-c<span class="w"> </span><span class="s2">&quot;</span><span class="nv">$archive</span><span class="s2">.sha256&quot;</span>
+tar<span class="w"> </span>-xzf<span class="w"> </span><span class="s2">&quot;</span><span class="nv">$archive</span><span class="s2">&quot;</span>
+</code></pre></div>
+
+<p>The top-level SDK directory contains <code>include/</code>, <code>lib/</code>, <code>libexec/</code>, <code>monolithic/</code>, <code>share/sulfur/licenses/</code>, <code>VERSION</code> and <code>manifest.json</code>. Shell tools should preserve symlinks when copying the extracted tree. The manifest identifies installed modules, external runtime ABIs, SONAMEs and artifact hashes. <a href="getting-started.html">Link an application</a></p>
+<h2 id="system-dependencies">System dependencies</h2>
+<p>The binary release is built and validated on Ubuntu 26.04 x86-64. It uses the system ELF loader, glibc, libstdc++ and the applicable system libraries. Other Linux systems need compatible library ABIs.</p>
+<table>
+<thead>
+<tr>
+<th>Feature</th>
+<th>Host requirements</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>GPU computation and rendering</td>
+<td>Vulkan loader and a compatible Vulkan driver. A supported software Vulkan ICD can run offscreen smoke tests.</td>
+</tr>
+<tr>
+<td>Native windows and input</td>
+<td>Wayland session, Wayland client library and xkbcommon. libdecor is used when available for the selected decoration mode.</td>
+</tr>
+<tr>
+<td>URL resources and HTTP(S)</td>
+<td>libcurl with system certificate configuration.</td>
+</tr>
+<tr>
+<td>System audio</td>
+<td>PipeWire client library and a running PipeWire service. Offline Audio works without a service.</td>
+</tr>
+<tr>
+<td>Python and Java</td>
+<td>CPython 3.15 regular ABI with its standard library, or a compatible Java 25 runtime, when using the corresponding adapter.</td>
+</tr>
+<tr>
+<td>Restricted script workers</td>
+<td>Linux with the required Landlock and seccomp support and the system libseccomp runtime.</td>
+</tr>
+<tr>
+<td>Optional WebTransport</td>
+<td>Stage the WebTransport companion separately and provide a compatible OpenSSL 3.5 runtime.</td>
+</tr>
+</tbody>
+</table>
+<p>Python and Java runtimes are installed separately. Make their shared libraries discoverable by the loader. The worker interface accepts a runtime library directory when the system loader cannot discover it directly. See <a href="technical-reference.html#linux-sdk-distribution">SDK and runtime details</a>.</p>
+<h2 id="build-an-sdk-from-source">Build an SDK from source</h2>
+<p>Use Bash and Bazel on Linux x86-64. This invokes the same packaging and extracted consumer checks as the release workflow.</p>
+<div class="codehilite"><pre><span></span><code>./scripts/package-release<span class="w"> </span>/path/to/release-output
+</code></pre></div>
+
+<p>To stage a subset for local development, use the existing distribution command. It includes dependencies.</p>
+<div class="codehilite"><pre><span></span><code>./scripts/distribute<span class="w"> </span>--bazel-option<span class="o">=</span>--config<span class="o">=</span>release<span class="w"> </span>--subsystem<span class="w"> </span>format-scene
+</code></pre></div>
+
+<p>See <a href="technical-reference.html#building">build requirements</a> and the <a href="https://github.com/totalknowledge/sulfur/blob/main/.github/workflows/release.yml">release workflow</a>.</p></article></main>
+<footer><div class="wrap footer-grid"><div><a class="wordmark" href="index.html">Sulfur</a>
+<p>C23 · Open source under the MIT license</p></div>
+<nav aria-label="Site directory"><a href="about.html">About</a><a href="capabilities.html">Capabilities</a><a href="getting-started.html">Get started</a><a href="api/index.html">API</a><a href="examples.html">Examples</a><a href="benchmarks.html">Benchmarks</a><a href="architecture.html">Architecture</a><a href="projects.html">Projects</a><a href="downloads.html">Downloads</a><a href="changelog.html">Changelog</a><a href="contributing.html">Contributing</a></nav></div></footer>
+</body></html>

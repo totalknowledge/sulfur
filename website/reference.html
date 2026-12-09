@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Sulfur is a C23 development foundation for native applications.">
+<title>API · Sulfur</title>
+<link rel="icon" href="assets/sulfur.png"><link rel="stylesheet" href="assets/site.css">
+</head><body>
+<a class="skip" href="#content">Skip to content</a>
+<header class="masthead"><div class="wrap top">
+<a class="wordmark" href="index.html"><img src="assets/sulfur.png" alt="" width="35" height="35">Sulfur</a>
+<nav aria-label="Main navigation"><a href="capabilities.html">Capabilities</a><a href="getting-started.html">Get started</a><a href="api/index.html" aria-current="page">API</a><a href="examples.html">Examples</a><a href="downloads.html">Downloads</a></nav>
+<a class="source-link" href="https://github.com/totalknowledge/sulfur">GitHub <span aria-hidden="true">↗</span></a>
+</div></header>
+<main id="content" class="layout with-toc"><aside aria-label="On this page"><div class="toc">
+<ul>
+<li><a href="#api-reference">API reference</a><ul>
+<li><a href="#resources">Resources</a></li>
+<li><a href="#math">Math</a></li>
+<li><a href="#execution">Execution</a></li>
+<li><a href="#scene">Scene</a></li>
+<li><a href="#graphics">Graphics</a></li>
+<li><a href="#desktop">Desktop</a></li>
+<li><a href="#audio">Audio</a></li>
+<li><a href="#video">Video</a></li>
+<li><a href="#embed">Embed</a></li>
+<li><a href="#network">Network</a></li>
+<li><a href="#core">Core</a></li>
+<li><a href="#loading-and-ownership-contracts">Loading and ownership contracts</a></li>
+<li><a href="#detailed-technical-guides">Detailed technical guides</a></li>
+</ul>
+</li>
+</ul>
+</div>
+</aside><article class="prose"><h1 id="api-reference">API reference</h1>
+<p><a href="api/index.html">Browse the public C API by capability</a></p>
+<p>The reference displays the declarations from every public header in <code>include/sulfur</code>, including signatures, structures, enumerations and macros. Operation links below jump to their declarations.</p>
+<h2 id="resources">Resources</h2>
+<p><strong>Start with the capability loader.</strong> A location can be a local path, supported URL or provider URI. For byte input use the corresponding memory operation and preserve its origin when the API accepts a source location.</p>
+<p><strong>Foundational API.</strong> With <code>&lt;sulfur/format/asset.h&gt;</code> and <code>sulfur-network</code>, <a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/asset.h">register a provider</a> once per URI scheme or use <a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/asset.h">the bounded resolver</a> for direct byte retrieval. A provider receives a containing source, resource URI and byte budget. It returns immutable bytes and optionally their effective location. Callbacks can run concurrently. Retain provider state until successful unregistration and release direct resolver results through the Asset API.</p>
+<p><strong>Specialized API.</strong> Use individual parsers and image decoders for format metadata, inspection or adapter-specific configuration. <a href="technical-reference.html#resource-loading">Location and ownership guide</a></p>
+<h2 id="math">Math</h2>
+<p><strong>Start with native Math.</strong> The <code>sulfur-math</code> package exposes operations such as <a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/math/vector.h">vector dot products</a>. See the <a href="getting-started.html#run-native-math">working example</a>.</p>
+<p><strong>Foundational API.</strong> Select scalar and bulk operations from <code>&lt;sulfur/math.h&gt;</code> or an appropriate subheader. Match the documented precision and output storage. Coordinate conventions and transformations are available through Math, including double-precision TRS decomposition. Use <code>sulfur-compute</code> for Math contexts and scheduled operations that require it. <a href="technical-reference.html#mathematics-library">Math and algorithm options</a></p>
+<h2 id="execution">Execution</h2>
+<p><strong>Start with adaptive Math.</strong> Call a reusable mathematical operation before preparing a custom shader. Use a Math execution context when a workload benefits from automatic strategy selection.</p>
+<p><strong>Foundational API.</strong> In <code>sulfur-compute</code>, <a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/compute.h">prepare a program</a> from a declared SPIR-V program and <a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/memory.h">create buffers</a> by usage and memory properties. Sulfur chooses the computational device. Destroy a pipeline before its program and keep dispatch resources valid through completion. For compatible host workloads use <a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/scheduler.h">Scheduler</a>. <a href="technical-reference.html#compute-execution">Compute lifecycle</a></p>
+<p><strong>Specialized API.</strong> Use Device discovery and capability statistics for diagnostics and benchmarking. Keep Graphics interoperability within its documented synchronization contract.</p>
+<h2 id="scene">Scene</h2>
+<p><strong>Start with <a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/scene_document.h">sulfur_scene_load</a></strong> in <code>&lt;sulfur/format/scene_document.h&gt;</code> with <code>sulfur-format-scene</code>. Pass a location and receive an owned document on success. For bytes, <a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/scene_document.h">load from memory</a> with a source when needed for references. Use the diagnostic and configuration variants for detailed failures and adapter-specific settings.</p>
+<p><strong>Foundational API.</strong> Create an instance from the document and optionally a runtime to advance behavior. Destroy the runtime before the instance and the document last. Keep step timestamps monotonic. Use <a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/scene_document.h">independent clip playback</a>, <a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/scene.h">scoped occurrence lookup</a> and <a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/scene.h">a visibility override</a>. Scene supplies camera framing and converts known coordinate conventions at composition. Native Scene, neutral Mesh and Animation are grouped in <code>sulfur-scene</code>.</p>
+<p><strong>Specialized API.</strong> Use format adapters for source-specific records or options. <a href="technical-reference.html#format-independent-scene-documents">Scene runtime, diagnostics and permissions</a> · <a href="gltf-phase1-api.html">glTF data guide</a> · <a href="gltf-phase3-api.html">glTF material guide</a></p>
+<h2 id="graphics">Graphics</h2>
+<p><strong>Start with <a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format.h">loading a visual</a></strong> in <code>&lt;sulfur/format.h&gt;</code>. Draw it with <a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/graphics.h">sulfur_graphics_draw_visual</a> in <code>&lt;sulfur/graphics.h&gt;</code> inside an active frame. Load with <code>sulfur-format-svg</code>, draw with <code>sulfur-graphics-svg</code> and destroy the visual with <code>sulfur_visual_destroy</code>.</p>
+<p><strong>Foundational API.</strong> Use <code>sulfur-graphics</code> for Vulkan targets, textures, draw state, native font rendering and mesh upload. Pass an evaluated Scene instance to the <a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/graphics_scene.h">Scene renderer</a>. Match a Graphics state push with pop or discard on the same active target. Keep context and target resources alive until pending work and retained frame references are released. <a href="technical-reference.html#graphics">Graphics state, rendering and interoperation</a></p>
+<p><strong>Specialized API.</strong> Use SVG element rendering for authored element selections and the Graphics-Video bridge for video textures and capture.</p>
+<h2 id="desktop">Desktop</h2>
+<p><strong>Start with an existing pane or target.</strong> Create a <a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/window.h">virtual pane</a> with <code>sulfur-pane</code>, or a native window with <code>sulfur-window</code>. Both use <code>&lt;sulfur/window.h&gt;</code>. Add <code>sulfur-ui</code> to create controls and apply <a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/ui/control.h">generic artwork</a>.</p>
+<p><strong>Foundational API.</strong> Arrange panes with layout operations and use input events or polling. Keep borrowed targets and artwork valid for their documented consumers. Dispose of GPU resources before destroying the Window or Graphics context. <a href="technical-reference.html#windowing">Windowing guide</a> · <a href="technical-reference.html#pane-layout">Pane layout</a></p>
+<h2 id="audio">Audio</h2>
+<p><strong>Start with <a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/audio.h">sulfur_audio_load</a></strong> in <code>&lt;sulfur/format/audio.h&gt;</code> and <code>sulfur-format-audio</code>. An opened decoder owns its resources. Decode to PCM, release the decoder at teardown, and keep buffer views valid during use.</p>
+<p><strong>Foundational API.</strong> In <code>sulfur-audio</code>, create a context and <a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/audio.h">open playback</a> or capture with a negotiated stream description. Linux playback discovers the installed PipeWire companion. Destroy streams before their context. Use the graph, mixer and offline renderer for custom audio processing, and keep allocations and blocking operations outside real-time callbacks. <a href="technical-reference.html#audio">Audio lifecycle, clocks and formats</a></p>
+<p><strong>Specialized API.</strong> Select a codec or backend explicitly only when that specific behavior is part of the application.</p>
+<h2 id="video">Video</h2>
+<p><strong>Start with <a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/video_playback.h">sulfur_video_load</a></strong> in <code>&lt;sulfur/video_playback.h&gt;</code> and <code>sulfur-format-video</code>. Start playback, update with a monotonic clock and release returned frames. The integrated source coordinates its audio during playback, seek and loop. Destroy playback before any borrowed audio context.</p>
+<p><strong>Foundational API.</strong> Use video frames and codec-independent playback for custom producers. <a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/video/recording.h">Create a recording</a> in <code>&lt;sulfur/format/video/recording.h&gt;</code> with optional Audio inputs. Capture timestamped frames or submit them directly. Finalize the recording before destroying it.</p>
+<p><strong>Specialized API.</strong> Use the Graphics-Video bridge, WebM packets and AV1 or Opus interfaces when operating at those boundaries. <a href="video.html">Playback and recording guide</a></p>
+<h2 id="embed">Embed</h2>
+<p><strong>Start with <a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/embed.h">sulfur_embed_load</a></strong> in <code>&lt;sulfur/embed.h&gt;</code> and <code>sulfur-embed</code>. Provide a trusted script location, or bytes plus a language identifier. Install the corresponding language companion. For bindings before execution use <a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/embed.h">sulfur_embed_context_open</a>, then register common bindings.</p>
+<p><strong>Foundational API.</strong> Inspect errors with diagnostics, release runtime-owned values before context destruction, and perform ordinary context operations on its owner thread. An execution failure can leave a context for inspection and cleanup. Use host-owned policies and dedicated workers for restricted execution. <a href="technical-reference.html#execution-policy-and-linux-workers">Permissions and worker lifecycle</a></p>
+<p><strong>Specialized API.</strong> Use adapter-specific artifact, policy or configuration APIs when required by the host.</p>
+<h2 id="network">Network</h2>
+<p><strong>Start with resource loading.</strong> Ordinary consumers pass a URL to the relevant Sulfur loader.</p>
+<p><strong>Foundational API.</strong> Use <code>&lt;sulfur/network.h&gt;</code> and <code>sulfur-network</code> for HTTP limits, request result ownership and cancellation. Use <code>&lt;sulfur/webtransport.h&gt;</code> with the optional WebTransport companion for sessions, streams and datagrams. <a href="technical-reference.html#http-and-https-client">HTTP and WebTransport</a></p>
+<h2 id="core">Core</h2>
+<p>Use <code>sulfur-core</code> for statuses, events, the optional Runtime and native scheduling. Report fallible operations using <a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/status.h">sulfur_status_string</a>. A context or event loop can be used independently when its capability is needed. Preserve handler and payload lifetimes where events are queued. The generated SDK header included by <code>&lt;sulfur/version.h&gt;</code> exposes <code>SULFUR_VERSION_MAJOR</code>, <code>SULFUR_VERSION_YEAR</code>, <code>SULFUR_VERSION_MONTH</code>, <code>SULFUR_VERSION_DAY</code> and <code>SULFUR_VERSION_STRING</code> from the module version. <a href="technical-reference.html#event-system-and-runtime">Event and Runtime lifecycle</a></p>
+<h2 id="loading-and-ownership-contracts">Loading and ownership contracts</h2>
+<table>
+<thead>
+<tr>
+<th>Operation</th>
+<th>Contract</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/scene_document.h">sulfur_scene_load</a></td>
+<td>The caller owns the loaded document. Destroy it after its runtimes and instances. Use the location or memory variants for diagnostics, adapter settings or existing bytes.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format.h">sulfur_visual_load</a> and <a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format.h">sulfur_visual_load_memory</a></td>
+<td>Destroy the returned visual with <code>sulfur_visual_destroy</code>. The optional source of a memory load lets SVG references resolve against their origin.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/graphics.h">sulfur_graphics_draw_visual</a></td>
+<td>Record a draw in an active frame using the target's coordinates for the destination rectangle.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/audio.h">sulfur_audio_load</a> and <a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/audio.h">sulfur_audio_load_memory</a></td>
+<td>Destroy the owned decoder with <code>sulfur_audio_decoder_destroy</code>. The memory loader copies the encoded bytes. Use <code>sulfur_audio_decoder_load</code> when specifying an encoded byte limit.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/video_playback.h">sulfur_video_load</a> and <a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/video_playback.h">sulfur_video_load_memory</a></td>
+<td>Load WebM with AV1 and optional Opus. Start the owned player with <code>sulfur_video_playback_play</code>, advance with <code>sulfur_video_playback_update</code> and release it with <code>sulfur_video_playback_destroy</code>.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/embed.h">sulfur_embed_load</a> and <a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/embed.h">sulfur_embed_load_memory</a></td>
+<td>Location loads identify the language by suffix. Memory loads accept a language identifier and source bytes or a compatible artifact. Destroy any returned context on its owner thread, including one returned for diagnostics after an execution error.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/text.h">sulfur_font_load</a></td>
+<td>Destroy the owned font with <code>sulfur_font_destroy</code>. Use <code>sulfur_font_create</code> for bytes.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/compute.h">sulfur_compute_prepare</a></td>
+<td>Keep the validated program alive until its pipeline is destroyed. Sulfur checks compatible devices and their limits at execution time.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/memory.h">sulfur_buffer_create</a></td>
+<td>Describe the byte size, usage and placement constraints. Release the owned buffer with <code>sulfur_buffer_destroy</code>.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="detailed-technical-guides">Detailed technical guides</h2>
+<p>The <a href="technical-reference.html">technical reference</a> preserves the original subsystem guides, conformance notes, examples and measured results. See also <a href="video.html">Video</a>, <a href="gltf-phase1-api.html">glTF and GLB inspection</a> and <a href="gltf-phase3-api.html">glTF and GLB materials</a>.</p></article></main>
+<footer><div class="wrap footer-grid"><div><a class="wordmark" href="index.html">Sulfur</a>
+<p>C23 · Open source under the MIT license</p></div>
+<nav aria-label="Site directory"><a href="about.html">About</a><a href="capabilities.html">Capabilities</a><a href="getting-started.html">Get started</a><a href="api/index.html">API</a><a href="examples.html">Examples</a><a href="benchmarks.html">Benchmarks</a><a href="architecture.html">Architecture</a><a href="projects.html">Projects</a><a href="downloads.html">Downloads</a><a href="changelog.html">Changelog</a><a href="contributing.html">Contributing</a></nav></div></footer>
+</body></html>

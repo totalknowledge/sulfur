@@ -1222,7 +1222,7 @@ sulfur_status sulfur_ui_text_field_draw(sulfur_ui_text_field *field, sulfur_grap
     }
     bounds = view_bounds(field, bounds);
     float clip[4];
-    status = sulfur_graphics_get_clip(target, clip, clip + 1, clip + 2, clip + 3);
+    status = sulfur_graphics_get_clip_mapped(target, clip, clip + 1, clip + 2, clip + 3);
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
@@ -1232,7 +1232,7 @@ sulfur_status sulfur_ui_text_field_draw(sulfur_ui_text_field *field, sulfur_grap
     if (right <= left || bottom <= top) {
         return SULFUR_STATUS_SUCCESS;
     }
-    status = sulfur_graphics_set_clip(target, (float)left, (float)top, (float)(right - left), (float)(bottom - top));
+    status = sulfur_graphics_set_clip_mapped(target, (float)left, (float)top, (float)(right - left), (float)(bottom - top));
     sulfur_ui_rect caret = caret_rect(field, bounds, field->reveal);
     field->reveal = false;
     size_t cursor = find_stop(field, field->caret), anchor = find_stop(field, field->anchor);
@@ -1330,7 +1330,7 @@ sulfur_status sulfur_ui_text_field_draw(sulfur_ui_text_field *field, sulfur_grap
             status = sulfur_graphics_fill_rect(target, (float)caret.x, (float)caret.y, 1, (float)caret.height, color);
         }
     }
-    sulfur_status restored = sulfur_graphics_set_clip(target, clip[0], clip[1], clip[2], clip[3]);
+    sulfur_status restored = sulfur_graphics_set_clip_mapped(target, clip[0], clip[1], clip[2], clip[3]);
     return status == SULFUR_STATUS_SUCCESS ? restored : status;
 }
 

@@ -5,16 +5,10 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/pages.yml'
-      - 'README.md'
-      - 'MODULE.bazel'
-      - 'include/sulfur/**'
       - 'website/**'
   pull_request:
     paths:
       - '.github/workflows/pages.yml'
-      - 'README.md'
-      - 'MODULE.bazel'
-      - 'include/sulfur/**'
       - 'website/**'
   workflow_dispatch:
 
@@ -32,18 +26,10 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Install documentation tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y python3-markdown python3-pygments
-      - name: Build and validate the static site
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: /usr/bin/python3 website/build.py --output "$RUNNER_TEMP/sulfur-site" --discover-release
       - uses: actions/upload-pages-artifact@v4
         if: github.ref == 'refs/heads/main'
         with:
-          path: ${{ runner.temp }}/sulfur-site
+          path: website
 
   deploy:
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'

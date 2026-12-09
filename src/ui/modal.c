@@ -1051,7 +1051,7 @@ sulfur_status sulfur_ui_modal_context_render(sulfur_ui_context *context,
                 modal->appearance.dim_color);
         }
         if (status == SULFUR_STATUS_SUCCESS && animation) {
-            status = sulfur_graphics_get_clip(target, clip, clip + 1, clip + 2, clip + 3);
+            status = sulfur_graphics_get_clip_mapped(target, clip, clip + 1, clip + 2, clip + 3);
             if (status != SULFUR_STATUS_SUCCESS) {
                 return status;
             }
@@ -1059,7 +1059,7 @@ sulfur_status sulfur_ui_modal_context_render(sulfur_ui_context *context,
             double progress = fmin(1, (double)(sulfur_event_loop_now_ns(context->config.loop) - v->animation_since) / v->config.animation_ns);
             double visible = modal->bounds.height * (v->entering ? progress : 1 - progress);
             double top = fmax(clip[1], modal->bounds.y);
-            status = sulfur_graphics_set_clip(target, clip[0], (float)top, clip[2],
+            status = sulfur_graphics_set_clip_mapped(target, clip[0], (float)top, clip[2],
                 (float)fmax(0, fmin(clip[1] + clip[3], modal->bounds.y + visible) - top));
         }
         if (status == SULFUR_STATUS_SUCCESS && modal->appearance.shadow) {
@@ -1103,7 +1103,7 @@ sulfur_status sulfur_ui_modal_context_render(sulfur_ui_context *context,
             }
         }
         if (clip_saved) {
-            sulfur_status restored = sulfur_graphics_set_clip(target, clip[0], clip[1], clip[2], clip[3]);
+            sulfur_status restored = sulfur_graphics_set_clip_mapped(target, clip[0], clip[1], clip[2], clip[3]);
             if (status == SULFUR_STATUS_SUCCESS) status = restored;
         }
     }

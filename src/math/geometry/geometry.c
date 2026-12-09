@@ -47,6 +47,13 @@ sulfur_vec3d sulfur_sample_solid_angle_f64(sulfur_vec3d unit_axis, double cosine
         sulfur_vec3d_add(sulfur_vec3d_scale(tangent, sine * cos(angle)), sulfur_vec3d_scale(bitangent, sine * sin(angle))));
 }
 
+sulfur_vec3d sulfur_sample_planar_angle_f64(sulfur_vec3d axis, double spread, double uniform)
+{
+    const double base = axis.x == 0 && axis.y == 0 ? 0 : atan2(axis.y, axis.x);
+    const double angle = base + (2 * uniform - 1) * spread;
+    return (sulfur_vec3d){cos(angle), sin(angle), 0};
+}
+
 static bool valid_vec2d(sulfur_vec2d v)
 {
     return isfinite(v.x) && isfinite(v.y);
@@ -1409,5 +1416,61 @@ sulfur_status sulfur_nurbs_subdivision_plan_get(sulfur_nurbs_subdivision_plan *p
     for (unsigned i = 0; i < 2; ++i) {
         subdivisions[i] = plan->axes[subdivision_root(plan->axes, 2 * patch + i)].divisions;
     }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+/* Clips a triangle given in homogeneous clip coordinates to the volume -w <= x <= w, -w <= y <= w,
+   0 <= z <= w, the projection volume shared by orthographic and perspective projections. Each
+   resulting vertex keeps its barycentric coordinates in the source triangle for interpolating
+   attributes. The result is a convex polygon, empty when the triangle lies outside. */
+sulfur_status sulfur_geometry_clip_triangle_volume(const sulfur_vec4d triangle[3],
+    sulfur_clip_vertex polygon[SULFUR_GEOMETRY_CLIP_MAX_VERTICES], uint32_t *count)
+{
+    if (triangle == NULL || polygon == NULL || count == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    for (unsigned i = 0; i < 3; ++i) {
+        if (!isfinite(triangle[i].x) || !isfinite(triangle[i].y) || !isfinite(triangle[i].z) ||
+            !isfinite(triangle[i].w)) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+    }
+    sulfur_clip_vertex buffers[2][SULFUR_GEOMETRY_CLIP_MAX_VERTICES];
+    uint32_t size = 3;
+    for (unsigned i = 0; i < 3; ++i) {
+        buffers[0][i] = (sulfur_clip_vertex){triangle[i], {i == 0, i == 1, i == 2}};
+    }
+    /* Plane distances: x + w, w - x, y + w, w - y, z, w - z. */
+    static const double planes[6][4] = {{1, 0, 0, 1}, {-1, 0, 0, 1}, {0, 1, 0, 1}, {0, -1, 0, 1},
+        {0, 0, 1, 0}, {0, 0, -1, 1}};
+    unsigned from = 0;
+    for (unsigned p = 0; p < 6 && size != 0; ++p) {
+        const sulfur_clip_vertex *input = buffers[from];
+        sulfur_clip_vertex *output = buffers[from ^ 1];
+        uint32_t produced = 0;
+        for (uint32_t i = 0; i < size; ++i) {
+            const sulfur_clip_vertex a = input[i], b = input[(i + 1) % size];
+            const double da = planes[p][0] * a.position.x + planes[p][1] * a.position.y +
+                planes[p][2] * a.position.z + planes[p][3] * a.position.w;
+            const double db = planes[p][0] * b.position.x + planes[p][1] * b.position.y +
+                planes[p][2] * b.position.z + planes[p][3] * b.position.w;
+            if (da >= 0) {
+                output[produced++] = a;
+            }
+            if ((da >= 0) != (db >= 0)) {
+                const double t = da / (da - db);
+                output[produced++] = (sulfur_clip_vertex){
+                    {a.position.x + (b.position.x - a.position.x) * t, a.position.y + (b.position.y - a.position.y) * t,
+                     a.position.z + (b.position.z - a.position.z) * t, a.position.w + (b.position.w - a.position.w) * t},
+                    {a.barycentric.x + (b.barycentric.x - a.barycentric.x) * t,
+                     a.barycentric.y + (b.barycentric.y - a.barycentric.y) * t,
+                     a.barycentric.z + (b.barycentric.z - a.barycentric.z) * t}};
+            }
+        }
+        size = produced;
+        from ^= 1;
+    }
+    *count = size >= 3 ? size : 0;
+    memcpy(polygon, buffers[from], (size_t)*count * sizeof(*polygon));
     return SULFUR_STATUS_SUCCESS;
 }

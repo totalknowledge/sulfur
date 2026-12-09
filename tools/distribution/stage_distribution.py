@@ -12,7 +12,8 @@ import tempfile
 
 from distribution import (
     ADAPTERS, LICENSES, LICENSE_ROOT, PYTHON_NOTICES, ROOT, VERSION, configuration, configuration_arguments,
-    inventory, manifest, pkgconfig, run,
+    REDISTRIBUTION_MANIFEST, UFBX_MIT, inventory, manifest, pkgconfig, redistribution_notices, run,
+    ufbx_mit_text,
 )
 from validate_distribution import validate
 
@@ -103,6 +104,10 @@ def stage(output, config, execroot, outputs):
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(contents)
     (output / "VERSION").write_text(VERSION + "\n")
+    if "ufbx" in config.notices:
+        (output / UFBX_MIT).write_text(ufbx_mit_text(output))
+    (output / REDISTRIBUTION_MANIFEST).write_text(
+        json.dumps(redistribution_notices(output, config), indent=2, sort_keys=True) + "\n")
     (output / "manifest.json").write_text(json.dumps(manifest(output, config), indent=2) + "\n")
 
 

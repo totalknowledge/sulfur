@@ -216,15 +216,6 @@ bool sulfur_animation_step_sequence(const double *keys, size_t count, sulfur_ani
     return true;
 }
 
-static void animation_hermite_weights(double t, double weights[4])
-{
-    const double squared = t*t, cubed = squared*t;
-    weights[0] = 2*cubed-3*squared+1;
-    weights[1] = 3*squared-2*cubed;
-    weights[2] = cubed-2*squared+t;
-    weights[3] = cubed-squared;
-}
-
 static double animation_hermite_value(const double weights[4], double a, double b, double outgoing, double incoming)
 {
     return weights[0]*a + weights[1]*b + weights[2]*outgoing + weights[3]*incoming;
@@ -255,7 +246,7 @@ sulfur_status sulfur_animation_track_sample(const sulfur_animation_track *track,
     }
     if (a->interpolation == SULFUR_ANIMATION_CUBIC) {
         double weights[4];
-        animation_hermite_weights(t,weights);
+        sulfur_math_hermite_weights_f64(t,weights);
         weights[2] *= duration;
         weights[3] *= duration;
         sulfur_quatd sample = {
@@ -3273,7 +3264,7 @@ sulfur_status sulfur_animation_interpolator_sample(const sulfur_animation_interp
         double outgoing[3], incoming[3], weights[4], values[3];
         spline_velocity(interpolator,segment.first,true,outgoing);
         spline_velocity(interpolator,segment.second,false,incoming);
-        animation_hermite_weights(t,weights);
+        sulfur_math_hermite_weights_f64(t,weights);
         for (unsigned i = 0; i < d->components; ++i) {
             values[i] = animation_hermite_value(weights, a[i], b[i], outgoing[i], incoming[i]);
             if (!isfinite(values[i]) || fabs(values[i]) > FLT_MAX) {

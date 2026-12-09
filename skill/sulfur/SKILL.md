@@ -5,7 +5,7 @@ description: Build native C23 applications, engines, and extensions with the mod
 
 # Sulfur C23 SDK
 
-Sulfur is a modular, capability-based C23 application and engine SDK. Applications declare their intent, formats, and constraints; Sulfur resolves adapters, devices, memory placement, transfers, and Vulkan synchronization under the Sulfur Architectural Contract (`website/guides/technical-reference.md#architectural-contract`).
+Sulfur is a modular, capability-based C23 application and engine SDK. Applications declare their intent, formats, and constraints; Sulfur resolves adapters, devices, memory placement, transfers, and Vulkan synchronization under the Sulfur Architectural Contract (`website/technical-reference.html#architectural-contract`).
 
 Apply the core rules below on every task, then read **only** the `references/*.md` file(s) matching the active subsystem before writing code.
 

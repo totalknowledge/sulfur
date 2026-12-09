@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Sulfur is a C23 development foundation for native applications.">
+<title>Contributing · Sulfur</title>
+<link rel="icon" href="assets/sulfur.png"><link rel="stylesheet" href="assets/site.css">
+</head><body>
+<a class="skip" href="#content">Skip to content</a>
+<header class="masthead"><div class="wrap top">
+<a class="wordmark" href="index.html"><img src="assets/sulfur.png" alt="" width="35" height="35">Sulfur</a>
+<nav aria-label="Main navigation"><a href="capabilities.html">Capabilities</a><a href="getting-started.html">Get started</a><a href="api/index.html">API</a><a href="examples.html">Examples</a><a href="downloads.html">Downloads</a></nav>
+<a class="source-link" href="https://github.com/totalknowledge/sulfur">GitHub <span aria-hidden="true">↗</span></a>
+</div></header>
+<main id="content" class="layout"><article class="prose"><h1 id="contributing-and-support">Contributing and support</h1>
+<p>Use <a href="https://github.com/totalknowledge/sulfur/issues">GitHub Issues</a> for bugs and enhancement proposals. Include the Sulfur version, compiler, operating system, GPU and driver when relevant, and a reproducible command or minimal example. Describe the affected public API and the result you expected.</p>
+<h2 id="make-a-change">Make a change</h2>
+<p>Build with Bazel and test the affected capability. Keep native subsystems modular and preserve the generic application workflow. For a new public operation, identify the owning subsystem and describe its ownership and lifecycle in the public declaration or guide.</p>
+<div class="codehilite"><pre><span></span><code>bazel<span class="w"> </span>build<span class="w"> </span>--config<span class="o">=</span>release<span class="w"> </span>//...
+bazel<span class="w"> </span><span class="nb">test</span><span class="w"> </span>//...
+</code></pre></div>
+
+<p>For documentation changes, install Python Markdown and Pygments, then run <code>python3 website/build.py</code>. The generated site stays in the ignored <code>build-website/</code> directory. <a href="technical-reference.html#building">Build prerequisites</a></p>
+<h2 id="publish-the-sdk-and-site">Publish the SDK and site</h2>
+<p>In the repository’s Pages settings, select GitHub Actions as the publishing source. The website workflow builds and checks documentation changes on <code>main</code>. It can also be run manually.</p>
+<p>Use <code>python3 tools/release/update_version.py major.YY.MMDD</code> to prepare a version. Publish from a <code>v&lt;version&gt;</code> tag whose checkout has the same <code>MODULE.bazel</code> version. The Linux SDK workflow verifies and uploads the raw archive and checksum to GitHub Releases, then refreshes the website’s download links. Manual Linux SDK runs produce workflow artifacts.</p>
+<h2 id="support-development">Support development</h2>
+<p>If you find Sulfur useful, please consider supporting its development. Your contributions help fund continued development, documentation, testing, and new capabilities. Starring the repository, reporting issues, contributing code, and sharing the project are also greatly appreciated.</p>
+<p>Sulfur is available under the <a href="https://github.com/totalknowledge/sulfur/blob/main/LICENSE">MIT license</a>.</p></article></main>
+<footer><div class="wrap footer-grid"><div><a class="wordmark" href="index.html">Sulfur</a>
+<p>C23 · Open source under the MIT license</p></div>
+<nav aria-label="Site directory"><a href="about.html">About</a><a href="capabilities.html">Capabilities</a><a href="getting-started.html">Get started</a><a href="api/index.html">API</a><a href="examples.html">Examples</a><a href="benchmarks.html">Benchmarks</a><a href="architecture.html">Architecture</a><a href="projects.html">Projects</a><a href="downloads.html">Downloads</a><a href="changelog.html">Changelog</a><a href="contributing.html">Contributing</a></nav></div></footer>
+</body></html>

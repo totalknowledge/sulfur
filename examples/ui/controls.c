@@ -40,6 +40,7 @@ typedef struct gallery {
     bool optional_visible;
     bool buffered_active;
     bool redraw;
+    bool scaled;
 } gallery;
 
 static sulfur_status add_button(gallery *demo, const char *label, sulfur_ui_rect bounds,
@@ -245,9 +246,17 @@ static sulfur_status draw(gallery *demo, sulfur_graphics_target *target, const s
     const sulfur_graphics_color card = demo->dark
         ? (sulfur_graphics_color){.13f, .18f, .23f, 1} : (sulfur_graphics_color){.98f, .99f, 1, 1};
     sulfur_status status = sulfur_graphics_clear(target, background);
+    /* Draw the backdrop in the interface's logical space so it scales with the controls. */
+    sulfur_ui_presentation view;
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_get_presentation(demo->ui, &view);
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_graphics_set_orthographic(target, 0, (float)info->logical_width,
-            0, (float)info->logical_height);
+        status = sulfur_graphics_set_orthographic(target, (float)(-view.offset_x / view.scale_x),
+            (float)((info->logical_width - view.offset_x) / view.scale_x), (float)(-view.offset_y / view.scale_y),
+            (float)((info->logical_height - view.offset_y) / view.scale_y));
+    }
+    if (status == SULFUR_STATUS_SUCCESS && demo->scaled) {
+        status = sulfur_graphics_fill_rect(target, 0, 0, (float)view.logical_width, (float)view.logical_height,
+            demo->dark ? (sulfur_graphics_color){.10f, .15f, .20f, 1} : (sulfur_graphics_color){.86f, .90f, .94f, 1});
     }
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_fill_rounded_rect(target, 24, 88, 333, 254, 12, card);
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_fill_rounded_rect(target, 405, 88, 331, 254, 12, card);
@@ -400,12 +409,26 @@ int main(int argc, char **argv)
         --argc;
         ++argv;
     }
+    /* --scale MODE lays the gallery out at its 760x454 reference size and presents it scaled. */
+    static const char *const modes[] = {"fixed", "stretch", "fit", "fill", "width", "height"};
+    int scale_mode = -1;
+    if (argc > 2 && strcmp(argv[1], "--scale") == 0) {
+        for (int i = 0; i < 6; ++i) {
+            if (strcmp(argv[2], modes[i]) == 0) scale_mode = i;
+        }
+        if (scale_mode < 0) {
+            fputs("--scale takes fixed, stretch, fit, fill, width or height\n", stderr);
+            return 1;
+        }
+        argc -= 2;
+        argv += 2;
+    }
     uint32_t limit = 0;
     if (!headless && !sulfur_example_frame_options(argc, argv, &limit)) {
-        fputs("Usage: controls [--headless | [--buffered] [--window | --once | --frames N]]\n", stderr);
+        fputs("Usage: controls [--headless | [--buffered] [--scale MODE] [--window | --once | --frames N]]\n", stderr);
         return 1;
     }
-    gallery demo = {.buffered_active = buffered, .redraw = true};
+    gallery demo = {.buffered_active = buffered, .redraw = true, .scaled = scale_mode >= 0};
     sulfur_event_context *events = NULL;
     sulfur_event_loop *loop = NULL;
     sulfur_input_context *input = NULL;
@@ -416,7 +439,8 @@ int main(int argc, char **argv)
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_event_loop_create(events, NULL, &loop);
     if (status == SULFUR_STATUS_SUCCESS && headless) status = sulfur_graphics_context_create(&graphics);
     if (status == SULFUR_STATUS_SUCCESS && !headless) {
-        status = sulfur_ui_example_open("Sulfur Controls", width, height, loop, &windows,
+        status = sulfur_ui_example_open("Sulfur Controls", demo.scaled ? width * 3 / 2 : width,
+            demo.scaled ? height * 5 / 4 : height, loop, &windows,
             &demo.window, &input, &graphics);
         if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_get_info(demo.window, &info);
     }
@@ -424,6 +448,9 @@ int main(int argc, char **argv)
         .graphics = graphics, .context_id = 1U, .window_id = info.id,
         .width = info.logical_width, .height = info.logical_height};
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_context_create(&config, &demo.ui);
+    if (status == SULFUR_STATUS_SUCCESS && demo.scaled) {
+        status = sulfur_ui_set_scaling(demo.ui, &(sulfur_ui_scaling){width, height, (sulfur_ui_scale_mode)scale_mode});
+    }
     if (status == SULFUR_STATUS_SUCCESS) status = setup(&demo, events);
     if (status == SULFUR_STATUS_SUCCESS) {
         status = headless ? headless_frames(&demo, events, graphics, &info)

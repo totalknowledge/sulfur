@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Sulfur is a C23 development foundation for native applications.">
+<title>About · Sulfur</title>
+<link rel="icon" href="assets/sulfur.png"><link rel="stylesheet" href="assets/site.css">
+</head><body>
+<a class="skip" href="#content">Skip to content</a>
+<header class="masthead"><div class="wrap top">
+<a class="wordmark" href="index.html"><img src="assets/sulfur.png" alt="" width="35" height="35">Sulfur</a>
+<nav aria-label="Main navigation"><a href="capabilities.html">Capabilities</a><a href="getting-started.html">Get started</a><a href="api/index.html">API</a><a href="examples.html">Examples</a><a href="downloads.html">Downloads</a></nav>
+<a class="source-link" href="https://github.com/totalknowledge/sulfur">GitHub <span aria-hidden="true">↗</span></a>
+</div></header>
+<main id="content" class="layout"><article class="prose"><h1 id="about-sulfur">About Sulfur</h1>
+<p>Sulfur is a general-purpose C23 development foundation. It brings the same mathematical, execution, scene and media capabilities to command-line research tools, simulations, desktop software, interactive visualization and games.</p>
+<h2 id="why-sulfur-exists">Why Sulfur exists</h2>
+<p>Native applications often need the same building blocks at very different scales. A numerical tool can begin with scalar Math, adopt adaptive execution for bulk operations and add a window for visualization. A media tool can use Audio or Video independently, then choose the same rendering and UI capabilities as a desktop application.</p>
+<h2 id="how-the-api-fits-together">How the API fits together</h2>
+<ol>
+<li>Start with a high-level operation such as <code>sulfur_scene_load</code> or <code>sulfur_video_load</code>. The application provides a location and Sulfur handles retrieval, format identification and adapter selection.</li>
+<li>Use foundational capabilities directly when you need control over the operation. Math, Mesh, Scene, Graphics, Audio and Event expose independent interfaces.</li>
+<li>Use specialized APIs for operations such as inspecting glTF accessors, configuring a codec, or importing a native Vulkan resource.</li>
+</ol>
+<p>The <a href="architecture.html">architecture</a> explains which subsystem owns each capability. The <a href="reference.html">API guide</a> follows the same order.</p>
+<h2 id="direction">Direction</h2>
+<p>Sulfur aims to keep CPU-only workloads independent of graphical infrastructure, make supported GPU acceleration automatic, and use shared representations across formats. Linux x86-64 is the current SDK target. The <a href="capabilities.html">capabilities</a> page describes current coverage and known gaps.</p></article></main>
+<footer><div class="wrap footer-grid"><div><a class="wordmark" href="index.html">Sulfur</a>
+<p>C23 · Open source under the MIT license</p></div>
+<nav aria-label="Site directory"><a href="about.html">About</a><a href="capabilities.html">Capabilities</a><a href="getting-started.html">Get started</a><a href="api/index.html">API</a><a href="examples.html">Examples</a><a href="benchmarks.html">Benchmarks</a><a href="architecture.html">Architecture</a><a href="projects.html">Projects</a><a href="downloads.html">Downloads</a><a href="changelog.html">Changelog</a><a href="contributing.html">Contributing</a></nav></div></footer>
+</body></html>

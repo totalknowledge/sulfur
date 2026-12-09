@@ -92,11 +92,37 @@ typedef struct sulfur_ui_config {
     void *invalidate_user;
 } sulfur_ui_config;
 
+typedef enum sulfur_ui_scale_mode {
+    SULFUR_UI_SCALE_FIXED,
+    SULFUR_UI_SCALE_STRETCH,
+    SULFUR_UI_SCALE_FIT,
+    SULFUR_UI_SCALE_FILL,
+    SULFUR_UI_SCALE_WIDTH,
+    SULFUR_UI_SCALE_HEIGHT,
+} sulfur_ui_scale_mode;
+typedef struct sulfur_ui_scaling {
+    double reference_width;
+    double reference_height;
+    sulfur_ui_scale_mode mode;
+} sulfur_ui_scaling;
+typedef struct sulfur_ui_presentation {
+    double logical_width;
+    double logical_height;
+    double scale_x;
+    double scale_y;
+    double offset_x;
+    double offset_y;
+} sulfur_ui_presentation;
 sulfur_status sulfur_ui_context_create(const sulfur_ui_config *config,
                                         sulfur_ui_context **context);
 void sulfur_ui_context_destroy(sulfur_ui_context *context);
 sulfur_status sulfur_ui_set_region(sulfur_ui_context *context,
     uint64_t window_id, double x, double y, double width, double height);
+sulfur_status sulfur_ui_set_scaling(sulfur_ui_context *context, const sulfur_ui_scaling *scaling);
+sulfur_status sulfur_ui_get_presentation(const sulfur_ui_context *context,
+    sulfur_ui_presentation *presentation);
+sulfur_status sulfur_ui_to_logical(const sulfur_ui_context *context, double x, double y,
+    double *logical_x, double *logical_y);
 sulfur_status sulfur_ui_set_theme(sulfur_ui_context *context, sulfur_ui_theme theme);
 sulfur_status sulfur_ui_set_animations_enabled(sulfur_ui_context *context, bool enabled);
 sulfur_status sulfur_ui_set_graphics(sulfur_ui_context *context,

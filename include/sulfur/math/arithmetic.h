@@ -22,6 +22,7 @@ float sulfur_math_clamp_f32(float value, float low, float high);
 double sulfur_math_clamp_f64(double value, double low, double high);
 float sulfur_math_lerp_f32(float a, float b, float t);
 double sulfur_math_lerp_f64(double a, double b, double t);
+void sulfur_math_hermite_weights_f64(double t, double weights[4]);
 bool sulfur_math_approx_equal_f32(float a, float b, float abs_tol, float rel_tol);
 bool sulfur_math_approx_equal_f64(double a, double b, double abs_tol, double rel_tol);
 float sulfur_math_deg_to_rad_f32(float degrees);
