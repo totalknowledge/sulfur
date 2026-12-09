@@ -3,6 +3,56 @@
 #include <float.h>
 #include <math.h>
 
+sulfur_status sulfur_transform_view_rotation_f64(sulfur_vec3d forward, sulfur_vec3d vertical, sulfur_quatd *rotation)
+{
+    sulfur_vec3d f, r;
+    if (sulfur_vec3d_normalize(forward,&f) != SULFUR_STATUS_SUCCESS ||
+        sulfur_vec3d_normalize(sulfur_vec3d_cross(f,vertical),&r) != SULFUR_STATUS_SUCCESS) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const sulfur_vec3d up = sulfur_vec3d_cross(r,f);
+    const sulfur_mat3d axes = {{r.x,up.x,-f.x,r.y,up.y,-f.y,r.z,up.z,-f.z}};
+    return sulfur_quatd_from_mat3(axes,rotation);
+}
+
+sulfur_mat4d sulfur_transform_face_f64(sulfur_mat4d transform, sulfur_vec3d axis, sulfur_vec3d facing, sulfur_vec3d up)
+{
+    sulfur_mat4d inverse;
+    if (sulfur_transform_inverse_f64(transform, &inverse) != SULFUR_STATUS_SUCCESS) {
+        return transform;
+    }
+    facing = sulfur_transform_direction_f64(inverse, facing);
+    sulfur_quatd orientation;
+    sulfur_status status;
+    if (axis.x == 0 && axis.y == 0 && axis.z == 0) {
+        status = sulfur_transform_view_rotation_f64(sulfur_vec3d_neg(facing),
+            sulfur_transform_direction_f64(inverse, up), &orientation);
+    } else {
+        sulfur_vec3d unit;
+        if (sulfur_vec3d_normalize(axis, &unit) != SULFUR_STATUS_SUCCESS) {
+            return transform;
+        }
+        const sulfur_vec3d z = {0,0,1};
+        const sulfur_vec3d from = sulfur_vec3d_sub(z, sulfur_vec3d_scale(unit, sulfur_vec3d_dot(z, unit)));
+        const sulfur_vec3d to = sulfur_vec3d_sub(facing, sulfur_vec3d_scale(unit, sulfur_vec3d_dot(facing, unit)));
+        const double angle = atan2(sulfur_vec3d_dot(unit, sulfur_vec3d_cross(from, to)), sulfur_vec3d_dot(from, to));
+        status = sulfur_quatd_from_axis_angle(unit, angle, &orientation);
+    }
+    sulfur_mat4d rotation;
+    if (status != SULFUR_STATUS_SUCCESS ||
+        sulfur_transform_from_quat_f64(orientation, &rotation) != SULFUR_STATUS_SUCCESS) {
+        return transform;
+    }
+    return sulfur_transform_compose_f64(transform, rotation);
+}
+
+sulfur_vec3d sulfur_kinematic_position_f64(sulfur_vec3d position, sulfur_vec3d velocity,
+    sulfur_vec3d acceleration, double seconds)
+{
+    return sulfur_vec3d_add(position, sulfur_vec3d_scale(
+        sulfur_vec3d_add(velocity, sulfur_vec3d_scale(acceleration, .5 * seconds)), seconds));
+}
+
 bool sulfur_transform_is_affine_f64(sulfur_mat4d transform)
 {
     for (size_t i = 0U; i < 12U; ++i) {

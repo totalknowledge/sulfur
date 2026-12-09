@@ -82,6 +82,28 @@ static bool submitted_buffers(FILE *trace)
     return native && buffers >= 3U;
 }
 
+static bool binds_advertised_pointer(FILE *trace)
+{
+    rewind(trace);
+    char line[4096];
+    char request[64] = {0};
+    while (fgets(line, sizeof(line), trace) != NULL) {
+        if (request[0] != '\0') {
+            if (strstr(line, request) != NULL) {
+                return true;
+            }
+        } else {
+            const char *seat = strstr(line, "wl_seat#");
+            unsigned id, capabilities;
+            if (seat != NULL && sscanf(seat, "wl_seat#%u.capabilities(%u)", &id, &capabilities) == 2 &&
+                (capabilities & 1U) != 0U) {
+                snprintf(request, sizeof(request), "wl_seat#%u.get_pointer(", id);
+            }
+        }
+    }
+    return request[0] == '\0';
+}
+
 static bool example_path(const char *runfiles, const char *name, char path[PATH_MAX])
 {
     const int length = snprintf(path, PATH_MAX, "%s/_main/%s", runfiles, name);
@@ -371,7 +393,7 @@ static int visual_suite(int argc, char **argv, const char *runfiles)
             "procedural_forest", "shared_buildings", "shared_animation",
             "dimensions", "panes", "buffered_panes", "hybrid", "virtual_pane",
             "text", "sprite_geometry", "textures", "coordinates", "geometry", "spatial", "polygons",
-            "balls", "window", "vulkan_interop", "physics_3d", "shader_resources",
+            "balls", "window", "vulkan_interop", "physics_3d", "shader_resources", "particles",
         };
         const bool images = strcmp(argv[i], "examples/graphics/images") == 0;
         const bool geometry = strcmp(argv[i], "examples/graphics/geometry") == 0;
@@ -397,10 +419,14 @@ static int visual_suite(int argc, char **argv, const char *runfiles)
             char *native[] = {demo, "--frames", "2", sub_demos != NULL ? "--demo" : NULL,
                 sub_demos != NULL ? (char *)sub_demos[c] : NULL, NULL};
             FILE *trace = offscreen ? NULL : tmpfile();
-            const bool passed = (offscreen || trace != NULL) &&
+            bool passed = (offscreen || trace != NULL) &&
                 run_case(demo, offscreen ? readback : native, 0, trace) &&
                 (offscreen || submitted_buffers(trace));
             if (trace != NULL) {
+                if (passed && strcmp(argv[i], "examples/ui/buttons") == 0 && !binds_advertised_pointer(trace)) {
+                    fputs("Sulfur Buttons did not bind the advertised Wayland pointer.\n", stderr);
+                    passed = false;
+                }
                 if (!passed) {
                     print_diagnostics(trace);
                 }

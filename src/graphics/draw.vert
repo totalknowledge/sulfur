@@ -74,11 +74,7 @@ layout(std430, set = 0, binding = 0) readonly buffer MaterialData {
 #ifndef SULFUR_SHADOW
 layout(location = 4) in float vertex_fog_depth;
 layout(location = 2) out vec3 world_position;
-#ifdef SULFUR_LIGHTING
 layout(location = 4) out vec3 fog_and_transform;
-#else
-layout(location = 4) out float fog_depth;
-#endif
 #endif
 #ifdef SULFUR_MATERIAL_TRADITIONAL
 layout(location = 3) in vec3 vertex_normal;
@@ -100,13 +96,14 @@ void main()
     vec3 low = vertex_color.rgb / 12.92;
     vec3 high = pow((vertex_color.rgb + 0.055) / 1.055, vec3(2.4));
     uint base = parameters.base;
+    uint flags = uint(material[base + 6u].w);
     bool instanced = parameters.instance_data_offset != 0u;
-    uint transform = base + (instanced ? parameters.instance_data_offset + 6u * uint(gl_InstanceIndex) : 7u);
+    uint stride = (flags & (1u << 19u)) != 0u ? 8u : 6u;
+    uint transform = base + (instanced ? parameters.instance_data_offset + stride * uint(gl_InstanceIndex) : 7u);
     vec3 world = vec3(dot(material[transform], point), dot(material[transform + 1u], point),
                       dot(material[transform + 2u], point));
     gl_Position = parameters.transform * (instanced ? vec4(world, 1.0) : point);
     gl_PointSize = parameters.point_size;
-    uint flags = uint(material[base + 6u].w);
     uint extra_offset = uint(material[base + 11u].w);
     uint extra = base + extra_offset;
     surface_color = (flags & (1u << 18u)) != 0u ? vertex_color :
@@ -143,11 +140,7 @@ void main()
 #endif
 #ifndef SULFUR_SHADOW
     world_position = world;
-#ifdef SULFUR_LIGHTING
     fog_and_transform = vec3(vertex_fog_depth, float(transform & 0xffffu), float(transform >> 16u));
-#else
-    fog_depth = vertex_fog_depth;
-#endif
 #endif
 #ifdef SULFUR_MATERIAL_TRADITIONAL
     world_normal = vec3(dot(material[transform + 3u].xyz, vertex_normal),

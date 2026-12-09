@@ -86,6 +86,16 @@ Use `<sulfur/format.h>` + `<sulfur/graphics.h>` (`//:sulfur_graphics_visual`):
 - **Evaluation & Spatial Queries**: Call `sulfur_scene_instance_update[_at](inst, time)` (sparse dirty-subtree evaluation; promotes to FP64 when placements/frames/`_f64` setters are used). Use `sulfur_scene_instance_get_render_transform(inst, occ, camera_origin, &mat4f)` for large-world precision, `sulfur_scene_instance_find_occurrence`, `sulfur_scene_instance_pick[_viewport]`, `sulfur_scene_instance_ray_cast`, `sulfur_scene_camera_navigate[_hit]`, and `sulfur_scene_drag_{begin,move,end}`.
 - **Subscene Composition**: `sulfur_scene_instance_replace_subscene` converts child/parent axes and units automatically.
 
+### Particles (`<sulfur/scene.h>`, `//:sulfur_scene`)
+
+Create a `sulfur_scene_particle_emitter` on an evaluated Scene instance. Pass an occurrence ID to inherit its transform or `UINT32_MAX` for a free emitter at world identity. Start continuous emission with `sulfur_scene_particle_emitter_start` or produce an immediate burst with `sulfur_scene_particle_emitter_emit`. After evaluating occurrence transforms, call `sulfur_scene_instance_advance_particles` once with the elapsed simulation seconds. Call renderer prepare and draw for each camera or target. These calls only read particle samples. Headless consumers can enumerate emitters and sample their evaluated placement, velocity, age, size, rotation, and linear RGBA through Scene alone.
+
+The emitter copies its configuration and normalized lifetime keys. Scene owns emitters until explicit destruction or instance destruction. Keep operations on the owning Scene thread. Stop drains the current particles and an explicit clear removes them immediately. Pause freezes age and continuous emission. Restart clears, restores the seed, and starts continuous emission. Removing a mount stops emission and freezes its placement so the existing burst can drain. World-space births retain the sampled occurrence transform from their emission step.
+
+Link `//:sulfur_graphics_scene` for rendering. A presentation uses an existing Scene mesh ID and its authored materials and textures. A billboard with mesh `UINT32_MAX` uses a shared unit quad. Orient custom billboard meshes in the XY plane with the front facing +Z. Set atlas rows and columns to animate each particle by age. Mesh mode can opt into Scene lighting. The Scene renderer batches and depth-sorts particle draws using existing Graphics instancing, coverage, and depth state. Keep the Scene instance alive through renderer destruction and wait for outstanding target frames before destroying the renderer.
+
+Run `bazel run //examples/graphics:showcase -- --demo particles` on Wayland. Add `--headless --frames 60` for an offscreen run with framebuffer readback.
+
 ### Meshes (`<sulfur/mesh.h>`, `//:sulfur_mesh`)
 - **Upload Math Primitives Directly**: `sulfur_graphics_mesh_create_from_primitive(gfx, prim, &gpu_mesh)` (`<sulfur/graphics_mesh.h>`).
 - **Custom Authored Meshes**: Build with `sulfur_mesh_builder_{create,append,finish,destroy}` (supports polygon triangulation, welding/deduplication, normal/tangent generation, multiple UV/color attribute sets, and memory limits). Inspect/edit with `sulfur_mesh_view`, `sulfur_mesh_get_edit`, `sulfur_mesh_asset_validate`, `sulfur_mesh_generate_{normals,tangents}`, `sulfur_mesh_transform`.

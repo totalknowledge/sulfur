@@ -337,6 +337,7 @@ The native checks requested two frames per executable on an isolated Wayland com
 | `graphics:showcase -- --demo physics_3d` | 3D rigid bodies | Angular integration and crate contacts | Yes | Two-frame native run and offscreen readback |
 | `graphics:showcase -- --demo planetary_frames` | Moving and geodetic frames | FP64 N-body simulation with automatic execution strategy | Yes | Two-frame native run and offscreen readback |
 | `graphics:showcase -- --demo custom_coordinates` | Nonlinear mapping and warped geometry | Uses the Graphics Scene renderer | Yes | Two-frame native run and offscreen readback |
+| `graphics:showcase -- --demo particles` | Local and world dust, animated sprites, sparks and lit mesh debris | Explicit simulation steps and shared Scene rendering | Yes | Two-frame native run and offscreen readback |
 | `graphics:showcase -- --demo procedural_forest` | Standalone example | Shared trees with independent placement and density controls | Yes | Two-frame native run and offscreen readback |
 | `graphics:showcase -- --demo shared_buildings` | Standalone example | Repeated windows and doors with shared and per-building edits | Yes | Two-frame native run and offscreen readback |
 | `graphics:showcase -- --demo shared_animation` | Standalone example | Shared morph animation and independent playback phases | Yes | Two-frame native run and offscreen readback |
@@ -671,6 +672,7 @@ payload can be inspected during callbacks. Apply world mutations after
 delivery. A contact array returned by `sulfur_physics_world_get_contacts`
 is borrowed until the next step or body removal.
 
+
 ### Scene and authored physics
 
 Use the body setters to change mass and inertia, motion, material, filters,
@@ -715,6 +717,17 @@ showcase. Run `bazel run //examples/physics:headless -- --steps 360` for
 a headless drop test with contact events. The N-body, electrostatic,
 elastic and diffusion APIs in `<sulfur/math/physics.h>` remain available
 independently of rigid-body worlds.
+
+## Scene particles
+
+Link `//:sulfur_scene` or `sulfur-scene` and include `<sulfur/scene.h>`. Create an emitter with `sulfur_scene_particle_emitter_create` on an instance. Pass an occurrence ID for a mounted emitter or `UINT32_MAX` for world identity. Scene owns the emitter and copies its key array. Explicit emitter destruction and Scene instance destruction release this storage. Emitter mutation and sample enumeration follow Scene's owning-thread rules. Sample indices can change after a simulation step.
+
+Use `sulfur_scene_particle_emitter_default` as the starting description. Rate is particles per second and lifetime is in seconds. The X dimension is the length of a line along X, the radius of a sphere or disc, or the base radius of a cone. A box takes full dimensions on all three axes. The disc lies in XZ. The cone extends from its apex at the origin toward its base at the supplied Y height. The line, box, sphere, cone and disc sample uniformly over their length, area or volume. Initial velocity is component-wise velocity plus a directional speed drawn within the angular spread. Variation fields sample uniformly on either side of their initial value. Gravity and acceleration are additive in emitter coordinates. Initial rotation and angular velocity use radians and radians per second. Lifetime keys have increasing times in `[0,1]` and interpolate linear RGBA and size multipliers. A zero capacity disables births. Bursts return the admitted count when capacity is limited, and continuous emission skips scheduled births while full.
+
+Evaluate occurrence transforms before calling `sulfur_scene_instance_advance_particles` with a nonnegative elapsed simulation step. Continuous births are timed within the step using the evaluated occurrence transform for that step. World particles keep their birth frame. Local particles use their current mount frame. Visibility follows the mount while attached. On removal of the occurrence, emission stops and the last evaluated mount frame remains available while particles drain. Stop without clear lets particles age, pause freezes simulation for the emitter, and restart clears, resets its random stream and starts emission. Reconfiguration affects new birth properties and applies the current lifetime keys and presentation to all live particles. Stop and clear before reducing capacity below the current count.
+
+For Vulkan presentation, use `//:sulfur_graphics_scene` or `sulfur-graphics` and include `<sulfur/graphics_scene.h>`. Set `presentation.mesh` to an existing Scene mesh with its materials and textures. The default billboard uses a unit quad. Custom billboard geometry uses XY with +Z forward. Axis billboards turn around the supplied local axis and mesh particles use the supplied spin axis. Atlas cells advance from left to right and then top to bottom. With a positive frame rate they loop, and with zero frame rate they play once in each particle's lifetime. Particle geometry is shared by Vulkan instances, opaque and masked particles can write depth, and blended sections share the Scene's back-to-front order. Lit mesh particles use the Scene light and material paths. Prepare and draw as usual for each target or camera while retaining the same simulation state.
+
 
 ## Computational Benchmark Suite
 

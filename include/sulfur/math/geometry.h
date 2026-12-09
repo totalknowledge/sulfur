@@ -9,6 +9,18 @@
 extern "C" {
 #endif
 
+typedef enum sulfur_sample_shape {
+    SULFUR_SAMPLE_POINT,
+    SULFUR_SAMPLE_LINE,
+    SULFUR_SAMPLE_BOX,
+    SULFUR_SAMPLE_SPHERE,
+    SULFUR_SAMPLE_CONE,
+    SULFUR_SAMPLE_DISC,
+} sulfur_sample_shape;
+
+sulfur_vec3d sulfur_sample_shape_f64(sulfur_sample_shape shape, sulfur_vec3d dimensions, sulfur_vec3d uniform);
+sulfur_vec3d sulfur_sample_solid_angle_f64(sulfur_vec3d unit_axis, double cosine_spread, sulfur_vec2d uniform);
+
 typedef struct sulfur_rayf {
     sulfur_vec3f origin;
     sulfur_vec3f direction;

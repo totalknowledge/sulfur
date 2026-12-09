@@ -8930,13 +8930,15 @@ static sulfur_status graphics_draw_material_range(sulfur_graphics_target *target
 }
 
 sulfur_status sulfur_graphics_draw_instances(sulfur_graphics_target *target, size_t first_draw,
-    const sulfur_mat4f *models, uint32_t count, sulfur_mat4f view, sulfur_mat4f projection)
+    const sulfur_mat4f *models, const sulfur_graphics_instance_style *styles, uint32_t count,
+    sulfur_mat4f view, sulfur_mat4f projection, sulfur_coverage original_coverage)
 {
     if (first_draw == target->draw_count) {
         return SULFUR_STATUS_SUCCESS;
     }
-    if (target->aux_count > UINT32_MAX || count > (UINT32_MAX - target->aux_count) / 6 ||
-        (uint64_t)(target->aux_count + 6ULL * count) * sizeof(struct sulfur_graphics_aux_vec4) >
+    const uint32_t stride = styles == NULL ? 6 : 8;
+    if (target->aux_count > UINT32_MAX || count > (UINT32_MAX - target->aux_count) / stride ||
+        (target->aux_count + (uint64_t)stride * count) * sizeof(struct sulfur_graphics_aux_vec4) >
             target->context->device->info->limits.max_storage_buffer_range) {
         return SULFUR_STATUS_INVALID_RANGE;
     }
@@ -8967,15 +8969,18 @@ sulfur_status sulfur_graphics_draw_instances(sulfur_graphics_target *target, siz
                 return status;
             }
         }
-        for (unsigned row = 0; row < 6; ++row) {
+        for (unsigned row = 0; row < stride; ++row) {
             struct sulfur_graphics_aux_vec4 value = {0};
             if (row < 3) {
                 memcpy(value.v, model.m + 4 * row, 4 * sizeof(float));
-            } else {
+            } else if (row < 6) {
                 memcpy(value.v, normal.m + 3 * (row - 3), 3 * sizeof(float));
                 if (row == 3) {
                     value.v[3] = normal_scale;
                 }
+            } else {
+                const sulfur_vec4f style = row == 6 ? styles[i].tint : styles[i].uv;
+                value = (struct sulfur_graphics_aux_vec4){{style.x, style.y, style.z, style.w}};
             }
             const sulfur_status status = graphics_add_aux(target, value, SULFUR_AUX_TAG_PLAIN);
             if (status != SULFUR_STATUS_SUCCESS) {
@@ -8988,6 +8993,13 @@ sulfur_status sulfur_graphics_draw_instances(sulfur_graphics_target *target, siz
         struct sulfur_graphics_draw *draw = &target->draws[i];
         draw->instance_count = count;
         draw->instance_data_offset = (uint32_t)(start - draw->aux_offset);
+        draw->instance_data_stride = stride;
+        if (styles != NULL) {
+            float *material_flags = &target->aux[draw->aux_offset + 6U].v[3];
+            *material_flags = (float)((uint32_t)*material_flags | (1U << 19U) |
+                (original_coverage == SULFUR_COVERAGE_MASKED ? 1U << 20U : 0U) |
+                (original_coverage == SULFUR_COVERAGE_OPAQUE ? 1U << 21U : 0U));
+        }
         draw->transform = transform;
     }
     return SULFUR_STATUS_SUCCESS;
@@ -10664,7 +10676,8 @@ static float graphics_projected_capture_extent(const sulfur_graphics_target *tar
             sulfur_mat4f transform = draw->transform;
             if (draw->instance_data_offset != 0U) {
                 sulfur_mat4f model = sulfur_mat4f_identity();
-                const size_t offset = (size_t)draw->aux_offset + draw->instance_data_offset + 6ULL * instance;
+                const size_t offset = (size_t)draw->aux_offset + draw->instance_data_offset +
+                    (uint64_t)draw->instance_data_stride * instance;
                 for (unsigned row = 0U; row < 3U; ++row) {
                     memcpy(model.m + 4U * row, target->aux[offset + row].v, 4U * sizeof(float));
                 }

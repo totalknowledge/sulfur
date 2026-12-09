@@ -872,12 +872,8 @@ sulfur_status sulfur_window_wayland_context_init(sulfur_window_context *context)
         wl_display_roundtrip(native->display) < 0 ||
         native->compositor == NULL || native->wm_base == NULL ||
         xdg_wm_base_add_listener(native->wm_base, &wm_base_listener, native) < 0 ||
+        (native->seat != NULL && wl_seat_add_listener(native->seat, &seat_listener, native) < 0) ||
         wl_display_roundtrip(native->display) < 0) {
-        sulfur_window_wayland_context_destroy(context);
-        return SULFUR_STATUS_INITIALIZATION_FAILED;
-    }
-    if (native->seat != NULL &&
-        wl_seat_add_listener(native->seat, &seat_listener, native) < 0) {
         sulfur_window_wayland_context_destroy(context);
         return SULFUR_STATUS_INITIALIZATION_FAILED;
     }

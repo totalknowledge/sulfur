@@ -18,6 +18,10 @@ typedef struct sulfur_spatial_transform {
 bool sulfur_transform_is_affine_f32(sulfur_mat4f transform);
 bool sulfur_transform_is_affine_f64(sulfur_mat4d transform);
 sulfur_mat4d sulfur_transform_widen_f32(sulfur_mat4f transform);
+sulfur_status sulfur_transform_view_rotation_f64(sulfur_vec3d forward, sulfur_vec3d up, sulfur_quatd *rotation);
+sulfur_mat4d sulfur_transform_face_f64(sulfur_mat4d transform, sulfur_vec3d axis, sulfur_vec3d facing, sulfur_vec3d up);
+sulfur_vec3d sulfur_kinematic_position_f64(sulfur_vec3d position, sulfur_vec3d velocity,
+    sulfur_vec3d acceleration, double seconds);
 sulfur_status sulfur_transform_relative_f32(sulfur_mat4d transform, sulfur_vec3d origin, sulfur_mat4f *out);
 sulfur_status sulfur_transform_spatial_f64(const sulfur_spatial_transform *transform, sulfur_mat4d *out);
 

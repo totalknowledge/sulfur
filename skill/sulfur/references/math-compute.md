@@ -16,6 +16,8 @@ Always start with `<sulfur/math.h>` (`//:sulfur_math_native` or `//:sulfur`) bef
 - Any function taking `sulfur_math_context *` requires `//:sulfur` even when called with `context == NULL`.
 - All functions in `reduction.h`, `physics.h`, `statistics.h`, `sort.h`, `convolution.h`, `fractal.h`, `fft.h`, `ode.h`, `compaction.h`, and batch `hash.h` live in `//:sulfur`. Native SHA-256 (`sulfur_sha256_single`, `init`/`update`/`finish`) and `sulfur_ed25519_verify` live in `//:sulfur_math_native`.
 
+Native particle sampling uses `sulfur_sample_shape_f64` and `sulfur_sample_solid_angle_f64` from `<sulfur/math/geometry.h>`. They take caller-provided uniform samples in `[0,1)`. Use a unit axis and the cosine of the half-angle for solid-angle sampling. `sulfur_random_uniform_f64` in `<sulfur/math/arithmetic.h>` advances a caller-owned, seedable stream. `sulfur_kinematic_position_f64` in `<sulfur/math/transform.h>` evaluates position under constant acceleration. These functions link with `//:sulfur_math_native` and can run without Graphics or a Vulkan device. See the [Graphics reference](graphics.md#particles-sulfursceneh-sulfur_scene) for Scene emitters and presentation.
+
 ## 1. High-Level API: `<sulfur/math.h>`
 
 ### Core Conventions and Precision

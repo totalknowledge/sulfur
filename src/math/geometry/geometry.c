@@ -5,6 +5,48 @@
 #include <stdlib.h>
 #include <string.h>
 
+sulfur_vec3d sulfur_sample_shape_f64(sulfur_sample_shape shape, sulfur_vec3d dimensions, sulfur_vec3d uniform)
+{
+    switch (shape) {
+        case SULFUR_SAMPLE_POINT:
+            return (sulfur_vec3d){0};
+        case SULFUR_SAMPLE_LINE:
+            return (sulfur_vec3d){(uniform.x - .5) * dimensions.x, 0, 0};
+        case SULFUR_SAMPLE_BOX:
+            return sulfur_vec3d_mul(sulfur_vec3d_sub(uniform, (sulfur_vec3d){.5,.5,.5}), dimensions);
+        case SULFUR_SAMPLE_SPHERE:
+            return sulfur_vec3d_scale(sulfur_sample_solid_angle_f64((sulfur_vec3d){0,1,0}, -1,
+                (sulfur_vec2d){uniform.x,uniform.y}), dimensions.x * cbrt(uniform.z));
+        case SULFUR_SAMPLE_CONE:
+        case SULFUR_SAMPLE_DISC: {
+            const double axial = shape == SULFUR_SAMPLE_CONE ? cbrt(uniform.z) : 1;
+            const double radius = dimensions.x * axial * sqrt(uniform.x);
+            const double angle = 2 * SULFUR_MATH_PI_F64 * uniform.y;
+            return (sulfur_vec3d){radius * cos(angle), shape == SULFUR_SAMPLE_CONE ? axial * dimensions.y : 0,
+                radius * sin(angle)};
+        }
+    }
+    return (sulfur_vec3d){0};
+}
+
+sulfur_vec3d sulfur_sample_solid_angle_f64(sulfur_vec3d unit_axis, double cosine_spread, sulfur_vec2d uniform)
+{
+    if (cosine_spread == 1) {
+        return unit_axis;
+    }
+    const sulfur_vec3d reference = fabs(unit_axis.y) < .9 ? (sulfur_vec3d){0,1,0} : (sulfur_vec3d){1,0,0};
+    sulfur_vec3d tangent;
+    if (sulfur_vec3d_normalize(sulfur_vec3d_cross(reference, unit_axis), &tangent) != SULFUR_STATUS_SUCCESS) {
+        return unit_axis;
+    }
+    const sulfur_vec3d bitangent = sulfur_vec3d_cross(unit_axis, tangent);
+    const double cosine = sulfur_math_lerp_f64(cosine_spread, 1, uniform.x);
+    const double sine = sqrt(fmax(0, 1 - cosine * cosine));
+    const double angle = 2 * SULFUR_MATH_PI_F64 * uniform.y;
+    return sulfur_vec3d_add(sulfur_vec3d_scale(unit_axis, cosine),
+        sulfur_vec3d_add(sulfur_vec3d_scale(tangent, sine * cos(angle)), sulfur_vec3d_scale(bitangent, sine * sin(angle))));
+}
+
 static bool valid_vec2d(sulfur_vec2d v)
 {
     return isfinite(v.x) && isfinite(v.y);

@@ -1712,7 +1712,7 @@ static int compare_depth(const void *left, const void *right)
 
 static sulfur_status draw_section(sulfur_graphics_target *target, sulfur_graphics_geometry *geometry,
     const graphics_mesh_section *section, const sulfur_graphics_shader_material *shader,
-    const sulfur_graphics_mesh_draw *draw, bool split, bool back)
+    const sulfur_graphics_mesh_draw *draw, bool split, bool back, bool blend)
 {
     sulfur_graphics_lit_material lit_material = section->material;
     sulfur_graphics_material *material = &lit_material.surface;
@@ -1762,6 +1762,9 @@ static sulfur_status draw_section(sulfur_graphics_target *target, sulfur_graphic
     if (draw->unlit) {
         material->shading = SULFUR_GRAPHICS_SHADING_UNLIT;
     }
+    if (blend) {
+        material->coverage = SULFUR_GRAPHICS_COVERAGE_BLENDED;
+    }
     if (material->coverage == SULFUR_GRAPHICS_COVERAGE_BLENDED) {
         depth.write = false;
     }
@@ -1793,7 +1796,8 @@ static sulfur_status draw_section(sulfur_graphics_target *target, sulfur_graphic
 }
 
 sulfur_status sulfur_graphics_mesh_draw_section(sulfur_graphics_target *target, const sulfur_graphics_mesh *mesh,
-    uint32_t section, bool back, const sulfur_graphics_shader_material *shader, const sulfur_graphics_mesh_draw *draw)
+    uint32_t section, bool back, const sulfur_graphics_shader_material *shader, const sulfur_graphics_mesh_draw *draw,
+    bool blend)
 {
     sulfur_graphics_geometry *geometry = draw->deformer == NULL ? mesh->geometry :
         sulfur_deformer_draw_geometry(draw->deformer,mesh);
@@ -1801,7 +1805,7 @@ sulfur_status sulfur_graphics_mesh_draw_section(sulfur_graphics_target *target, 
     const graphics_mesh_section *surface = back ? inside : &mesh->sections[section];
     if (geometry == NULL || surface == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
     if (shader == NULL) shader = section_shader(mesh, section);
-    return draw_section(target, geometry, surface, shader, draw, inside != NULL, back);
+    return draw_section(target, geometry, surface, shader, draw, inside != NULL, back, blend);
 }
 
 sulfur_graphics_depth_state sulfur_graphics_mesh_transform_depth(sulfur_mat4f model, sulfur_graphics_depth_state depth)
@@ -1881,7 +1885,7 @@ sulfur_status sulfur_graphics_draw_mesh(sulfur_graphics_target *target,
                 }
                 mesh->order[ordered++] = (graphics_mesh_order){i, depth, side != 0U};
             } else {
-                status = draw_section(target, geometry, section, shader, draw, sides[1] != NULL, side != 0U);
+                status = draw_section(target, geometry, section, shader, draw, sides[1] != NULL, side != 0U, false);
             }
         }
     }
@@ -1892,7 +1896,7 @@ sulfur_status sulfur_graphics_draw_mesh(sulfur_graphics_target *target,
         const graphics_mesh_order item = mesh->order[i];
         const graphics_mesh_section *back = sulfur_graphics_mesh_back(mesh, item.index);
         status = draw_section(target, geometry, item.back ? back : &mesh->sections[item.index],
-            section_shader(mesh, item.index), draw, back != NULL, item.back);
+            section_shader(mesh, item.index), draw, back != NULL, item.back, false);
     }
     if (status != SULFUR_STATUS_SUCCESS) {
         sulfur_graphics_release_draws_from(target, first_draw);
@@ -1929,8 +1933,8 @@ sulfur_status sulfur_graphics_draw_mesh_instances(sulfur_graphics_target *target
         const size_t batch_start = target->draw_count;
         status = sulfur_graphics_draw_mesh(target, mesh, &instance);
         if (status == SULFUR_STATUS_SUCCESS && end > first + 1U) {
-            status = sulfur_graphics_draw_instances(target, batch_start, models + first, end - first,
-                draw->view, draw->projection);
+            status = sulfur_graphics_draw_instances(target, batch_start, models + first, NULL, end - first,
+                draw->view, draw->projection, SULFUR_COVERAGE_BLENDED);
         }
         first = end;
     }

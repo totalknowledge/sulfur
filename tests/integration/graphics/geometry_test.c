@@ -7,6 +7,7 @@
 #include "examples/window/vulkan_interop_frag_spirv.h"
 
 #include <sulfur/format/x3d_static_scene.h>
+#include <sulfur/format/image.h>
 #include <sulfur/graphics_scene.h>
 #include <errno.h>
 #include <setjmp.h>
@@ -404,6 +405,127 @@ static void test_runtime_extrusion_render(void **state)
     sulfur_x3d_document_destroy(document);
 }
 
+static void test_scene_particle_rendering(void **state)
+{
+    (void)state;
+    enum { SIZE = 64 };
+    const uint8_t atlas_pixels[2][4][4] = {
+        {{255,0,0,255},{255,0,0,255},{0,255,0,255},{0,255,0,255}},
+        {{255,0,0,255},{255,0,0,255},{0,255,0,255},{0,255,0,255}},
+    };
+    const sulfur_image_info image_info = {.width = 4, .height = 2, .stride = sizeof(atlas_pixels[0]),
+        .byte_count = sizeof(atlas_pixels), .pixel_format = SULFUR_IMAGE_RGBA8};
+    sulfur_image *image;
+    assert_int_equal(sulfur_image_create(&image_info, atlas_pixels, NULL, &image), SULFUR_STATUS_SUCCESS);
+    const sulfur_mesh_image mesh_image = {.image = image};
+
+    sulfur_scene *scene;
+    assert_int_equal(sulfur_scene_create(NULL, &scene), SULFUR_STATUS_SUCCESS);
+    const sulfur_primitive_plane_desc plane = {1, 1, 1, 1, {0,0,1}, {0,1,0}, false};
+    sulfur_primitive_mesh *quad;
+    assert_int_equal(sulfur_primitive_plane(&plane, NULL, &quad), SULFUR_STATUS_SUCCESS);
+    sulfur_mesh_section sections[2];
+    sulfur_mesh_material sprite = sulfur_mesh_material_default(SULFUR_SHADING_UNLIT);
+    sprite.diffuse_map.image = 0;
+    sprite.diffuse_map.enabled = true;
+    sprite.diffuse_map.clamp = true;
+    sulfur_scene_mesh mesh = {0};
+    assert_int_equal(sulfur_mesh_asset_from_primitive(quad, &sections[0], 1, &mesh.geometry), SULFUR_STATUS_SUCCESS);
+    sections[0].material = 0;
+    mesh.geometry.materials = &sprite;
+    mesh.geometry.material_count = 1;
+    mesh.geometry.images = &mesh_image;
+    mesh.geometry.image_count = 1;
+    uint32_t sprite_mesh, occluder_mesh;
+    assert_int_equal(sulfur_scene_add_mesh(scene, &mesh, &sprite_mesh), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_mesh_asset_from_primitive(quad, &sections[1], 1, &mesh.geometry), SULFUR_STATUS_SUCCESS);
+    sulfur_mesh_material occluder = sulfur_mesh_material_default(SULFUR_SHADING_UNLIT);
+    occluder.diffuse = (sulfur_vec3f){0,0,1};
+    sections[1].material = 0;
+    mesh.geometry.materials = &occluder;
+    mesh.geometry.material_count = 1;
+    assert_int_equal(sulfur_scene_add_mesh(scene, &mesh, &occluder_mesh), SULFUR_STATUS_SUCCESS);
+    sulfur_scene_node node = sulfur_scene_node_default();
+    node.local = sulfur_transform_translation_f32((sulfur_vec3f){-.875f,0,0});
+    uint32_t mount, cover;
+    assert_int_equal(sulfur_scene_add_node(scene, &node, &mount), SULFUR_STATUS_SUCCESS);
+    node.mesh = occluder_mesh;
+    node.local = sulfur_transform_translation_f32((sulfur_vec3f){.875f,0,1});
+    assert_int_equal(sulfur_scene_add_node(scene, &node, &cover), SULFUR_STATUS_SUCCESS);
+    sulfur_scene_instance *instance;
+    assert_int_equal(sulfur_scene_instance_create(sulfur_scene_get_asset(scene), &instance), SULFUR_STATUS_SUCCESS);
+    const sulfur_scene_particle_key key = {0,1,{1,1,1,.5f}};
+    sulfur_scene_particle_emitter_desc description = sulfur_scene_particle_emitter_default();
+    description.space = SULFUR_SCENE_PARTICLE_WORLD;
+    description.lifetime = 2;
+    description.keys = &key;
+    description.key_count = 1;
+    description.presentation.mode = SULFUR_SCENE_PARTICLE_AXIS_BILLBOARD;
+    description.presentation.mesh = sprite_mesh;
+    description.presentation.atlas_columns = 2;
+    description.presentation.atlas_rows = 1;
+    description.presentation.atlas_frames_per_second = 2;
+    sulfur_scene_particle_emitter *emitter;
+    assert_int_equal(sulfur_scene_particle_emitter_create(instance, mount, &description, &emitter), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_particle_emitter_emit(emitter, 1, NULL), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_set_local(instance, mount,
+        sulfur_transform_translation_f32((sulfur_vec3f){.875f,0,0})), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_update(instance), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_particle_emitter_emit(emitter, 1, NULL), SULFUR_STATUS_SUCCESS);
+
+    sulfur_graphics_context *context;
+    sulfur_graphics_target *targets[2];
+    sulfur_graphics_scene_renderer *renderer;
+    assert_int_equal(sulfur_graphics_context_create(&context), SULFUR_STATUS_SUCCESS);
+    for (unsigned i = 0; i < 2; ++i) {
+        assert_int_equal(sulfur_graphics_offscreen_target_create(context, SIZE, SIZE, &targets[i]), SULFUR_STATUS_SUCCESS);
+    }
+    assert_int_equal(sulfur_graphics_scene_renderer_create(context, instance, &renderer), SULFUR_STATUS_SUCCESS);
+    sulfur_graphics_scene_draw draw = {.camera = {.near_plane = .1f, .far_plane = 10}, .depth = {.test = true, .write = true}};
+    assert_int_equal(sulfur_transform_orthographic_f32(-2, 2, -2, 2, .1f, 10, &draw.camera.projection), SULFUR_STATUS_SUCCESS);
+    for (unsigned frame = 0; frame < 2; ++frame) {
+        if (frame == 1) {
+            assert_int_equal(sulfur_scene_instance_remove_occurrence(instance, mount), SULFUR_STATUS_SUCCESS);
+            assert_int_equal(sulfur_scene_instance_advance_particles(instance, .5), SULFUR_STATUS_SUCCESS);
+        }
+        assert_int_equal(sulfur_graphics_scene_renderer_prepare(renderer, SULFUR_DEFORMATION_AUTO), SULFUR_STATUS_SUCCESS);
+        for (unsigned camera = 0; camera < 2; ++camera) {
+            draw.camera.view = sulfur_transform_translation_f32((sulfur_vec3f){camera * -.5f,0,-4});
+            sulfur_graphics_target *target = targets[camera];
+            assert_int_equal(sulfur_graphics_begin(target, SIZE, SIZE, 1), SULFUR_STATUS_SUCCESS);
+            assert_int_equal(sulfur_graphics_clear(target, (sulfur_graphics_color){0,0,0,1}), SULFUR_STATUS_SUCCESS);
+            assert_int_equal(sulfur_graphics_scene_renderer_draw(renderer, target, &draw), SULFUR_STATUS_SUCCESS);
+            size_t calls;
+            assert_int_equal(sulfur_graphics_scene_renderer_get_mesh_draw_calls(renderer, &calls), SULFUR_STATUS_SUCCESS);
+            assert_int_equal(calls, 2);
+            assert_int_equal(sulfur_graphics_scene_renderer_destroy(renderer), SULFUR_STATUS_RESOURCE_BUSY);
+            assert_int_equal(sulfur_graphics_end(target), SULFUR_STATUS_SUCCESS);
+            uint8_t pixels[SIZE][SIZE][4];
+            assert_int_equal(sulfur_graphics_target_read_rgba8(target, &pixels[0][0][0], sizeof(pixels)), SULFUR_STATUS_SUCCESS);
+            const uint8_t *particle = pixels[32][18 - camera * 8];
+            const uint8_t *blue = pixels[32][46 - camera * 8];
+            assert_true(particle[frame] > 110 && particle[frame] < 220 && particle[1 - frame] < 30 && particle[2] < 30);
+            assert_true(blue[0] < 30 && blue[1] < 30 && blue[2] > 230);
+            sulfur_scene_particle_sample sample;
+            assert_int_equal(sulfur_scene_particle_emitter_sample(emitter, 0, &sample), SULFUR_STATUS_SUCCESS);
+            assert_true(sample.age == frame * .5);
+        }
+    }
+    sulfur_scene_particle_emitter_destroy(emitter);
+    assert_int_equal(sulfur_graphics_scene_renderer_prepare(renderer, SULFUR_DEFORMATION_AUTO), SULFUR_STATUS_SUCCESS);
+    sulfur_graphics_scene_stats stats;
+    assert_int_equal(sulfur_graphics_scene_renderer_get_stats(renderer, &stats), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(stats.meshes, 1);
+    assert_int_equal(sulfur_graphics_scene_renderer_destroy(renderer), SULFUR_STATUS_SUCCESS);
+    sulfur_graphics_target_destroy(targets[1]);
+    sulfur_graphics_target_destroy(targets[0]);
+    assert_int_equal(sulfur_graphics_context_destroy(context), SULFUR_STATUS_SUCCESS);
+    sulfur_scene_instance_destroy(instance);
+    sulfur_scene_destroy(scene);
+    sulfur_primitive_mesh_destroy(quad);
+    sulfur_image_destroy(image);
+}
+
 static void test_managed_shaders(void **state)
 {
     (void)state;
@@ -732,6 +854,7 @@ int main(void)
         cmocka_unit_test(test_navigation_resource_reuse_and_switching),
         cmocka_unit_test(test_native_window_if_available),
         cmocka_unit_test(test_runtime_extrusion_render),
+        cmocka_unit_test(test_scene_particle_rendering),
         cmocka_unit_test(test_managed_shaders),
         cmocka_unit_test(test_scene_occurrence_shaders),
         cmocka_unit_test(test_shader_resources),

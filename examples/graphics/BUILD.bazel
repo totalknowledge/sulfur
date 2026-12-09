@@ -131,14 +131,14 @@ cc_library(
 
 cc_binary(
     name = "showcase",
-    srcs = ["showcase.c", "gallery_arrows.h", "coordinate_scene.c", "graphics_demo.c", "shared_occurrences.c"],
+    srcs = ["showcase.c", "gallery_arrows.h", "coordinate_scene.c", "graphics_demo.c", "shared_occurrences.c", "particles.c"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     linkopts = ["-lm"],
     deps = [
         ":showcase_headers", "//examples/window:showcase_demos", "//examples/window:shader_resources_demo",
         "//:sulfur", "//:sulfur_animation",
         "//:sulfur_event", "//:sulfur_format_visual", "//:sulfur_graphics_scene",
-        "//:sulfur_input", "//:sulfur_math_native", "//:sulfur_scene", "//:sulfur_ui",
+        "//:sulfur_image", "//:sulfur_input", "//:sulfur_math_native", "//:sulfur_scene", "//:sulfur_ui",
         "//tests/integration:visual_options",
     ],
     visibility = ["//examples:__pkg__", "//tests/integration/graphics:__pkg__"],

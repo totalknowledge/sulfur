@@ -279,6 +279,7 @@ struct sulfur_graphics_draw {
     uint32_t index_count;
     uint32_t instance_count;
     uint32_t instance_data_offset;
+    uint32_t instance_data_stride;
     float line_width;
     uint32_t composite_mode;
     uint32_t aux_offset;
@@ -612,4 +613,12 @@ void sulfur_graphics_target_defer_texture_destroy(
     sulfur_graphics_target *target, sulfur_graphics_texture *texture);
 void sulfur_graphics_target_reclaim_deferred(
     sulfur_graphics_target *target, sulfur_graphics_texture *stop);
+typedef struct sulfur_graphics_instance_style {
+    sulfur_vec4f tint, uv;
+} sulfur_graphics_instance_style;
+
+sulfur_status sulfur_graphics_draw_instances(sulfur_graphics_target *target, size_t first_draw,
+    const sulfur_mat4f *models, const sulfur_graphics_instance_style *styles, uint32_t count,
+    sulfur_mat4f view, sulfur_mat4f projection, sulfur_coverage original_coverage);
+
 #endif

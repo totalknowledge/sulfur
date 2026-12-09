@@ -10,6 +10,8 @@ extern "C" {
 #define SULFUR_MATH_PI_F32 3.14159265358979323846f
 #define SULFUR_MATH_PI_F64 3.14159265358979323846
 
+double sulfur_random_uniform_f64(uint64_t *state);
+
 float sulfur_math_abs_f32(float value);
 double sulfur_math_abs_f64(double value);
 float sulfur_math_min_f32(float a, float b);

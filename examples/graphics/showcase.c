@@ -45,6 +45,7 @@ static const showcase_entry entries[] = {
     {"vulkan_interop", "Native Vulkan interoperability", "Record a custom Vulkan pipeline against Sulfur-managed geometry.", &showcase_native, 0, true},
     {"physics_3d", "Rigid bodies in 3D", "Watch angular motion and contact resolution as crates land.", &showcase_spatial, 1, true},
     {"shader_resources", "Shader resources", "Generate geometry, instance transforms and texture pixels in place across frames.", &showcase_shader_resources, 0, true},
+    {"particles", "Particles", "Compare moving dust emitters with camera-facing textures, sparks and lit mesh debris.", &showcase_particles, 0, true},
 };
 
 enum { GRAPHICS_DEMO_COUNT = 7, DEMO_COUNT = sizeof(entries) / sizeof(*entries) };
@@ -141,6 +142,7 @@ static sulfur_event_flow input_event(const void *payload, void *user)
 
 static sulfur_status switch_demo(showcase *app)
 {
+    app->frame.loop = app->loop;
     sulfur_status status = SULFUR_STATUS_SUCCESS;
     if (app->presented_target != NULL) {
         status = sulfur_graphics_target_wait(app->presented_target);

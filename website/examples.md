@@ -6,6 +6,7 @@ Start with the [SDK quick start](getting-started.html) for compiling an external
 | --- | --- | --- |
 | Native Math | `bazel run //examples/math:vector` | [Vectors](https://github.com/totalknowledge/sulfur/blob/main/examples/math/vector.c) |
 | Graphics showcase | `bazel run //examples/graphics:showcase` | Browse seven demonstrations in one window |
+| Particle effects | `bazel run //examples/graphics:showcase -- --demo particles` | Compare moving local-space and world-space dust. Press Space for sparks and mesh debris. |
 | Scientific visualization | `bazel run //examples/graphics:showcase -- --demo planetary_frames` | [Coordinate frames](https://github.com/totalknowledge/sulfur/blob/main/examples/graphics/coordinate_scene.c) |
 | Adaptive Compute | `bazel run //examples/scheduler:rotation` | [Adaptive rotation](https://github.com/totalknowledge/sulfur/blob/main/examples/scheduler/rotation.c) |
 | Mixed-format scene behavior | `bazel run //examples/graphics:x3d -- --frames 120` | [X3D gallery](https://github.com/totalknowledge/sulfur/blob/main/examples/graphics/x3d.c) and [generic scene runtime guide](technical-reference.html#format-independent-scene-documents) |

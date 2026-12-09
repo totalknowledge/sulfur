@@ -7,6 +7,17 @@
 #include <monocypher-ed25519.h>
 #include <string.h>
 
+double sulfur_random_uniform_f64(uint64_t *state)
+{
+    if (state == NULL) {
+        return NAN;
+    }
+    uint64_t value = (*state += UINT64_C(0x9e3779b97f4a7c15));
+    value = (value ^ (value >> 30U)) * UINT64_C(0xbf58476d1ce4e5b9);
+    value = (value ^ (value >> 27U)) * UINT64_C(0x94d049bb133111eb);
+    return (double)((value ^ (value >> 31U)) >> 11U) * 0x1p-53;
+}
+
 float sulfur_math_abs_f32(float value)
 {
     return fabsf(value);

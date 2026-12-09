@@ -15,6 +15,56 @@ typedef struct sulfur_scene_skin sulfur_scene_skin;
 typedef struct sulfur_scene_morph sulfur_scene_morph;
 typedef struct sulfur_scene sulfur_scene;
 typedef struct sulfur_scene_instance sulfur_scene_instance;
+typedef struct sulfur_scene_particle_emitter sulfur_scene_particle_emitter;
+
+typedef enum sulfur_scene_particle_space {
+    SULFUR_SCENE_PARTICLE_LOCAL,
+    SULFUR_SCENE_PARTICLE_WORLD,
+} sulfur_scene_particle_space;
+
+typedef enum sulfur_scene_particle_mode {
+    SULFUR_SCENE_PARTICLE_BILLBOARD,
+    SULFUR_SCENE_PARTICLE_AXIS_BILLBOARD,
+    SULFUR_SCENE_PARTICLE_MESH,
+} sulfur_scene_particle_mode;
+
+typedef struct sulfur_scene_particle_key {
+    float time, size;
+    sulfur_vec4f color;
+} sulfur_scene_particle_key;
+
+typedef struct sulfur_scene_particle_presentation {
+    sulfur_scene_particle_mode mode;
+    uint32_t mesh;
+    sulfur_vec3d billboard_axis;
+    uint32_t atlas_columns, atlas_rows;
+    double atlas_frames_per_second;
+    bool lit;
+} sulfur_scene_particle_presentation;
+
+typedef struct sulfur_scene_particle_emitter_desc {
+    sulfur_sample_shape shape;
+    sulfur_vec3d dimensions;
+    sulfur_scene_particle_space space;
+    uint32_t max_particles;
+    double emission_rate, lifetime, lifetime_variation;
+    sulfur_vec3d velocity, velocity_variation, direction, gravity, acceleration;
+    double speed, speed_variation, angular_spread;
+    double size, size_variation, rotation, angular_velocity;
+    sulfur_vec3d spin_axis;
+    const sulfur_scene_particle_key *keys;
+    uint32_t key_count;
+    bool seeded;
+    uint64_t seed;
+    sulfur_scene_particle_presentation presentation;
+} sulfur_scene_particle_emitter_desc;
+
+typedef struct sulfur_scene_particle_sample {
+    sulfur_mat4d placement;
+    sulfur_vec3d velocity, spin_axis;
+    double age, lifetime, size, rotation;
+    sulfur_vec4f color;
+} sulfur_scene_particle_sample;
 
 typedef struct sulfur_scene_transform {
     sulfur_vec3f translation;
@@ -348,6 +398,28 @@ typedef struct sulfur_scene_asset {
 sulfur_status sulfur_scene_instance_create(const sulfur_scene_asset *asset, sulfur_scene_instance **instance);
 void sulfur_scene_instance_destroy(sulfur_scene_instance *instance);
 void sulfur_scene_instance_reset(sulfur_scene_instance *instance);
+sulfur_scene_particle_emitter_desc sulfur_scene_particle_emitter_default(void);
+sulfur_status sulfur_scene_particle_emitter_create(sulfur_scene_instance *instance, uint32_t occurrence,
+    const sulfur_scene_particle_emitter_desc *description, sulfur_scene_particle_emitter **emitter);
+sulfur_status sulfur_scene_particle_emitter_configure(sulfur_scene_particle_emitter *emitter,
+    const sulfur_scene_particle_emitter_desc *description);
+void sulfur_scene_particle_emitter_start(sulfur_scene_particle_emitter *emitter);
+void sulfur_scene_particle_emitter_stop(sulfur_scene_particle_emitter *emitter, bool clear);
+void sulfur_scene_particle_emitter_pause(sulfur_scene_particle_emitter *emitter);
+void sulfur_scene_particle_emitter_resume(sulfur_scene_particle_emitter *emitter);
+sulfur_status sulfur_scene_particle_emitter_emit(sulfur_scene_particle_emitter *emitter, uint32_t count,
+    uint32_t *emitted);
+void sulfur_scene_particle_emitter_restart(sulfur_scene_particle_emitter *emitter);
+void sulfur_scene_particle_emitter_destroy(sulfur_scene_particle_emitter *emitter);
+sulfur_status sulfur_scene_instance_advance_particles(sulfur_scene_instance *instance, double seconds);
+const sulfur_scene_particle_emitter *sulfur_scene_instance_next_particle_emitter(const sulfur_scene_instance *instance,
+    const sulfur_scene_particle_emitter *previous);
+uint64_t sulfur_scene_instance_particle_resource_revision(const sulfur_scene_instance *instance);
+uint32_t sulfur_scene_particle_emitter_occurrence(const sulfur_scene_particle_emitter *emitter);
+sulfur_scene_particle_presentation sulfur_scene_particle_emitter_presentation(const sulfur_scene_particle_emitter *emitter);
+uint32_t sulfur_scene_particle_emitter_count(const sulfur_scene_particle_emitter *emitter);
+sulfur_status sulfur_scene_particle_emitter_sample(const sulfur_scene_particle_emitter *emitter, uint32_t index,
+    sulfur_scene_particle_sample *sample);
 sulfur_status sulfur_scene_instance_set_root(sulfur_scene_instance *instance, sulfur_mat4f transform);
 sulfur_status sulfur_scene_instance_set_axes(sulfur_scene_instance *instance, sulfur_scene_axes axes, double unit_meters);
 sulfur_status sulfur_scene_instance_get_axes(const sulfur_scene_instance *instance, sulfur_scene_axes *axes,

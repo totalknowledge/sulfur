@@ -7,6 +7,7 @@
 typedef struct showcase_frame {
     sulfur_graphics_context *graphics;
     sulfur_window *window;
+    sulfur_event_loop *loop;
     sulfur_graphics_target *target;
     sulfur_window_info window_info;
     uint32_t width, height, number, top;
@@ -49,5 +50,6 @@ extern const showcase_demo showcase_balls;
 extern const showcase_demo showcase_window;
 extern const showcase_demo showcase_native;
 extern const showcase_demo showcase_shader_resources;
+extern const showcase_demo showcase_particles;
 
 #endif

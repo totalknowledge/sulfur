@@ -42,7 +42,7 @@ vec2 material_binding_uv(uint slot)
     return (index & 1u) == 0u ? uv.xy : uv.zw;
 }
 
-vec2 map_uv(uint base, uint extra, uint slot, uint flags)
+vec2 material_map_uv(uint base, uint extra, uint slot, uint flags)
 {
     if (extra != 0u) {
         vec4 m = material[extra + 1u + 3u*slot];
@@ -65,6 +65,12 @@ vec2 map_uv(uint base, uint extra, uint slot, uint flags)
     }
 #endif
     return surface_uv;
+}
+
+vec2 map_uv(uint base, uint extra, uint slot, uint flags)
+{
+    vec2 uv = material_map_uv(base, extra, slot, flags);
+    return uv * instance_uv.xy + instance_uv.zw;
 }
 
 vec4 map_sample(sampler2D image, uint slot, uint extra, uvec2 maps, vec2 uv)

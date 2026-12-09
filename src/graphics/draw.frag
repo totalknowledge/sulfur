@@ -111,11 +111,7 @@ layout(location = 5) in vec4 binding_uv[MATERIAL_UV_LOCATIONS];
 #ifndef SULFUR_SHADOW
 layout(location = 0) out vec4 output_color;
 layout(location = 2) in vec3 world_position;
-#ifdef SULFUR_LIGHTING
 layout(location = 4) in vec3 fog_and_transform;
-#else
-layout(location = 4) in float fog_depth;
-#endif
 #endif
 layout(std430, set = 0, binding = 0) readonly buffer MaterialData {
     vec4 material[];
@@ -189,7 +185,17 @@ layout(std430, set = 0, binding = 26) readonly buffer OpticalOrder {
 };
 #endif
 
+vec4 instance_uv;
+
 #include "material_sampling.glsl"
+
+#ifndef SULFUR_SHADOW
+uint material_transform()
+{
+    uvec2 parts = uvec2(round(fog_and_transform.yz));
+    return parts.x | (parts.y << 16u);
+}
+#endif
 
 #ifdef SULFUR_MATERIAL_TRADITIONAL
 vec4 shadow_project(uint view, vec3 position)
@@ -471,8 +477,7 @@ vec3 transmission_sample(uint projection, vec3 normal, vec3 view, float ior, flo
     vec3 direction = refract(-view, normal, 1.0 / ior);
     float distance = 0.0;
     if (thickness > 0.0) {
-        uvec2 transform_parts = uvec2(round(fog_and_transform.yz));
-        uint model = transform_parts.x | (transform_parts.y << 16u);
+        uint model = material_transform();
         mat3 world_to_model = mat3(material[model + 3u].xyz,
             material[model + 4u].xyz, material[model + 5u].xyz);
         float normal_scale = parameters.instance_data_offset == 0u ?
@@ -756,6 +761,15 @@ void main()
     vec4 diffuse = material[base];
     vec4 emission = material[base + 1u];
     uvec4 flags = uvec4(material[base + 6u]);
+    vec4 instance_tint = vec4(1.0);
+    instance_uv = vec4(1.0, 1.0, 0.0, 0.0);
+#ifndef SULFUR_SHADOW
+    if ((flags.w & (1u << 19u)) != 0u) {
+        uint style = material_transform() + 6u;
+        instance_tint = material[style];
+        instance_uv = material[style + 1u];
+    }
+#endif
     uint extra_offset = uint(material[base+11u].w);
     uint extra = extra_offset != 0u ? base + extra_offset : 0u;
     for (uint index = 0u; index < MATERIAL_UV_COUNT; ++index) {
@@ -891,13 +905,14 @@ void main()
         alpha *= clamp(map_scalar(material_scalar(vec4(scalar,opacity.a),channel),4u,extra),0.0,1.0);
     }
 #endif
-    if (flags.z == 1u && alpha < material[base + 5u].w) {
+    if ((flags.z == 1u || (flags.w & (1u << 20u)) != 0u) && alpha < material[base + 5u].w) {
         discard;
     }
 #ifndef SULFUR_SHADOW
-    if (flags.z != 2u) {
+    if (flags.z != 2u || (flags.w & ((1u << 20u) | (1u << 21u))) != 0u) {
         alpha = 1.0;
     }
+    alpha *= instance_tint.a;
     if (parameters.optical_order_key != 0u) {
         if (alpha == 0.0) discard;
         if (parameters.optical_order_key == 2u) {
@@ -933,8 +948,9 @@ void main()
     bool linear_factors = (flags.w & (1u << 14u)) != 0u;
     vec3 base_color = mapped && (flags.w & (1u << 15u)) != 0u ? sampled_diffuse.rgb :
         (linear_factors ? diffuse.rgb : sulfur_srgb_to_linear(diffuse.rgb)) * surface_color.rgb * sampled_diffuse.rgb;
+    base_color *= instance_tint.rgb;
     vec3 color = (linear_factors ? emission.rgb : sulfur_srgb_to_linear(emission.rgb)) *
-        map_color(emissive_map,1u,base,extra,flags);
+        map_color(emissive_map,1u,base,extra,flags) * instance_tint.rgb;
 #ifdef SULFUR_MATERIAL_TRADITIONAL
     vec3 view_position = material[base + 5u].xyz;
     vec3 towards_view = material_unit((flags.w & 2u) != 0u ? view_position : view_position - world_position);
@@ -1008,7 +1024,7 @@ void main()
     vec4 ambient = material[base + 3u];
     vec3 ambient_color = ambient.w != 0.0
         ? (linear_factors ? ambient.rgb : sulfur_srgb_to_linear(ambient.rgb)) *
-            surface_color.rgb * sampled_diffuse.rgb * (ambient.w == 2.0 ? emission.w : 1.0)
+            surface_color.rgb * sampled_diffuse.rgb * instance_tint.rgb * (ambient.w == 2.0 ? emission.w : 1.0)
         : base_color * emission.w;
     float occlusion = map_factor(occlusion_map,base,extra,7u,flags,1u);
     ambient_color *= occlusion * map_color(ambient_map,5u,base,extra,flags);
@@ -1270,9 +1286,7 @@ void main()
         uint fog = base + fog_offset;
         vec4 settings = material[fog];
         vec3 relative = world_position - material[fog + 4u].xyz;
-#ifdef SULFUR_LIGHTING
         float fog_depth = fog_and_transform.x;
-#endif
         float distance = explicit_depth ? fog_depth : length(vec3(dot(material[fog+1u].xyz,relative),
             dot(material[fog+2u].xyz,relative),dot(material[fog+3u].xyz,relative)));
         float range = explicit_depth ? 1.0 : settings.w;
