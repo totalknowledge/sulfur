@@ -1375,6 +1375,129 @@ sulfur_status sulfur_ui_collection_get_accessibility(sulfur_ui_collection *colle
     return status;
 }
 
+static sulfur_status write_ids(const uint64_t *source, size_t total, uint64_t *ids, size_t capacity, size_t *count)
+{
+    *count = total;
+    if (capacity < total) {
+        if (ids != NULL && capacity != 0U) {
+            memcpy(ids, source, capacity * sizeof(*ids));
+        }
+        return ids == NULL && capacity == 0U ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_INVALID_RANGE;
+    }
+    if (total != 0U) {
+        memcpy(ids, source, total * sizeof(*ids));
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_ui_collection_get_order(sulfur_ui_collection *collection, sulfur_ui_collection_order order,
+    uint64_t *ids, size_t capacity, size_t *count)
+{
+    if (collection == NULL || count == NULL || (ids == NULL && capacity != 0U) ||
+        (order != SULFUR_UI_COLLECTION_ORDER_MODEL && order != SULFUR_UI_COLLECTION_ORDER_PRESENTATION)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const collection_storage *store = &collection->store;
+    if (order == SULFUR_UI_COLLECTION_ORDER_PRESENTATION) {
+        sulfur_status status = rebuild(collection);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+        uint64_t *listed = collection->visible_count == 0U ? NULL :
+            malloc(collection->visible_count * sizeof(*listed));
+        if (collection->visible_count != 0U && listed == NULL) {
+            return SULFUR_STATUS_ALLOCATION_FAILED;
+        }
+        for (size_t i = 0; i < collection->visible_count; ++i) {
+            listed[i] = store->entries[collection->visible[i].entry].item.id;
+        }
+        status = write_ids(listed, collection->visible_count, ids, capacity, count);
+        free(listed);
+        return status;
+    }
+    if (store->count == 0U) {
+        return write_ids(NULL, 0U, ids, capacity, count);
+    }
+    size_t *heads = malloc((store->length + 1U) * sizeof(*heads));
+    size_t *siblings = malloc(store->length * sizeof(*siblings));
+    uint64_t *listed = malloc(store->count * sizeof(*listed));
+    if (heads == NULL || siblings == NULL || listed == NULL) {
+        free(heads);
+        free(siblings);
+        free(listed);
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    for (size_t i = 0; i <= store->length; ++i) {
+        heads[i] = NO_ITEM;
+    }
+    for (size_t i = store->count; i > 0U; --i) {
+        const size_t index = store->order[i - 1U];
+        const size_t parent = lookup(store, store->entries[index].item.parent_id);
+        const size_t slot = parent == NO_ITEM ? store->length : parent;
+        siblings[index] = heads[slot];
+        heads[slot] = index;
+    }
+    size_t total = 0U;
+    size_t current = heads[store->length];
+    while (current != NO_ITEM) {
+        listed[total++] = store->entries[current].item.id;
+        if (heads[current] != NO_ITEM) {
+            current = heads[current];
+            continue;
+        }
+        while (siblings[current] == NO_ITEM) {
+            const size_t parent = lookup(store, store->entries[current].item.parent_id);
+            if (parent == NO_ITEM) {
+                break;
+            }
+            current = parent;
+        }
+        current = siblings[current];
+    }
+    const sulfur_status status = write_ids(listed, total, ids, capacity, count);
+    free(heads);
+    free(siblings);
+    free(listed);
+    return status;
+}
+
+sulfur_status sulfur_ui_collection_get_children(const sulfur_ui_collection *collection, uint64_t parent_id,
+    uint64_t *ids, size_t capacity, size_t *count)
+{
+    if (collection == NULL || count == NULL || (ids == NULL && capacity != 0U) ||
+        (parent_id != 0U && lookup(&collection->store, parent_id) == NO_ITEM)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const collection_storage *store = &collection->store;
+    size_t total = 0U;
+    for (size_t i = 0; i < store->count; ++i) {
+        const sulfur_ui_collection_item *item = &store->entries[store->order[i]].item;
+        const bool root = lookup(store, item->parent_id) == NO_ITEM;
+        if (parent_id == 0U ? root : item->parent_id == parent_id) {
+            if (total < capacity) {
+                ids[total] = item->id;
+            }
+            ++total;
+        }
+    }
+    *count = total;
+    return total > capacity && !(ids == NULL && capacity == 0U) ? SULFUR_STATUS_INVALID_RANGE : SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_ui_collection_get_item(const sulfur_ui_collection *collection, uint64_t id,
+    sulfur_ui_collection_item *item)
+{
+    if (collection == NULL || item == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const size_t index = lookup(&collection->store, id);
+    if (index == NO_ITEM) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *item = collection->store.entries[index].item;
+    return SULFUR_STATUS_SUCCESS;
+}
+
 typedef struct table_interval {
     double first, end;
 } table_interval;

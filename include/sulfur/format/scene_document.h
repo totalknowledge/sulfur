@@ -171,6 +171,20 @@ sulfur_status sulfur_scene_document_runtime_stop_animation(sulfur_scene_document
 sulfur_status sulfur_scene_document_runtime_select_viewpoint(sulfur_scene_document_runtime *runtime,
     uint32_t viewpoint, float aspect, double time);
 
+/*
+ * Captures the runtime into a versioned sulfur_scene_state: the runtime clock, animation
+ * playback, timing, weights and paused state, time sensors, the Scene instance state
+ * (fields changed at run time, switches, visibility, bindables and the active viewpoint)
+ * and the format adapter's own runtime state, including explicitly serializable script
+ * fields. Restoring requires a runtime created from the same document; it neither
+ * restarts animations, replays consumed events nor runs script initialization, and the
+ * next step continues from the restored clock. Unsupported state is listed in the state.
+ */
+sulfur_status sulfur_scene_document_runtime_capture_state(const sulfur_scene_document_runtime *runtime,
+    sulfur_scene_state *state);
+sulfur_status sulfur_scene_document_runtime_restore_state(sulfur_scene_document_runtime *runtime,
+    const sulfur_scene_state *state);
+
 sulfur_status sulfur_scene_document_runtime_pointer(sulfur_scene_document_runtime *runtime, double time,
     sulfur_scene_viewport viewport, sulfur_vec2d position, sulfur_scene_document_pointer_phase phase, bool *captured);
 sulfur_status sulfur_scene_document_runtime_key(sulfur_scene_document_runtime *runtime, double time,

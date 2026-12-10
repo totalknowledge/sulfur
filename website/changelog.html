@@ -13,6 +13,23 @@
 </div></header>
 <main id="content" class="layout"><article class="prose"><h1 id="changelog">Changelog</h1>
 <p>Each release lists its changes by capability. Download releases from <a href="https://github.com/totalknowledge/sulfur/releases">GitHub Releases</a>.</p>
+<h2 id="unreleased">Unreleased</h2>
+<h3 id="unreleased-graphics">Graphics</h3>
+<ul>
+<li>Texture inspection reports dimensions, mip levels, layers, format, color encoding, usage, allocated size and a revision.</li>
+<li>Texture readback copies full textures or regions in their native RGBA8 or RGBA32F format, reports strides and sizes, handles render targets and compute-written textures, and converts through Image. Captured images recreate textures.</li>
+<li>Text shadows with color, opacity, offsets and Gaussian blur.</li>
+</ul>
+<h3 id="unreleased-ui">UI</h3>
+<ul>
+<li>Text shadow style property for labels, buttons, text fields and sliders. It works with alignment, clipping and UI scaling.</li>
+<li>Run-time inspection of splitters, tab order and selection, collection model and presentation order, parents, children, checked and expanded items, and checked dropdown items.</li>
+</ul>
+<h3 id="unreleased-scene">Scene</h3>
+<ul>
+<li>Definition and occurrence state getters for switch selection, visibility and hidden state, collision, billboards, navigation, fog and background transparency, separating configured and effective values.</li>
+<li>Velocity-relative particle acceleration, independent of damping.</li>
+</ul>
 <h2 id="0261209">0.26.1209</h2>
 <p>Released December 9, 2026.</p>
 <h3 id="particle-support">Particle support</h3>

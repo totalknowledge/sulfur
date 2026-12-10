@@ -344,9 +344,24 @@ static sulfur_status draw(struct demo *demo, sulfur_graphics_target *target, uin
     sulfur_scene_stats stats;
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_instance_get_stats(demo->instances[0], &stats);
     if (status == SULFUR_STATUS_SUCCESS) {
-        char label[180];
-        snprintf(label, sizeof(label), "%u definitions   %u occurrences   %u unique meshes   %u updated",
+        char label[240];
+        int used = snprintf(label, sizeof(label), "%u definitions   %u occurrences   %u unique meshes   %u updated",
             stats.definitions, stats.occurrences, stats.mesh_resources, sulfur_scene_instance_updated_nodes(demo->instances[0]));
+        sulfur_scene_occurrence_state selected;
+        uint32_t hidden = 0U;
+        for (uint32_t i = 0U; !animated && status == SULFUR_STATUS_SUCCESS && i < demo->ceiling; ++i) {
+            sulfur_scene_occurrence_state state;
+            status = sulfur_scene_instance_get_occurrence_state(demo->instances[0], demo->placements[i], &state);
+            hidden += status == SULFUR_STATUS_SUCCESS && state.hidden ? 1U : 0U;
+        }
+        if (!animated && status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_scene_instance_get_occurrence_state(demo->instances[0], demo->placements[demo->selected],
+                &selected);
+        }
+        if (!animated && status == SULFUR_STATUS_SUCCESS && used > 0 && (size_t)used < sizeof(label)) {
+            snprintf(label + used, sizeof(label) - (size_t)used, "   %u hidden   selected %s",
+                hidden, selected.effective_visible ? "visible" : "not visible");
+        }
         status = sulfur_graphics_draw_text(target, label, 24, 32, 15, (float)width - 48.f, white);
     }
     const char *const controls[] = {

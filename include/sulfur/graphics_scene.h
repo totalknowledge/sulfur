@@ -32,6 +32,9 @@ typedef struct sulfur_graphics_scene_draw {
     uint32_t mesh_filter;
     bool draw_background;
     bool unlit;
+    /* Optional: applies these post-processing settings and grading LUT to the target. NULL keeps the target's. */
+    const sulfur_post_process *post_process;
+    sulfur_graphics_texture *grading_lut;
 } sulfur_graphics_scene_draw;
 
 typedef struct sulfur_graphics_scene_stats {

@@ -248,15 +248,19 @@ static sulfur_status make_scene(struct particle_demo *demo)
     emitter.presentation.atlas_columns = 4;
     emitter.presentation.atlas_rows = 1;
     emitter.presentation.atlas_frames_per_second = 13;
+    emitter.presentation.soft_max_distance = .35;
     for (unsigned i = 0; i < 2 && status == SULFUR_STATUS_SUCCESS; ++i) {
         emitter.space = i == LOCAL_DUST ? SULFUR_SCENE_PARTICLE_LOCAL : SULFUR_SCENE_PARTICLE_WORLD;
         emitter.presentation.mode = i == LOCAL_DUST ? SULFUR_SCENE_PARTICLE_AXIS_BILLBOARD : SULFUR_SCENE_PARTICLE_BILLBOARD;
         emitter.keys = i == LOCAL_DUST ? local : world;
+        emitter.velocity_acceleration = i == LOCAL_DUST ? 0 : .45;
         status = sulfur_scene_particle_emitter_create(demo->instance, demo->mounts[i], &emitter, &demo->emitters[i]);
         if (status == SULFUR_STATUS_SUCCESS) {
             sulfur_scene_particle_emitter_start(demo->emitters[i]);
         }
     }
+    emitter.velocity_acceleration = -1.2;
+    emitter.velocity_acceleration_variation = .4;
     emitter.emission_rate = 0;
     emitter.lifetime = 1.25;
     emitter.lifetime_variation = .2;
@@ -375,12 +379,21 @@ static sulfur_status draw_demo(void *state, const showcase_frame *frame)
         status = sulfur_graphics_scene_renderer_draw(demo->renderer, frame->target, &draw);
     }
     const sulfur_graphics_color white = {.84f,.88f,.96f,1};
+    const sulfur_graphics_text_shadow shadow = {.color = {0, 0, 0, .85f}, .offset_x = 1.5f, .offset_y = 2, .blur = 3};
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_draw_text_shadow(frame->target, NULL, "Local-space dust", 26, 31, 16,
+            (float)frame->width * .42f, SULFUR_GRAPHICS_TEXT_LEFT, &shadow);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_draw_text_shadow(frame->target, NULL, "World-space dust, speeding up", (float)frame->width * .55f,
+            31, 16, (float)frame->width * .42f, SULFUR_GRAPHICS_TEXT_LEFT, &shadow);
+    }
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_graphics_draw_text(frame->target, "Local-space dust", 26, 31, 16, (float)frame->width * .42f,
             (sulfur_graphics_color){.42f,.84f,1,1});
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_graphics_draw_text(frame->target, "World-space dust", (float)frame->width * .55f, 31, 16,
+        status = sulfur_graphics_draw_text(frame->target, "World-space dust, speeding up", (float)frame->width * .55f, 31, 16,
             (float)frame->width * .42f, (sulfur_graphics_color){1,.71f,.37f,1});
     }
     if (status == SULFUR_STATUS_SUCCESS) {

@@ -151,6 +151,32 @@ sulfur_status sulfur_embed_interrupt(sulfur_embed_context *context);
 void *sulfur_embed_native(sulfur_embed_context *context);
 const sulfur_embed_diagnostic *sulfur_embed_last_diagnostic(const sulfur_embed_context *context);
 
+/*
+ * Explicit script state. A state is a SULFUR_EMBED_MAP from variable name to a portable
+ * value: null, boolean, integer, floating-point, string, bytes, array, map or buffer.
+ * Interpreter environments, execution stacks, callables, runtime objects, native objects
+ * and operating-system resources are never state. Each language adapter translates its
+ * variables through its SULFUR_EMBED_READ and SULFUR_EMBED_WRITE operations; an adapter
+ * without them returns SULFUR_STATUS_UNSUPPORTED. Variables that are missing or hold
+ * non-portable values are left out and counted in the report, never dropped silently.
+ * A captured state is owned by the caller and released with sulfur_embed_value_release.
+ * The encoded form is versioned by SULFUR_EMBED_STATE_VERSION.
+ */
+#define SULFUR_EMBED_STATE_VERSION 1U
+
+typedef struct sulfur_embed_state_report {
+    size_t captured, restored, unsupported;
+    char first_unsupported[128];
+} sulfur_embed_state_report;
+
+bool sulfur_embed_state_portable(const sulfur_embed_value *value);
+sulfur_status sulfur_embed_state_capture(sulfur_embed_context *context, const char *const *names, size_t count,
+    sulfur_embed_value *state, sulfur_embed_state_report *report);
+sulfur_status sulfur_embed_state_restore(sulfur_embed_context *context, const sulfur_embed_value *state,
+    sulfur_embed_state_report *report);
+sulfur_status sulfur_embed_state_encode(const sulfur_embed_value *state, void *data, size_t capacity, size_t *size);
+sulfur_status sulfur_embed_state_decode(const void *data, size_t size, sulfur_embed_value *state);
+
 #ifdef __cplusplus
 }
 #endif

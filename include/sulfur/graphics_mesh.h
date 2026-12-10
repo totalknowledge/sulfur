@@ -43,6 +43,7 @@ typedef struct sulfur_graphics_mesh_draw {
     const sulfur_graphics_mesh_deformer *deformer;
     uint32_t disabled_maps;
     float line_width;
+    sulfur_graphics_soft_fade soft;
 } sulfur_graphics_mesh_draw;
 
 sulfur_status sulfur_graphics_mesh_create(sulfur_graphics_context *context,

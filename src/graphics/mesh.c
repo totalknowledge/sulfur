@@ -1791,6 +1791,7 @@ static sulfur_status draw_section(sulfur_graphics_target *target, sulfur_graphic
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         for (size_t i = first_draw; i < target->draw_count; ++i) target->draws[i].line_width = draw->line_width;
+        status = graphics_apply_soft_fade(target, first_draw, &draw->soft, draw->projection);
     }
     return status;
 }

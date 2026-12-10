@@ -1,18 +1,562 @@
 <!doctype html>
-<html lang="en"><head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="description" content="Sulfur is a C23 development foundation for native applications.">
-<title>Public C API · Sulfur</title>
-<link rel="icon" href="../assets/sulfur.png"><link rel="stylesheet" href="../assets/site.css">
-</head><body>
-<a class="skip" href="#content">Skip to content</a>
-<header class="masthead"><div class="wrap top">
-<a class="wordmark" href="../index.html"><img src="../assets/sulfur.png" alt="" width="35" height="35">Sulfur</a>
-<nav aria-label="Main navigation"><a href="../capabilities.html">Capabilities</a><a href="../getting-started.html">Get started</a><a href="../api/index.html" aria-current="page">API</a><a href="../examples.html">Examples</a><a href="../downloads.html">Downloads</a></nav>
-<a class="source-link" href="https://github.com/totalknowledge/sulfur">GitHub <span aria-hidden="true">↗</span></a>
-</div></header>
-<main id="content" class="layout"><article class="prose"><h1>Public C API</h1><p><a href="../reference.html">Usage guide</a></p><ul><li><a href="#resources">Assets and formats</a></li><li><a href="#math">Math, geometry and physics</a></li><li><a href="#execution">Device, Memory, Compute and Scheduler</a></li><li><a href="#scene">Scene, Mesh and Animation</a></li><li><a href="#graphics">Graphics, visuals and text</a></li><li><a href="#desktop">Panes, windows and UI</a></li><li><a href="#audio">Audio and spatial sound</a></li><li><a href="#video">Video and recording</a></li><li><a href="#embed">Embed and isolated workers</a></li><li><a href="#network">Networking and WebTransport</a></li><li><a href="#core">Core, Event and Runtime</a></li></ul><section><h2 id="resources">Assets and formats</h2><ul><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/asset.h"><code>&lt;sulfur/format/asset.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/fbx.h"><code>&lt;sulfur/format/fbx.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/gltf.h"><code>&lt;sulfur/format/gltf.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/image.h"><code>&lt;sulfur/format/image.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/mesh.h"><code>&lt;sulfur/format/mesh.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/model.h"><code>&lt;sulfur/format/model.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/obj.h"><code>&lt;sulfur/format/obj.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/scene.h"><code>&lt;sulfur/format/scene.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/svg.h"><code>&lt;sulfur/format/svg.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/x3d.h"><code>&lt;sulfur/format/x3d.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/x3d_static_scene.h"><code>&lt;sulfur/format/x3d_static_scene.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format.h"><code>&lt;sulfur/format.h&gt;</code></a></li></ul></section><section><h2 id="math">Math, geometry and physics</h2><ul><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/math/arithmetic.h"><code>&lt;sulfur/math/arithmetic.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/math/compaction.h"><code>&lt;sulfur/math/compaction.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/math/convolution.h"><code>&lt;sulfur/math/convolution.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/math/coordinate.h"><code>&lt;sulfur/math/coordinate.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/math/fft.h"><code>&lt;sulfur/math/fft.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/math/fractal.h"><code>&lt;sulfur/math/fractal.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/math/geometry.h"><code>&lt;sulfur/math/geometry.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/math/hash.h"><code>&lt;sulfur/math/hash.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/math/matrix.h"><code>&lt;sulfur/math/matrix.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/math/ode.h"><code>&lt;sulfur/math/ode.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/math/physics.h"><code>&lt;sulfur/math/physics.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/math/quaternion.h"><code>&lt;sulfur/math/quaternion.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/math/reduction.h"><code>&lt;sulfur/math/reduction.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/math/sort.h"><code>&lt;sulfur/math/sort.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/math/spherical_harmonics.h"><code>&lt;sulfur/math/spherical_harmonics.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/math/statistics.h"><code>&lt;sulfur/math/statistics.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/math/transform.h"><code>&lt;sulfur/math/transform.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/math/types.h"><code>&lt;sulfur/math/types.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/math/vector.h"><code>&lt;sulfur/math/vector.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/math.h"><code>&lt;sulfur/math.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/physics.h"><code>&lt;sulfur/physics.h&gt;</code></a></li></ul></section><section><h2 id="execution">Device, Memory, Compute and Scheduler</h2><ul><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/compute.h"><code>&lt;sulfur/compute.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/device.h"><code>&lt;sulfur/device.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/memory.h"><code>&lt;sulfur/memory.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/scheduler.h"><code>&lt;sulfur/scheduler.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/scheduler_native.h"><code>&lt;sulfur/scheduler_native.h&gt;</code></a></li></ul></section><section><h2 id="scene">Scene, Mesh and Animation</h2><ul><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/animation.h"><code>&lt;sulfur/animation.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/appearance.h"><code>&lt;sulfur/appearance.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/scene_document.h"><code>&lt;sulfur/format/scene_document.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/mesh.h"><code>&lt;sulfur/mesh.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/scene.h"><code>&lt;sulfur/scene.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/scene_physics.h"><code>&lt;sulfur/scene_physics.h&gt;</code></a></li></ul></section><section><h2 id="graphics">Graphics, visuals and text</h2><ul><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/graphics.h"><code>&lt;sulfur/graphics.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/graphics_mesh.h"><code>&lt;sulfur/graphics_mesh.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/graphics_scene.h"><code>&lt;sulfur/graphics_scene.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/graphics_svg.h"><code>&lt;sulfur/graphics_svg.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/graphics_video.h"><code>&lt;sulfur/graphics_video.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/text.h"><code>&lt;sulfur/text.h&gt;</code></a></li></ul></section><section><h2 id="desktop">Panes, windows and UI</h2><ul><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/ui/button.h"><code>&lt;sulfur/ui/button.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/ui/checkbox.h"><code>&lt;sulfur/ui/checkbox.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/ui/collection.h"><code>&lt;sulfur/ui/collection.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/ui/control.h"><code>&lt;sulfur/ui/control.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/ui/dropdown.h"><code>&lt;sulfur/ui/dropdown.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/ui/modal.h"><code>&lt;sulfur/ui/modal.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/ui/pane_decorations.h"><code>&lt;sulfur/ui/pane_decorations.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/ui/progress.h"><code>&lt;sulfur/ui/progress.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/ui/radio_button.h"><code>&lt;sulfur/ui/radio_button.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/ui/selection_group.h"><code>&lt;sulfur/ui/selection_group.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/ui/slider.h"><code>&lt;sulfur/ui/slider.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/ui/style.h"><code>&lt;sulfur/ui/style.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/ui/switch.h"><code>&lt;sulfur/ui/switch.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/ui/theme.h"><code>&lt;sulfur/ui/theme.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/ui.h"><code>&lt;sulfur/ui.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/window.h"><code>&lt;sulfur/window.h&gt;</code></a></li></ul></section><section><h2 id="audio">Audio and spatial sound</h2><ul><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/audio/acoustics.h"><code>&lt;sulfur/audio/acoustics.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/audio/ambisonics.h"><code>&lt;sulfur/audio/ambisonics.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/audio/binaural.h"><code>&lt;sulfur/audio/binaural.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/audio/graph.h"><code>&lt;sulfur/audio/graph.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/audio/hrtf.h"><code>&lt;sulfur/audio/hrtf.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/audio/physical.h"><code>&lt;sulfur/audio/physical.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/audio/pipewire.h"><code>&lt;sulfur/audio/pipewire.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/audio/post.h"><code>&lt;sulfur/audio/post.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/audio/reverb.h"><code>&lt;sulfur/audio/reverb.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/audio.h"><code>&lt;sulfur/audio.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/audio/aac.h"><code>&lt;sulfur/format/audio/aac.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/audio/codec.h"><code>&lt;sulfur/format/audio/codec.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/audio/flac.h"><code>&lt;sulfur/format/audio/flac.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/audio/iamf.h"><code>&lt;sulfur/format/audio/iamf.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/audio/midi.h"><code>&lt;sulfur/format/audio/midi.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/audio/mp3.h"><code>&lt;sulfur/format/audio/mp3.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/audio/opus.h"><code>&lt;sulfur/format/audio/opus.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/audio/opus_webtransport.h"><code>&lt;sulfur/format/audio/opus_webtransport.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/audio/vorbis.h"><code>&lt;sulfur/format/audio/vorbis.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/audio/wav.h"><code>&lt;sulfur/format/audio/wav.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/audio/webm.h"><code>&lt;sulfur/format/audio/webm.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/audio.h"><code>&lt;sulfur/format/audio.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/scene_acoustics.h"><code>&lt;sulfur/scene_acoustics.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/scene_audio.h"><code>&lt;sulfur/scene_audio.h&gt;</code></a></li></ul></section><section><h2 id="video">Video and recording</h2><ul><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/video/av1.h"><code>&lt;sulfur/format/video/av1.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/video/recording.h"><code>&lt;sulfur/format/video/recording.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/video/webm.h"><code>&lt;sulfur/format/video/webm.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/webm.h"><code>&lt;sulfur/format/webm.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/video.h"><code>&lt;sulfur/video.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/video_playback.h"><code>&lt;sulfur/video_playback.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/video_vulkan.h"><code>&lt;sulfur/video_vulkan.h&gt;</code></a></li></ul></section><section><h2 id="embed">Embed and isolated workers</h2><ul><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/embed/binding.h"><code>&lt;sulfur/embed/binding.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/embed/java.h"><code>&lt;sulfur/embed/java.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/embed/javascript.h"><code>&lt;sulfur/embed/javascript.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/embed/python.h"><code>&lt;sulfur/embed/python.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/embed/runtime.h"><code>&lt;sulfur/embed/runtime.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/embed/sandbox.h"><code>&lt;sulfur/embed/sandbox.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/embed/value.h"><code>&lt;sulfur/embed/value.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/embed/webassembly.h"><code>&lt;sulfur/embed/webassembly.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/embed.h"><code>&lt;sulfur/embed.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/execution_policy.h"><code>&lt;sulfur/execution_policy.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/sandbox.h"><code>&lt;sulfur/sandbox.h&gt;</code></a></li></ul></section><section><h2 id="network">Networking and WebTransport</h2><ul><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/cache.h"><code>&lt;sulfur/cache.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/network.h"><code>&lt;sulfur/network.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/webtransport.h"><code>&lt;sulfur/webtransport.h&gt;</code></a></li></ul></section><section><h2 id="core">Core, Event and Runtime</h2><ul><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/clipboard.h"><code>&lt;sulfur/clipboard.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/event.h"><code>&lt;sulfur/event.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/input.h"><code>&lt;sulfur/input.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/runtime.h"><code>&lt;sulfur/runtime.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/status.h"><code>&lt;sulfur/status.h&gt;</code></a></li><li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/version.h"><code>&lt;sulfur/version.h&gt;</code></a></li></ul></section></article></main>
-<footer><div class="wrap footer-grid"><div><a class="wordmark" href="../index.html">Sulfur</a>
-<p>C23 · Open source under the MIT license</p></div>
-<nav aria-label="Site directory"><a href="../about.html">About</a><a href="../capabilities.html">Capabilities</a><a href="../getting-started.html">Get started</a><a href="../api/index.html">API</a><a href="../examples.html">Examples</a><a href="../benchmarks.html">Benchmarks</a><a href="../architecture.html">Architecture</a><a href="../projects.html">Projects</a><a href="../downloads.html">Downloads</a><a href="../changelog.html">Changelog</a><a href="../contributing.html">Contributing</a></nav></div></footer>
-</body></html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Sulfur C23 API reference with function signatures, resource lifetimes, SDK packages, and public headers.">
+  <title>Public C API · Sulfur</title>
+  <link rel="icon" href="../assets/sulfur.png">
+  <link rel="stylesheet" href="../assets/site.css">
+</head>
+<body>
+  <a class="skip" href="#content">Skip to content</a>
+  <header class="masthead">
+    <div class="wrap top">
+      <a class="wordmark" href="../index.html"><img src="../assets/sulfur.png" alt="" width="35" height="35">Sulfur</a>
+      <nav aria-label="Main navigation">
+        <a href="../capabilities.html">Capabilities</a>
+        <a href="../getting-started.html">Get started</a>
+        <a href="index.html" aria-current="page">API</a>
+        <a href="../examples.html">Examples</a>
+        <a href="../downloads.html">Downloads</a>
+      </nav>
+      <a class="source-link" href="https://github.com/totalknowledge/sulfur">GitHub <span aria-hidden="true">↗</span></a>
+    </div>
+  </header>
+
+  <main id="content" class="layout with-toc">
+    <aside>
+      <nav class="toc" aria-label="API capabilities">
+        <ul>
+          <li><a href="#resources">Assets and formats</a></li>
+          <li><a href="#math">Math, geometry and physics</a></li>
+          <li><a href="#execution">Compute, memory and scheduling</a></li>
+          <li><a href="#scene">Scene, mesh and animation</a></li>
+          <li><a href="#graphics">Graphics, visuals and text</a></li>
+          <li><a href="#desktop">Windows, panes and UI</a></li>
+          <li><a href="#audio">Audio and spatial sound</a></li>
+          <li><a href="#video">Video and recording</a></li>
+          <li><a href="#embed">Scripting and isolated workers</a></li>
+          <li><a href="#network">HTTP and WebTransport</a></li>
+          <li><a href="#core">Core, events and runtime</a></li>
+        </ul>
+      </nav>
+    </aside>
+
+    <article class="prose">
+      <h1 id="api-reference">Public C API</h1>
+      <p>Find the C23 signatures, SDK packages, and lifetime rules for Sulfur’s main operations. Each section links to the complete declarations in its public headers.</p>
+      <p><a href="../reference.html">API usage guide</a> · <a href="../getting-started.html">Getting started</a> · <a href="../technical-reference.html">Technical reference</a></p>
+      <p>Check every <code>sulfur_status</code> return. Use <a href="#sulfur_status_string"><code>sulfur_status_string</code></a> when reporting failures. Release owned results with the matching destroy or release call and keep borrowed handles valid for the lifetime of their consumers.</p>
+
+      <section aria-labelledby="resources">
+        <h2 id="resources">Assets and formats</h2>
+        <p>Pass a local path, supported URL, data URI, or application URI to the loader for the resource you need. When loading from memory, supply the original location if the API accepts a source and relative dependencies need a base.</p>
+
+        <h3>Resolve bytes and register application URIs</h3>
+        <p>Include <code>&lt;sulfur/format/asset.h&gt;</code> and link <code>sulfur-network</code>.</p>
+        <pre class="codehilite"><code>sulfur_status <span id="sulfur_asset_load">sulfur_asset_load</span>(const char *location, size_t max_bytes,
+    sulfur_asset_resource *resource);
+sulfur_status <span id="sulfur_asset_resolve">sulfur_asset_resolve</span>(const char *source, const char *reference,
+    size_t max_bytes, const sulfur_asset_load_options *options,
+    sulfur_asset_resource *resource, sulfur_asset_location *location);
+void sulfur_asset_resource_release(sulfur_asset_resource *resource);
+
+sulfur_status <span id="sulfur_asset_provider_register">sulfur_asset_provider_register</span>(const char *scheme,
+    sulfur_asset_resolve_relative_fn load, void *user);
+sulfur_status sulfur_asset_provider_unregister(const char *scheme);</code></pre>
+        <p><code>sulfur_asset_resolve</code> can report the effective location after resolution. Release returned bytes through <code>sulfur_asset_resource_release</code>. Register a provider once per scheme and keep its user data alive until unregistration succeeds. Providers can receive concurrent calls.</p>
+
+        <h3>Decode images and load standalone models</h3>
+        <p>Use <code>sulfur-format-image</code> with <code>&lt;sulfur/format/image.h&gt;</code> or <code>sulfur-format-model</code> with <code>&lt;sulfur/format/model.h&gt;</code>. Use the <a href="#scene">Scene loader</a> when you need a hierarchy, viewpoints, or animation.</p>
+        <pre class="codehilite"><code>sulfur_status <span id="sulfur_image_load">sulfur_image_load</span>(const char *location,
+    const sulfur_image_limits *limits, sulfur_image **image);
+void sulfur_image_destroy(sulfur_image *image);
+
+sulfur_status <span id="sulfur_model_load">sulfur_model_load</span>(const char *location, const sulfur_model_config *config,
+    sulfur_model_diagnostic *diagnostic, sulfur_model **model);
+void sulfur_model_destroy(sulfur_model *model);</code></pre>
+        <p><a href="../technical-reference.html#resource-loading">Resource loading, transfer limits, and caching</a></p>
+        <details>
+          <summary>Public asset and format headers</summary>
+          <ul>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/asset.h"><code>&lt;sulfur/format/asset.h&gt;</code></a> — resolution, provider callbacks, and transfer budgets</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/image.h"><code>&lt;sulfur/format/image.h&gt;</code></a> — raster image loading and pixel access</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/model.h"><code>&lt;sulfur/format/model.h&gt;</code></a> — model loading and diagnostics</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/obj.h"><code>&lt;sulfur/format/obj.h&gt;</code></a> — Wavefront OBJ</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/fbx.h"><code>&lt;sulfur/format/fbx.h&gt;</code></a> — FBX</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/gltf.h"><code>&lt;sulfur/format/gltf.h&gt;</code></a> — glTF and GLB inspection</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/x3d.h"><code>&lt;sulfur/format/x3d.h&gt;</code></a> — X3D parsing and inspection</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/x3d_static_scene.h"><code>&lt;sulfur/format/x3d_static_scene.h&gt;</code></a> — X3D scene import</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/mesh.h"><code>&lt;sulfur/format/mesh.h&gt;</code></a> — Mesh compatibility include</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/scene.h"><code>&lt;sulfur/format/scene.h&gt;</code></a> — format-independent scene import types</li>
+          </ul>
+        </details>
+      </section>
+
+      <section aria-labelledby="math">
+        <h2 id="math">Math, geometry and physics</h2>
+        <p>Include <code>&lt;sulfur/math.h&gt;</code> and link <code>sulfur-math</code> for native operations. The individual Math headers also work directly. Context-free operations can run without Vulkan. Use <code>sulfur-compute</code> for operations that take a <code>sulfur_math_context</code> and use Sulfur’s execution infrastructure.</p>
+
+        <h3>Vectors, matrices, and execution contexts</h3>
+        <pre class="codehilite"><code>float <span id="sulfur_vec3f_dot">sulfur_vec3f_dot</span>(sulfur_vec3f a, sulfur_vec3f b);
+sulfur_mat4f sulfur_mat4f_mul(sulfur_mat4f a, sulfur_mat4f b);
+sulfur_status sulfur_mat4f_inverse(sulfur_mat4f a, sulfur_mat4f *out);
+
+sulfur_status <span id="sulfur_math_context_create">sulfur_math_context_create</span>(sulfur_math_context **context);
+void sulfur_math_context_destroy(sulfur_math_context *context);</code></pre>
+        <p>Choose types at the precision you need. The vector dot product and matrix multiply return values directly. Matrix inversion writes to caller-provided storage and returns a status.</p>
+
+        <h3>Step a rigid-body world</h3>
+        <p>Include <code>&lt;sulfur/physics.h&gt;</code> and link <code>sulfur-physics</code>.</p>
+        <pre class="codehilite"><code>sulfur_status sulfur_physics_context_create(sulfur_physics_context **context);
+sulfur_status <span id="sulfur_physics_world_create">sulfur_physics_world_create</span>(sulfur_physics_context *context,
+    const sulfur_physics_world_config *config, sulfur_physics_world **world);
+sulfur_status sulfur_physics_world_step_seconds(sulfur_physics_world *world,
+    double elapsed_seconds, uint32_t *steps);
+void sulfur_physics_world_destroy(sulfur_physics_world *world);
+void sulfur_physics_context_destroy(sulfur_physics_context *context);</code></pre>
+        <p>Pass elapsed time in seconds and read the number of simulation steps performed. Destroy the world before its context. Scene integration is available through <code>sulfur-scene-physics</code>.</p>
+        <p><a href="../technical-reference.html#mathematics-library">Algorithms, precision, and execution</a></p>
+        <details>
+          <summary>Public Math and Physics headers</summary>
+          <ul>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/math.h"><code>&lt;sulfur/math.h&gt;</code></a> — umbrella header and execution context</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/math/types.h"><code>&lt;sulfur/math/types.h&gt;</code></a> — common numeric types</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/math/arithmetic.h"><code>&lt;sulfur/math/arithmetic.h&gt;</code></a> — arithmetic</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/math/vector.h"><code>&lt;sulfur/math/vector.h&gt;</code></a> — vectors</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/math/matrix.h"><code>&lt;sulfur/math/matrix.h&gt;</code></a> — matrices</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/math/quaternion.h"><code>&lt;sulfur/math/quaternion.h&gt;</code></a> — rotations</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/math/transform.h"><code>&lt;sulfur/math/transform.h&gt;</code></a> — transforms and decomposition</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/math/coordinate.h"><code>&lt;sulfur/math/coordinate.h&gt;</code></a> — coordinate systems and frames</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/math/geometry.h"><code>&lt;sulfur/math/geometry.h&gt;</code></a> — primitives, tessellation, and spatial queries</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/math/compaction.h"><code>&lt;sulfur/math/compaction.h&gt;</code></a> — stream compaction</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/math/convolution.h"><code>&lt;sulfur/math/convolution.h&gt;</code></a> — convolution</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/math/fft.h"><code>&lt;sulfur/math/fft.h&gt;</code></a> — Fourier transforms</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/math/fractal.h"><code>&lt;sulfur/math/fractal.h&gt;</code></a> — fractal algorithms</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/math/hash.h"><code>&lt;sulfur/math/hash.h&gt;</code></a> — hashing</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/math/ode.h"><code>&lt;sulfur/math/ode.h&gt;</code></a> — ordinary differential equations</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/math/reduction.h"><code>&lt;sulfur/math/reduction.h&gt;</code></a> — reductions</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/math/sort.h"><code>&lt;sulfur/math/sort.h&gt;</code></a> — sorting</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/math/spherical_harmonics.h"><code>&lt;sulfur/math/spherical_harmonics.h&gt;</code></a> — spherical harmonics</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/math/statistics.h"><code>&lt;sulfur/math/statistics.h&gt;</code></a> — statistics and clustering</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/math/physics.h"><code>&lt;sulfur/math/physics.h&gt;</code></a> — simulation math</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/physics.h"><code>&lt;sulfur/physics.h&gt;</code></a> — rigid-body worlds and simulation contexts</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/scene_physics.h"><code>&lt;sulfur/scene_physics.h&gt;</code></a> — physics bindings for Scene occurrences</li>
+          </ul>
+        </details>
+      </section>
+
+      <section aria-labelledby="execution">
+        <h2 id="execution">Compute, memory and scheduling</h2>
+        <p>Use <a href="#math">Math</a> for existing operations. To execute a custom SPIR-V kernel, describe the program, dispatch, and buffer requirements. Sulfur selects compatible devices and coordinates execution.</p>
+
+        <h3>Prepare and execute a program</h3>
+        <p>Include <code>&lt;sulfur/compute.h&gt;</code> and link <code>sulfur-compute</code>.</p>
+        <pre class="codehilite"><code>sulfur_status sulfur_compute_program_create(const sulfur_compute_program_desc *desc,
+    sulfur_compute_program **program);
+sulfur_status <span id="sulfur_compute_prepare">sulfur_compute_prepare</span>(sulfur_compute_program *program,
+    sulfur_compute_pipeline **pipeline);
+sulfur_status sulfur_compute_execute(sulfur_compute_pipeline *pipeline,
+    const sulfur_compute_dispatch *dispatch, sulfur_compute_timing *timing);
+sulfur_status sulfur_compute_pipeline_destroy(sulfur_compute_pipeline *pipeline);
+sulfur_status sulfur_compute_program_destroy(sulfur_compute_program *program);</code></pre>
+        <p><code>sulfur_compute_execute</code> waits for completion. For asynchronous work, use <code>sulfur_compute_submit</code> and <code>sulfur_compute_wait</code>. Keep the pipeline and bound resources alive through completion. Destroy the execution handle, then the pipeline, then the program.</p>
+
+        <h3>Allocate buffers</h3>
+        <p>Include <code>&lt;sulfur/memory.h&gt;</code> and link <code>sulfur-compute</code>. Set the allocation size, usage, and memory properties in <code>sulfur_buffer_desc</code>.</p>
+        <pre class="codehilite"><code>sulfur_status <span id="sulfur_buffer_create">sulfur_buffer_create</span>(const sulfur_buffer_desc *desc,
+    sulfur_buffer **buffer);
+void sulfur_buffer_destroy(sulfur_buffer *buffer);</code></pre>
+        <p><a href="../technical-reference.html#compute-execution">Dispatch, buffers, and synchronization</a></p>
+        <details>
+          <summary>Public execution headers</summary>
+          <ul>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/compute.h"><code>&lt;sulfur/compute.h&gt;</code></a> — programs, pipelines, and dispatch</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/memory.h"><code>&lt;sulfur/memory.h&gt;</code></a> — buffer allocation, mapping, and transfer</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/scheduler.h"><code>&lt;sulfur/scheduler.h&gt;</code></a> — workload execution and scheduling</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/scheduler_native.h"><code>&lt;sulfur/scheduler_native.h&gt;</code></a> — native worker tasks</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/device.h"><code>&lt;sulfur/device.h&gt;</code></a> — device capabilities and diagnostics</li>
+          </ul>
+        </details>
+      </section>
+
+      <section aria-labelledby="scene">
+        <h2 id="scene">Scene, mesh and animation</h2>
+        <h3>Load and advance a scene</h3>
+        <p>Include <code>&lt;sulfur/format/scene_document.h&gt;</code> and link <code>sulfur-format-scene</code>. It loads glTF, GLB, FBX, and OBJ through the same entry point. The <code>sulfur-format-x3d</code> companion adds X3D.</p>
+        <pre class="codehilite"><code>sulfur_status <span id="sulfur_scene_load">sulfur_scene_load</span>(const char *location, sulfur_scene_document **document);
+sulfur_status <span id="sulfur_scene_document_load_memory">sulfur_scene_document_load_memory</span>(const void *data, size_t size,
+    const char *source, const sulfur_scene_document_config *config,
+    sulfur_scene_document_diagnostic *diagnostic, sulfur_scene_document **document);
+sulfur_status sulfur_scene_document_instance_create(const sulfur_scene_document *document,
+    sulfur_scene_instance **instance);
+sulfur_status sulfur_scene_document_runtime_create(const sulfur_scene_document *document,
+    sulfur_scene_instance *instance, const sulfur_scene_document_runtime_config *config,
+    sulfur_scene_document_runtime **runtime);
+sulfur_status sulfur_scene_document_runtime_step(sulfur_scene_document_runtime *runtime,
+    double time, float aspect);
+
+void sulfur_scene_document_runtime_destroy(sulfur_scene_document_runtime *runtime);
+void sulfur_scene_instance_destroy(sulfur_scene_instance *instance);
+void sulfur_scene_document_destroy(sulfur_scene_document *document);</code></pre>
+        <p>An instance owns evaluated transforms and overrides. Create a runtime when you need playback or interactive document behavior. Step with monotonic time in seconds and the current viewport aspect ratio. Destroy any renderer and runtime before their instance, then destroy the document.</p>
+
+        <h3>Author native scenes, meshes, and animation</h3>
+        <p>Use <code>sulfur-scene</code> for native Scene, Mesh, Appearance, and Animation. Author shared definitions and resources in Scene and per-placement state on occurrences or instances. Use Mesh builders for geometry, attributes, and material associations. Playback advances in Animation.</p>
+        <pre class="codehilite"><code>sulfur_status sulfur_scene_create(const sulfur_coordinate_system *coordinates,
+    sulfur_scene **scene);
+sulfur_status sulfur_scene_instance_update(sulfur_scene_instance *instance);
+void sulfur_scene_destroy(sulfur_scene *scene);
+
+sulfur_status sulfur_mesh_builder_create(const sulfur_mesh_build_options *options,
+    const sulfur_mesh_material *materials, uint32_t material_count,
+    const sulfur_mesh_image *images, uint32_t image_count, sulfur_mesh_builder **builder);
+sulfur_status sulfur_mesh_builder_append(sulfur_mesh_builder *builder,
+    const sulfur_mesh_batch *batch);
+sulfur_status sulfur_mesh_builder_finish(sulfur_mesh_builder *builder, sulfur_mesh **mesh);
+void sulfur_mesh_builder_destroy(sulfur_mesh_builder *builder);
+void sulfur_mesh_destroy(sulfur_mesh *mesh);
+
+sulfur_status sulfur_animation_playback_advance(const sulfur_animation_clip *clip,
+    double elapsed, sulfur_animation_playback *playback);</code></pre>
+        <p><a href="../technical-reference.html#format-independent-scene-documents">Scene diagnostics and runtime</a> · <a href="../gltf-phase1-api.html">glTF inspection</a> · <a href="../gltf-phase3-api.html">glTF materials</a></p>
+        <details>
+          <summary>Public Scene, Mesh, and Animation headers</summary>
+          <ul>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/scene_document.h"><code>&lt;sulfur/format/scene_document.h&gt;</code></a> — scene loading, diagnostics, and behavior</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/scene.h"><code>&lt;sulfur/scene.h&gt;</code></a> — definitions, occurrences, cameras, particles, and decals</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/mesh.h"><code>&lt;sulfur/mesh.h&gt;</code></a> — mesh construction, resources, and attributes</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/appearance.h"><code>&lt;sulfur/appearance.h&gt;</code></a> — shared light and material descriptions</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/animation.h"><code>&lt;sulfur/animation.h&gt;</code></a> — clips, bindings, and blending</li>
+          </ul>
+        </details>
+      </section>
+
+      <section aria-labelledby="graphics">
+        <h2 id="graphics">Graphics, visuals and text</h2>
+        <h3>Load and draw raster or SVG artwork</h3>
+        <p>Use <code>&lt;sulfur/format.h&gt;</code> and <code>sulfur-format-svg</code> for loading. Use <code>&lt;sulfur/graphics.h&gt;</code> and <code>sulfur-graphics-svg</code> for drawing.</p>
+        <pre class="codehilite"><code>sulfur_status <span id="sulfur_visual_load">sulfur_visual_load</span>(const char *location, sulfur_visual **visual);
+sulfur_status <span id="sulfur_visual_load_memory">sulfur_visual_load_memory</span>(const void *data, size_t size,
+    const char *source, sulfur_visual **visual);
+void sulfur_visual_destroy(sulfur_visual *visual);
+
+sulfur_status <span id="sulfur_graphics_draw_visual">sulfur_graphics_draw_visual</span>(sulfur_graphics_target *target,
+    const sulfur_visual *visual, float x, float y, float width, float height);</code></pre>
+        <p>Load artwork before entering the frame, then draw into the destination rectangle during an active frame. Retain the visual handle for reuse across frames.</p>
+
+        <h3>Render a scene or draw directly</h3>
+        <p>Use <code>sulfur-graphics</code>. Create a window, pane, or offscreen target before allocating GPU resources. For Scene rendering, include <code>&lt;sulfur/graphics_scene.h&gt;</code>, evaluate the instance and prepare the renderer before beginning the target frame, then draw during the frame.</p>
+        <pre class="codehilite"><code>sulfur_status sulfur_graphics_scene_renderer_create(sulfur_graphics_context *context,
+    const sulfur_scene_instance *instance, sulfur_graphics_scene_renderer **renderer);
+sulfur_status sulfur_graphics_scene_renderer_prepare(sulfur_graphics_scene_renderer *renderer,
+    sulfur_deformation_policy deformation);
+sulfur_status sulfur_graphics_scene_renderer_draw(sulfur_graphics_scene_renderer *renderer,
+    sulfur_graphics_target *target, const sulfur_graphics_scene_draw *draw);
+sulfur_status sulfur_graphics_scene_renderer_destroy(sulfur_graphics_scene_renderer *renderer);
+
+sulfur_status sulfur_graphics_offscreen_target_create(sulfur_graphics_context *context,
+    uint32_t width, uint32_t height, sulfur_graphics_target **target);
+sulfur_status sulfur_graphics_begin(sulfur_graphics_target *target,
+    uint32_t width, uint32_t height, uint32_t scale);
+sulfur_status sulfur_graphics_end(sulfur_graphics_target *target);
+sulfur_status sulfur_graphics_target_wait(sulfur_graphics_target *target);
+void sulfur_graphics_target_destroy(sulfur_graphics_target *target);</code></pre>
+        <p>Match each successful begin with an end. Before releasing resources used by a target, finish pending work and release retained frame references. Keep the Scene instance alive until its renderer is destroyed.</p>
+
+        <h3>Load and measure fonts</h3>
+        <p>Include <code>&lt;sulfur/text.h&gt;</code> and link <code>sulfur-scene</code> for font data and metrics.</p>
+        <pre class="codehilite"><code>sulfur_status <span id="sulfur_font_load">sulfur_font_load</span>(const char *location, sulfur_font **font);
+sulfur_status sulfur_font_measure(const sulfur_font *font, const char *utf8,
+    float size, float *width);
+void sulfur_font_destroy(sulfur_font *font);</code></pre>
+        <p><a href="../technical-reference.html#graphics">Graphics targets, materials, and drawing</a></p>
+        <details>
+          <summary>Public Graphics, visual, and text headers</summary>
+          <ul>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format.h"><code>&lt;sulfur/format.h&gt;</code></a> — unified visual loading</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/svg.h"><code>&lt;sulfur/format/svg.h&gt;</code></a> — SVG parsing and document inspection</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/graphics.h"><code>&lt;sulfur/graphics.h&gt;</code></a> — Vulkan drawing, targets, textures, and state</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/graphics_mesh.h"><code>&lt;sulfur/graphics_mesh.h&gt;</code></a> — GPU mesh and material preparation</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/graphics_scene.h"><code>&lt;sulfur/graphics_scene.h&gt;</code></a> — format-independent scene rendering</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/graphics_svg.h"><code>&lt;sulfur/graphics_svg.h&gt;</code></a> — Vulkan SVG rendering and element queries</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/text.h"><code>&lt;sulfur/text.h&gt;</code></a> — fonts, glyph contours, and text metrics</li>
+          </ul>
+        </details>
+      </section>
+
+      <section aria-labelledby="desktop">
+        <h2 id="desktop">Windows, panes and UI</h2>
+        <h3>Open a window and present a frame</h3>
+        <p>Include <code>&lt;sulfur/window.h&gt;</code> and link <code>sulfur-window</code> for a native Wayland window. Use <code>sulfur-pane</code> for virtual panes without a window.</p>
+        <pre class="codehilite"><code>void sulfur_window_config_default(sulfur_window_config *config);
+sulfur_status sulfur_window_context_create(sulfur_window_context **context);
+sulfur_status <span id="sulfur_window_create">sulfur_window_create</span>(sulfur_window_context *context,
+    const sulfur_window_config *config, sulfur_window **window);
+sulfur_status sulfur_window_poll_events(sulfur_window_context *context);
+sulfur_status sulfur_window_frame_begin(sulfur_window *window, sulfur_graphics_target **target);
+sulfur_status sulfur_window_frame_end(sulfur_window *window);
+void sulfur_window_destroy(sulfur_window *window);
+void sulfur_window_context_destroy(sulfur_window_context *context);
+
+sulfur_status <span id="sulfur_pane_create_virtual">sulfur_pane_create_virtual</span>(sulfur_graphics_context *graphics,
+    uint32_t width, uint32_t height, sulfur_pane **pane);
+void sulfur_pane_destroy(sulfur_pane *pane);</code></pre>
+        <p>Use logical dimensions for pane layout and input. The default pane and the Graphics context returned by Window are borrowed. Destroy application-owned Graphics resources and additional panes before their owners.</p>
+
+        <h3>Create and draw controls</h3>
+        <p>Link <code>sulfur-ui</code> and include <code>&lt;sulfur/ui.h&gt;</code> and the headers for the controls you use. Route input to the UI and render it during an active target frame.</p>
+        <pre class="codehilite"><code>sulfur_status sulfur_ui_context_create(const sulfur_ui_config *config, sulfur_ui_context **context);
+sulfur_status sulfur_ui_button_create(sulfur_ui_context *context, sulfur_ui_button **button);
+sulfur_status sulfur_ui_handle_input(sulfur_ui_context *context,
+    const sulfur_input_event *event, bool *handled);
+sulfur_status sulfur_ui_render(sulfur_ui_context *context, sulfur_graphics_target *target,
+    double scale);
+void sulfur_ui_button_destroy(sulfur_ui_button *button);
+void sulfur_ui_context_destroy(sulfur_ui_context *context);</code></pre>
+        <p><a href="../technical-reference.html#windowing">Window lifecycle</a> · <a href="../technical-reference.html#pane-layout">Pane layout</a> · <a href="../technical-reference.html#input">Input and text entry</a></p>
+        <details>
+          <summary>Public Window, UI, and Input headers</summary>
+          <ul>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/window.h"><code>&lt;sulfur/window.h&gt;</code></a> — windows, panes, layout, and presentation</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/input.h"><code>&lt;sulfur/input.h&gt;</code></a> — input devices, events, and text sessions</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/clipboard.h"><code>&lt;sulfur/clipboard.h&gt;</code></a> — clipboard offers and transfer</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/ui.h"><code>&lt;sulfur/ui.h&gt;</code></a> — UI context, input, rendering, and text fields</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/ui/control.h"><code>&lt;sulfur/ui/control.h&gt;</code></a> — shared control behavior and artwork</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/ui/button.h"><code>&lt;sulfur/ui/button.h&gt;</code></a> — buttons</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/ui/checkbox.h"><code>&lt;sulfur/ui/checkbox.h&gt;</code></a> — checkboxes</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/ui/collection.h"><code>&lt;sulfur/ui/collection.h&gt;</code></a> — collection views</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/ui/dropdown.h"><code>&lt;sulfur/ui/dropdown.h&gt;</code></a> — dropdowns</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/ui/modal.h"><code>&lt;sulfur/ui/modal.h&gt;</code></a> — modal dialogs and cards</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/ui/pane_decorations.h"><code>&lt;sulfur/ui/pane_decorations.h&gt;</code></a> — pane decorations</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/ui/progress.h"><code>&lt;sulfur/ui/progress.h&gt;</code></a> — progress indicators</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/ui/radio_button.h"><code>&lt;sulfur/ui/radio_button.h&gt;</code></a> — radio buttons</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/ui/selection_group.h"><code>&lt;sulfur/ui/selection_group.h&gt;</code></a> — selection groups</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/ui/slider.h"><code>&lt;sulfur/ui/slider.h&gt;</code></a> — sliders</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/ui/style.h"><code>&lt;sulfur/ui/style.h&gt;</code></a> — control and surface styling</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/ui/switch.h"><code>&lt;sulfur/ui/switch.h&gt;</code></a> — toggle switches</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/ui/theme.h"><code>&lt;sulfur/ui/theme.h&gt;</code></a> — themes</li>
+          </ul>
+        </details>
+      </section>
+
+      <section aria-labelledby="audio">
+        <h2 id="audio">Audio and spatial sound</h2>
+        <h3>Open encoded audio and decode PCM</h3>
+        <p>Include <code>&lt;sulfur/format/audio.h&gt;</code> and link <code>sulfur-format-audio</code>.</p>
+        <pre class="codehilite"><code>sulfur_status <span id="sulfur_audio_load">sulfur_audio_load</span>(const char *location, sulfur_audio_decoder **decoder);
+sulfur_status <span id="sulfur_audio_load_memory">sulfur_audio_load_memory</span>(const void *data, size_t size,
+    sulfur_audio_decoder **decoder);
+sulfur_status sulfur_audio_decoder_get_info(const sulfur_audio_decoder *decoder,
+    sulfur_audio_decoder_info *info);
+sulfur_status sulfur_audio_decoder_read(sulfur_audio_decoder *decoder,
+    const sulfur_audio_buffer_view *destination, size_t *frames_read);
+void sulfur_audio_decoder_destroy(sulfur_audio_decoder *decoder);</code></pre>
+        <p>The memory loader copies the encoded bytes. Read decoder info before preparing the destination PCM view. The read call reports the number of frames written. Use <code>sulfur_audio_decoder_load</code> to specify an encoded byte limit.</p>
+
+        <h3>Open playback and manage its stream</h3>
+        <p>Include <code>&lt;sulfur/audio.h&gt;</code> and link <code>sulfur-audio</code>. Linux device playback can discover the <code>sulfur-audio-pipewire</code> companion.</p>
+        <pre class="codehilite"><code>sulfur_status sulfur_audio_context_create(sulfur_audio_context **context);
+sulfur_status <span id="sulfur_audio_playback_create">sulfur_audio_playback_create</span>(sulfur_audio_context *context,
+    const sulfur_audio_playback_desc *desc, sulfur_audio_stream **stream);
+sulfur_status sulfur_audio_stream_start(sulfur_audio_stream *stream);
+void sulfur_audio_stream_destroy(sulfur_audio_stream *stream);
+void sulfur_audio_context_destroy(sulfur_audio_context *context);</code></pre>
+        <p>Use a renderer for spatial mixing or an Audio graph for signal processing. Keep allocations, blocking calls, and I/O outside real-time callbacks. Destroy streams before their context.</p>
+        <p><a href="../technical-reference.html#audio">Buffers, stream timing, rendering, and capture</a></p>
+        <details>
+          <summary>Public Audio and codec headers</summary>
+          <ul>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/audio.h"><code>&lt;sulfur/format/audio.h&gt;</code></a> — audio loading</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/audio.h"><code>&lt;sulfur/audio.h&gt;</code></a> — streams, buffers, mixer, and spatial renderer</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/audio/graph.h"><code>&lt;sulfur/audio/graph.h&gt;</code></a> — processing nodes and automation</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/audio/acoustics.h"><code>&lt;sulfur/audio/acoustics.h&gt;</code></a> — acoustic materials and propagation</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/audio/ambisonics.h"><code>&lt;sulfur/audio/ambisonics.h&gt;</code></a> — spatial sound fields</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/audio/binaural.h"><code>&lt;sulfur/audio/binaural.h&gt;</code></a> — headphone rendering</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/audio/hrtf.h"><code>&lt;sulfur/audio/hrtf.h&gt;</code></a> — head-related transfer functions</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/audio/physical.h"><code>&lt;sulfur/audio/physical.h&gt;</code></a> — physical sound synthesis</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/audio/pipewire.h"><code>&lt;sulfur/audio/pipewire.h&gt;</code></a> — PipeWire backend</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/audio/post.h"><code>&lt;sulfur/audio/post.h&gt;</code></a> — loudness and peak limiting</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/audio/reverb.h"><code>&lt;sulfur/audio/reverb.h&gt;</code></a> — reverberation</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/scene_audio.h"><code>&lt;sulfur/scene_audio.h&gt;</code></a> — Scene listeners and emitters</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/scene_acoustics.h"><code>&lt;sulfur/scene_acoustics.h&gt;</code></a> — acoustic geometry and zones</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/audio/codec.h"><code>&lt;sulfur/format/audio/codec.h&gt;</code></a> — common decoders and encoders</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/audio/aac.h"><code>&lt;sulfur/format/audio/aac.h&gt;</code></a> — AAC</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/audio/flac.h"><code>&lt;sulfur/format/audio/flac.h&gt;</code></a> — FLAC</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/audio/iamf.h"><code>&lt;sulfur/format/audio/iamf.h&gt;</code></a> — IAMF</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/audio/midi.h"><code>&lt;sulfur/format/audio/midi.h&gt;</code></a> — MIDI files</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/audio/mp3.h"><code>&lt;sulfur/format/audio/mp3.h&gt;</code></a> — MP3</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/audio/opus.h"><code>&lt;sulfur/format/audio/opus.h&gt;</code></a> — Opus</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/audio/opus_webtransport.h"><code>&lt;sulfur/format/audio/opus_webtransport.h&gt;</code></a> — Opus over WebTransport</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/audio/vorbis.h"><code>&lt;sulfur/format/audio/vorbis.h&gt;</code></a> — Vorbis</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/audio/wav.h"><code>&lt;sulfur/format/audio/wav.h&gt;</code></a> — WAV</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/audio/webm.h"><code>&lt;sulfur/format/audio/webm.h&gt;</code></a> — WebM audio tracks</li>
+          </ul>
+        </details>
+      </section>
+
+      <section aria-labelledby="video">
+        <h2 id="video">Video and recording</h2>
+        <h3>Play video and acquire frames</h3>
+        <p>Include <code>&lt;sulfur/video_playback.h&gt;</code> and link <code>sulfur-format-video</code> to open WebM with AV1 video and optional Opus audio. The player handles audio timing, seeks, and loops for the integrated source.</p>
+        <pre class="codehilite"><code>sulfur_status <span id="sulfur_video_load">sulfur_video_load</span>(const char *location, sulfur_video_playback **playback);
+sulfur_status <span id="sulfur_video_load_memory">sulfur_video_load_memory</span>(const void *data, size_t size,
+    sulfur_video_playback **playback);
+sulfur_status sulfur_video_playback_play(sulfur_video_playback *playback, uint64_t now_ns);
+sulfur_status sulfur_video_playback_update(sulfur_video_playback *playback, uint64_t now_ns,
+    const sulfur_audio_clock *active_audio, sulfur_video_frame **frame);
+void sulfur_video_frame_release(sulfur_video_frame *frame);
+void sulfur_video_playback_destroy(sulfur_video_playback *playback);</code></pre>
+        <p>Use a monotonic clock in nanoseconds. A successful update can return a null frame when nothing is ready for presentation. Release each returned frame when finished. Keep any borrowed audio context alive until playback is destroyed.</p>
+
+        <h3>Record to WebM</h3>
+        <p>Include <code>&lt;sulfur/format/video/recording.h&gt;</code> and link <code>sulfur-format-video</code>. Submit timestamped frames directly or capture from a completed render target through the Graphics-Video bridge.</p>
+        <pre class="codehilite"><code>sulfur_status <span id="sulfur_video_recording_create">sulfur_video_recording_create</span>(const sulfur_video_recording_config *config,
+    const sulfur_video_recording_inputs *inputs, const char *path, sulfur_video_recording **recording);
+sulfur_status sulfur_video_recording_submit_frame(sulfur_video_recording *recording,
+    const sulfur_video_frame *frame);
+sulfur_status sulfur_video_recording_finalize(sulfur_video_recording *recording);
+void sulfur_video_recording_destroy(sulfur_video_recording *recording);</code></pre>
+        <p>Check finalization before treating the output as complete. Destroy the recording before its borrowed audio inputs.</p>
+        <p><a href="../video.html">Playback, recording, and codec selection</a></p>
+        <details>
+          <summary>Public Video and container headers</summary>
+          <ul>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/video_playback.h"><code>&lt;sulfur/video_playback.h&gt;</code></a> — playback, audio routing, and frame timing</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/video.h"><code>&lt;sulfur/video.h&gt;</code></a> — frames, frame pools, encoders, and decoders</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/video_vulkan.h"><code>&lt;sulfur/video_vulkan.h&gt;</code></a> — Vulkan Video capabilities</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/graphics_video.h"><code>&lt;sulfur/graphics_video.h&gt;</code></a> — video textures and frame capture</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/video/recording.h"><code>&lt;sulfur/format/video/recording.h&gt;</code></a> — WebM recording</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/video/av1.h"><code>&lt;sulfur/format/video/av1.h&gt;</code></a> — AV1 codec</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/video/webm.h"><code>&lt;sulfur/format/video/webm.h&gt;</code></a> — WebM video tracks</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/webm.h"><code>&lt;sulfur/format/webm.h&gt;</code></a> — WebM packets, tracks, and containers</li>
+          </ul>
+        </details>
+      </section>
+
+      <section aria-labelledby="embed">
+        <h2 id="embed">Scripting and isolated workers</h2>
+        <h3>Load a script or open a context for bindings</h3>
+        <p>Include <code>&lt;sulfur/embed.h&gt;</code> and link <code>sulfur-embed</code>. Install the companion for the language you use. A location load resolves the language from the suffix. A memory load takes a language identifier and source bytes or a compatible artifact.</p>
+        <pre class="codehilite"><code>sulfur_status <span id="sulfur_embed_load">sulfur_embed_load</span>(const char *location, const sulfur_embed_config *config,
+    sulfur_embed_context **context, sulfur_embed_diagnostic *diagnostic);
+sulfur_status <span id="sulfur_embed_load_memory">sulfur_embed_load_memory</span>(const char *language, const void *data, size_t size,
+    const sulfur_embed_config *config, sulfur_embed_context **context,
+    sulfur_embed_diagnostic *diagnostic);
+sulfur_status <span id="sulfur_embed_context_open">sulfur_embed_context_open</span>(const char *language, const sulfur_embed_config *config,
+    sulfur_embed_context **context, sulfur_embed_diagnostic *diagnostic);
+sulfur_status sulfur_embed_context_destroy(sulfur_embed_context *context);</code></pre>
+        <p>Use <code>sulfur_embed_context_open</code> to register host bindings before execution. Ordinary context operations run on its owner thread. An execution error can return a context for diagnostics. Release runtime-owned values and destroy any returned context. Use host execution policies and workers for restricted execution.</p>
+        <p><a href="../technical-reference.html#embedded-languages">Language companions</a> · <a href="../technical-reference.html#execution-policy-and-linux-workers">Execution policies and workers</a></p>
+        <details>
+          <summary>Public Embed and worker headers</summary>
+          <ul>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/embed.h"><code>&lt;sulfur/embed.h&gt;</code></a> — common loading, contexts, and diagnostics</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/embed/binding.h"><code>&lt;sulfur/embed/binding.h&gt;</code></a> — host bindings</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/embed/runtime.h"><code>&lt;sulfur/embed/runtime.h&gt;</code></a> — runtime operations</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/embed/value.h"><code>&lt;sulfur/embed/value.h&gt;</code></a> — script values and lifetime</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/embed/java.h"><code>&lt;sulfur/embed/java.h&gt;</code></a> — Java adapter</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/embed/javascript.h"><code>&lt;sulfur/embed/javascript.h&gt;</code></a> — JavaScript adapter</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/embed/python.h"><code>&lt;sulfur/embed/python.h&gt;</code></a> — Python adapter</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/embed/webassembly.h"><code>&lt;sulfur/embed/webassembly.h&gt;</code></a> — WebAssembly adapter</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/embed/sandbox.h"><code>&lt;sulfur/embed/sandbox.h&gt;</code></a> — sandboxed script execution</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/execution_policy.h"><code>&lt;sulfur/execution_policy.h&gt;</code></a> — host permissions and execution limits</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/sandbox.h"><code>&lt;sulfur/sandbox.h&gt;</code></a> — isolated Linux workers</li>
+          </ul>
+        </details>
+      </section>
+
+      <section aria-labelledby="network">
+        <h2 id="network">HTTP and WebTransport</h2>
+        <h3>Start and poll an HTTP request</h3>
+        <p>Include <code>&lt;sulfur/network.h&gt;</code> and link <code>sulfur-network</code>. Set request deadlines, response size limits, and redirect limits through <code>sulfur_http_config</code>.</p>
+        <pre class="codehilite"><code>void sulfur_http_config_default(sulfur_http_config *config);
+sulfur_status <span id="sulfur_http_get">sulfur_http_get</span>(const char *url, const sulfur_http_config *config,
+    sulfur_http_request **request);
+sulfur_status sulfur_http_poll(sulfur_http_request *request, sulfur_http_response *response);
+void sulfur_http_cancel(sulfur_http_request *request);
+void sulfur_http_response_destroy(sulfur_http_response *response);
+void sulfur_http_request_destroy(sulfur_http_request *request);</code></pre>
+        <p>Poll on the owning thread. <code>SULFUR_STATUS_RESOURCE_BUSY</code> means the transfer is pending. A successful poll delivers the response once. Inspect its transport result and HTTP status separately, and release the response and request individually.</p>
+
+        <h3>Connect a WebTransport session</h3>
+        <p>Include <code>&lt;sulfur/webtransport.h&gt;</code> and link the optional <code>sulfur-network-webtransport</code> package.</p>
+        <pre class="codehilite"><code>sulfur_status sulfur_webtransport_endpoint_create(const sulfur_webtransport_config *config,
+    sulfur_webtransport_endpoint **endpoint, sulfur_webtransport_diagnostic *diagnostic);
+sulfur_status sulfur_webtransport_connect(sulfur_webtransport_endpoint *endpoint,
+    const char *host, uint16_t port, const char *path, sulfur_webtransport_session **session,
+    sulfur_webtransport_diagnostic *diagnostic);
+sulfur_status sulfur_webtransport_endpoint_poll(sulfur_webtransport_endpoint *endpoint,
+    uint32_t timeout_ms, sulfur_webtransport_diagnostic *diagnostic);
+void sulfur_webtransport_session_destroy(sulfur_webtransport_session *session);
+void sulfur_webtransport_endpoint_destroy(sulfur_webtransport_endpoint *endpoint);</code></pre>
+        <p>Drive the endpoint with polling or attach it to an event loop. Check session state before opening streams or sending datagrams. Release sessions before their endpoint.</p>
+        <p><a href="../technical-reference.html#http-and-https-client">HTTP request handling</a> · <a href="../technical-reference.html#optional-webtransport">WebTransport streams and datagrams</a></p>
+        <details>
+          <summary>Public Networking headers</summary>
+          <ul>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/network.h"><code>&lt;sulfur/network.h&gt;</code></a> — HTTP requests, responses, and URI resolution</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/webtransport.h"><code>&lt;sulfur/webtransport.h&gt;</code></a> — endpoints, sessions, streams, and datagrams</li>
+          </ul>
+        </details>
+      </section>
+
+      <section aria-labelledby="core">
+        <h2 id="core">Core, events and runtime</h2>
+        <p>Link <code>sulfur-core</code> for status codes, SDK version queries, typed events, and the optional Runtime.</p>
+        <h3>Inspect status and version</h3>
+        <pre class="codehilite"><code>const char *<span id="sulfur_status_string">sulfur_status_string</span>(sulfur_status status);
+const char *sulfur_version_string(void);</code></pre>
+        <p><code>&lt;sulfur/status.h&gt;</code> declares the status values. <code>&lt;sulfur/version.h&gt;</code> exposes the linked version and the SDK version macros.</p>
+
+        <h3>Dispatch events or run an application loop</h3>
+        <pre class="codehilite"><code>sulfur_status sulfur_event_context_create(const sulfur_event_config *config,
+    sulfur_event_context **context);
+sulfur_status sulfur_event_emit(sulfur_event_context *context,
+    const sulfur_event_type *type, const void *payload);
+void sulfur_event_context_destroy(sulfur_event_context *context);
+
+sulfur_status sulfur_runtime_create(const sulfur_runtime_config *config, sulfur_runtime **runtime);
+sulfur_status sulfur_runtime_run(sulfur_runtime *runtime);
+sulfur_status sulfur_runtime_request_stop(sulfur_runtime *runtime);
+void sulfur_runtime_destroy(sulfur_runtime *runtime);</code></pre>
+        <p>An event context works independently. Runtime can own an event context and loop and drive application phases. Treat handles returned by <code>sulfur_runtime_get_events</code> and <code>sulfur_runtime_get_event_loop</code> as borrowed.</p>
+        <p><a href="../technical-reference.html#event-system-and-runtime">Events, clocks, and Runtime lifecycle</a></p>
+        <details>
+          <summary>Public Core headers</summary>
+          <ul>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/status.h"><code>&lt;sulfur/status.h&gt;</code></a> — status values and messages</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/version.h"><code>&lt;sulfur/version.h&gt;</code></a> — SDK version and runtime queries</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/event.h"><code>&lt;sulfur/event.h&gt;</code></a> — events, subscriptions, timers, and the event loop</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/runtime.h"><code>&lt;sulfur/runtime.h&gt;</code></a> — application phases and frame pacing</li>
+            <li><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/cache.h"><code>&lt;sulfur/cache.h&gt;</code></a> — shared resource cache</li>
+          </ul>
+        </details>
+      </section>
+    </article>
+  </main>
+
+  <footer>
+    <div class="wrap footer-grid">
+      <div>
+        <a class="wordmark" href="../index.html">Sulfur</a>
+        <p>C23 · Open source under the MIT license</p>
+      </div>
+      <nav aria-label="Site directory">
+        <a href="../about.html">About</a>
+        <a href="../capabilities.html">Capabilities</a>
+        <a href="../getting-started.html">Get started</a>
+        <a href="index.html">API</a>
+        <a href="../examples.html">Examples</a>
+        <a href="../benchmarks.html">Benchmarks</a>
+        <a href="../architecture.html">Architecture</a>
+        <a href="../projects.html">Projects</a>
+        <a href="../downloads.html">Downloads</a>
+        <a href="../changelog.html">Changelog</a>
+        <a href="../contributing.html">Contributing</a>
+      </nav>
+    </div>
+  </footer>
+</body>
+</html>

@@ -22,6 +22,8 @@ sulfur_status x3d_script_create(const sulfur_x3d_script_config *config, const x3
     sulfur_event_context *events, uint32_t node, double initialization_time, x3d_script **script);
 double x3d_script_timestamp(const x3d_script *script);
 void x3d_script_destroy(x3d_script *script);
+sulfur_status x3d_script_get_state(const x3d_script *script, const sulfur_embed_value **state);
+sulfur_status x3d_script_set_state(x3d_script *script, const sulfur_embed_value *state);
 void x3d_script_shutdown(x3d_script *script, double timestamp);
 bool x3d_script_pending(const x3d_script *script);
 double x3d_script_cascade_time(const x3d_script *script);

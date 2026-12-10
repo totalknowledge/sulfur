@@ -261,6 +261,12 @@ sulfur_status sulfur_time_sensor_get(const sulfur_scene_instance *instance, uint
 sulfur_status sulfur_time_sensor_set(sulfur_scene_instance *instance, uint32_t sensor, sulfur_time_sensor_input input,
     sulfur_time_sensor_value value, sulfur_time_sensor_emit emit, void *user, bool *accepted);
 double sulfur_time_sensors_deadline(const sulfur_scene_instance *instance, double sample_period);
+/*
+ * Captures and restores every time sensor's inputs, activity, pause and cycle timing so
+ * a restored sensor resumes its cycle without restarting or emitting events again.
+ */
+sulfur_status sulfur_time_sensors_capture_state(const sulfur_scene_instance *instance, sulfur_scene_state *state);
+sulfur_status sulfur_time_sensors_restore_state(sulfur_scene_instance *instance, const sulfur_scene_state *state);
 
 typedef struct sulfur_animation_sample {
     const sulfur_animation_clip *clip;

@@ -170,6 +170,12 @@ sulfur_mesh_map sulfur_mesh_map_default(void);
 sulfur_status sulfur_mesh_map_set_texture(sulfur_mesh_map *map, const sulfur_texture_resource *texture);
 sulfur_mesh_material sulfur_mesh_material_default(sulfur_shading_model shading);
 sulfur_status sulfur_mesh_material_validate(const sulfur_mesh_material *material, uint32_t image_count);
+/*
+ * Copies the name, map path, texture coordinate name and texture resource references of
+ * base into material, leaving every value property of material unchanged. Used to rebind
+ * a stored material description to the resources of the scene it is restored into.
+ */
+void sulfur_mesh_material_copy_references(sulfur_mesh_material *material, const sulfur_mesh_material *base);
 
 typedef struct sulfur_mesh_image {
     const char *path;

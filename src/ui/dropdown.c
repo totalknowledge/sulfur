@@ -1220,7 +1220,9 @@ sulfur_status sulfur_ui_dropdown_get_accessibility(const sulfur_ui_dropdown *dro
     }
     *accessibility = (sulfur_ui_dropdown_accessibility){
         .has_popup = row->child.modal != NULL, .expanded = sulfur_ui_modal_is_open(row->child.modal),
-        .shortcut = row->item.shortcut,
+        .shortcut = row->item.shortcut, .checkable = dropdown->kind == SULFUR_UI_DROPDOWN_MENU &&
+            (row->item.flags & SULFUR_UI_DROPDOWN_ITEM_SEPARATOR) == 0U,
+        .checked = (row->item.flags & SULFUR_UI_DROPDOWN_ITEM_CHECKED) != 0U,
     };
     return sulfur_ui_control_get_accessibility(&row->binary.control, &accessibility->control);
 }

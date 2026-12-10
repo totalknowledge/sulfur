@@ -1,7 +1,18 @@
 #include "format/image/image_internal.h"
 
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
+
+static double image_srgb_to_linear(double value)
+{
+    return value <= .04045 ? value / 12.92 : pow((value + .055) / 1.055, 2.4);
+}
+
+static double image_linear_to_srgb(double value)
+{
+    return value <= .0031308 ? 12.92 * value : 1.055 * pow(value, 1.0 / 2.4) - .055;
+}
 
 #ifndef SULFUR_IMAGE_DECODERS
 sulfur_status image_create_rgba8(uint32_t width, uint32_t height, uint32_t frame_count, sulfur_image **image)
@@ -447,6 +458,54 @@ sulfur_status sulfur_image_create(const sulfur_image_info *info, const void *pix
     }
     *image = created;
     return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_image_convert(const sulfur_image *image, sulfur_image_pixel_format format,
+    sulfur_image_color_encoding color_encoding, sulfur_image **converted)
+{
+    if (converted == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    *converted = NULL;
+    if (image == NULL || (color_encoding != SULFUR_IMAGE_COLOR_SRGB && color_encoding != SULFUR_IMAGE_COLOR_LINEAR) ||
+        (format == SULFUR_IMAGE_RGBA32F && color_encoding != SULFUR_IMAGE_COLOR_LINEAR)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const sulfur_image_pixel_format source_format = image->info.pixel_format;
+    if ((format != SULFUR_IMAGE_RGBA8 && format != SULFUR_IMAGE_RGBA32F) ||
+        (source_format != SULFUR_IMAGE_RGBA8 && source_format != SULFUR_IMAGE_RGBA32F) || !image_is_2d(image)) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    const uint32_t width = image->info.width;
+    const uint32_t height = image->info.height;
+    const size_t pixel_size = format == SULFUR_IMAGE_RGBA8 ? 4U : 4U * sizeof(float);
+    if ((size_t)width > SIZE_MAX / pixel_size / height) return SULFUR_STATUS_INVALID_RANGE;
+    const size_t stride = (size_t)width * pixel_size;
+    uint8_t *pixels = malloc(stride * height);
+    if (pixels == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    const bool source_srgb = source_format == SULFUR_IMAGE_RGBA8 && image->info.color_encoding == SULFUR_IMAGE_COLOR_SRGB;
+    const bool target_srgb = color_encoding == SULFUR_IMAGE_COLOR_SRGB;
+    for (uint32_t y = 0; y < height; ++y) {
+        const uint8_t *source_row = image->pixels + (size_t)y * image->info.stride;
+        for (size_t x = 0; x < (size_t)width * 4U; ++x) {
+            const bool color = x % 4U != 3U;
+            double value = source_format == SULFUR_IMAGE_RGBA8 ? source_row[x] / 255.0 :
+                ((const float *)(const void *)source_row)[x];
+            if (color && source_srgb != target_srgb) {
+                value = source_srgb ? image_srgb_to_linear(value) : image_linear_to_srgb(fmin(1.0, fmax(0.0, value)));
+            }
+            if (format == SULFUR_IMAGE_RGBA8) {
+                pixels[(size_t)y * stride + x] = (uint8_t)lround(255.0 * fmin(1.0, fmax(0.0, value)));
+            } else {
+                ((float *)(void *)(pixels + (size_t)y * stride))[x] = (float)value;
+            }
+        }
+    }
+    const sulfur_image_info info = {.width = width, .height = height, .stride = stride, .byte_count = stride * height,
+        .pixel_format = format, .alpha_mode = SULFUR_IMAGE_ALPHA_STRAIGHT, .color_encoding = color_encoding};
+    const sulfur_image_limits limits = {.max_dimension = UINT32_MAX, .max_pixels = UINT64_MAX,
+        .max_decoded_bytes = SIZE_MAX};
+    const sulfur_status status = sulfur_image_create(&info, pixels, &limits, converted);
+    free(pixels);
+    return status;
 }
 
 unsigned asset_image_source_components(const sulfur_image *image)
@@ -1068,16 +1127,6 @@ static bool png_color_matrix(const uint32_t coordinates[8], double matrix[3][3])
         }
     }
     return true;
-}
-
-static double image_srgb_to_linear(double value)
-{
-    return value <= .04045 ? value / 12.92 : pow((value + .055) / 1.055, 2.4);
-}
-
-static double image_linear_to_srgb(double value)
-{
-    return value <= .0031308 ? 12.92 * value : 1.055 * pow(value, 1.0 / 2.4) - .055;
 }
 
 static void png_write_rgb(uint8_t *output, const uint16_t color[3], uint32_t maximum,

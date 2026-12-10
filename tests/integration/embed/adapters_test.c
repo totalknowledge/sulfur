@@ -282,6 +282,36 @@ static void test_language(const sulfur_embed_adapter *adapter, bool python)
         SULFUR_STATUS_INVALID_PROGRAM);
     assert_non_null(strstr(sulfur_embed_last_diagnostic(context)->message, "add requires two bounded integers"));
 
+    expect(context, evaluate(context, python ? "score = 5\nlabel = 'saved'\nitems = [1, 2.5]\nf = lambda: 1\n" :
+        "var score = 5, label = 'saved', items = [1, 2.5], f = () => 1;", false, NULL));
+    const char *const persistent[] = {"score", "label", "items", "f"};
+    sulfur_embed_value saved = {0}, decoded = {0};
+    sulfur_embed_state_report report;
+    expect(context, sulfur_embed_state_capture(context, persistent, 4U, &saved, &report));
+    assert_int_equal(report.captured, 3U);
+    assert_int_equal(report.unsupported, 1U);
+    assert_string_equal(report.first_unsupported, "f");
+    size_t encoded = 0U;
+    assert_int_equal(sulfur_embed_state_encode(&saved, NULL, 0U, &encoded), SULFUR_STATUS_SUCCESS);
+    unsigned char *bytes = malloc(encoded);
+    assert_non_null(bytes);
+    assert_int_equal(sulfur_embed_state_encode(&saved, bytes, encoded, &encoded), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_embed_state_decode(bytes, encoded, &decoded), SULFUR_STATUS_SUCCESS);
+    bytes[0] ^= 1U;
+    sulfur_embed_value rejected = {0};
+    assert_int_equal(sulfur_embed_state_decode(bytes, encoded, &rejected), SULFUR_STATUS_INVALID_ARGUMENT);
+    free(bytes);
+    expect(context, evaluate(context, python ? "score = 9\nlabel = 'changed'\n" : "score = 9; label = 'changed';",
+        false, NULL));
+    expect(context, sulfur_embed_state_restore(context, &decoded, &report));
+    assert_int_equal(report.restored, 3U);
+    expect(context, evaluate(context, python ? "score + len(label) + items[1]" : "score + label.length + items[1]",
+        true, &value));
+    assert_true((value.kind == SULFUR_EMBED_F64 ? value.as.f64 : (double)value.as.i64) == 12.5);
+    sulfur_embed_value_release(&value);
+    sulfur_embed_value_release(&decoded);
+    sulfur_embed_value_release(&saved);
+
     thrd_t worker;
     assert_int_equal(thrd_create(&worker, request_interrupt, &test), thrd_success);
     assert_int_equal(evaluate(context, python ? "signal()\nwhile True:\n    pass\n" :

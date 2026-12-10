@@ -101,6 +101,27 @@ size_t sulfur_ui_collection_visible_count(sulfur_ui_collection *collection);
 sulfur_status sulfur_ui_collection_get_accessibility(sulfur_ui_collection *collection, uint64_t id,
     sulfur_ui_collection_accessibility *accessibility);
 
+typedef enum sulfur_ui_collection_order {
+    SULFUR_UI_COLLECTION_ORDER_MODEL,
+    SULFUR_UI_COLLECTION_ORDER_PRESENTATION,
+} sulfur_ui_collection_order;
+
+/* MODEL lists every item depth-first in its current hierarchical order,
+   including programmatic and drag reordering, independent of filtering,
+   sorting and expansion. PRESENTATION lists the rows currently presented
+   after filtering, sorting and expansion. With ids NULL and capacity 0, count
+   receives the number of items; a smaller capacity returns
+   SULFUR_STATUS_INVALID_RANGE with count set to the required capacity. */
+sulfur_status sulfur_ui_collection_get_order(sulfur_ui_collection *collection, sulfur_ui_collection_order order,
+    uint64_t *ids, size_t capacity, size_t *count);
+/* Lists the direct children of parent_id, or root items for 0, in model order. */
+sulfur_status sulfur_ui_collection_get_children(const sulfur_ui_collection *collection, uint64_t parent_id,
+    uint64_t *ids, size_t capacity, size_t *count);
+/* Copies the item's current state, including SULFUR_UI_ITEM_CHECKED. Text and
+   pointers are borrowed until the item is updated or removed. */
+sulfur_status sulfur_ui_collection_get_item(const sulfur_ui_collection *collection, uint64_t id,
+    sulfur_ui_collection_item *item);
+
 typedef struct sulfur_ui_table sulfur_ui_table;
 
 typedef enum sulfur_ui_table_axis {

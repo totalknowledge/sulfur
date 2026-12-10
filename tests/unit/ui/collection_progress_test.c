@@ -123,6 +123,42 @@ static void tree_and_selection(void **state)
     assert_int_equal(info.role, SULFUR_UI_ROLE_TREE_ITEM);
     assert_int_equal(info.level, 1);
     assert_int_equal(info.parent_id, 4);
+    assert_int_equal(sulfur_ui_collection_update(tree, &(sulfur_ui_collection_item){
+        .id = 2, .parent_id = 1, .text = "Child", .flags = SULFUR_UI_ITEM_CHECKBOX | SULFUR_UI_ITEM_CHECKED,
+    }), SULFUR_STATUS_SUCCESS);
+    uint64_t ids[8];
+    size_t count = 0;
+    assert_int_equal(sulfur_ui_collection_get_order(tree, SULFUR_UI_COLLECTION_ORDER_MODEL, NULL, 0, &count),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(count, 4);
+    assert_int_equal(sulfur_ui_collection_get_order(tree, SULFUR_UI_COLLECTION_ORDER_MODEL, ids, 2, &count),
+        SULFUR_STATUS_INVALID_RANGE);
+    assert_int_equal(sulfur_ui_collection_get_order(tree, SULFUR_UI_COLLECTION_ORDER_MODEL, ids, 8, &count),
+        SULFUR_STATUS_SUCCESS);
+    const uint64_t model_order[] = {1, 2, 4, 5};
+    assert_memory_equal(ids, model_order, sizeof model_order);
+    assert_int_equal(sulfur_ui_collection_get_order(tree, SULFUR_UI_COLLECTION_ORDER_PRESENTATION, ids, 8, &count),
+        SULFUR_STATUS_SUCCESS);
+    const uint64_t presented[] = {1, 4, 5};
+    assert_int_equal(count, 3);
+    assert_memory_equal(ids, presented, sizeof presented);
+    assert_int_equal(sulfur_ui_collection_get_children(tree, 0, ids, 8, &count), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(count, 2);
+    assert_int_equal(ids[0], 1);
+    assert_int_equal(ids[1], 4);
+    assert_int_equal(sulfur_ui_collection_get_children(tree, 4, ids, 8, &count), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(count, 1);
+    assert_int_equal(ids[0], 5);
+    assert_int_equal(sulfur_ui_collection_move(tree, 4, 0, 1), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_collection_get_order(tree, SULFUR_UI_COLLECTION_ORDER_MODEL, ids, 8, &count),
+        SULFUR_STATUS_SUCCESS);
+    const uint64_t moved[] = {4, 5, 1, 2};
+    assert_memory_equal(ids, moved, sizeof moved);
+    sulfur_ui_collection_item current;
+    assert_int_equal(sulfur_ui_collection_get_item(tree, 2, &current), SULFUR_STATUS_SUCCESS);
+    assert_true((current.flags & SULFUR_UI_ITEM_CHECKED) != 0U);
+    assert_int_equal(current.parent_id, 1);
+    assert_int_equal(sulfur_ui_collection_get_item(tree, 99, &current), SULFUR_STATUS_INVALID_ARGUMENT);
     assert_int_equal(sulfur_event_dispatch(test.events, 0, NULL), SULFUR_STATUS_SUCCESS);
     assert_int_equal(test.requests, 0);
     assert_int_equal(sulfur_ui_collection_insert(tree, &(sulfur_ui_collection_item){

@@ -229,9 +229,131 @@ static void test_script_origins(void **unused)
     sulfur_scene_document_destroy(document);
 }
 
+static const char counting_scene[] =
+    "<X3D profile='Immersive' version='4.0'><Scene>"
+    "<TimeSensor DEF='Clock' cycleInterval='4' loop='true' startTime='1'/>"
+    "<Transform DEF='Target'><Shape><Box/></Shape></Transform>"
+    "<Script DEF='Counter'>"
+    "<field name='count' type='SFInt32' accessType='initializeOnly' value='0'/>"
+    "<field name='fraction' type='SFFloat' accessType='inputOnly'/>"
+    "<field name='position' type='SFVec3f' accessType='outputOnly'/>"
+    "<![CDATA[function initialize(){Browser.println('init');}"
+    "function fraction(v){count=count+1;position=[count,0,0];}]]>"
+    "</Script>"
+    "<ROUTE fromNode='Clock' fromField='fraction_changed' toNode='Counter' toField='fraction'/>"
+    "<ROUTE fromNode='Counter' fromField='position' toNode='Target' toField='set_translation'/>"
+    "</Scene></X3D>";
+
+static void count_initializations(double time, const char *text, void *user)
+{
+    (void)time;
+    if (strcmp(text, "init") == 0) ++*(size_t *)user;
+}
+
+static void document_drain(sulfur_scene_document_runtime *runtime, double time)
+{
+    assert_int_equal(sulfur_scene_document_runtime_step(runtime, time, 1), SULFUR_STATUS_SUCCESS);
+    sulfur_x3d_runtime *x3d = sulfur_scene_document_runtime_get_x3d(runtime);
+    for (size_t i = 0; i < 2000 && sulfur_x3d_runtime_scripts_pending(x3d); ++i) {
+        assert_int_equal(sulfur_scene_document_runtime_step(runtime, time, 1), SULFUR_STATUS_SUCCESS);
+        nanosleep(&(const struct timespec){.tv_nsec = 200000}, NULL);
+    }
+    assert_false(sulfur_x3d_runtime_scripts_pending(x3d));
+}
+
+static double translation_x(sulfur_scene_instance *instance, uint32_t occurrence)
+{
+    sulfur_mat4d world;
+    assert_int_equal(sulfur_scene_instance_get_world_f64(instance, occurrence, &world, NULL), SULFUR_STATUS_SUCCESS);
+    return world.m[3];
+}
+
+static void test_runtime_state_restore(void **unused)
+{
+    (void)unused;
+    sulfur_scene_document_config config;
+    sulfur_scene_document_config_default(&config);
+    config.retain_scripts = true;
+    sulfur_scene_document *document;
+    assert_int_equal(sulfur_scene_document_load_memory(counting_scene, sizeof(counting_scene) - 1, "counter.x3d",
+        &config, NULL, &document), SULFUR_STATUS_SUCCESS);
+    const sulfur_x3d *model = sulfur_scene_document_get_x3d(document);
+    sulfur_x3d_binding target;
+    sulfur_x3d_config parse;
+    sulfur_x3d_config_default(&parse);
+    sulfur_x3d_document *source;
+    assert_int_equal(sulfur_x3d_document_load_memory(counting_scene, sizeof(counting_scene) - 1, "counter.x3d",
+        &parse, NULL, &source), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_get_binding(model, sulfur_x3d_find_def(source, "Target")->id, &target),
+        SULFUR_STATUS_SUCCESS);
+    sulfur_x3d_document_destroy(source);
+    const uint32_t occurrence = sulfur_scene_next_occurrence(sulfur_scene_document_get_scene(document),
+        target.definition, UINT32_MAX);
+    char worker[4096];
+    assert_true(snprintf(worker, sizeof(worker), "%s/%s/sulfur_embed_javascript_worker",
+        getenv("TEST_SRCDIR"), getenv("TEST_WORKSPACE")) < (int)sizeof(worker));
+    const sulfur_execution_grant grant = {.access = SULFUR_EXECUTION_BINDING, .name = "__sulfur_sai"};
+    sulfur_execution_policy policy;
+    assert_int_equal(sulfur_execution_policy_default(SULFUR_EXECUTION_X3D, &policy), SULFUR_STATUS_SUCCESS);
+    policy.grants = &grant;
+    policy.grant_count = 1;
+    size_t first_initializations = 0, second_initializations = 0;
+    sulfur_scene_document_runtime_config runtime_config;
+    sulfur_scene_document_runtime_config_default(&runtime_config);
+    runtime_config.script_worker_path = worker;
+    runtime_config.script_policy = &policy;
+    runtime_config.print = count_initializations;
+    runtime_config.print_user = &first_initializations;
+
+    sulfur_scene_instance *instance, *restored_instance;
+    sulfur_scene_document_runtime *runtime, *restored;
+    assert_int_equal(sulfur_scene_document_instance_create(document, &instance), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_document_runtime_create(document, instance, &runtime_config, &runtime),
+        SULFUR_STATUS_SUCCESS);
+    for (size_t i = 0; i <= 16; ++i) document_drain(runtime, 1.0 + (double)i / 16);
+    assert_null(sulfur_x3d_runtime_script_error(sulfur_scene_document_runtime_get_x3d(runtime)));
+    assert_int_equal(first_initializations, 1);
+    const double counted = translation_x(instance, occurrence);
+    assert_true(counted > 8);
+
+    sulfur_scene_state *state, *loaded;
+    assert_int_equal(sulfur_scene_state_create(&state), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_document_runtime_capture_state(runtime, state), SULFUR_STATUS_SUCCESS);
+    for (size_t i = 0; i < sulfur_scene_state_unsupported_count(state); ++i) {
+        print_error("unsupported: %s\n", sulfur_scene_state_unsupported(state, i));
+    }
+    assert_int_equal(sulfur_scene_state_unsupported_count(state), 0);
+    const void *bytes;
+    size_t size;
+    assert_int_equal(sulfur_scene_state_serialize(state, &bytes, &size), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_state_deserialize(bytes, size, &loaded), SULFUR_STATUS_SUCCESS);
+
+    runtime_config.print_user = &second_initializations;
+    assert_int_equal(sulfur_scene_document_instance_create(document, &restored_instance), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_document_runtime_create(document, restored_instance, &runtime_config, &restored),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_document_runtime_restore_state(restored, loaded), SULFUR_STATUS_SUCCESS);
+    document_drain(restored, 2.0);
+    assert_null(sulfur_x3d_runtime_script_error(sulfur_scene_document_runtime_get_x3d(restored)));
+    assert_int_equal(second_initializations, 0);
+    assert_true(translation_x(restored_instance, occurrence) == counted);
+    document_drain(restored, 2.0 + 1.0 / 16);
+    document_drain(runtime, 2.0 + 1.0 / 16);
+    assert_true(translation_x(restored_instance, occurrence) == counted + 1);
+    assert_true(translation_x(instance, occurrence) == counted + 1);
+
+    sulfur_scene_state_destroy(loaded);
+    sulfur_scene_state_destroy(state);
+    sulfur_scene_document_runtime_destroy(restored);
+    sulfur_scene_document_runtime_destroy(runtime);
+    sulfur_scene_instance_destroy(restored_instance);
+    sulfur_scene_instance_destroy(instance);
+    sulfur_scene_document_destroy(document);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {cmocka_unit_test(test_time_sensor_script_session),
-        cmocka_unit_test(test_script_origins)};
+        cmocka_unit_test(test_script_origins), cmocka_unit_test(test_runtime_state_restore)};
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

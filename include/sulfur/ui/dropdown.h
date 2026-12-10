@@ -47,6 +47,8 @@ typedef struct sulfur_ui_dropdown_accessibility {
     bool editable;
     const char *value_text;
     const char *shortcut;
+    bool checkable;
+    bool checked;
 } sulfur_ui_dropdown_accessibility;
 
 typedef enum sulfur_ui_dropdown_event_kind {

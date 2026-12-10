@@ -77,6 +77,20 @@ uint64_t sulfur_ui_tabs_selected(const sulfur_ui_tabs *tabs);
 size_t sulfur_ui_tabs_count(const sulfur_ui_tabs *tabs);
 sulfur_ui_control *sulfur_ui_tabs_control(const sulfur_ui_tabs *tabs, uint64_t pane_id);
 
+typedef struct sulfur_ui_tab_info {
+    uint64_t pane_id;
+    sulfur_pane *pane;
+    sulfur_ui_control *control;
+    size_t position;
+    bool selected;
+    bool disabled;
+    bool closable;
+} sulfur_ui_tab_info;
+
+/* Reports the tab currently at position, reflecting drag and programmatic
+   reordering. The pane and control are borrowed. */
+sulfur_status sulfur_ui_tabs_get_tab(const sulfur_ui_tabs *tabs, size_t position, sulfur_ui_tab_info *info);
+
 typedef struct sulfur_ui_splitter_config {
     double thickness;
     double hit_size;
@@ -95,6 +109,24 @@ sulfur_status sulfur_ui_splitter_resize(sulfur_ui_splitter *splitter, double fir
 sulfur_status sulfur_ui_splitter_collapse(sulfur_ui_splitter *splitter, bool first);
 sulfur_status sulfur_ui_splitter_restore(sulfur_ui_splitter *splitter);
 sulfur_status sulfur_ui_splitter_reset(sulfur_ui_splitter *splitter);
+
+typedef struct sulfur_ui_splitter_state {
+    bool horizontal;
+    double position;
+    double first_size;
+    double second_size;
+    double ratio;
+    bool collapsed;
+    bool first_collapsed;
+    bool second_collapsed;
+    double restore_position;
+    double restore_ratio;
+} sulfur_ui_splitter_state;
+
+/* position is the current extent of the first pane along the split axis.
+   restore_position and restore_ratio are the split that restore returns to
+   while collapsed, and the current split otherwise. */
+sulfur_status sulfur_ui_splitter_get_state(sulfur_ui_splitter *splitter, sulfur_ui_splitter_state *state);
 
 typedef enum sulfur_ui_scrollbar_visibility {
     SULFUR_UI_SCROLLBAR_AUTO,

@@ -44,6 +44,7 @@ enum {
     SULFUR_UI_STYLE_MIN_SIZE = 1U << 10,
     SULFUR_UI_STYLE_FOCUS_WIDTH = 1U << 11,
     SULFUR_UI_STYLE_FONT = 1U << 12,
+    SULFUR_UI_STYLE_TEXT_SHADOW = 1U << 13,
 };
 
 typedef struct sulfur_ui_style_values {
@@ -62,6 +63,7 @@ typedef struct sulfur_ui_style_values {
     double min_height;
     double focus_width;
     sulfur_graphics_font *font;
+    sulfur_graphics_text_shadow text_shadow;
 } sulfur_ui_style_values;
 
 typedef struct sulfur_ui_style_override {

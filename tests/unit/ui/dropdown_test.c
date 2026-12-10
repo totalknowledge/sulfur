@@ -151,7 +151,12 @@ static void menu_nested_and_placement(void **state)
     key(&test, KEY_END, 0U);
     key(&test, KEY_ENTER, 0U);
     assert_true(sulfur_ui_dropdown_is_open(test.dropdown));
+    assert_int_equal(sulfur_ui_dropdown_get_accessibility(test.dropdown, 6U, &info), SULFUR_STATUS_SUCCESS);
+    assert_true(info.checkable);
+    assert_true(info.checked);
     assert_int_equal(sulfur_ui_dropdown_set_item_checked(test.dropdown, 6U, false), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_dropdown_get_accessibility(test.dropdown, 6U, &info), SULFUR_STATUS_SUCCESS);
+    assert_false(info.checked);
     flush(&test);
     assert_int_equal(test.actions, 2U);
     assert_int_equal(test.last.choice.item_id, 6U);

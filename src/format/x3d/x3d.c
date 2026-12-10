@@ -214,6 +214,8 @@ const sulfur_x3d_scene_document_api *sulfur_x3d_scene_document_adapter(void)
         .runtime_disable_audio = x3d_internal_runtime_disable_audio,
         .runtime_services = x3d_internal_runtime_services,
         .runtime_evaluated_at = x3d_internal_runtime_evaluated_at,
+        .runtime_capture_state = x3d_internal_runtime_capture_state,
+        .runtime_restore_state = x3d_internal_runtime_restore_state,
         .runtime_enable_scripts_with_permission = sulfur_x3d_runtime_enable_scripts_with_permission,
         .runtime_inline_deadline = sulfur_x3d_runtime_inline_deadline,
         .runtime_key_input = sulfur_x3d_runtime_key_input,

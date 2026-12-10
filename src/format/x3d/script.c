@@ -211,7 +211,8 @@ static const char prelude_matrix[] =
     "if(size===4)own(g,'VrmlMatrix',{value:matrix});}";
 
 static const char prelude_events[] =
-    "function bound(f,value){const copy=field(f.type,value,()=>{"
+    "let dirty=true;"
+    "function bound(f,value){const copy=field(f.type,value,()=>{dirty=true;"
     "if(f.value===copy&&(f.access===2||f.access===3))out.set(f.name,copy);});return copy;}"
     "const fromWire=(type,v)=>type==='SFNode'?nodeRef(v):type==='MFNode'?v.map(nodeRef):v;"
     "const token=node=>node===null?null:unwrap(node);"
@@ -220,7 +221,7 @@ static const char prelude_events[] =
     "for(const [name,access,value,type] of fieldsIn){"
     "const f={name,access,type}; fields.set(name,f);if(access===1)continue;"
     "f.value=bound(f,fromWire(type,value));"
-    "own(g,name,{get(){return f.value},set(v){f.value=bound(f,v);"
+    "own(g,name,{get(){return f.value},set(v){f.value=bound(f,v);dirty=true;"
     "if(access===2||access===3)out.set(name,f.value)},configurable:false});}return null;}"
     "function dispatch(name,value,time){const f=fields.get(name);"
     "if(f)value=fromWire(f.type,value);"
@@ -228,10 +229,16 @@ static const char prelude_events[] =
     "const callback=g[f&&f.access===3?'set_'+name:name];"
     "if(typeof callback==='function')apply(callback,g,f?[f.access===3?f.value:field(f.type,value,noop),time]:[time]);"
     "const changed=Array.from(out,([name,value])=>[name,toWire(fields.get(name).type,value)]);out.clear();"
+    "if(dirty){dirty=false;changed.push(['\\0state',state()]);}"
     "return name==='initialize'?[changed,typeof g.prepareEvents==='function']:changed;}"
-    "return {install,dispatch};})();";
+    "function state(){return Array.from(fields.values()).filter(f=>f.access!==1).map(f=>[f.name,toWire(f.type,f.value)]);}"
+    "function restore(values){for(const [name,value] of values){const f=fields.get(name);"
+    "if(f&&f.access!==1)f.value=bound(f,fromWire(f.type,value));}dirty=false;"
+    "return [[['\\0state',state()]],typeof g.prepareEvents==='function'];}"
+    "return {install,dispatch,restore};})();";
 
-enum phase {START, BOOT, BROKER, FIELDS, SOURCE, INITIALIZE, IDLE, PREPARE, INPUT, PROCESSED, SHUTDOWN, FINISHING, FAILED};
+enum phase {START, BOOT, BROKER, FIELDS, SOURCE, INITIALIZE, IDLE, PREPARE, INPUT, PROCESSED, RESTORE, SHUTDOWN, FINISHING,
+    FAILED};
 
 typedef struct pending_input {
     struct pending_input *next;
@@ -248,7 +255,7 @@ struct x3d_script {
     sulfur_embed_sandbox_broker *broker;
     sulfur_event_context *events;
     sulfur_event_cascade *cascade, *prepare_cascade, *shutdown_cascade;
-    sulfur_embed_value fields;
+    sulfur_embed_value fields, state, restore;
     sulfur_embed_binding binding;
     const x3d_script_source *source;
     const char *document_origin;
@@ -263,6 +270,7 @@ struct x3d_script {
     uint32_t node;
     enum phase phase;
     bool processed, waiting, closing, prepared, processed_at_time, prepares, prepare_requested;
+    bool has_state, restore_pending;
 };
 
 static uint64_t now(void)
@@ -388,7 +396,37 @@ void x3d_script_destroy(x3d_script *script)
     sulfur_event_release_cascade(script->events,script->prepare_cascade);
     sulfur_event_release_cascade(script->events,script->shutdown_cascade);
     sulfur_embed_value_release(&script->fields);
+    sulfur_embed_value_release(&script->state);
+    sulfur_embed_value_release(&script->restore);
     free(script);
+}
+
+/* The script's persistent fields as [name, value] rows, as last reported by the worker or restored. */
+sulfur_status x3d_script_get_state(const x3d_script *script, const sulfur_embed_value **state)
+{
+    if (script == NULL || state == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    *state = script->restore_pending ? &script->restore : script->has_state ? &script->state : NULL;
+    return *state != NULL ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_UNSUPPORTED;
+}
+
+/* Installs persistent field values without running initialize again or emitting events. */
+sulfur_status x3d_script_set_state(x3d_script *script, const sulfur_embed_value *state)
+{
+    if (script == NULL || state == NULL || state->kind != SULFUR_EMBED_ARRAY) return SULFUR_STATUS_INVALID_ARGUMENT;
+    if (script->phase == FAILED || script->closing) return SULFUR_STATUS_UNSUPPORTED;
+    sulfur_embed_value copy = {0}, retained = {0};
+    sulfur_status status = sulfur_embed_value_retain(state, &copy);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_embed_value_retain(state, &retained);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        sulfur_embed_value_release(&copy);
+        return status;
+    }
+    sulfur_embed_value_release(&script->restore);
+    sulfur_embed_value_release(&script->state);
+    script->restore = copy;
+    script->state = retained;
+    script->has_state = script->restore_pending = true;
+    return SULFUR_STATUS_SUCCESS;
 }
 
 void x3d_script_shutdown(x3d_script *script, double timestamp)
@@ -527,6 +565,17 @@ static sulfur_status invoke(x3d_script *script, const char *name, const sulfur_e
     return sulfur_embed_sandbox_submit_request(script->worker, &request);
 }
 
+static sulfur_status restore_fields(x3d_script *script)
+{
+    script->callback = "restore";
+    const sulfur_embed_request request = {.operation = SULFUR_EMBED_CALL,
+        .as.call = {"__sulfur_script.restore", NULL, &script->restore, 1}};
+    const sulfur_status status = sulfur_embed_sandbox_submit_request(script->worker, &request);
+    sulfur_embed_value_release(&script->restore);
+    script->restore_pending = false;
+    return status;
+}
+
 static void fail(x3d_script *script, x3d_script_report report, void *user,
     sulfur_x3d_diagnostic_kind kind, const char *detail,const char *stack)
 {
@@ -549,6 +598,16 @@ static void outputs(x3d_script *script, const sulfur_embed_value *result, x3d_sc
         const sulfur_embed_value *row = &result->as.array.items[i];
         if (row->kind != SULFUR_EMBED_ARRAY || row->as.array.count != 2) continue;
         const sulfur_embed_value *fields = row->as.array.items;
+        if (fields[0].kind == SULFUR_EMBED_STRING && fields[0].as.string.size == 6U &&
+            memcmp(fields[0].as.string.data, "\0state", 6U) == 0 && fields[1].kind == SULFUR_EMBED_ARRAY) {
+            sulfur_embed_value retained = {0};
+            if (sulfur_embed_value_retain(&fields[1], &retained) == SULFUR_STATUS_SUCCESS) {
+                sulfur_embed_value_release(&script->state);
+                script->state = retained;
+                script->has_state = true;
+            }
+            continue;
+        }
         if (fields[0].kind != SULFUR_EMBED_STRING ||
             memchr(fields[0].as.string.data, '\0', fields[0].as.string.size) != NULL) continue;
         const sulfur_status status = emit(user,script->node,fields[0].as.string.data,&fields[1],script->timestamp);
@@ -612,7 +671,8 @@ static void pump(x3d_script *script, double cascade_time, uint64_t input_order, 
             sulfur_embed_value_release(&result);
             return;
         }
-        if (script->phase == INITIALIZE && result.kind == SULFUR_EMBED_ARRAY && result.as.array.count == 2) {
+        if ((script->phase == INITIALIZE || script->phase == RESTORE) && result.kind == SULFUR_EMBED_ARRAY &&
+            result.as.array.count == 2) {
             const sulfur_embed_value *items = result.as.array.items;
             script->prepares = items[1].kind == SULFUR_EMBED_BOOL && items[1].as.boolean;
             outputs(script,&items[0],emit,report,user);
@@ -686,6 +746,9 @@ static void pump(x3d_script *script, double cascade_time, uint64_t input_order, 
         }
         script->phase = SOURCE;
         status = evaluate(script, script->source->code, script->source->file);
+    } else if (script->phase == SOURCE && script->restore_pending) {
+        script->phase = INITIALIZE;
+        status = restore_fields(script);
     } else if (script->phase == SOURCE) {
         script->phase = INITIALIZE;
         status = invoke(script, "initialize", NULL, script->timestamp);
@@ -695,6 +758,9 @@ static void pump(x3d_script *script, double cascade_time, uint64_t input_order, 
         sulfur_event_release_cascade(script->events,script->cascade);
         script->cascade = NULL;
         status = invoke(script, "shutdown", NULL, script->timestamp);
+    } else if (script->restore_pending && script->phase == IDLE) {
+        script->phase = RESTORE;
+        status = restore_fields(script);
     } else if (script->prepare_requested && script->prepare_requested_at <= cascade_time && !script->processed) {
         script->phase = PREPARE;
         sulfur_event_release_cascade(script->events,script->cascade);

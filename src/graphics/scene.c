@@ -39,6 +39,7 @@ struct scene_particle_pose {
     sulfur_graphics_instance_style style;
     const sulfur_graphics_mesh *mesh;
     bool unlit;
+    sulfur_graphics_soft_fade soft;
 };
 
 struct scene_light {
@@ -961,7 +962,8 @@ static sulfur_status append_particle_items(sulfur_graphics_scene_renderer *rende
             }
             struct scene_particle_pose pose = {.mesh = mesh, .unlit = unlit || !presentation.lit ||
                 presentation.mode != SULFUR_SCENE_PARTICLE_MESH,
-                .style = {sample.color, particle_atlas(&presentation, &sample)}};
+                .style = {sample.color, particle_atlas(&presentation, &sample)},
+                .soft = {(float)presentation.soft_min_distance, (float)presentation.soft_max_distance}};
             status = particle_model(&sample, &presentation, camera, camera_world, &pose.model);
             if (status != SULFUR_STATUS_SUCCESS) {
                 return status;
@@ -971,7 +973,8 @@ static sulfur_status append_particle_items(sulfur_graphics_scene_renderer *rende
             for (uint32_t j = 0; j < mesh->section_count; ++j) {
                 const graphics_mesh_section *sides[] = {&mesh->sections[j], sulfur_graphics_mesh_back(mesh, j)};
                 for (unsigned side = 0; side < 2 && sides[side] != NULL; ++side) {
-                    const sulfur_coverage coverage = sample.color.w < 1 ? SULFUR_COVERAGE_BLENDED :
+                    const sulfur_coverage coverage = sample.color.w < 1 || pose.soft.max_distance > 0 ?
+                        SULFUR_COVERAGE_BLENDED :
                         sides[side]->material.surface.coverage;
                     const bool transmission = !pose.unlit && graphics_material_transmits(&sides[side]->material);
                     const float depth = coverage == SULFUR_COVERAGE_BLENDED || transmission ?
@@ -1381,7 +1384,7 @@ static sulfur_status draw_particle_batch(sulfur_graphics_scene_renderer *rendere
     depth.clockwise_front ^= draw->camera.reverse_winding;
     const sulfur_graphics_mesh_draw mesh_draw = {.model = pose->model, .view = draw->camera.view,
         .projection = draw->camera.projection, .lighting = lighting, .disabled_maps = draw->disabled_maps,
-        .unlit = pose->unlit, .depth = depth};
+        .unlit = pose->unlit, .depth = depth, .soft = pose->soft};
     *end = first + 1;
     while (!item.transmission && *end < renderer->stats.draw_sections && *end - first < 4096) {
         const struct scene_draw_item candidate = renderer->items[*end];
@@ -1390,7 +1393,8 @@ static sulfur_status draw_particle_batch(sulfur_graphics_scene_renderer *rendere
             break;
         }
         const struct scene_particle_pose *next = &renderer->particles[candidate.particle - 1];
-        if (next->mesh != pose->mesh || next->unlit != pose->unlit ||
+        if (next->mesh != pose->mesh || next->unlit != pose->unlit || next->soft.min_distance != pose->soft.min_distance ||
+            next->soft.max_distance != pose->soft.max_distance ||
             sulfur_graphics_mesh_transform_depth(next->model, draw->depth).clockwise_front != clockwise) {
             break;
         }
@@ -1482,7 +1486,10 @@ sulfur_status sulfur_graphics_scene_renderer_draw(sulfur_graphics_scene_renderer
         draw->fallback_light_count > 64U || (draw->fallback_light_count != 0U && draw->fallback_lights == NULL)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    sulfur_status status = build_items(renderer,&draw->camera,draw->mesh_filter,draw->unlit);
+    sulfur_status status = draw->post_process != NULL ?
+        sulfur_graphics_target_set_post_process(target,draw->post_process,draw->grading_lut) : SULFUR_STATUS_SUCCESS;
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    status = build_items(renderer,&draw->camera,draw->mesh_filter,draw->unlit);
     if (status == SULFUR_STATUS_SUCCESS) status = resolve_lights(renderer,draw->camera.origin);
     sulfur_graphics_lighting lighting = {0};
     if (status == SULFUR_STATUS_SUCCESS) status = environment_lighting(renderer,draw,&lighting);

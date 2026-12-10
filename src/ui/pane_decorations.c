@@ -38,6 +38,7 @@ struct sulfur_ui_splitter {
     bool horizontal;
     bool dragging;
     bool collapsed;
+    bool collapsed_first;
 };
 
 struct sulfur_ui_scrollbar {
@@ -599,6 +600,20 @@ sulfur_ui_control *sulfur_ui_tabs_control(const sulfur_ui_tabs *tabs, uint64_t p
     return index == tabs->strip->child_count ? NULL : &tab_at(tabs, index)->binary.control;
 }
 
+sulfur_status sulfur_ui_tabs_get_tab(const sulfur_ui_tabs *tabs, size_t position, sulfur_ui_tab_info *info)
+{
+    if (tabs == NULL || info == NULL || position >= tabs->strip->child_count) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    pane_tab *tab = tab_at(tabs, position);
+    sulfur_ui_control *control = &tab->binary.control;
+    *info = (sulfur_ui_tab_info){
+        .pane_id = tab->pane_id, .pane = tab->child, .control = control, .position = position,
+        .selected = sulfur_ui_selection_contains(control), .disabled = !control->enabled, .closable = tab->closable,
+    };
+    return SULFUR_STATUS_SUCCESS;
+}
+
 size_t sulfur_ui_tabs_count(const sulfur_ui_tabs *tabs)
 {
     return tabs == NULL ? 0U : tabs->strip->child_count;
@@ -981,6 +996,7 @@ static sulfur_status collapse_split(sulfur_ui_splitter *splitter, bool first,
     status = resize_split(splitter, first ? 0.0 : total, source, timestamp);
     if (status == SULFUR_STATUS_SUCCESS) {
         splitter->collapsed = true;
+        splitter->collapsed_first = first;
     }
     return status;
 }
@@ -1016,6 +1032,30 @@ sulfur_status sulfur_ui_splitter_restore(sulfur_ui_splitter *splitter)
     sulfur_ui_context *context = splitter->owner->context;
     ++context->operation_depth;
     return finish(context, ratio_split(splitter, splitter->restore_ratio, SULFUR_UI_SOURCE_PROGRAMMATIC, 0U));
+}
+
+sulfur_status sulfur_ui_splitter_get_state(sulfur_ui_splitter *splitter, sulfur_ui_splitter_state *state)
+{
+    if (splitter == NULL || state == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_status status = sulfur_pane_resolve_layout(splitter->owner->pane);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    const double first = pane_extent(splitter->first, splitter->horizontal);
+    const double second = pane_extent(splitter->second, splitter->horizontal);
+    const double total = first + second;
+    const double ratio = total > 0.0 ? first / total : 0.0;
+    *state = (sulfur_ui_splitter_state){
+        .horizontal = splitter->horizontal, .position = first, .first_size = first, .second_size = second,
+        .ratio = ratio, .collapsed = splitter->collapsed,
+        .first_collapsed = splitter->collapsed && splitter->collapsed_first,
+        .second_collapsed = splitter->collapsed && !splitter->collapsed_first,
+        .restore_ratio = splitter->collapsed ? splitter->restore_ratio : ratio,
+    };
+    state->restore_position = state->restore_ratio * total;
+    return SULFUR_STATUS_SUCCESS;
 }
 
 sulfur_status sulfur_ui_splitter_reset(sulfur_ui_splitter *splitter)

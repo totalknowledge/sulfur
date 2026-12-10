@@ -19,6 +19,7 @@ typedef struct gallery {
     sulfur_ui_tabs *inner_tabs;
     sulfur_ui_splitter *horizontal;
     sulfur_ui_splitter *vertical;
+    sulfur_ui_control *footer;
     sulfur_svg *artwork;
     sulfur_status status;
     bool resized;
@@ -58,7 +59,7 @@ static void append(gallery *demo, sulfur_pane *parent, sulfur_pane *child, sulfu
     keep(demo, sulfur_pane_insert_pane(parent, child, sulfur_pane_child_count(parent), &item));
 }
 
-static void label(gallery *demo, sulfur_pane *pane, const char *text, double size)
+static sulfur_ui_control *label(gallery *demo, sulfur_pane *pane, const char *text, double size)
 {
     sulfur_ui_button *button = NULL;
     keep(demo, sulfur_ui_button_create(demo->ui, &button));
@@ -77,6 +78,7 @@ static void label(gallery *demo, sulfur_pane *pane, const char *text, double siz
     keep(demo, sulfur_pane_insert_control(pane, control, sulfur_pane_child_count(pane), &(sulfur_layout_item){
         .width = {SULFUR_LAYOUT_SIZE_FILL, 1},
     }));
+    return control;
 }
 
 static void setup(gallery *demo)
@@ -96,11 +98,19 @@ static void setup(gallery *demo)
     } else {
         demo->root = new_pane(demo, column, clear);
     }
-    label(demo, demo->root, "Pane decorations", 24);
+    sulfur_ui_control *title = label(demo, demo->root, "Pane decorations", 24);
+    sulfur_ui_style shadowed;
+    sulfur_ui_style_init(&shadowed, SULFUR_UI_STYLE_FLAT);
+    shadowed.states[SULFUR_UI_VISUAL_NORMAL] = (sulfur_ui_style_override){
+        .fields = SULFUR_UI_STYLE_FONT_SIZE | SULFUR_UI_STYLE_PADDING | SULFUR_UI_STYLE_TEXT_SHADOW,
+        .values = {.font_size = 24, .padding_x = 4, .padding_y = 1,
+            .text_shadow = {.color = {0, 0, 0, .8f}, .offset_x = 2, .offset_y = 2, .blur = 4}},
+    };
+    keep(demo, sulfur_ui_control_set_style(title, &shadowed));
     label(demo, demo->root, "Select a tab, drag either divider, or scroll the signal viewport.", 13);
     sulfur_pane *body = new_pane(demo, (sulfur_pane_layout){.mode = SULFUR_PANE_LAYOUT_ROW, .gap = 4}, clear);
     append(demo, demo->root, body, fill);
-    label(demo, demo->root, "Persistent footer · scrollbars affect the viewport only", 14);
+    demo->footer = label(demo, demo->root, "Persistent footer · scrollbars affect the viewport only", 14);
 
     sulfur_pane *workspace = new_pane(demo, (sulfur_pane_layout){
         .min_width = 245, .padding = {5, 5, 5, 5}, .border = {1, 1, 1, 1},
@@ -251,6 +261,22 @@ static sulfur_status frame(gallery *demo, sulfur_graphics_target *target, sulfur
             keep(demo, status);
         }
     }
+    sulfur_ui_splitter_state split = {0};
+    sulfur_ui_tab_info tab = {0};
+    keep(demo, sulfur_ui_splitter_get_state(demo->horizontal, &split));
+    for (size_t i = 0; i < sulfur_ui_tabs_count(demo->outer_tabs) && demo->status == SULFUR_STATUS_SUCCESS; ++i) {
+        sulfur_ui_tab_info info_at;
+        keep(demo, sulfur_ui_tabs_get_tab(demo->outer_tabs, i, &info_at));
+        if (info_at.selected) {
+            tab = info_at;
+        }
+    }
+    char state[160];
+    (void)snprintf(state, sizeof state, "Inspector divider %.0f (%.0f | %.0f)%s · selected tab %zu of %zu",
+        split.position, split.first_size, split.second_size,
+        split.collapsed ? (split.first_collapsed ? " · workspace collapsed" : " · inspector collapsed") : "",
+        tab.position + 1U, sulfur_ui_tabs_count(demo->outer_tabs));
+    keep(demo, sulfur_ui_control_set_text(demo->footer, state));
     keep(demo, sulfur_ui_render(demo->ui, target, info.display_scale));
     keep(demo, demo->window == NULL ? sulfur_graphics_end(target) : sulfur_window_frame_end(demo->window));
     return demo->status;

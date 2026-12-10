@@ -1571,7 +1571,11 @@ sulfur_status sulfur_ui_content_draw(sulfur_ui_control *control, sulfur_ui_conte
         float baseline = sulfur_graphics_text_baseline(context->config.graphics,
             (float)text_y, (float)size.text_height, (float)values->font_size);
         float max_width = (float)fmax(0.0, inner_x + inner_width - text_x);
-        status = values->font == NULL
+        sulfur_graphics_text_shadow shadow = values->text_shadow;
+        shadow.color.alpha *= (float)values->opacity;
+        status = sulfur_graphics_draw_text_shadow(target, values->font, content->text, (float)text_x, baseline,
+            (float)values->font_size, max_width, SULFUR_GRAPHICS_TEXT_LEFT, &shadow);
+        status = status != SULFUR_STATUS_SUCCESS ? status : values->font == NULL
             ? sulfur_graphics_draw_text(target, content->text, (float)text_x,
                 baseline, (float)values->font_size, max_width, color)
             : sulfur_graphics_draw_font_text(target, values->font, content->text,

@@ -1619,3 +1619,84 @@ sulfur_x3d_runtime *sulfur_scene_document_runtime_get_x3d(sulfur_scene_document_
 {
     return runtime != NULL ? runtime->x3d : NULL;
 }
+
+enum { SCENE_DOCUMENT_STATE_VERSION = 1 };
+
+struct scene_document_state_header {
+    double time, start_time;
+    float aspect;
+    uint32_t animation_count;
+    uint8_t layered, evaluation_pending, format;
+};
+
+sulfur_status sulfur_scene_document_runtime_capture_state(const sulfur_scene_document_runtime *runtime,
+    sulfur_scene_state *state)
+{
+    if (runtime == NULL || state == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    struct scene_document_state_header header;
+    memset(&header, 0, sizeof(header));
+    header.time = runtime->time;
+    header.start_time = runtime->start_time;
+    header.aspect = runtime->aspect;
+    header.animation_count = runtime->animation_count;
+    header.layered = runtime->layered;
+    header.evaluation_pending = runtime->evaluation_pending;
+    header.format = runtime->x3d != NULL;
+    const size_t size = sizeof(header) + (size_t)runtime->animation_count * sizeof(*runtime->animations);
+    unsigned char *data = malloc(size);
+    if (data == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    memcpy(data, &header, sizeof(header));
+    if (runtime->animation_count != 0U) {
+        memcpy(data + sizeof(header), runtime->animations, (size_t)runtime->animation_count * sizeof(*runtime->animations));
+    }
+    sulfur_status status = sulfur_scene_state_set_section(state, SULFUR_SCENE_STATE_TAG('S','D','O','C'),
+        SCENE_DOCUMENT_STATE_VERSION, data, size);
+    free(data);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_instance_capture_state(runtime->instance, state);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_time_sensors_capture_state(runtime->instance, state);
+    if (status == SULFUR_STATUS_SUCCESS && runtime->x3d != NULL) {
+        status = runtime->document->x3d_api->runtime_capture_state(runtime->x3d, state);
+    }
+    for (const sulfur_scene_document_load *load = runtime->loads; load != NULL && status == SULFUR_STATUS_SUCCESS;
+         load = load->next) {
+        if (!load->published) status = sulfur_scene_state_add_unsupported(state, "Scene document: loads in progress");
+    }
+    return status;
+}
+
+sulfur_status sulfur_scene_document_runtime_restore_state(sulfur_scene_document_runtime *runtime,
+    const sulfur_scene_state *state)
+{
+    const void *data;
+    size_t size;
+    uint32_t version;
+    if (runtime == NULL || state == NULL ||
+        sulfur_scene_state_get_section(state, SULFUR_SCENE_STATE_TAG('S','D','O','C'), &version, &data, &size) !=
+        SULFUR_STATUS_SUCCESS || size < sizeof(struct scene_document_state_header)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (version != SCENE_DOCUMENT_STATE_VERSION) return SULFUR_STATUS_UNSUPPORTED;
+    struct scene_document_state_header header;
+    memcpy(&header, data, sizeof(header));
+    if (header.animation_count != runtime->animation_count || header.format != (runtime->x3d != NULL) ||
+        size != sizeof(header) + (size_t)header.animation_count * sizeof(*runtime->animations) ||
+        !isfinite(header.time) || !isfinite(header.aspect) || !(header.aspect > 0.f)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_status status = sulfur_scene_instance_restore_state(runtime->instance, state);
+    if (status == SULFUR_STATUS_SUCCESS && runtime->x3d != NULL) {
+        status = runtime->document->x3d_api->runtime_restore_state(runtime->x3d, state);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_time_sensors_restore_state(runtime->instance, state);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    runtime->time = header.time;
+    runtime->start_time = header.start_time;
+    runtime->aspect = header.aspect;
+    runtime->layered = header.layered != 0U;
+    runtime->evaluation_pending = header.evaluation_pending != 0U;
+    if (runtime->animation_count != 0U) {
+        memcpy(runtime->animations, (const unsigned char *)data + sizeof(header),
+            (size_t)runtime->animation_count * sizeof(*runtime->animations));
+    }
+    return SULFUR_STATUS_SUCCESS;
+}

@@ -33,10 +33,10 @@
 </div>
 </aside><article class="prose"><h1 id="api-reference">API reference</h1>
 <p><a href="api/index.html">Browse the public C API by capability</a></p>
-<p>The reference displays the declarations from every public header in <code>include/sulfur</code>, including signatures, structures, enumerations and macros. Operation links below jump to their declarations.</p>
+<p>The public C API page lists common function signatures and links to every public header for the complete declarations. The links in the ownership table jump to the relevant signatures.</p>
 <h2 id="resources">Resources</h2>
 <p><strong>Start with the capability loader.</strong> A location can be a local path, supported URL or provider URI. For byte input use the corresponding memory operation and preserve its origin when the API accepts a source location.</p>
-<p><strong>Foundational API.</strong> With <code>&lt;sulfur/format/asset.h&gt;</code> and <code>sulfur-network</code>, <a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/asset.h">register a provider</a> once per URI scheme or use <a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/asset.h">the bounded resolver</a> for direct byte retrieval. A provider receives a containing source, resource URI and byte budget. It returns immutable bytes and optionally their effective location. Callbacks can run concurrently. Retain provider state until successful unregistration and release direct resolver results through the Asset API.</p>
+<p><strong>Foundational API.</strong> With <code>&lt;sulfur/format/asset.h&gt;</code> and <code>sulfur-network</code>, <a href="api/index.html#sulfur_asset_provider_register">register a provider</a> once per URI scheme or use <a href="api/index.html#sulfur_asset_resolve">the bounded resolver</a> for direct byte retrieval. A provider receives a containing source, resource URI and byte budget. It returns immutable bytes and optionally their effective location. Callbacks can run concurrently. Retain provider state until successful unregistration and release direct resolver results through the Asset API.</p>
 <p><strong>Specialized API.</strong> Use individual parsers and image decoders for format metadata, inspection or adapter-specific configuration. <a href="technical-reference.html#resource-loading">Location and ownership guide</a></p>
 <h2 id="math">Math</h2>
 <p><strong>Start with native Math.</strong> The <code>sulfur-math</code> package exposes operations such as <a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/math/vector.h">vector dot products</a>. See the <a href="getting-started.html#run-native-math">working example</a>.</p>
@@ -83,39 +83,39 @@
 </thead>
 <tbody>
 <tr>
-<td><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/scene_document.h">sulfur_scene_load</a></td>
+<td><a href="api/index.html#sulfur_scene_load">sulfur_scene_load</a></td>
 <td>The caller owns the loaded document. Destroy it after its runtimes and instances. Use the location or memory variants for diagnostics, adapter settings or existing bytes.</td>
 </tr>
 <tr>
-<td><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format.h">sulfur_visual_load</a> and <a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format.h">sulfur_visual_load_memory</a></td>
+<td><a href="api/index.html#sulfur_visual_load">sulfur_visual_load</a> and <a href="api/index.html#sulfur_visual_load_memory">sulfur_visual_load_memory</a></td>
 <td>Destroy the returned visual with <code>sulfur_visual_destroy</code>. The optional source of a memory load lets SVG references resolve against their origin.</td>
 </tr>
 <tr>
-<td><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/graphics.h">sulfur_graphics_draw_visual</a></td>
+<td><a href="api/index.html#sulfur_graphics_draw_visual">sulfur_graphics_draw_visual</a></td>
 <td>Record a draw in an active frame using the target's coordinates for the destination rectangle.</td>
 </tr>
 <tr>
-<td><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/audio.h">sulfur_audio_load</a> and <a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/audio.h">sulfur_audio_load_memory</a></td>
+<td><a href="api/index.html#sulfur_audio_load">sulfur_audio_load</a> and <a href="api/index.html#sulfur_audio_load_memory">sulfur_audio_load_memory</a></td>
 <td>Destroy the owned decoder with <code>sulfur_audio_decoder_destroy</code>. The memory loader copies the encoded bytes. Use <code>sulfur_audio_decoder_load</code> when specifying an encoded byte limit.</td>
 </tr>
 <tr>
-<td><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/video_playback.h">sulfur_video_load</a> and <a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/video_playback.h">sulfur_video_load_memory</a></td>
+<td><a href="api/index.html#sulfur_video_load">sulfur_video_load</a> and <a href="api/index.html#sulfur_video_load_memory">sulfur_video_load_memory</a></td>
 <td>Load WebM with AV1 and optional Opus. Start the owned player with <code>sulfur_video_playback_play</code>, advance with <code>sulfur_video_playback_update</code> and release it with <code>sulfur_video_playback_destroy</code>.</td>
 </tr>
 <tr>
-<td><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/embed.h">sulfur_embed_load</a> and <a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/embed.h">sulfur_embed_load_memory</a></td>
+<td><a href="api/index.html#sulfur_embed_load">sulfur_embed_load</a> and <a href="api/index.html#sulfur_embed_load_memory">sulfur_embed_load_memory</a></td>
 <td>Location loads identify the language by suffix. Memory loads accept a language identifier and source bytes or a compatible artifact. Destroy any returned context on its owner thread, including one returned for diagnostics after an execution error.</td>
 </tr>
 <tr>
-<td><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/text.h">sulfur_font_load</a></td>
+<td><a href="api/index.html#sulfur_font_load">sulfur_font_load</a></td>
 <td>Destroy the owned font with <code>sulfur_font_destroy</code>. Use <code>sulfur_font_create</code> for bytes.</td>
 </tr>
 <tr>
-<td><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/compute.h">sulfur_compute_prepare</a></td>
+<td><a href="api/index.html#sulfur_compute_prepare">sulfur_compute_prepare</a></td>
 <td>Keep the validated program alive until its pipeline is destroyed. Sulfur checks compatible devices and their limits at execution time.</td>
 </tr>
 <tr>
-<td><a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/memory.h">sulfur_buffer_create</a></td>
+<td><a href="api/index.html#sulfur_buffer_create">sulfur_buffer_create</a></td>
 <td>Describe the byte size, usage and placement constraints. Release the owned buffer with <code>sulfur_buffer_destroy</code>.</td>
 </tr>
 </tbody>

@@ -183,6 +183,21 @@ layout(std430, set = 0, binding = 26) readonly buffer OpticalOrder {
     uvec2 optical_extent;
     uvec2 optical_order[];
 };
+layout(set = 0, binding = 27) uniform sampler2D scene_depth;
+
+float soft_view_depth(float depth)
+{
+    vec4 projection = parameters.transmission_transform;
+    return (projection.x - depth * projection.y) / (depth * projection.z - projection.w);
+}
+
+float soft_fade()
+{
+    float scene = texelFetch(scene_depth, ivec2(gl_FragCoord.xy), 0).r;
+    float distance = abs(soft_view_depth(scene) - soft_view_depth(gl_FragCoord.z));
+    float fade = distance + uintBitsToFloat(parameters.transmission_encoding);
+    return isnan(fade) ? 1.0 : clamp(fade, 0.0, 1.0);
+}
 #endif
 
 vec4 instance_uv;
@@ -913,6 +928,9 @@ void main()
         alpha = 1.0;
     }
     alpha *= instance_tint.a;
+    if ((flags.w & (1u << 22u)) != 0u) {
+        alpha *= soft_fade();
+    }
     if (parameters.optical_order_key != 0u) {
         if (alpha == 0.0) discard;
         if (parameters.optical_order_key == 2u) {

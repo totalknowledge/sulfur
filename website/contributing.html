@@ -19,9 +19,9 @@
 bazel<span class="w"> </span><span class="nb">test</span><span class="w"> </span>//...
 </code></pre></div>
 
-<p>For documentation changes, install Python Markdown and Pygments, then run <code>python3 website/build.py</code>. The generated site stays in the ignored <code>build-website/</code> directory. <a href="technical-reference.html#building">Build prerequisites</a></p>
+<p>Edit the HTML in <code>website/</code> directly and open the changed page in a browser to preview it. For API changes, update the signatures and usage guidance in <a href="api/index.html">the public C API page</a> alongside the public headers.</p>
 <h2 id="publish-the-sdk-and-site">Publish the SDK and site</h2>
-<p>In the repository’s Pages settings, select GitHub Actions as the publishing source. The website workflow builds and checks documentation changes on <code>main</code>. It can also be run manually.</p>
+<p>In the repository’s Pages settings, select GitHub Actions as the publishing source. The website workflow publishes the files in <code>website/</code> from <code>main</code>. It can also be run manually.</p>
 <p>Use <code>python3 tools/release/update_version.py major.YY.MMDD</code> to prepare a version. Publish from a <code>v&lt;version&gt;</code> tag whose checkout has the same <code>MODULE.bazel</code> version. The Linux SDK workflow verifies and uploads the raw archive and checksum to GitHub Releases, then refreshes the website’s download links. Manual Linux SDK runs produce workflow artifacts.</p>
 <h2 id="support-development">Support development</h2>
 <p>If you find Sulfur useful, please consider supporting its development. Your contributions help fund continued development, documentation, testing, and new capabilities. Starring the repository, reporting issues, contributing code, and sharing the project are also greatly appreciated.</p>

@@ -139,7 +139,7 @@ struct scene_particle {
     sulfur_vec3d position, velocity, acceleration, spin_axis, step_position, step_velocity;
     long double birth, death;
     double lifetime, size, rotation, angular_velocity, damping, angular_damping, step, step_rotation,
-        step_angular_velocity;
+        step_angular_velocity, velocity_acceleration;
     uint64_t steps;
     bool local, integrated;
 };
@@ -2460,6 +2460,8 @@ sulfur_status sulfur_scene_particle_emitter_configure(sulfur_scene_particle_emit
         !isfinite(value.rotation_variation) || value.rotation_variation < 0 ||
         !isfinite(value.angular_velocity_variation) || value.angular_velocity_variation < 0 ||
         !particle_range_valid(value.damping, value.damping_variation) ||
+        !isfinite(value.velocity_acceleration) || !isfinite(value.velocity_acceleration_variation) ||
+        value.velocity_acceleration_variation < 0 ||
         !particle_range_valid(value.angular_damping, value.angular_damping_variation) ||
         !isfinite(value.time_scale) || value.time_scale < 0 || !isfinite(value.step) || value.step < 0 ||
         !isfinite(value.warmup) || value.warmup < 0 ||
@@ -2473,7 +2475,10 @@ sulfur_status sulfur_scene_particle_emitter_configure(sulfur_scene_particle_emit
         (view->mode == SULFUR_SCENE_PARTICLE_AXIS_BILLBOARD && sulfur_vec3d_length(view->billboard_axis) == 0) ||
         (view->mesh == UINT32_MAX && view->mode == SULFUR_SCENE_PARTICLE_MESH) ||
         ((view->atlas_columns == 0) != (view->atlas_rows == 0)) ||
-        !isfinite(view->atlas_frames_per_second) || view->atlas_frames_per_second < 0) {
+        !isfinite(view->atlas_frames_per_second) || view->atlas_frames_per_second < 0 ||
+        !isfinite(view->soft_min_distance) || !isfinite(view->soft_max_distance) || view->soft_min_distance < 0 ||
+        (view->soft_max_distance != 0 || view->soft_min_distance != 0 ?
+            view->soft_max_distance <= view->soft_min_distance : false)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     if (view->mesh != UINT32_MAX) {
@@ -2747,6 +2752,8 @@ static void particle_birth(sulfur_scene_particle_emitter *emitter, long double t
         .damping = particle_variation(emitter, description->damping, description->damping_variation),
         .angular_damping = particle_variation(emitter, description->angular_damping,
             description->angular_damping_variation),
+        .velocity_acceleration = particle_variation(emitter, description->velocity_acceleration,
+            description->velocity_acceleration_variation),
         .step = description->step,
         .spin_axis = description->spin_axis, .local = description->space == SULFUR_SCENE_PARTICLE_LOCAL,
     };
@@ -2755,7 +2762,7 @@ static void particle_birth(sulfur_scene_particle_emitter *emitter, long double t
         particle.velocity.z = 0;
         particle.acceleration.z = 0;
     }
-    particle.integrated = particle.damping > 0 || particle.angular_damping > 0 ||
+    particle.integrated = particle.damping > 0 || particle.angular_damping > 0 || particle.velocity_acceleration != 0 ||
         description->velocity_curve.count != 0 || description->angular_velocity_curve.count != 0;
     particle.step_position = particle.position;
     particle.step_velocity = particle.velocity;
@@ -2829,6 +2836,13 @@ static void particle_step(const sulfur_scene_particle_emitter *emitter, const st
     double seconds, double age, struct particle_motion *motion)
 {
     sulfur_vec3d velocity = sulfur_vec3d_add(motion->velocity, sulfur_vec3d_scale(particle->acceleration, seconds));
+    if (particle->velocity_acceleration != 0) {
+        const double speed = sulfur_vec3d_length(velocity);
+        if (speed > 0) {
+            const double changed = speed + particle->velocity_acceleration * seconds;
+            velocity = changed > 0 ? sulfur_vec3d_scale(velocity, changed / speed) : (sulfur_vec3d){0};
+        }
+    }
     if (particle->damping > 0) {
         const double speed = sulfur_vec3d_length(velocity), reduced = speed - particle->damping * seconds;
         velocity = reduced > 0 ? sulfur_vec3d_scale(velocity, reduced / speed) : (sulfur_vec3d){0};
@@ -7312,6 +7326,88 @@ static bool collision_candidate(const sulfur_scene_instance *instance, uint32_t 
     return true;
 }
 
+sulfur_status sulfur_scene_instance_get_definition_state(const sulfur_scene_instance *instance, uint32_t definition,
+    sulfur_scene_definition_state *state)
+{
+    const sulfur_scene_node *node = sulfur_scene_get_definition(instance != NULL ? instance->asset->native_scene : NULL,
+        definition);
+    if (node == NULL || state == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const struct definition_state *edit = instance->definitions != NULL ? instance->definitions[definition] : NULL;
+    const bool visible_overridden = edit != NULL && (edit->overrides & OVERRIDE_VISIBILITY) != 0U;
+    *state = (sulfur_scene_definition_state){
+        .visible = visible_overridden ? edit->visible : instance->asset->native_scene->definitions[definition]->node.visible,
+        .visible_overridden = visible_overridden,
+        .switch_node = node->switch_node,
+        .switch_choice = edit != NULL && edit->has_switch ? edit->switch_choice : node->switch_choice,
+        .switch_overridden = edit != NULL && edit->has_switch,
+        .collision_enabled = edit != NULL && edit->has_collision_enabled ? edit->collision_enabled : !node->collision_disabled,
+        .collision_overridden = edit != NULL && edit->has_collision_enabled,
+        .billboard = node->billboard,
+        .billboard_axis = edit != NULL && edit->has_billboard_axis ? edit->billboard_axis : node->billboard_axis,
+        .billboard_axis_overridden = edit != NULL && edit->has_billboard_axis,
+        .camera_fov_overridden = edit != NULL && edit->has_camera_fov,
+        .camera_fov = edit != NULL && edit->has_camera_fov ? edit->camera_fov : 0.0f,
+        .navigation_overridden = edit != NULL && edit->has_navigation,
+        .fog_overridden = edit != NULL && edit->has_fog,
+        .background_transparency_overridden = edit != NULL && edit->has_background_transparency,
+        .background_transparency = edit != NULL && edit->has_background_transparency ? edit->background_transparency : 0.0f,
+    };
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_scene_instance_get_definition_navigation(const sulfur_scene_instance *instance,
+    uint32_t definition, sulfur_scene_navigation *navigation, bool *overridden)
+{
+    const sulfur_scene_node *node = sulfur_scene_get_definition(instance != NULL ? instance->asset->native_scene : NULL,
+        definition);
+    if (node == NULL || navigation == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const struct definition_state *edit = instance->definitions != NULL ? instance->definitions[definition] : NULL;
+    const bool edited = edit != NULL && edit->has_navigation;
+    if (!edited && !node->has_navigation) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    *navigation = edited ? edit->navigation : node->navigation;
+    if (overridden != NULL) {
+        *overridden = edited;
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_scene_instance_get_occurrence_state(const sulfur_scene_instance *instance, uint32_t occurrence,
+    sulfur_scene_occurrence_state *state)
+{
+    if (!valid_node(instance, occurrence) || state == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const struct definition_state *edit = definition_state(instance, occurrence);
+    const sulfur_scene_node *node = &instance->asset->nodes[occurrence];
+    const uint32_t parent = instance->nodes[occurrence].parent;
+    bool switch_selected = false;
+    if (parent != UINT32_MAX && instance->asset->nodes[parent].switch_node) {
+        const struct definition_state *choice = definition_state(instance, parent);
+        const int32_t selected = choice != NULL && choice->has_switch ? choice->switch_choice :
+            instance->asset->nodes[parent].switch_choice;
+        switch_selected = selected >= 0 && (uint32_t)selected == instance->nodes[occurrence].lod_child;
+    }
+    *state = (sulfur_scene_occurrence_state){
+        .definition = instance->asset->native_scene != NULL ? occurrence_definition(instance->asset, occurrence)->index :
+            UINT32_MAX,
+        .visible = effective_visibility(instance, occurrence),
+        .visibility_overridden = instance->overrides != NULL && (instance->overrides[occurrence] & OVERRIDE_VISIBILITY) != 0U,
+        .hidden = instance->nodes[occurrence].hidden,
+        .effective_visible = instance->nodes[occurrence].resolved_visible,
+        .cast_shadow = !instance->nodes[occurrence].exclude_from_shadows,
+        .collision_enabled = edit != NULL && edit->has_collision_enabled ? edit->collision_enabled : !node->collision_disabled,
+        .effective_collision = collision_candidate(instance, occurrence),
+        .switch_selected = switch_selected,
+    };
+    return SULFUR_STATUS_SUCCESS;
+}
+
 static sulfur_vec3d ray_vertex(const sulfur_mesh_asset *mesh, sulfur_mat4d relative, uint32_t index)
 {
     const sulfur_vec3f value = mesh->positions[index];
@@ -8653,4 +8749,813 @@ sulfur_status sulfur_scene_decal_geometry(const sulfur_scene_decal *decal, const
         *revision = state->geometry_revision;
     }
     return SULFUR_STATUS_SUCCESS;
+}
+
+/* Runtime state capture and restoration. */
+
+struct scene_state_section {
+    uint32_t tag, version;
+    unsigned char *data;
+    size_t size;
+};
+
+struct sulfur_scene_state {
+    struct scene_state_section *sections;
+    size_t section_count;
+    char **unsupported;
+    size_t unsupported_count;
+    unsigned char *serialized;
+    size_t serialized_size;
+};
+
+enum { SCENE_STATE_BYTE_ORDER = 0x01020304, SCENE_INSTANCE_STATE_VERSION = 1 };
+static const char scene_state_magic[8] = {'S', 'U', 'L', 'F', 'S', 'T', 'A', 'T'};
+
+static uint64_t scene_state_hash(uint64_t hash, const void *data, size_t size)
+{
+    const unsigned char *bytes = data;
+    for (size_t i = 0U; i < size; ++i) {
+        hash = (hash ^ bytes[i]) * UINT64_C(1099511628211);
+    }
+    return hash;
+}
+
+sulfur_status sulfur_scene_state_create(sulfur_scene_state **state)
+{
+    if (state == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    *state = calloc(1U, sizeof(**state));
+    return *state != NULL ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_ALLOCATION_FAILED;
+}
+
+void sulfur_scene_state_destroy(sulfur_scene_state *state)
+{
+    if (state == NULL) return;
+    for (size_t i = 0U; i < state->section_count; ++i) free(state->sections[i].data);
+    for (size_t i = 0U; i < state->unsupported_count; ++i) free(state->unsupported[i]);
+    free(state->sections);
+    free(state->unsupported);
+    free(state->serialized);
+    free(state);
+}
+
+static void scene_state_modified(sulfur_scene_state *state)
+{
+    free(state->serialized);
+    state->serialized = NULL;
+    state->serialized_size = 0U;
+}
+
+sulfur_status sulfur_scene_state_set_section(sulfur_scene_state *state, uint32_t tag, uint32_t version,
+    const void *data, size_t size)
+{
+    if (state == NULL || tag == 0U || (size != 0U && data == NULL) || size > (size_t)UINT32_MAX * 16U) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    unsigned char *copy = size != 0U ? malloc(size) : NULL;
+    if (size != 0U && copy == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    if (size != 0U) memcpy(copy, data, size);
+    size_t index = 0U;
+    while (index < state->section_count && state->sections[index].tag != tag) ++index;
+    if (index == state->section_count) {
+        struct scene_state_section *sections = realloc(state->sections, (state->section_count + 1U) * sizeof(*sections));
+        if (sections == NULL) {
+            free(copy);
+            return SULFUR_STATUS_ALLOCATION_FAILED;
+        }
+        state->sections = sections;
+        state->sections[state->section_count++] = (struct scene_state_section){0};
+    }
+    free(state->sections[index].data);
+    state->sections[index] = (struct scene_state_section){tag, version, copy, size};
+    scene_state_modified(state);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_scene_state_get_section(const sulfur_scene_state *state, uint32_t tag, uint32_t *version,
+    const void **data, size_t *size)
+{
+    if (state == NULL || data == NULL || size == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    for (size_t i = 0U; i < state->section_count; ++i) {
+        if (state->sections[i].tag == tag) {
+            if (version != NULL) *version = state->sections[i].version;
+            *data = state->sections[i].data;
+            *size = state->sections[i].size;
+            return SULFUR_STATUS_SUCCESS;
+        }
+    }
+    *data = NULL;
+    *size = 0U;
+    return SULFUR_STATUS_UNSUPPORTED;
+}
+
+sulfur_status sulfur_scene_state_add_unsupported(sulfur_scene_state *state, const char *description)
+{
+    if (state == NULL || description == NULL || description[0] == '\0') return SULFUR_STATUS_INVALID_ARGUMENT;
+    for (size_t i = 0U; i < state->unsupported_count; ++i) {
+        if (strcmp(state->unsupported[i], description) == 0) return SULFUR_STATUS_SUCCESS;
+    }
+    char **list = realloc(state->unsupported, (state->unsupported_count + 1U) * sizeof(*list));
+    if (list == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    state->unsupported = list;
+    size_t length = 0U;
+    while (length < 1023U && description[length] != '\0') ++length;
+    char *copy = malloc(length + 1U);
+    if (copy == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    memcpy(copy, description, length);
+    copy[length] = '\0';
+    state->unsupported[state->unsupported_count++] = copy;
+    scene_state_modified(state);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+size_t sulfur_scene_state_unsupported_count(const sulfur_scene_state *state)
+{
+    return state != NULL ? state->unsupported_count : 0U;
+}
+
+const char *sulfur_scene_state_unsupported(const sulfur_scene_state *state, size_t index)
+{
+    return state != NULL && index < state->unsupported_count ? state->unsupported[index] : NULL;
+}
+
+struct scene_state_writer {
+    unsigned char *data;
+    size_t size, capacity;
+    bool failed;
+};
+
+static void state_write(struct scene_state_writer *writer, const void *data, size_t size)
+{
+    if (writer->failed || size == 0U) return;
+    if (writer->size + size > writer->capacity) {
+        size_t capacity = writer->capacity < 256U ? 256U : writer->capacity;
+        while (capacity < writer->size + size) capacity *= 2U;
+        unsigned char *grown = realloc(writer->data, capacity);
+        if (grown == NULL) {
+            writer->failed = true;
+            return;
+        }
+        writer->data = grown;
+        writer->capacity = capacity;
+    }
+    memcpy(writer->data + writer->size, data, size);
+    writer->size += size;
+}
+
+static void state_write_u32(struct scene_state_writer *writer, uint32_t value)
+{
+    state_write(writer, &value, sizeof(value));
+}
+
+static void state_write_u64(struct scene_state_writer *writer, uint64_t value)
+{
+    state_write(writer, &value, sizeof(value));
+}
+
+struct scene_state_reader {
+    const unsigned char *data;
+    size_t size, offset;
+    bool failed;
+};
+
+static bool state_read(struct scene_state_reader *reader, void *out, size_t size)
+{
+    if (reader->failed || size > reader->size - reader->offset) {
+        reader->failed = true;
+        if (out != NULL && size != 0U) memset(out, 0, size);
+        return false;
+    }
+    if (out != NULL && size != 0U) memcpy(out, reader->data + reader->offset, size);
+    reader->offset += size;
+    return true;
+}
+
+static uint32_t state_read_u32(struct scene_state_reader *reader)
+{
+    uint32_t value = 0U;
+    (void)state_read(reader, &value, sizeof(value));
+    return value;
+}
+
+static uint64_t state_read_u64(struct scene_state_reader *reader)
+{
+    uint64_t value = 0U;
+    (void)state_read(reader, &value, sizeof(value));
+    return value;
+}
+
+sulfur_status sulfur_scene_state_serialize(sulfur_scene_state *state, const void **data, size_t *size)
+{
+    if (state == NULL || data == NULL || size == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    if (state->serialized == NULL) {
+        struct scene_state_writer writer = {0};
+        state_write(&writer, scene_state_magic, sizeof(scene_state_magic));
+        state_write_u32(&writer, SULFUR_SCENE_STATE_VERSION);
+        state_write_u32(&writer, SCENE_STATE_BYTE_ORDER);
+        state_write_u64(&writer, state->section_count);
+        state_write_u64(&writer, state->unsupported_count);
+        for (size_t i = 0U; i < state->section_count; ++i) {
+            const struct scene_state_section *section = &state->sections[i];
+            state_write_u32(&writer, section->tag);
+            state_write_u32(&writer, section->version);
+            state_write_u64(&writer, section->size);
+            state_write(&writer, section->data, section->size);
+        }
+        for (size_t i = 0U; i < state->unsupported_count; ++i) {
+            const size_t length = strlen(state->unsupported[i]);
+            state_write_u64(&writer, length);
+            state_write(&writer, state->unsupported[i], length);
+        }
+        const uint64_t hash = scene_state_hash(UINT64_C(14695981039346656037), writer.data, writer.size);
+        state_write_u64(&writer, hash);
+        if (writer.failed) {
+            free(writer.data);
+            return SULFUR_STATUS_ALLOCATION_FAILED;
+        }
+        state->serialized = writer.data;
+        state->serialized_size = writer.size;
+    }
+    *data = state->serialized;
+    *size = state->serialized_size;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_scene_state_deserialize(const void *data, size_t size, sulfur_scene_state **state)
+{
+    if (data == NULL || state == NULL || size < sizeof(scene_state_magic) + 32U) return SULFUR_STATUS_INVALID_ARGUMENT;
+    *state = NULL;
+    uint64_t stored;
+    memcpy(&stored, (const unsigned char *)data + size - sizeof(stored), sizeof(stored));
+    if (memcmp(data, scene_state_magic, sizeof(scene_state_magic)) != 0 ||
+        scene_state_hash(UINT64_C(14695981039346656037), data, size - sizeof(stored)) != stored) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    struct scene_state_reader reader = {data, size - sizeof(stored), sizeof(scene_state_magic), false};
+    const uint32_t version = state_read_u32(&reader), order = state_read_u32(&reader);
+    if (version != SULFUR_SCENE_STATE_VERSION || order != SCENE_STATE_BYTE_ORDER) return SULFUR_STATUS_UNSUPPORTED;
+    const uint64_t sections = state_read_u64(&reader), unsupported = state_read_u64(&reader);
+    if (sections > 65536U || unsupported > 65536U) return SULFUR_STATUS_INVALID_ARGUMENT;
+    sulfur_scene_state *result = NULL;
+    sulfur_status status = sulfur_scene_state_create(&result);
+    for (uint64_t i = 0U; i < sections && status == SULFUR_STATUS_SUCCESS; ++i) {
+        const uint32_t tag = state_read_u32(&reader), section_version = state_read_u32(&reader);
+        const uint64_t length = state_read_u64(&reader);
+        const size_t offset = reader.offset;
+        if (reader.failed || tag == 0U || length > reader.size - reader.offset || !state_read(&reader, NULL, length)) {
+            status = SULFUR_STATUS_INVALID_ARGUMENT;
+        } else {
+            status = sulfur_scene_state_set_section(result, tag, section_version, reader.data + offset, length);
+        }
+    }
+    for (uint64_t i = 0U; i < unsupported && status == SULFUR_STATUS_SUCCESS; ++i) {
+        const uint64_t length = state_read_u64(&reader);
+        char text[1024];
+        if (reader.failed || length == 0U || length >= sizeof(text) || !state_read(&reader, text, length)) {
+            status = SULFUR_STATUS_INVALID_ARGUMENT;
+        } else {
+            text[length] = '\0';
+            status = sulfur_scene_state_add_unsupported(result, text);
+        }
+    }
+    if (status == SULFUR_STATUS_SUCCESS && (reader.failed || reader.offset != reader.size)) {
+        status = SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (status != SULFUR_STATUS_SUCCESS) {
+        sulfur_scene_state_destroy(result);
+        return status;
+    }
+    *state = result;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+struct definition_snapshot {
+    sulfur_mat4f local;
+    sulfur_mat4d local64;
+    sulfur_vec3d placement_position;
+    uint64_t placement_revision;
+    uint32_t mesh, camera, light, material_count, morph_count;
+    int32_t switch_choice;
+    float camera_fov, background_transparency;
+    sulfur_vec3f billboard_axis;
+    sulfur_texture_transform texture_transform;
+    sulfur_scene_navigation navigation;
+    sulfur_fog fog;
+    uint8_t overrides;
+    bool placement_enabled, precise_local, visible, has_switch, has_texture_transform, has_camera_fov,
+        has_navigation, has_fog, has_background_transparency, has_collision_enabled, collision_enabled,
+        has_billboard_axis;
+};
+
+struct occurrence_snapshot {
+    sulfur_mat4f local32;
+    sulfur_mat4d local;
+    sulfur_vec3d placement_position;
+    uint64_t placement_revision, decal_layers;
+    uint8_t overrides;
+    bool placement_enabled, precise_local, visible, hidden, exclude_from_shadows;
+};
+
+static uint64_t scene_instance_signature(const sulfur_scene_instance *instance)
+{
+    const uint32_t occurrences = instance->asset->node_count;
+    const uint32_t definitions = sulfur_scene_definition_slots(instance->asset);
+    uint64_t hash = scene_state_hash(UINT64_C(14695981039346656037), &occurrences, sizeof(occurrences));
+    hash = scene_state_hash(hash, &definitions, sizeof(definitions));
+    const uint32_t counts[] = {instance->asset->material_count, instance->asset->light_count,
+        instance->asset->camera_count, instance->resources.morph_offsets[occurrences],
+        (uint32_t)instance->resources.material_offsets[occurrences]};
+    hash = scene_state_hash(hash, counts, sizeof(counts));
+    for (uint32_t i = 0U; i < occurrences; ++i) {
+        hash = scene_state_hash(hash, &instance->nodes[i].parent, sizeof(instance->nodes[i].parent));
+    }
+    return hash;
+}
+
+sulfur_status sulfur_scene_instance_capture_state(const sulfur_scene_instance *instance, sulfur_scene_state *state)
+{
+    if (instance == NULL || state == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    const sulfur_scene_asset *asset = instance->asset;
+    const uint32_t occurrences = asset->node_count;
+    const uint32_t definitions = sulfur_scene_definition_slots(asset);
+    struct scene_state_writer writer = {0};
+    state_write_u64(&writer, scene_instance_signature(instance));
+    state_write_u32(&writer, (uint32_t)sizeof(struct occurrence_snapshot));
+    state_write_u32(&writer, (uint32_t)sizeof(struct definition_snapshot));
+    state_write_u32(&writer, (uint32_t)sizeof(sulfur_mesh_material));
+    state_write_u32(&writer, (uint32_t)sizeof(sulfur_scene_light));
+    state_write_u32(&writer, (uint32_t)sizeof(sulfur_scene_camera));
+    state_write(&writer, &instance->time, sizeof(instance->time));
+    state_write_u32(&writer, instance->material_variant);
+    for (uint32_t i = 0U; i < occurrences; ++i) {
+        struct occurrence_snapshot value;
+        memset(&value, 0, sizeof(value));
+        value.local32 = instance->local[i];
+        if (instance->spatial != NULL) {
+            const struct spatial_state *spatial = &instance->spatial[i];
+            value.local = spatial->local;
+            value.placement_enabled = spatial->placement.enabled;
+            value.placement_position = spatial->placement.position;
+            value.placement_revision = spatial->placement.revision;
+            value.precise_local = spatial->precise_local;
+        }
+        value.overrides = instance->overrides != NULL ? instance->overrides[i] : 0U;
+        value.visible = instance->nodes[i].visible;
+        value.hidden = instance->nodes[i].hidden;
+        value.exclude_from_shadows = instance->nodes[i].exclude_from_shadows;
+        value.decal_layers = instance->nodes[i].decal_layers;
+        state_write(&writer, &value, sizeof(value));
+    }
+    uint32_t edited = 0U;
+    for (uint32_t i = 0U; instance->definitions != NULL && i < definitions; ++i) edited += instance->definitions[i] != NULL;
+    state_write_u32(&writer, edited);
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    for (uint32_t i = 0U; edited != 0U && i < definitions; ++i) {
+        const struct definition_state *edit = instance->definitions[i];
+        if (edit == NULL) continue;
+        const sulfur_scene_mesh *mesh = sulfur_scene_definition_mesh(instance, i);
+        struct definition_snapshot value;
+        memset(&value, 0, sizeof(value));
+        value.local = edit->local;
+        value.local64 = edit->local64;
+        value.placement_enabled = edit->placement.enabled;
+        value.placement_position = edit->placement.position;
+        value.placement_revision = edit->placement.revision;
+        value.mesh = edit->mesh;
+        value.camera = edit->camera;
+        value.light = edit->light;
+        value.overrides = edit->overrides;
+        value.precise_local = edit->precise_local;
+        value.visible = edit->visible;
+        value.has_switch = edit->has_switch;
+        value.switch_choice = edit->switch_choice;
+        value.has_texture_transform = edit->has_texture_transform;
+        value.texture_transform = edit->texture_transform;
+        value.has_camera_fov = edit->has_camera_fov;
+        value.camera_fov = edit->camera_fov;
+        value.has_navigation = edit->has_navigation;
+        value.navigation = edit->navigation;
+        value.has_fog = edit->has_fog;
+        value.fog = edit->fog;
+        value.has_background_transparency = edit->has_background_transparency;
+        value.background_transparency = edit->background_transparency;
+        value.has_collision_enabled = edit->has_collision_enabled;
+        value.collision_enabled = edit->collision_enabled;
+        value.has_billboard_axis = edit->has_billboard_axis;
+        value.billboard_axis = edit->billboard_axis;
+        value.material_count = edit->materials != NULL && mesh != NULL ? mesh->geometry.section_count : 0U;
+        value.morph_count = edit->morphs != NULL && mesh != NULL ? mesh->morph_count : 0U;
+        state_write_u32(&writer, i);
+        state_write(&writer, &value, sizeof(value));
+        state_write(&writer, edit->materials, value.material_count * sizeof(*edit->materials));
+        state_write(&writer, edit->morphs, value.morph_count * sizeof(*edit->morphs));
+        if (edit->morph_positions != NULL && status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_scene_state_add_unsupported(state, "Scene: morph target position edits");
+        }
+        if (edit->textures != NULL && status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_scene_state_add_unsupported(state, "Scene: definition texture image edits");
+        }
+        if (edit->background != NULL && status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_scene_state_add_unsupported(state, "Scene: background gradient edits");
+        }
+    }
+    for (uint32_t kind = 0U; kind < SULFUR_SCENE_BINDABLE_COUNT; ++kind) {
+        state_write_u32(&writer, instance->bindings[kind].count);
+        state_write(&writer, instance->bindings[kind].entries,
+            instance->bindings[kind].count * sizeof(*instance->bindings[kind].entries));
+    }
+    const size_t morphs = instance->resources.morph_offsets[occurrences];
+    const size_t slots = instance->resources.material_offsets[occurrences];
+    state_write(&writer, instance->resources.morphs, morphs * sizeof(*instance->resources.morphs));
+    state_write_u32(&writer, instance->resources.morph_overridden != NULL);
+    state_write(&writer, instance->resources.morph_overridden,
+        instance->resources.morph_overridden != NULL ? morphs * sizeof(*instance->resources.morph_overridden) : 0U);
+    state_write(&writer, instance->resources.materials, slots * sizeof(*instance->resources.materials));
+    state_write_u32(&writer, instance->resources.material_overridden != NULL);
+    state_write(&writer, instance->resources.material_overridden,
+        instance->resources.material_overridden != NULL ? slots * sizeof(*instance->resources.material_overridden) : 0U);
+    uint32_t count = 0U;
+    for (uint32_t i = 0U; instance->materials != NULL && i < asset->material_count; ++i) count += instance->materials[i] != NULL;
+    state_write_u32(&writer, count);
+    for (uint32_t i = 0U; count != 0U && i < asset->material_count; ++i) {
+        if (instance->materials[i] == NULL) continue;
+        state_write_u32(&writer, i);
+        state_write(&writer, &instance->materials[i]->value, sizeof(instance->materials[i]->value));
+    }
+    count = 0U;
+    for (uint32_t i = 0U; instance->section_materials != NULL && i < occurrences; ++i) {
+        for (const struct section_material_edit *edit = instance->section_materials[i]; edit != NULL; edit = edit->next) ++count;
+    }
+    state_write_u32(&writer, count);
+    for (uint32_t i = 0U; count != 0U && i < occurrences; ++i) {
+        for (const struct section_material_edit *edit = instance->section_materials[i]; edit != NULL; edit = edit->next) {
+            state_write_u32(&writer, i);
+            state_write_u32(&writer, edit->section);
+            state_write_u32(&writer, edit->back ? 1U : 0U);
+            state_write(&writer, &edit->material.value, sizeof(edit->material.value));
+        }
+    }
+    sulfur_scene_light *const *light_sets[2] = {instance->lights, instance->occurrence_lights};
+    const uint32_t light_counts[2] = {asset->light_count, occurrences};
+    for (uint32_t set = 0U; set < 2U; ++set) {
+        count = 0U;
+        for (uint32_t i = 0U; light_sets[set] != NULL && i < light_counts[set]; ++i) count += light_sets[set][i] != NULL;
+        state_write_u32(&writer, count);
+        for (uint32_t i = 0U; count != 0U && i < light_counts[set]; ++i) {
+            if (light_sets[set][i] == NULL) continue;
+            state_write_u32(&writer, i);
+            state_write(&writer, light_sets[set][i], sizeof(sulfur_scene_light));
+        }
+    }
+    sulfur_scene_camera *const *camera_sets[2] = {instance->cameras, instance->occurrence_cameras};
+    const uint32_t camera_counts[2] = {asset->camera_count, occurrences};
+    for (uint32_t set = 0U; set < 2U; ++set) {
+        count = 0U;
+        for (uint32_t i = 0U; camera_sets[set] != NULL && i < camera_counts[set]; ++i) count += camera_sets[set][i] != NULL;
+        state_write_u32(&writer, count);
+        for (uint32_t i = 0U; count != 0U && i < camera_counts[set]; ++i) {
+            if (camera_sets[set][i] == NULL) continue;
+            state_write_u32(&writer, i);
+            state_write(&writer, camera_sets[set][i], sizeof(sulfur_scene_camera));
+        }
+    }
+    state_write_u32(&writer, instance->camera_offset_count);
+    state_write(&writer, instance->camera_offsets, instance->camera_offset_count * sizeof(*instance->camera_offsets));
+    state_write(&writer, &instance->camera_animation, sizeof(instance->camera_animation));
+    if (status == SULFUR_STATUS_SUCCESS && instance->mesh_edits != NULL) {
+        for (uint32_t i = 0U; i < occurrences; ++i) {
+            if (instance->mesh_edits[i] != NULL) {
+                status = sulfur_scene_state_add_unsupported(state, "Scene: mesh attribute edits");
+                break;
+            }
+        }
+    }
+    if (status == SULFUR_STATUS_SUCCESS && instance->environment_edited) {
+        status = sulfur_scene_state_add_unsupported(state, "Scene: environment edits");
+    }
+    for (const sulfur_scene_particle_emitter *emitter = instance->particle_emitters;
+         emitter != NULL && status == SULFUR_STATUS_SUCCESS; emitter = emitter->next) {
+        if (emitter->count != 0U) status = sulfur_scene_state_add_unsupported(state, "Scene: live particle simulation");
+    }
+    if (status == SULFUR_STATUS_SUCCESS && instance->decals != NULL) {
+        status = sulfur_scene_state_add_unsupported(state, "Scene: projected decals");
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = writer.failed ? SULFUR_STATUS_ALLOCATION_FAILED :
+            sulfur_scene_state_set_section(state, SULFUR_SCENE_STATE_TAG('S','C','N','I'), SCENE_INSTANCE_STATE_VERSION,
+                writer.data, writer.size);
+    }
+    free(writer.data);
+    return status;
+}
+
+static sulfur_status restore_light_set(sulfur_scene_instance *instance, sulfur_scene_light ***set, uint32_t count,
+    struct scene_state_reader *reader, bool occurrences)
+{
+    const uint32_t captured = state_read_u32(reader);
+    if (captured > count) return SULFUR_STATUS_INVALID_ARGUMENT;
+    if (*set != NULL) {
+        for (uint32_t i = 0U; i < count; ++i) {
+            free((*set)[i]);
+            (*set)[i] = NULL;
+        }
+    }
+    if (captured != 0U && *set == NULL) {
+        *set = calloc(count, sizeof(**set));
+        if (*set == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    for (uint32_t i = 0U; i < captured; ++i) {
+        const uint32_t index = state_read_u32(reader);
+        sulfur_scene_light value;
+        if (!state_read(reader, &value, sizeof(value)) || index >= count) return SULFUR_STATUS_INVALID_ARGUMENT;
+        uint32_t light = index;
+        if (occurrences && (sulfur_scene_instance_get_associations(instance, index, NULL, NULL, &light) !=
+            SULFUR_STATUS_SUCCESS || light >= instance->asset->light_count)) return SULFUR_STATUS_INVALID_ARGUMENT;
+        value.name = instance->asset->lights[light].name;
+        (*set)[index] = malloc(sizeof(value));
+        if ((*set)[index] == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+        *(*set)[index] = value;
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status restore_camera_set(sulfur_scene_instance *instance, sulfur_scene_camera ***set, uint32_t count,
+    struct scene_state_reader *reader, bool occurrences)
+{
+    const uint32_t captured = state_read_u32(reader);
+    if (captured > count) return SULFUR_STATUS_INVALID_ARGUMENT;
+    if (*set != NULL) {
+        for (uint32_t i = 0U; i < count; ++i) {
+            free((*set)[i]);
+            (*set)[i] = NULL;
+        }
+    }
+    if (captured != 0U && *set == NULL) {
+        *set = calloc(count, sizeof(**set));
+        if (*set == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    for (uint32_t i = 0U; i < captured; ++i) {
+        const uint32_t index = state_read_u32(reader);
+        sulfur_scene_camera value;
+        if (!state_read(reader, &value, sizeof(value)) || index >= count) return SULFUR_STATUS_INVALID_ARGUMENT;
+        uint32_t camera = index;
+        if (occurrences && (sulfur_scene_instance_get_associations(instance, index, NULL, &camera, NULL) !=
+            SULFUR_STATUS_SUCCESS || camera >= instance->asset->camera_count)) return SULFUR_STATUS_INVALID_ARGUMENT;
+        value.name = instance->asset->cameras[camera].name;
+        (*set)[index] = malloc(sizeof(value));
+        if ((*set)[index] == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+        *(*set)[index] = value;
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status validate_instance_state(const sulfur_scene_instance *instance, struct scene_state_reader *reader)
+{
+    const uint64_t signature = state_read_u64(reader);
+    const uint32_t sizes[] = {state_read_u32(reader), state_read_u32(reader), state_read_u32(reader),
+        state_read_u32(reader), state_read_u32(reader)};
+    const uint32_t expected[] = {sizeof(struct occurrence_snapshot), sizeof(struct definition_snapshot),
+        sizeof(sulfur_mesh_material), sizeof(sulfur_scene_light), sizeof(sulfur_scene_camera)};
+    return !reader->failed && signature == scene_instance_signature(instance) &&
+        memcmp(sizes, expected, sizeof(sizes)) == 0 ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_INVALID_ARGUMENT;
+}
+
+/* Checks every record against the instance before anything changes. */
+static sulfur_status preflight_instance_state(const sulfur_scene_instance *instance, struct scene_state_reader reader)
+{
+    sulfur_status status = validate_instance_state(instance, &reader);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    const sulfur_scene_asset *asset = instance->asset;
+    const uint32_t occurrences = asset->node_count, definitions = sulfur_scene_definition_slots(asset);
+    (void)state_read(&reader, NULL, sizeof(double) + sizeof(uint32_t) +
+        (size_t)occurrences * sizeof(struct occurrence_snapshot));
+    const uint32_t edited = state_read_u32(&reader);
+    if (edited > definitions) return SULFUR_STATUS_INVALID_ARGUMENT;
+    for (uint32_t i = 0U; i < edited && !reader.failed; ++i) {
+        const uint32_t index = state_read_u32(&reader);
+        struct definition_snapshot value;
+        (void)state_read(&reader, &value, sizeof(value));
+        const sulfur_scene_mesh *mesh = index < definitions ? sulfur_scene_definition_mesh(instance, index) : NULL;
+        if (index >= definitions || sulfur_scene_get_definition(asset->native_scene, index) == NULL ||
+            (value.material_count != 0U && (mesh == NULL || value.material_count != mesh->geometry.section_count)) ||
+            (value.morph_count != 0U && (mesh == NULL || value.morph_count != mesh->morph_count))) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        (void)state_read(&reader, NULL, value.material_count * sizeof(uint64_t) + value.morph_count * sizeof(float));
+    }
+    for (uint32_t kind = 0U; kind < SULFUR_SCENE_BINDABLE_COUNT && !reader.failed; ++kind) {
+        const uint32_t count = state_read_u32(&reader);
+        if (count > occurrences) return SULFUR_STATUS_INVALID_ARGUMENT;
+        for (uint32_t i = 0U; i < count; ++i) {
+            sulfur_scene_binding binding;
+            (void)state_read(&reader, &binding, sizeof(binding));
+            if (binding.occurrence >= occurrences) return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+    }
+    return reader.failed ? SULFUR_STATUS_INVALID_ARGUMENT : SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_scene_instance_restore_state(sulfur_scene_instance *instance, const sulfur_scene_state *state)
+{
+    const void *data;
+    size_t size;
+    uint32_t version;
+    if (instance == NULL || state == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    sulfur_status status = sulfur_scene_state_get_section(state, SULFUR_SCENE_STATE_TAG('S','C','N','I'), &version,
+        &data, &size);
+    if (status != SULFUR_STATUS_SUCCESS) return SULFUR_STATUS_INVALID_ARGUMENT;
+    if (version != SCENE_INSTANCE_STATE_VERSION) return SULFUR_STATUS_UNSUPPORTED;
+    struct scene_state_reader reader = {data, size, 0U, false};
+    status = preflight_instance_state(instance, reader);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    (void)validate_instance_state(instance, &reader);
+    const sulfur_scene_asset *asset = instance->asset;
+    const uint32_t occurrences = asset->node_count, definitions = sulfur_scene_definition_slots(asset);
+    (void)state_read(&reader, &instance->time, sizeof(instance->time));
+    instance->material_variant = state_read_u32(&reader);
+    for (uint32_t i = 0U; i < occurrences; ++i) {
+        struct occurrence_snapshot value;
+        (void)state_read(&reader, &value, sizeof(value));
+        if (instance->spatial == NULL && (value.precise_local || value.placement_enabled)) {
+            status = enable_spatial(instance);
+            if (status != SULFUR_STATUS_SUCCESS) return status;
+        }
+        if (instance->spatial != NULL) {
+            struct spatial_state *spatial = &instance->spatial[i];
+            spatial->local = value.precise_local ? value.local : sulfur_transform_widen_f32(value.local32);
+            spatial->placement.enabled = value.placement_enabled;
+            spatial->placement.position = value.placement_position;
+            spatial->placement.revision = value.placement_revision;
+            spatial->precise_local = value.precise_local;
+        }
+        if (instance->overrides != NULL) instance->overrides[i] = value.overrides;
+        instance->nodes[i].visible = value.visible;
+        instance->nodes[i].hidden = value.hidden;
+        instance->nodes[i].exclude_from_shadows = value.exclude_from_shadows;
+        instance->nodes[i].decal_layers = value.decal_layers;
+        instance->local[i] = value.local32;
+    }
+    for (uint32_t i = 0U; instance->definitions != NULL && i < definitions; ++i) {
+        struct definition_state *edit = instance->definitions[i];
+        if (edit == NULL) continue;
+        free(edit->materials);
+        free(edit->morphs);
+        edit->materials = NULL;
+        edit->morphs = NULL;
+        edit->overrides = 0U;
+        edit->has_switch = edit->has_texture_transform = edit->has_camera_fov = edit->has_navigation = false;
+        edit->has_fog = edit->has_background_transparency = edit->has_collision_enabled = false;
+        edit->has_billboard_axis = false;
+    }
+    const uint32_t edited = state_read_u32(&reader);
+    for (uint32_t i = 0U; i < edited && status == SULFUR_STATUS_SUCCESS; ++i) {
+        const uint32_t index = state_read_u32(&reader);
+        struct definition_snapshot value;
+        (void)state_read(&reader, &value, sizeof(value));
+        struct definition_state *edit;
+        status = get_mutable_definition(instance, index, &edit);
+        if (status != SULFUR_STATUS_SUCCESS) break;
+        edit->local = value.local;
+        edit->local64 = value.local64;
+        edit->placement.enabled = value.placement_enabled;
+        edit->placement.position = value.placement_position;
+        edit->placement.revision = value.placement_revision;
+        edit->mesh = value.mesh;
+        edit->camera = value.camera;
+        edit->light = value.light;
+        edit->overrides = value.overrides;
+        edit->precise_local = value.precise_local;
+        edit->visible = value.visible;
+        edit->has_switch = value.has_switch;
+        edit->switch_choice = value.switch_choice;
+        edit->has_texture_transform = value.has_texture_transform;
+        edit->texture_transform = value.texture_transform;
+        edit->has_camera_fov = value.has_camera_fov;
+        edit->camera_fov = value.camera_fov;
+        edit->has_navigation = value.has_navigation;
+        edit->navigation = value.navigation;
+        edit->has_fog = value.has_fog;
+        edit->fog = value.fog;
+        edit->has_background_transparency = value.has_background_transparency;
+        edit->background_transparency = value.background_transparency;
+        edit->has_collision_enabled = value.has_collision_enabled;
+        edit->collision_enabled = value.collision_enabled;
+        edit->has_billboard_axis = value.has_billboard_axis;
+        edit->billboard_axis = value.billboard_axis;
+        if (value.material_count != 0U) {
+            edit->materials = malloc(value.material_count * sizeof(*edit->materials));
+            if (edit->materials == NULL) status = SULFUR_STATUS_ALLOCATION_FAILED;
+        }
+        (void)state_read(&reader, edit->materials, value.material_count * sizeof(*edit->materials));
+        if (value.morph_count != 0U && status == SULFUR_STATUS_SUCCESS) {
+            edit->morphs = malloc(value.morph_count * sizeof(*edit->morphs));
+            if (edit->morphs == NULL) status = SULFUR_STATUS_ALLOCATION_FAILED;
+        }
+        (void)state_read(&reader, edit->morphs, value.morph_count * sizeof(*edit->morphs));
+    }
+    for (uint32_t kind = 0U; kind < SULFUR_SCENE_BINDABLE_COUNT && status == SULFUR_STATUS_SUCCESS; ++kind) {
+        struct binding_stack *stack = &instance->bindings[kind];
+        const uint32_t count = state_read_u32(&reader);
+        void *entries = stack->entries;
+        status = reserve(stack->entries, sizeof(*stack->entries), count, &stack->capacity, &entries);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            stack->entries = entries;
+            stack->count = count;
+            (void)state_read(&reader, stack->entries, count * sizeof(*stack->entries));
+        }
+    }
+    const size_t morphs = instance->resources.morph_offsets[occurrences];
+    const size_t slots = instance->resources.material_offsets[occurrences];
+    (void)state_read(&reader, instance->resources.morphs, morphs * sizeof(*instance->resources.morphs));
+    if (state_read_u32(&reader) != 0U && status == SULFUR_STATUS_SUCCESS) {
+        if (instance->resources.morph_overridden == NULL && morphs != 0U) {
+            instance->resources.morph_overridden = calloc(morphs, sizeof(*instance->resources.morph_overridden));
+            if (instance->resources.morph_overridden == NULL) status = SULFUR_STATUS_ALLOCATION_FAILED;
+        }
+        (void)state_read(&reader, instance->resources.morph_overridden,
+            morphs * sizeof(*instance->resources.morph_overridden));
+    } else if (instance->resources.morph_overridden != NULL) {
+        memset(instance->resources.morph_overridden, 0, morphs * sizeof(*instance->resources.morph_overridden));
+    }
+    (void)state_read(&reader, instance->resources.materials, slots * sizeof(*instance->resources.materials));
+    if (state_read_u32(&reader) != 0U && status == SULFUR_STATUS_SUCCESS) {
+        if (instance->resources.material_overridden == NULL && slots != 0U) {
+            instance->resources.material_overridden = calloc(slots, sizeof(*instance->resources.material_overridden));
+            if (instance->resources.material_overridden == NULL) status = SULFUR_STATUS_ALLOCATION_FAILED;
+        }
+        (void)state_read(&reader, instance->resources.material_overridden,
+            slots * sizeof(*instance->resources.material_overridden));
+    } else if (instance->resources.material_overridden != NULL) {
+        memset(instance->resources.material_overridden, 0, slots * sizeof(*instance->resources.material_overridden));
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        clear_material_edits(instance);
+        const uint32_t count = state_read_u32(&reader);
+        for (uint32_t i = 0U; i < count && status == SULFUR_STATUS_SUCCESS; ++i) {
+            const uint32_t index = state_read_u32(&reader);
+            sulfur_mesh_material value;
+            if (!state_read(&reader, &value, sizeof(value)) || index >= asset->material_count) {
+                status = SULFUR_STATUS_INVALID_ARGUMENT;
+                break;
+            }
+            sulfur_mesh_material_copy_references(&value, &asset->materials[index]);
+            status = sulfur_scene_instance_set_shared_material(instance, index, &value);
+        }
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        const uint32_t count = state_read_u32(&reader);
+        for (uint32_t i = 0U; i < count && status == SULFUR_STATUS_SUCCESS; ++i) {
+            const uint32_t occurrence = state_read_u32(&reader), section = state_read_u32(&reader);
+            const bool back = state_read_u32(&reader) != 0U;
+            sulfur_mesh_material value;
+            const sulfur_mesh_material *base = NULL;
+            uint32_t shared;
+            uint64_t revision;
+            if (!state_read(&reader, &value, sizeof(value)) || occurrence >= occurrences) {
+                status = SULFUR_STATUS_INVALID_ARGUMENT;
+                break;
+            }
+            status = back ? sulfur_scene_instance_resolve_back_material_at_revision(instance, occurrence, section,
+                &shared, &base, &revision) : sulfur_scene_instance_resolve_material(instance, occurrence, section,
+                &shared, &base);
+            if (status == SULFUR_STATUS_SUCCESS && base != NULL) sulfur_mesh_material_copy_references(&value, base);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                status = back ? sulfur_scene_instance_set_occurrence_back_material(instance, occurrence, section, &value) :
+                    sulfur_scene_instance_set_occurrence_material(instance, occurrence, section, &value);
+            }
+        }
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = restore_light_set(instance, &instance->lights, asset->light_count, &reader, false);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = restore_light_set(instance, &instance->occurrence_lights, occurrences, &reader, true);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = restore_camera_set(instance, &instance->cameras, asset->camera_count, &reader, false);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = restore_camera_set(instance, &instance->occurrence_cameras, occurrences, &reader, true);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        const uint32_t count = state_read_u32(&reader);
+        void *storage = instance->camera_offsets;
+        status = reserve(instance->camera_offsets, sizeof(*instance->camera_offsets), count,
+            &instance->camera_offset_capacity, &storage);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            instance->camera_offsets = storage;
+            instance->camera_offset_count = count;
+            (void)state_read(&reader, instance->camera_offsets, count * sizeof(*instance->camera_offsets));
+            (void)state_read(&reader, &instance->camera_animation, sizeof(instance->camera_animation));
+        }
+    }
+    if (status == SULFUR_STATUS_SUCCESS && (reader.failed || reader.offset != reader.size)) {
+        status = SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    ++instance->revision;
+    ++instance->material_revision;
+    ++instance->lighting_revision;
+    ++instance->backdrop_revision;
+    ++instance->mesh_revision;
+    dirty_all(instance);
+    return status;
 }

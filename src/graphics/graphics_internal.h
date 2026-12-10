@@ -163,6 +163,7 @@ struct sulfur_graphics_texture {
     bool compressed_variant;
     bool shader_storage;
     VkFormat upload_format;
+    VkImageUsageFlags usage;
     bool frame_owned;
     bool release_pending;
     struct sulfur_graphics_texture_watcher *watchers;
@@ -301,6 +302,9 @@ struct sulfur_graphics_draw {
     VkDescriptorSet material_set;
     sulfur_graphics_environment *environment;
     sulfur_graphics_environment *reflection;
+    bool soft;
+    float soft_projection[4];
+    float soft_offset;
 };
 
 sulfur_status graphics_shader_retain_material(sulfur_graphics_context *context,
@@ -319,6 +323,8 @@ static inline bool graphics_material_transmits(const sulfur_graphics_lit_materia
 }
 
 void graphics_destroy_material_samplers(sulfur_graphics_context *context);
+sulfur_status graphics_apply_soft_fade(sulfur_graphics_target *target, size_t first_draw,
+    const sulfur_graphics_soft_fade *soft, sulfur_mat4f projection);
 VkSamplerCreateInfo graphics_material_sampler_info(sulfur_graphics_map_sampling sampling,
     sulfur_graphics_material_map map);
 sulfur_status graphics_material_sampler(sulfur_graphics_context *context, sulfur_graphics_map_sampling sampling,
@@ -461,6 +467,18 @@ struct sulfur_graphics_target {
     struct sulfur_memory_budget *budget;
     VkImageView depth_view;
     VkFormat depth_format;
+    bool depth_copyable;
+    VkImage soft_depth_image;
+    VkDeviceMemory soft_depth_memory;
+    VkDeviceSize soft_depth_allocated_size;
+    VkImageView soft_depth_view;
+    uint32_t soft_image_index;
+    bool soft_frame, soft_depth_current;
+    struct graphics_post *post;
+    sulfur_post_process post_settings;
+    sulfur_graphics_texture *post_lut;
+    sulfur_mat4f post_projection;
+    bool post_projection_valid, post_frame;
     VkPipelineLayout composite_pipeline_layout;
     VkPipeline composite_blend_pipeline;
     VkPipeline composite_replace_pipeline;

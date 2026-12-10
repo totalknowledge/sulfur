@@ -110,6 +110,42 @@ sulfur_environment_settings sulfur_environment_default_settings(void)
     };
 }
 
+sulfur_post_process sulfur_post_process_default(void)
+{
+    return (sulfur_post_process){
+        .ambient_occlusion = {.radius = .5f, .intensity = 1.f, .bias = .02f, .samples = 16U,
+            .depth_aware_filter = true},
+        .bloom = {.threshold = 1.f, .knee = .5f, .intensity = .6f, .spread = 3.f, .passes = 2U},
+        .color = {.brightness = 1.f, .contrast = 1.f, .saturation = 1.f, .tint = {1,1,1}, .lut_strength = 1.f},
+    };
+}
+
+sulfur_status sulfur_post_process_validate(const sulfur_post_process *post)
+{
+    if (post == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    const sulfur_ambient_occlusion *ao = &post->ambient_occlusion;
+    const sulfur_bloom *bloom = &post->bloom;
+    const sulfur_color_adjustment *color = &post->color;
+    if (!(ao->radius > 0.f && ao->radius <= 1e6f) || !(ao->intensity >= 0.f && ao->intensity <= 8.f) ||
+        !(ao->bias >= 0.f && ao->bias <= 1e6f) || ao->samples < 4U || ao->samples > 32U ||
+        !(bloom->threshold >= 0.f && bloom->threshold <= 1e6f) || !(bloom->knee >= 0.f && bloom->knee <= 1e6f) ||
+        !(bloom->intensity >= 0.f && bloom->intensity <= 64.f) ||
+        !(bloom->spread >= .5f && bloom->spread <= 6.f) || bloom->passes < 1U || bloom->passes > 4U ||
+        !(color->brightness >= 0.f && color->brightness <= 16.f) ||
+        !(color->contrast >= 0.f && color->contrast <= 16.f) ||
+        !(color->saturation >= 0.f && color->saturation <= 16.f) || !color_valid(color->tint) ||
+        color->tint.x > 16.f || color->tint.y > 16.f || color->tint.z > 16.f ||
+        !(color->lut_strength >= 0.f && color->lut_strength <= 1.f)) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+bool sulfur_post_process_active(const sulfur_post_process *post)
+{
+    return post != NULL && (post->ambient_occlusion.enabled || post->bloom.enabled || post->color.enabled);
+}
+
 bool sulfur_environment_settings_valid(const sulfur_environment_settings *settings)
 {
     if (settings == NULL) return false;

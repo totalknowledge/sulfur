@@ -411,6 +411,27 @@ static void test_raw_image(void **state)
     assert_int_equal(sulfur_image_get_pixels_rgba32f(image, &fp), SULFUR_STATUS_SUCCESS);
     assert_memory_equal(fp, hdr, 4 * sizeof(float));
     assert_memory_equal(fp + 4, hdr + 8, 4 * sizeof(float));
+    sulfur_image *converted;
+    assert_int_equal(sulfur_image_convert(image, SULFUR_IMAGE_RGBA8, SULFUR_IMAGE_COLOR_SRGB, &converted),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_image_get_pixels(converted, &pixels), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(pixels[0], 255);
+    assert_int_equal(pixels[1], 188);
+    assert_int_equal(pixels[2], 137);
+    assert_int_equal(pixels[3], 204);
+    sulfur_image *restored;
+    assert_int_equal(sulfur_image_convert(converted, SULFUR_IMAGE_RGBA32F, SULFUR_IMAGE_COLOR_LINEAR, &restored),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_image_get_pixels_rgba32f(restored, &fp), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(fp[1], .5f, .005f);
+    assert_float_equal(fp[3], .8f, .005f);
+    sulfur_image_destroy(restored);
+    assert_int_equal(sulfur_image_convert(converted, SULFUR_IMAGE_RGBA32F, SULFUR_IMAGE_COLOR_SRGB, &restored),
+        SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_null(restored);
+    assert_int_equal(sulfur_image_convert(converted, SULFUR_IMAGE_BC7, SULFUR_IMAGE_COLOR_LINEAR, &restored),
+        SULFUR_STATUS_UNSUPPORTED);
+    sulfur_image_destroy(converted);
     sulfur_image_destroy(image);
     sulfur_image_info wrong = desc;
     wrong.width = 0;

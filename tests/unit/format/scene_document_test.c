@@ -353,6 +353,28 @@ static void test_simultaneous_animations(void **state)
     assert_int_equal(sulfur_scene_instance_get_world_f64(instance, moving, &world, NULL), SUCCESS);
     assert_true(fabs(world.m[3] - 1.5) < 1e-6);
     assert_true(fabs(world.m[0] - 2.) < 1e-6);
+
+    sulfur_scene_state *captured;
+    assert_int_equal(sulfur_scene_state_create(&captured), SUCCESS);
+    assert_int_equal(sulfur_scene_document_runtime_capture_state(runtime, captured), SUCCESS);
+    assert_int_equal(sulfur_scene_state_unsupported_count(captured), 0U);
+    sulfur_scene_instance *copy;
+    sulfur_scene_document_runtime *restored;
+    assert_int_equal(sulfur_scene_document_instance_create(document, &copy), SUCCESS);
+    assert_int_equal(sulfur_scene_document_runtime_create(document, copy, NULL, &restored), SUCCESS);
+    assert_int_equal(sulfur_scene_document_runtime_restore_state(restored, captured), SUCCESS);
+    assert_int_equal(sulfur_scene_document_runtime_get_animation(restored, 2U, &playback, &weight), SUCCESS);
+    assert_true(playback.paused && playback.time == 1. && weight == 1.f);
+    assert_int_equal(sulfur_scene_document_runtime_step(restored, .5, 1.f), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_scene_document_runtime_step(restored, 1., 1.f), SUCCESS);
+    assert_int_equal(sulfur_scene_document_runtime_step(runtime, 1., 1.f), SUCCESS);
+    sulfur_mat4d expected;
+    assert_int_equal(sulfur_scene_instance_get_world_f64(instance, moving, &expected, NULL), SUCCESS);
+    assert_int_equal(sulfur_scene_instance_get_world_f64(copy, moving, &world, NULL), SUCCESS);
+    assert_memory_equal(&world, &expected, sizeof(world));
+    sulfur_scene_state_destroy(captured);
+    sulfur_scene_document_runtime_destroy(restored);
+    sulfur_scene_instance_destroy(copy);
     sulfur_scene_document_runtime_destroy(runtime);
     sulfur_scene_instance_destroy(instance);
     sulfur_scene_document_destroy(document);

@@ -157,6 +157,37 @@ int main(void)
             status = SULFUR_STATUS_INITIALIZATION_FAILED;
         }
     }
+    for (int pass = 0; status == SULFUR_STATUS_SUCCESS && pass < 3; ++pass) {
+        sulfur_ui_style style;
+        sulfur_ui_style_init(&style, SULFUR_UI_STYLE_FLAT);
+        style.states[SULFUR_UI_VISUAL_NORMAL] = (sulfur_ui_style_override){
+            .fields = SULFUR_UI_STYLE_TEXT | SULFUR_UI_STYLE_TEXT_SHADOW, .values.text = {1, 0, 0, 1},
+            .values.text_shadow = {.color = {0, 0, 1, 1}, .offset_x = 3.0f, .offset_y = 3.0f,
+                .blur = pass == 0 ? 0.0f : 2.0f},
+        };
+        status = sulfur_ui_control_set_style(label, &style);
+        double scale = pass == 2 ? 2.0 : 1.0;
+        if (status == SULFUR_STATUS_SUCCESS) status = frame(ui, target, scale);
+        static uint8_t pixels[320 * 200 * 4];
+        const size_t width = 160U * (size_t)scale, height = 100U * (size_t)scale;
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_graphics_target_read_rgba8(target, pixels, width * height * 4U);
+        }
+        size_t ink = 0, shadow = 0, soft = 0;
+        for (size_t y = 0; status == SULFUR_STATUS_SUCCESS && y < height; ++y) {
+            for (size_t x = 0; x < width; ++x) {
+                const uint8_t *pixel = pixels + (y * width + x) * 4;
+                ink += pixel[0] > 200 && pixel[1] < 40 && pixel[2] < 40;
+                unsigned blue = (unsigned)pixel[2] * pixel[3] / 255U;
+                shadow += blue > 200 && pixel[0] < 40 && pixel[1] < 40;
+                soft += blue > 20 && blue < 160 && pixel[0] < 40;
+            }
+        }
+        if (status == SULFUR_STATUS_SUCCESS && (ink < 15 || (pass == 0 ? shadow < 5 : soft < 20))) {
+            fprintf(stderr, "text shadow pass %d: ink %zu shadow %zu soft %zu\n", pass, ink, shadow, soft);
+            status = SULFUR_STATUS_INITIALIZATION_FAILED;
+        }
+    }
     sulfur_ui_label_destroy(label);
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_button_create(ui, &button);
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_button_set_bounds(button,

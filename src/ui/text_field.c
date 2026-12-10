@@ -1178,7 +1178,8 @@ sulfur_status sulfur_ui_text_field_input(sulfur_ui_text_field *field, const sulf
 }
 
 static sulfur_status draw_span(const sulfur_ui_text_field *field, sulfur_graphics_target *target,
-    const char *text, size_t length, double x, double y, sulfur_graphics_color color)
+    const char *text, size_t length, double x, double y, sulfur_graphics_color color,
+    const sulfur_graphics_text_shadow *shadow)
 {
     char local[256];
     if (length > (SIZE_MAX - 1U) / 4U) {
@@ -1203,7 +1204,10 @@ static sulfur_status draw_span(const sulfur_ui_text_field *field, sulfur_graphic
         }
     }
     span[written] = '\0';
-    sulfur_status status = field->font == NULL
+    sulfur_status status = shadow == NULL ? SULFUR_STATUS_SUCCESS :
+        sulfur_graphics_draw_text_shadow(target, field->font, span, (float)x, (float)y, (float)field->font_size,
+            0, SULFUR_GRAPHICS_TEXT_LEFT, shadow);
+    status = status != SULFUR_STATUS_SUCCESS ? status : field->font == NULL
         ? sulfur_graphics_draw_text(target, span, (float)x, (float)y, (float)field->font_size, 0, color)
         : sulfur_graphics_draw_font_text(target, field->font, span, (float)x, (float)y, (float)field->font_size,
             0, SULFUR_GRAPHICS_TEXT_LEFT, color);
@@ -1246,6 +1250,8 @@ sulfur_status sulfur_ui_text_field_draw(sulfur_ui_text_field *field, sulfur_grap
     sulfur_graphics_color color = values->text, selection = values->focus;
     color.alpha *= (float)values->opacity;
     selection.alpha *= (float)(0.4 * values->opacity);
+    sulfur_graphics_text_shadow shadow = values->text_shadow;
+    shadow.color.alpha *= (float)values->opacity;
     size_t first_line = (size_t)fmin((double)field->line_count, fmax(0, floor((top - y) / field->line_height)));
     for (size_t line = first_line; status == SULFUR_STATUS_SUCCESS && line < field->line_count; ++line) {
         double line_y = y + line * field->line_height;
@@ -1277,7 +1283,7 @@ sulfur_status sulfur_ui_text_field_draw(sulfur_ui_text_field *field, sulfur_grap
             }
             size_t offset = field->stops[visible_first].offset;
             status = draw_span(field, target, field->text + offset, field->stops[visible_last].offset - offset,
-                x + span_width(field, range.first, visible_first), line_y + field->baseline, color);
+                x + span_width(field, range.first, visible_first), line_y + field->baseline, color, &shadow);
         } else if (field->text[0] == '\0' && field->placeholder != NULL && field->preedit == NULL) {
             double width = 0;
             size_t length = strlen(field->placeholder);
@@ -1287,7 +1293,7 @@ sulfur_status sulfur_ui_text_field_draw(sulfur_ui_text_field *field, sulfur_grap
                 hint.alpha *= 0.56f;
                 status = draw_span(field, target, field->placeholder, length,
                     bounds.x + alignment_offset(field->control->content->horizontal_alignment, bounds.width - width),
-                    line_y + field->baseline, hint);
+                    line_y + field->baseline, hint, &shadow);
             }
         }
     }
@@ -1318,7 +1324,7 @@ sulfur_status sulfur_ui_text_field_draw(sulfur_ui_text_field *field, sulfur_grap
             }
             if (status == SULFUR_STATUS_SUCCESS) {
                 status = draw_span(field, target, field->preedit, length, caret.x,
-                    caret.y + field->baseline, values->focus);
+                    caret.y + field->baseline, values->focus, &shadow);
             }
             if (status == SULFUR_STATUS_SUCCESS) {
                 status = sulfur_graphics_fill_rect(target, (float)caret.x, (float)(caret.y + caret.height - 1),

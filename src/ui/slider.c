@@ -853,6 +853,8 @@ static sulfur_status slider_render(sulfur_ui_control *control,
     float label_size = (float)fmin(values.font_size, 11.0);
     sulfur_graphics_color text = values.text;
     text.alpha *= (float)values.opacity;
+    sulfur_graphics_text_shadow shadow = values.text_shadow;
+    shadow.color.alpha *= (float)values.opacity;
     double tick_cross = cross + thickness * 0.5 + 2.0;
     for (uint32_t i = 0U; status == SULFUR_STATUS_SUCCESS && i < slider->tick_count; ++i) {
         double t = (double)i / (double)(slider->tick_count - 1U);
@@ -863,6 +865,15 @@ static sulfur_status slider_render(sulfur_ui_control *control,
                                          : (sulfur_ui_rect){tick_cross, along - 1.0, 4.0, 2.0};
         status = slider_artwork(slider, SULFUR_UI_SLIDER_TICK, target, tick, scale,
                                 tint, track, 0.0);
+        if (status == SULFUR_STATUS_SUCCESS && slider->show_tick_labels) {
+            char label[32];
+            (void)snprintf(label, sizeof(label), "%.6g", value);
+            status = sulfur_graphics_draw_text_shadow(target, font, label,
+                (float)(horizontal ? along : tick_cross + 6.0),
+                (float)(horizontal ? tick_cross + 6.0 + label_size : along + label_size * 0.35),
+                label_size, 0.0f, horizontal ? SULFUR_GRAPHICS_TEXT_CENTER
+                                             : SULFUR_GRAPHICS_TEXT_LEFT, &shadow);
+        }
         if (status == SULFUR_STATUS_SUCCESS && slider->show_tick_labels) {
             char label[32];
             (void)snprintf(label, sizeof(label), "%.6g", value);
@@ -880,7 +891,10 @@ static sulfur_status slider_render(sulfur_ui_control *control,
     if (status == SULFUR_STATUS_SUCCESS && slider->show_value) {
         char label[32];
         (void)snprintf(label, sizeof(label), "%.6g", slider_display(slider));
-        status = sulfur_graphics_draw_font_text(target, font, label,
+        status = sulfur_graphics_draw_text_shadow(target, font, label,
+            (float)bounds.x, (float)(bounds.y + label_size),
+            label_size, (float)bounds.width, SULFUR_GRAPHICS_TEXT_RIGHT, &shadow);
+        status = status != SULFUR_STATUS_SUCCESS ? status : sulfur_graphics_draw_font_text(target, font, label,
             (float)bounds.x, (float)(bounds.y + label_size),
             label_size, (float)bounds.width, SULFUR_GRAPHICS_TEXT_RIGHT, text);
     }

@@ -165,6 +165,10 @@ typedef struct sulfur_image_jpeg_info {
 
 sulfur_status sulfur_image_create(const sulfur_image_info *info, const void *pixels,
     const sulfur_image_limits *limits, sulfur_image **image);
+/* Converts a 2D RGBA8 or RGBA32F image to RGBA8 or RGBA32F with the requested
+   color encoding. RGBA32F is always linear. */
+sulfur_status sulfur_image_convert(const sulfur_image *image, sulfur_image_pixel_format format,
+    sulfur_image_color_encoding color_encoding, sulfur_image **converted);
 sulfur_status sulfur_image_get_info(const sulfur_image *image,
                                     sulfur_image_info *info);
 uint32_t sulfur_image_mip_level_count(const sulfur_image *image);

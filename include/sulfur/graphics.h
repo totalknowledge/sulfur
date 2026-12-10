@@ -98,6 +98,18 @@ typedef struct sulfur_graphics_depth_state {
     bool clockwise_front;
 } sulfur_graphics_depth_state;
 
+/*
+ * Soft (depth-proximity) fading for blended material draws. Opacity is multiplied by
+ * clamp((distance - min_distance) / (max_distance - min_distance), 0, 1), where distance is the
+ * view-axis distance between the fragment and the opaque scene depth already drawn to the target.
+ * The fade distance is max_distance - min_distance; fragments closer than min_distance vanish.
+ * max_distance == 0 disables fading. Works with perspective and orthographic projections.
+ */
+typedef struct sulfur_graphics_soft_fade {
+    float min_distance;
+    float max_distance;
+} sulfur_graphics_soft_fade;
+
 typedef sulfur_shading_model sulfur_graphics_shading_model;
 #define SULFUR_GRAPHICS_SHADING_UNLIT SULFUR_SHADING_UNLIT
 #define SULFUR_GRAPHICS_SHADING_TRADITIONAL SULFUR_SHADING_TRADITIONAL
@@ -732,6 +744,22 @@ sulfur_status sulfur_graphics_draw_font_text(
     sulfur_graphics_target *target, sulfur_graphics_font *font,
     const char *utf8, float x, float baseline, float size, float max_width,
     sulfur_graphics_text_alignment alignment, sulfur_graphics_color color);
+typedef struct sulfur_graphics_text_shadow {
+    sulfur_graphics_color color;
+    float offset_x;
+    float offset_y;
+    float blur;
+} sulfur_graphics_text_shadow;
+
+/* Draws the shadow of text laid out exactly as sulfur_graphics_draw_font_text
+   lays it out, or as sulfur_graphics_draw_text does when font is NULL. Draw the
+   shadow before the text. Offsets and blur are in the target's current
+   coordinate units; blur is the shadow's blur radius, rendered as a Gaussian
+   with a standard deviation of half the radius at the target's pixel scale. A
+   shadow with zero alpha draws nothing. */
+sulfur_status sulfur_graphics_draw_text_shadow(sulfur_graphics_target *target, sulfur_graphics_font *font,
+    const char *utf8, float x, float baseline, float size, float max_width,
+    sulfur_graphics_text_alignment alignment, const sulfur_graphics_text_shadow *shadow);
 sulfur_status sulfur_graphics_font_text_contours(
     sulfur_graphics_font *font, const char *utf8, float x, float baseline,
     float size, sulfur_contour_f64 **contours_out, size_t *count_out,
@@ -763,6 +791,84 @@ sulfur_status sulfur_graphics_texture_update_image_frame(sulfur_graphics_texture
 sulfur_status sulfur_graphics_texture_destroy(sulfur_graphics_texture *texture);
 void sulfur_graphics_texture_release(sulfur_graphics_texture *texture);
 
+typedef enum sulfur_graphics_texture_dimension {
+    SULFUR_GRAPHICS_TEXTURE_1D,
+    SULFUR_GRAPHICS_TEXTURE_2D,
+    SULFUR_GRAPHICS_TEXTURE_3D,
+    SULFUR_GRAPHICS_TEXTURE_CUBE,
+} sulfur_graphics_texture_dimension;
+
+typedef enum sulfur_graphics_texture_usage {
+    SULFUR_GRAPHICS_TEXTURE_USAGE_SAMPLED = 1U,
+    SULFUR_GRAPHICS_TEXTURE_USAGE_STORAGE = 2U,
+    SULFUR_GRAPHICS_TEXTURE_USAGE_RENDER_TARGET = 4U,
+    SULFUR_GRAPHICS_TEXTURE_USAGE_UPLOAD = 8U,
+    SULFUR_GRAPHICS_TEXTURE_USAGE_READBACK = 16U,
+    SULFUR_GRAPHICS_TEXTURE_USAGE_DEPTH = 32U,
+} sulfur_graphics_texture_usage;
+
+typedef struct sulfur_graphics_texture_info {
+    uint32_t width;
+    uint32_t height;
+    uint32_t depth;
+    uint32_t mip_levels;
+    uint32_t array_layers;
+    sulfur_graphics_texture_dimension dimension;
+    bool array;
+    sulfur_image_pixel_format pixel_format;
+    sulfur_image_color_encoding color_encoding;
+    bool premultiplied;
+    bool initialized;
+    uint32_t usage;
+    uint64_t allocated_size;
+    uint64_t revision;
+} sulfur_graphics_texture_info;
+
+typedef struct sulfur_graphics_texture_region {
+    uint32_t x;
+    uint32_t y;
+    uint32_t z;
+    uint32_t width;
+    uint32_t height;
+    uint32_t depth;
+    uint32_t mip_level;
+    uint32_t first_layer;
+    uint32_t layer_count;
+} sulfur_graphics_texture_region;
+
+typedef struct sulfur_graphics_texture_read_layout {
+    uint32_t width;
+    uint32_t height;
+    uint32_t depth;
+    uint32_t layer_count;
+    sulfur_image_pixel_format pixel_format;
+    sulfur_image_color_encoding color_encoding;
+    bool premultiplied;
+    size_t pixel_size;
+    size_t row_stride;
+    size_t slice_stride;
+    size_t layer_stride;
+    size_t byte_count;
+} sulfur_graphics_texture_read_layout;
+
+/* A NULL region, or a region with zero width, height, depth or layer_count,
+   selects the full extent of that axis in region->mip_level. Pixels are
+   returned tightly packed in the texture's native format, layer-major, then
+   slice, then row. Readback waits for pending Sulfur GPU work that writes the
+   texture and restores the texture for sampling before returning. */
+sulfur_status sulfur_graphics_texture_get_info(const sulfur_graphics_texture *texture,
+    sulfur_graphics_texture_info *info);
+sulfur_status sulfur_graphics_texture_get_read_layout(const sulfur_graphics_texture *texture,
+    const sulfur_graphics_texture_region *region, sulfur_graphics_texture_read_layout *layout);
+sulfur_status sulfur_graphics_texture_read(sulfur_graphics_texture *texture,
+    const sulfur_graphics_texture_region *region, void *pixels, size_t byte_count);
+/* Reads one 2D slice into a new straight-alpha image. Premultiplied render
+   output is converted to straight alpha. Pass the texture's native format to
+   preserve precision, or another format supported by sulfur_image_convert. */
+sulfur_status sulfur_graphics_texture_read_image(sulfur_graphics_texture *texture,
+    const sulfur_graphics_texture_region *region, sulfur_image_pixel_format format,
+    sulfur_image_color_encoding color_encoding, sulfur_image **image);
+
 typedef enum sulfur_graphics_presentation_preference {
     SULFUR_PRESENTATION_VSYNC,
     SULFUR_PRESENTATION_LOW_LATENCY,
@@ -789,6 +895,24 @@ sulfur_status sulfur_graphics_target_set_presentation_preference(sulfur_graphics
     sulfur_graphics_presentation_preference preference);
 sulfur_status sulfur_graphics_target_get_presentation_info(const sulfur_graphics_target *target,
     sulfur_graphics_presentation_info *info);
+/*
+ * Per-target post-processing (ambient occlusion, bloom, color adjustments and LUT
+ * grading), applied by Vulkan when the frame is presented, for windowed and offscreen
+ * targets. Intermediates are allocated only for enabled effects and are retired when
+ * effects are disabled or the target resizes. NULL disables every effect. The settings
+ * apply to the next presented frame and may be changed at any time.
+ *
+ * grading_lut is an optional 2D strip of N slices (width N*N, height N, 2 <= N <= 256),
+ * red along each slice, green vertically and blue selecting the slice, holding sRGB
+ * encoded output for sRGB encoded input. The target keeps a reference to it until it is
+ * replaced; destroying it while referenced returns SULFUR_STATUS_RESOURCE_BUSY.
+ * Ambient occlusion reconstructs positions from the depth and projection of the frame's
+ * depth-writing spatial draws and attenuates the scene before tone mapping.
+ */
+sulfur_status sulfur_graphics_target_set_post_process(sulfur_graphics_target *target,
+    const sulfur_post_process *post, sulfur_graphics_texture *grading_lut);
+sulfur_status sulfur_graphics_target_get_post_process(const sulfur_graphics_target *target,
+    sulfur_post_process *post, sulfur_graphics_texture **grading_lut);
 sulfur_status sulfur_graphics_offscreen_target_create(sulfur_graphics_context *context,
                                                       uint32_t width, uint32_t height,
                                                       sulfur_graphics_target **target);

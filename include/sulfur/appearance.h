@@ -207,6 +207,54 @@ bool sulfur_environment_settings_valid(const sulfur_environment_settings *settin
 sulfur_status sulfur_environment_backdrop_quality_validate(sulfur_environment_quality quality);
 sulfur_status sulfur_environment_source_validate(const sulfur_environment_source *source);
 
+/*
+ * Screen-space ambient occlusion. Radius and bias are view-space distances.
+ * Intensity scales the darkening (0 to 8). Samples selects quality (4 to 32).
+ * The depth-aware filter blurs the occlusion term without crossing depth edges.
+ */
+typedef struct sulfur_ambient_occlusion {
+    bool enabled;
+    float radius, intensity, bias;
+    uint32_t samples;
+    bool depth_aware_filter;
+} sulfur_ambient_occlusion;
+
+/*
+ * Bloom extracts scene-linear color brighter than threshold after exposure, with a
+ * soft knee, blurs it at half resolution and adds it before tone mapping.
+ * Spread is the blur sigma in half-resolution pixels (0.5 to 6). Passes selects
+ * quality (1 to 4 blur iterations).
+ */
+typedef struct sulfur_bloom {
+    bool enabled;
+    float threshold, knee, intensity, spread;
+    uint32_t passes;
+} sulfur_bloom;
+
+/*
+ * Display-referred color adjustments applied after tone mapping, in sRGB encoding,
+ * in this order: contrast pivots at 0.5, saturation mixes with Rec. 709 luma,
+ * brightness and tint multiply, then lut_strength blends the grading lookup
+ * texture (0 to 1).
+ */
+typedef struct sulfur_color_adjustment {
+    bool enabled;
+    float brightness, contrast, saturation;
+    sulfur_vec3f tint;
+    float lut_strength;
+} sulfur_color_adjustment;
+
+typedef struct sulfur_post_process {
+    sulfur_ambient_occlusion ambient_occlusion;
+    sulfur_bloom bloom;
+    sulfur_color_adjustment color;
+} sulfur_post_process;
+
+/* Every effect disabled, with neutral defaults ready to enable. */
+sulfur_post_process sulfur_post_process_default(void);
+sulfur_status sulfur_post_process_validate(const sulfur_post_process *post);
+bool sulfur_post_process_active(const sulfur_post_process *post);
+
 typedef enum sulfur_light_type {
     SULFUR_LIGHT_AMBIENT,
     SULFUR_LIGHT_DIRECTIONAL,

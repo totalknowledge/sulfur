@@ -1310,6 +1310,10 @@ static sulfur_status start_script(sulfur_x3d_runtime *runtime,uint32_t index,dou
         sulfur_embed_sandbox_broker_destroy(access->broker);
         free(access);
     }
+    if (status == SULFUR_STATUS_SUCCESS && runtime->nodes[index].script_state_pending) {
+        status = x3d_script_set_state(runtime->nodes[index].script,&runtime->nodes[index].script_state);
+        runtime->nodes[index].script_state_pending = false;
+    }
     return status;
 }
 

@@ -556,3 +556,33 @@ sulfur_status sulfur_mesh_validate_polygon_positions(const sulfur_mesh *mesh, co
     free(scratch);
     return status;
 }
+
+static void relocate_map(sulfur_mesh_map *map, const sulfur_mesh_map *base)
+{
+    map->path = base->path;
+    map->texcoord_name = base->texcoord_name;
+    map->texture = base->texture;
+}
+
+void sulfur_mesh_material_copy_references(sulfur_mesh_material *material, const sulfur_mesh_material *base)
+{
+    material->name = base->name;
+    sulfur_mesh_map *maps[] = {&material->diffuse_map, &material->opacity_map, &material->bump_map,
+        &material->ambient_map, &material->specular_map, &material->shininess_map, &material->emissive_map,
+        &material->normal_map, &material->displacement_map, &material->pbr.metallic_map,
+        &material->pbr.roughness_map, &material->pbr.occlusion_map, &material->pbr.emissive_map,
+        &material->pbr.normal_map};
+    const sulfur_mesh_map *bases[] = {&base->diffuse_map, &base->opacity_map, &base->bump_map,
+        &base->ambient_map, &base->specular_map, &base->shininess_map, &base->emissive_map,
+        &base->normal_map, &base->displacement_map, &base->pbr.metallic_map,
+        &base->pbr.roughness_map, &base->pbr.occlusion_map, &base->pbr.emissive_map,
+        &base->pbr.normal_map};
+    for (size_t i = 0U; i < sizeof(maps) / sizeof(maps[0]); ++i) relocate_map(maps[i], bases[i]);
+    for (size_t i = 0U; i < SULFUR_MESH_REFLECTION_COUNT; ++i) {
+        relocate_map(&material->reflection_maps[i], &base->reflection_maps[i]);
+    }
+    for (size_t i = 0U; i < SULFUR_PBR_LAYER_MAP_COUNT; ++i) {
+        relocate_map(&material->pbr.layer_maps[i], &base->pbr.layer_maps[i]);
+    }
+}
+

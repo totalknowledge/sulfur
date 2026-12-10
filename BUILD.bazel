@@ -465,6 +465,7 @@ cc_library(
     textual_hdrs = ["src/format/image/image_internal.h"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include", "src"],
+    linkopts = ["-lm"],
     deps = [":sulfur_status"],
     visibility = ["//visibility:public"],
 )
@@ -1463,6 +1464,21 @@ genrule(
     cmd = "xxd -i -n sulfur_graphics_composite_frag_spirv $(location :graphics_composite_frag_spv) | sed -e 's/^unsigned char/alignas(4) static const unsigned char/' -e '/^unsigned int /d' > $@",
 )
 
+genrule(
+    name = "graphics_post_frag_spv",
+    srcs = ["src/graphics/post.frag"],
+    outs = ["src/graphics/post.frag.spv"],
+    tools = ["@vulkan_sdk_tools//:bin/glslc", "@vulkan_sdk_tools//:bin/spirv-val"],
+    cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 -fshader-stage=frag $(location src/graphics/post.frag) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@",
+)
+
+genrule(
+    name = "graphics_post_frag_embed",
+    srcs = [":graphics_post_frag_spv"],
+    outs = ["src/graphics/post_frag_spirv.h"],
+    cmd = "xxd -i -n sulfur_graphics_post_frag_spirv $(location :graphics_post_frag_spv) | sed -e 's/^unsigned char/alignas(4) static const unsigned char/' -e '/^unsigned int /d' > $@",
+)
+
 cc_library(
     name = "sulfur_scheduler_native",
     srcs = ["src/scheduler/native.c"],
@@ -1659,6 +1675,7 @@ cc_library(
         ":graphics_texture_vert_embed",
         ":graphics_texture_frag_embed",
         ":graphics_composite_frag_embed",
+        ":graphics_post_frag_embed",
         ":graphics_normal_vert_embed",
         ":graphics_normal_frag_embed",
         ":graphics_material_unlit_vert_embed",

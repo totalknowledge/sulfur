@@ -82,6 +82,12 @@ typedef struct sulfur_scene_particle_presentation {
     uint32_t atlas_columns, atlas_rows;
     double atlas_frames_per_second;
     bool lit, align_velocity;
+    /*
+     * Soft particles: opacity fades with the view-axis distance to the opaque scene behind each
+     * fragment, from zero at soft_min_distance to full at soft_max_distance (Scene units). The fade
+     * distance is their difference. Both zero disables fading. Requires blended (transparent) coverage.
+     */
+    double soft_min_distance, soft_max_distance;
 } sulfur_scene_particle_presentation;
 
 typedef struct sulfur_scene_particle_emitter_desc {
@@ -105,6 +111,11 @@ typedef struct sulfur_scene_particle_emitter_desc {
     uint32_t burst;
     bool planar;
     sulfur_scene_particle_curve size_curve, color_curve, velocity_curve, angular_velocity_curve;
+    /* Speed change per second along each particle's current direction of
+       motion: positive accelerates, negative decelerates. Deceleration stops a
+       particle at zero speed without reversing it, and a stationary particle
+       has no direction and is unaffected. Applied independently of damping. */
+    double velocity_acceleration, velocity_acceleration_variation;
 } sulfur_scene_particle_emitter_desc;
 
 typedef struct sulfur_scene_particle_sample {
@@ -828,6 +839,57 @@ sulfur_status sulfur_scene_instance_set_hidden(sulfur_scene_instance *instance, 
 sulfur_status sulfur_scene_instance_get_visible(const sulfur_scene_instance *instance, uint32_t node, bool *visible);
 sulfur_status sulfur_scene_instance_set_cast_shadow(sulfur_scene_instance *instance, uint32_t node, bool cast_shadow);
 sulfur_status sulfur_scene_instance_get_cast_shadow(const sulfur_scene_instance *instance, uint32_t node, bool *cast_shadow);
+
+/* Definition-scope runtime state. Each *_overridden flag reports whether the
+   instance explicitly configured the value; otherwise the value is the
+   authored definition value. Camera field of view, fog and background
+   transparency resolve through the existing camera, fog and background
+   evaluation APIs; this reports only their configured definition overrides. */
+typedef struct sulfur_scene_definition_state {
+    bool visible;
+    bool visible_overridden;
+    bool switch_node;
+    int32_t switch_choice;
+    bool switch_overridden;
+    bool collision_enabled;
+    bool collision_overridden;
+    bool billboard;
+    sulfur_vec3f billboard_axis;
+    bool billboard_axis_overridden;
+    bool camera_fov_overridden;
+    float camera_fov;
+    bool navigation_overridden;
+    bool fog_overridden;
+    bool background_transparency_overridden;
+    float background_transparency;
+} sulfur_scene_definition_state;
+
+/* Occurrence-scope runtime state. visible and hidden are the values configured
+   on this occurrence, or inherited from its definition when the occurrence has
+   no explicit visibility override. effective_visible applies hierarchy,
+   switch, level-of-detail and hidden state, as resolved by the last update.
+   collision_enabled is configured on the occurrence's definition;
+   effective_collision additionally requires every ancestor to be enabled,
+   visible and selected by switch and level-of-detail groups. switch_selected
+   reports whether a switch parent currently selects this occurrence. */
+typedef struct sulfur_scene_occurrence_state {
+    uint32_t definition;
+    bool visible;
+    bool visibility_overridden;
+    bool hidden;
+    bool effective_visible;
+    bool cast_shadow;
+    bool collision_enabled;
+    bool effective_collision;
+    bool switch_selected;
+} sulfur_scene_occurrence_state;
+
+sulfur_status sulfur_scene_instance_get_definition_state(const sulfur_scene_instance *instance, uint32_t definition,
+    sulfur_scene_definition_state *state);
+sulfur_status sulfur_scene_instance_get_definition_navigation(const sulfur_scene_instance *instance,
+    uint32_t definition, sulfur_scene_navigation *navigation, bool *overridden);
+sulfur_status sulfur_scene_instance_get_occurrence_state(const sulfur_scene_instance *instance, uint32_t occurrence,
+    sulfur_scene_occurrence_state *state);
 sulfur_status sulfur_scene_instance_invalidate(sulfur_scene_instance *instance, uint32_t node);
 sulfur_status sulfur_scene_instance_update_at(sulfur_scene_instance *instance, double time);
 sulfur_status sulfur_scene_instance_get_world_f64(const sulfur_scene_instance *instance, uint32_t node,
@@ -856,6 +918,48 @@ sulfur_status sulfur_scene_instance_set_morph_positions(sulfur_scene_instance *i
 const sulfur_vec3f *sulfur_scene_instance_morph_positions(const sulfur_scene_instance *instance, uint32_t node,
     uint32_t channel, uint32_t shape);
 uint64_t sulfur_scene_instance_morph_position_revision(const sulfur_scene_instance *instance, uint32_t node);
+
+/*
+ * Versioned runtime state. Subsystems capture their mutable runtime state into tagged
+ * sections of one container and restore it from them; applications decide when to
+ * capture and where to store the serialized bytes. A serialized state is accepted only
+ * by the same SULFUR_SCENE_STATE_VERSION and host byte order, and its checksum and every
+ * section's compatibility data are validated before anything is restored. State that a
+ * subsystem cannot capture is never dropped silently: it is listed as unsupported.
+ * The container owns its sections; sulfur_scene_state_serialize returns bytes owned by
+ * the state that stay valid until the state changes or is destroyed.
+ */
+#define SULFUR_SCENE_STATE_VERSION 1U
+#define SULFUR_SCENE_STATE_TAG(a, b, c, d) \
+    ((uint32_t)(uint8_t)(a) | ((uint32_t)(uint8_t)(b) << 8) | ((uint32_t)(uint8_t)(c) << 16) | ((uint32_t)(uint8_t)(d) << 24))
+
+typedef struct sulfur_scene_state sulfur_scene_state;
+
+sulfur_status sulfur_scene_state_create(sulfur_scene_state **state);
+void sulfur_scene_state_destroy(sulfur_scene_state *state);
+sulfur_status sulfur_scene_state_serialize(sulfur_scene_state *state, const void **data, size_t *size);
+sulfur_status sulfur_scene_state_deserialize(const void *data, size_t size, sulfur_scene_state **state);
+sulfur_status sulfur_scene_state_set_section(sulfur_scene_state *state, uint32_t tag, uint32_t version,
+    const void *data, size_t size);
+/* Returns SULFUR_STATUS_UNSUPPORTED when the state holds no section with this tag. */
+sulfur_status sulfur_scene_state_get_section(const sulfur_scene_state *state, uint32_t tag, uint32_t *version,
+    const void **data, size_t *size);
+sulfur_status sulfur_scene_state_add_unsupported(sulfur_scene_state *state, const char *description);
+size_t sulfur_scene_state_unsupported_count(const sulfur_scene_state *state);
+const char *sulfur_scene_state_unsupported(const sulfur_scene_state *state, size_t index);
+
+/*
+ * Captures and restores the instance's mutable state: time, local and placement overrides,
+ * visibility, switch choices and other definition edits, bindable stacks (active viewpoint,
+ * navigation, background, fog), morph weights, material assignments and material, light
+ * and camera edits, camera offsets and camera transitions. Restoring requires an instance
+ * of the same scene structure and replaces all of those edits; it returns
+ * SULFUR_STATUS_INVALID_ARGUMENT for an incompatible state without changing the instance.
+ * Mesh attribute, morph position, texture image, background and environment edits, live
+ * particles and decals are reported as unsupported.
+ */
+sulfur_status sulfur_scene_instance_capture_state(const sulfur_scene_instance *instance, sulfur_scene_state *state);
+sulfur_status sulfur_scene_instance_restore_state(sulfur_scene_instance *instance, const sulfur_scene_state *state);
 
 #ifdef __cplusplus
 }

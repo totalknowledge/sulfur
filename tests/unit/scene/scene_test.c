@@ -8,6 +8,7 @@
 #include <stddef.h>
 #include <math.h>
 #include <stdlib.h>
+#include <string.h>
 #include <cmocka.h>
 
 static sulfur_status motion(double time, sulfur_mat4d *matrix, void *user)
@@ -924,6 +925,83 @@ static void test_spatial_drag_and_regions(void **state)
     assert_false(sulfur_scene_region_visible(center,(sulfur_vec3d){2,2,1},world,&pose,1));
 }
 
+static void test_runtime_state_inspection(void **state)
+{
+    (void)state;
+    sulfur_scene *scene;
+    assert_int_equal(sulfur_scene_create(NULL,&scene),SULFUR_STATUS_SUCCESS);
+    sulfur_scene_node desc = sulfur_scene_node_default();
+    desc.switch_node = true;
+    desc.switch_choice = 0;
+    uint32_t group, leaf, other, edge, root;
+    assert_int_equal(sulfur_scene_add_definition(scene,&desc,&group),SULFUR_STATUS_SUCCESS);
+    desc = sulfur_scene_node_default();
+    assert_int_equal(sulfur_scene_add_definition(scene,&desc,&leaf),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_add_definition(scene,&desc,&other),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_add_definition_child(scene,group,leaf,&edge),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_add_definition_child(scene,group,other,&edge),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instantiate(scene,group,UINT32_MAX,&root),SULFUR_STATUS_SUCCESS);
+    const sulfur_scene_asset *asset = sulfur_scene_get_asset(scene);
+    sulfur_scene_instance *instance;
+    assert_int_equal(sulfur_scene_instance_create(asset,&instance),SULFUR_STATUS_SUCCESS);
+    const uint32_t first = sulfur_scene_next_child(asset,root,UINT32_MAX);
+    const uint32_t second = sulfur_scene_next_child(asset,root,first);
+    assert_int_equal(sulfur_scene_instance_update(instance),SULFUR_STATUS_SUCCESS);
+    sulfur_scene_definition_state definition;
+    assert_int_equal(sulfur_scene_instance_get_definition_state(instance,group,&definition),SULFUR_STATUS_SUCCESS);
+    assert_true(definition.switch_node);
+    assert_int_equal(definition.switch_choice,0);
+    assert_false(definition.switch_overridden);
+    assert_true(definition.collision_enabled);
+    assert_false(definition.collision_overridden);
+    sulfur_scene_occurrence_state occurrence;
+    assert_int_equal(sulfur_scene_instance_get_occurrence_state(instance,first,&occurrence),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(occurrence.definition,leaf);
+    assert_true(occurrence.switch_selected);
+    assert_true(occurrence.effective_visible);
+    assert_true(occurrence.effective_collision);
+    assert_int_equal(sulfur_scene_instance_get_occurrence_state(instance,second,&occurrence),SULFUR_STATUS_SUCCESS);
+    assert_false(occurrence.switch_selected);
+    assert_true(occurrence.visible);
+    assert_false(occurrence.effective_visible);
+
+    assert_int_equal(sulfur_scene_instance_set_switch(instance,group,1),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_set_collision_enabled(instance,group,false),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_set_definition_visible(instance,other,false),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_set_hidden(instance,first,true),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_update(instance),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_get_definition_state(instance,group,&definition),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(definition.switch_choice,1);
+    assert_true(definition.switch_overridden);
+    assert_false(definition.collision_enabled);
+    assert_true(definition.collision_overridden);
+    assert_int_equal(sulfur_scene_instance_get_definition_state(instance,other,&definition),SULFUR_STATUS_SUCCESS);
+    assert_false(definition.visible);
+    assert_true(definition.visible_overridden);
+    assert_int_equal(sulfur_scene_instance_get_occurrence_state(instance,second,&occurrence),SULFUR_STATUS_SUCCESS);
+    assert_true(occurrence.switch_selected);
+    assert_false(occurrence.visible);
+    assert_false(occurrence.visibility_overridden);
+    assert_false(occurrence.effective_visible);
+    assert_true(occurrence.collision_enabled);
+    assert_false(occurrence.effective_collision);
+    assert_int_equal(sulfur_scene_instance_set_visible(instance,second,true),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_update(instance),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_get_occurrence_state(instance,second,&occurrence),SULFUR_STATUS_SUCCESS);
+    assert_true(occurrence.visible);
+    assert_true(occurrence.visibility_overridden);
+    assert_true(occurrence.effective_visible);
+    assert_int_equal(sulfur_scene_instance_get_occurrence_state(instance,first,&occurrence),SULFUR_STATUS_SUCCESS);
+    assert_true(occurrence.hidden);
+    assert_false(occurrence.switch_selected);
+    sulfur_scene_navigation navigation;
+    assert_int_equal(sulfur_scene_instance_get_definition_navigation(instance,group,&navigation,NULL),
+        SULFUR_STATUS_UNSUPPORTED);
+    assert_int_equal(sulfur_scene_instance_get_definition_state(instance,99,&definition),SULFUR_STATUS_INVALID_ARGUMENT);
+    sulfur_scene_instance_destroy(instance);
+    sulfur_scene_destroy(scene);
+}
+
 static void test_runtime_hierarchy(void **state)
 {
     (void)state;
@@ -1681,6 +1759,73 @@ static sulfur_scene_particle_sample particle_sample_at(const sulfur_scene_partic
     return sample;
 }
 
+static void test_particle_velocity_acceleration(void **state)
+{
+    (void)state;
+    sulfur_scene *scene;
+    assert_int_equal(sulfur_scene_create(NULL, &scene), SULFUR_STATUS_SUCCESS);
+    sulfur_scene_instance *instance;
+    assert_int_equal(sulfur_scene_instance_create(sulfur_scene_get_asset(scene), &instance), SULFUR_STATUS_SUCCESS);
+    sulfur_scene_particle_emitter_desc description = sulfur_scene_particle_emitter_default();
+    description.seeded = true;
+    description.seed = 3;
+    description.lifetime = 10;
+    description.direction = (sulfur_vec3d){1,0,0};
+    description.speed = 2;
+    description.step = 1. / 600;
+    description.velocity_acceleration = 1;
+    sulfur_scene_particle_emitter *faster, *slower, *combined, *resting;
+    assert_int_equal(sulfur_scene_particle_emitter_create(instance, UINT32_MAX, &description, &faster),
+        SULFUR_STATUS_SUCCESS);
+    description.velocity_acceleration = -1;
+    assert_int_equal(sulfur_scene_particle_emitter_create(instance, UINT32_MAX, &description, &slower),
+        SULFUR_STATUS_SUCCESS);
+    description.velocity_acceleration = 1;
+    description.damping = .5;
+    assert_int_equal(sulfur_scene_particle_emitter_create(instance, UINT32_MAX, &description, &combined),
+        SULFUR_STATUS_SUCCESS);
+    description.damping = 0;
+    description.speed = 0;
+    sulfur_scene_particle_emitter *invalid = NULL;
+    description.presentation.soft_min_distance = .5;
+    description.presentation.soft_max_distance = .25;
+    assert_int_equal(sulfur_scene_particle_emitter_create(instance, UINT32_MAX, &description, &invalid),
+        SULFUR_STATUS_INVALID_ARGUMENT);
+    description.presentation.soft_min_distance = 0;
+    description.presentation.soft_max_distance = .5;
+    assert_int_equal(sulfur_scene_particle_emitter_create(instance, UINT32_MAX, &description, &resting),
+        SULFUR_STATUS_SUCCESS);
+    assert_float_equal(sulfur_scene_particle_emitter_presentation(resting).soft_max_distance, .5, 0);
+    sulfur_scene_particle_emitter *emitters[] = {faster, slower, combined, resting};
+    for (size_t i = 0; i < 4; ++i) {
+        assert_int_equal(sulfur_scene_particle_emitter_emit(emitters[i], 1, NULL), SULFUR_STATUS_SUCCESS);
+    }
+    assert_int_equal(sulfur_scene_instance_advance_particles(instance, 1), SULFUR_STATUS_SUCCESS);
+    sulfur_scene_particle_sample sample = particle_sample_at(faster, 0);
+    assert_float_equal(sample.velocity.x, 3, 1e-9);
+    assert_float_equal(sample.placement.m[3], 2 + .5 * 601. / 600, 1e-9);
+    sample = particle_sample_at(slower, 0);
+    assert_float_equal(sample.velocity.x, 1, 1e-9);
+    assert_float_equal(sample.placement.m[3], 2 - .5 * 601. / 600, 1e-9);
+    sample = particle_sample_at(combined, 0);
+    assert_float_equal(sample.velocity.x, 2.5, 1e-9);
+    sample = particle_sample_at(resting, 0);
+    assert_true(sample.velocity.x == 0 && sample.velocity.y == 0 && sample.velocity.z == 0);
+    assert_true(sample.placement.m[3] == 0);
+    assert_int_equal(sulfur_scene_instance_advance_particles(instance, 2), SULFUR_STATUS_SUCCESS);
+    sample = particle_sample_at(slower, 0);
+    assert_true(sample.velocity.x == 0);
+    assert_float_equal(sample.placement.m[3], 2, 1e-2);
+    const double stopped = sample.placement.m[3];
+    assert_int_equal(sulfur_scene_instance_advance_particles(instance, 1), SULFUR_STATUS_SUCCESS);
+    sample = particle_sample_at(slower, 0);
+    assert_true(sample.velocity.x == 0 && sample.placement.m[3] == stopped);
+    description.velocity_acceleration_variation = -1;
+    assert_int_equal(sulfur_scene_particle_emitter_configure(faster, &description), SULFUR_STATUS_INVALID_ARGUMENT);
+    sulfur_scene_instance_destroy(instance);
+    sulfur_scene_destroy(scene);
+}
+
 static void test_particle_damping_and_curves(void **state)
 {
     (void)state;
@@ -1952,13 +2097,99 @@ static void test_particle_retirement_and_timing(void **state)
     sulfur_scene_destroy(scene);
 }
 
+static void test_state_capture_restore(void **state)
+{
+    (void)state;
+    sulfur_scene *scene, *other;
+    assert_int_equal(sulfur_scene_create(NULL,&scene),SULFUR_STATUS_SUCCESS);
+    const sulfur_scene_camera authored = {.vertical_fov = 1, .near_plane = .5f, .far_plane = 90};
+    uint32_t camera, first, second;
+    assert_int_equal(sulfur_scene_add_camera(scene,&authored,&camera),SULFUR_STATUS_SUCCESS);
+    sulfur_scene_node node = sulfur_scene_node_default();
+    node.camera = camera;
+    assert_int_equal(sulfur_scene_add_node(scene,&node,&first),SULFUR_STATUS_SUCCESS);
+    node.camera = UINT32_MAX;
+    assert_int_equal(sulfur_scene_add_node(scene,&node,&second),SULFUR_STATUS_SUCCESS);
+    const sulfur_scene_asset *asset = sulfur_scene_get_asset(scene);
+    sulfur_scene_instance *instance, *copy;
+    assert_int_equal(sulfur_scene_instance_create(asset,&instance),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_create(asset,&copy),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_set_visible(instance,second,false),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_set_local(instance,second,sulfur_transform_translation_f32((sulfur_vec3f){3,0,0})),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_bind(instance,SULFUR_SCENE_BIND_VIEWPOINT,first,true,2),SULFUR_STATUS_SUCCESS);
+    sulfur_scene_camera edited = authored;
+    edited.vertical_fov = .5f;
+    assert_int_equal(sulfur_scene_instance_set_camera(instance,camera,&edited),SULFUR_STATUS_SUCCESS);
+
+    sulfur_scene_state *captured, *loaded;
+    assert_int_equal(sulfur_scene_state_create(&captured),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_capture_state(instance,captured),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_state_unsupported_count(captured),0);
+    const void *bytes;
+    size_t size;
+    assert_int_equal(sulfur_scene_state_serialize(captured,&bytes,&size),SULFUR_STATUS_SUCCESS);
+    unsigned char *damaged = malloc(size);
+    assert_non_null(damaged);
+    memcpy(damaged,bytes,size);
+    damaged[size/2] ^= 1U;
+    assert_int_equal(sulfur_scene_state_deserialize(damaged,size,&loaded),SULFUR_STATUS_INVALID_ARGUMENT);
+    free(damaged);
+    assert_int_equal(sulfur_scene_state_deserialize(bytes,size,&loaded),SULFUR_STATUS_SUCCESS);
+
+    assert_int_equal(sulfur_scene_instance_restore_state(copy,loaded),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_update(copy),SULFUR_STATUS_SUCCESS);
+    bool visible = true;
+    assert_int_equal(sulfur_scene_instance_get_visible(copy,second,&visible),SULFUR_STATUS_SUCCESS);
+    assert_false(visible);
+    assert_int_equal(sulfur_scene_instance_binding(copy,SULFUR_SCENE_BIND_VIEWPOINT).occurrence,first);
+    const sulfur_scene_camera *restored;
+    assert_int_equal(sulfur_scene_instance_get_camera(copy,camera,&restored),SULFUR_STATUS_SUCCESS);
+    assert_true(restored->vertical_fov == .5f);
+    sulfur_mat4d world;
+    assert_int_equal(sulfur_scene_instance_get_world_f64(copy,second,&world,NULL),SULFUR_STATUS_SUCCESS);
+    assert_true(world.m[3] == 3. || world.m[12] == 3.);
+
+    /* Restoring replaces later edits, and an incompatible instance is rejected unchanged. */
+    assert_int_equal(sulfur_scene_instance_set_visible(instance,second,true),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_restore_state(instance,loaded),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_update(instance),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_get_visible(instance,second,&visible),SULFUR_STATUS_SUCCESS);
+    assert_false(visible);
+    assert_int_equal(sulfur_scene_create(NULL,&other),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_add_node(other,&node,&first),SULFUR_STATUS_SUCCESS);
+    sulfur_scene_instance *different;
+    assert_int_equal(sulfur_scene_instance_create(sulfur_scene_get_asset(other),&different),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_restore_state(different,loaded),SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_scene_instance_update(different),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_get_visible(different,first,&visible),SULFUR_STATUS_SUCCESS);
+    assert_true(visible);
+
+    assert_int_equal(sulfur_scene_state_add_unsupported(loaded,"Example: opaque state"),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_state_serialize(loaded,&bytes,&size),SULFUR_STATUS_SUCCESS);
+    sulfur_scene_state *again;
+    assert_int_equal(sulfur_scene_state_deserialize(bytes,size,&again),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_state_unsupported_count(again),1);
+    assert_string_equal(sulfur_scene_state_unsupported(again,0),"Example: opaque state");
+    sulfur_scene_state_destroy(again);
+    sulfur_scene_state_destroy(loaded);
+    sulfur_scene_state_destroy(captured);
+    sulfur_scene_instance_destroy(different);
+    sulfur_scene_instance_destroy(copy);
+    sulfur_scene_instance_destroy(instance);
+    sulfur_scene_destroy(other);
+    sulfur_scene_destroy(scene);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_decals), cmocka_unit_test(test_particle_lifecycle), cmocka_unit_test(test_particle_sampling_and_schedule),
-        cmocka_unit_test(test_particle_damping_and_curves), cmocka_unit_test(test_particle_retirement_and_timing),
+        cmocka_unit_test(test_particle_damping_and_curves),
+        cmocka_unit_test(test_particle_velocity_acceleration), cmocka_unit_test(test_particle_retirement_and_timing),
         cmocka_unit_test(test_camera_bindings), cmocka_unit_test(test_camera_overrides),
         cmocka_unit_test(test_navigation), cmocka_unit_test(test_runtime_hierarchy),
+        cmocka_unit_test(test_runtime_state_inspection), cmocka_unit_test(test_state_capture_restore),
         cmocka_unit_test(test_subscene_publication), cmocka_unit_test(test_scoped_visibility), cmocka_unit_test(test_append_resources),
         cmocka_unit_test(test_region_crossings), cmocka_unit_test(test_constrained_scene_drag),
         cmocka_unit_test(test_camera_picking), cmocka_unit_test(test_spatial_drag_and_regions),

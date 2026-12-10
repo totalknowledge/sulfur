@@ -151,6 +151,7 @@ void sulfur_x3d_runtime_destroy(sulfur_x3d_runtime *runtime)
             x3d_internal_release_script_sources(state->script_override);
             x3d_internal_release_script_sources(state->script_next);
             free(state->script_urls);
+            sulfur_embed_value_release(&state->script_state);
             runtime->root->script_replacement_bytes -= state->script_source_bytes+state->script_next_bytes+state->script_url_bytes;
         }
         if (runtime->root != runtime && runtime->events != NULL && runtime->fields != NULL) {
@@ -846,5 +847,210 @@ sulfur_status sulfur_x3d_runtime_step(sulfur_x3d_runtime *runtime,double time,fl
         if (status == SULFUR_STATUS_SUCCESS) status = x3d_internal_dispatch_routes(runtime);
     }
     runtime->stepping = false;
+    return status;
+}
+
+enum { X3D_RUNTIME_STATE_VERSION = 1 };
+
+struct x3d_node_snapshot {
+    sulfur_spatial_transform transform;
+    sulfur_texture_transform texture;
+    sulfur_scene_navigation navigation;
+    sulfur_fog fog;
+    sulfur_mesh_material material;
+    sulfur_scene_light light;
+    sulfur_quatd rotation_baseline;
+    float acoustic_coefficients[4];
+    int32_t integer_key, motion_loa;
+    uint64_t sequence_index;
+    bool acoustic_enabled, acoustic_edited, material_initialized, light_initialized, visible, toggle;
+    bool sequence_emitted, has_motion_loa;
+};
+
+static uint64_t x3d_state_signature(const sulfur_x3d_runtime *runtime)
+{
+    const uint32_t values[] = {runtime->model->node_count, runtime->model->motion_count, runtime->model->field_count,
+        runtime->interactive_count, runtime->inline_count, (uint32_t)sizeof(struct x3d_node_snapshot),
+        (uint32_t)sizeof(struct x3d_motion_state)};
+    uint64_t hash = UINT64_C(14695981039346656037);
+    const unsigned char *bytes = (const unsigned char *)values;
+    for (size_t i = 0; i < sizeof(values); ++i) hash = (hash^bytes[i])*UINT64_C(1099511628211);
+    return hash;
+}
+
+static void x3d_state_append(unsigned char **data,size_t *size,size_t *capacity,const void *bytes,size_t count,bool *failed)
+{
+    if (*failed || count == 0) return;
+    if (*size+count > *capacity) {
+        size_t grown = *capacity < 256 ? 256 : *capacity;
+        while (grown < *size+count) grown *= 2;
+        unsigned char *next = realloc(*data,grown);
+        if (next == NULL) {
+            *failed = true;
+            return;
+        }
+        *data = next;
+        *capacity = grown;
+    }
+    memcpy(*data+*size,bytes,count);
+    *size += count;
+}
+
+sulfur_status x3d_internal_runtime_capture_state(const sulfur_x3d_runtime *runtime,sulfur_scene_state *state)
+{
+    if (runtime == NULL || state == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    unsigned char *data = NULL;
+    size_t size = 0, capacity = 0;
+    bool failed = false;
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    const uint64_t signature = x3d_state_signature(runtime);
+    const uint8_t initialized = runtime->initialized;
+    x3d_state_append(&data,&size,&capacity,&signature,sizeof(signature),&failed);
+    x3d_state_append(&data,&size,&capacity,&runtime->time,sizeof(runtime->time),&failed);
+    x3d_state_append(&data,&size,&capacity,&initialized,sizeof(initialized),&failed);
+    for (uint32_t i = 0; i < runtime->model->node_count; ++i) {
+        const struct x3d_runtime_node *node = &runtime->nodes[i];
+        struct x3d_node_snapshot value;
+        memset(&value,0,sizeof(value));
+        value.transform = node->transform;
+        value.texture = node->texture;
+        value.navigation = node->navigation;
+        value.fog = node->fog;
+        value.material = node->material;
+        value.light = node->light;
+        value.rotation_baseline = node->rotation_baseline;
+        memcpy(value.acoustic_coefficients,node->acoustic_coefficients,sizeof(value.acoustic_coefficients));
+        value.integer_key = node->integer_key;
+        value.motion_loa = node->motion_loa;
+        value.sequence_index = node->sequence_index;
+        value.acoustic_enabled = node->acoustic_enabled;
+        value.acoustic_edited = node->acoustic_edited;
+        value.material_initialized = node->material_initialized;
+        value.light_initialized = node->light_initialized;
+        value.visible = node->visible;
+        value.toggle = node->toggle;
+        value.sequence_emitted = node->sequence_emitted;
+        value.has_motion_loa = node->has_motion_loa;
+        x3d_state_append(&data,&size,&capacity,&value,sizeof(value),&failed);
+        const sulfur_embed_value *script = NULL;
+        size_t encoded = 0;
+        unsigned char *bytes = NULL;
+        if (node->script_state_pending) script = &node->script_state;
+        else if (node->script != NULL && x3d_script_get_state(node->script,&script) != SULFUR_STATUS_SUCCESS) script = NULL;
+        if (script != NULL && sulfur_embed_value_encode(script,NULL,0,&encoded) == SULFUR_STATUS_SUCCESS &&
+            (bytes = malloc(encoded != 0 ? encoded : 1)) != NULL &&
+            sulfur_embed_value_encode(script,bytes,encoded,&encoded) == SULFUR_STATUS_SUCCESS) {
+        } else {
+            if (script != NULL && status == SULFUR_STATUS_SUCCESS)
+                status = sulfur_scene_state_add_unsupported(state,"X3D: script field values that cannot be encoded");
+            encoded = 0;
+        }
+        const uint64_t length = encoded;
+        x3d_state_append(&data,&size,&capacity,&length,sizeof(length),&failed);
+        x3d_state_append(&data,&size,&capacity,bytes,encoded,&failed);
+        free(bytes);
+        if (status == SULFUR_STATUS_SUCCESS && (node->text_edited || node->sequence_edited[0] || node->sequence_edited[1]))
+            status = sulfur_scene_state_add_unsupported(state,"X3D: edited text and sequencer keys");
+        if (status == SULFUR_STATUS_SUCCESS && (node->edited_points.count != 0 || node->edited_indices.count != 0 ||
+            node->displacements != NULL))
+            status = sulfur_scene_state_add_unsupported(state,"X3D: edited geometry coordinates and displacers");
+        if (status == SULFUR_STATUS_SUCCESS && node->edited_motion != NULL)
+            status = sulfur_scene_state_add_unsupported(state,"X3D: edited HAnim motions");
+    }
+    x3d_state_append(&data,&size,&capacity,runtime->motions,runtime->model->motion_count*sizeof(*runtime->motions),&failed);
+    for (uint32_t i = 0; i < runtime->inline_count && status == SULFUR_STATUS_SUCCESS; ++i) {
+        if (runtime->nodes[runtime->inline_nodes[i]].inline_state->mounted != NULL)
+            status = sulfur_scene_state_add_unsupported(state,"X3D: loaded Inline scene runtime state");
+    }
+    if (status == SULFUR_STATUS_SUCCESS)
+        status = failed ? SULFUR_STATUS_ALLOCATION_FAILED : sulfur_scene_state_set_section(state,
+            SULFUR_SCENE_STATE_TAG('X','3','D','R'),X3D_RUNTIME_STATE_VERSION,data,size);
+    free(data);
+    return status;
+}
+
+sulfur_status x3d_internal_runtime_restore_state(sulfur_x3d_runtime *runtime,const sulfur_scene_state *state)
+{
+    const void *section;
+    size_t size;
+    uint32_t version;
+    if (runtime == NULL || state == NULL || runtime->stepping) return SULFUR_STATUS_INVALID_ARGUMENT;
+    if (sulfur_scene_state_get_section(state,SULFUR_SCENE_STATE_TAG('X','3','D','R'),&version,&section,&size) !=
+        SULFUR_STATUS_SUCCESS) return SULFUR_STATUS_INVALID_ARGUMENT;
+    if (version != X3D_RUNTIME_STATE_VERSION) return SULFUR_STATUS_UNSUPPORTED;
+    const unsigned char *bytes = section;
+    const size_t header = sizeof(uint64_t)+sizeof(double)+1;
+    uint64_t signature;
+    if (size < header) return SULFUR_STATUS_INVALID_ARGUMENT;
+    memcpy(&signature,bytes,sizeof(signature));
+    if (signature != x3d_state_signature(runtime)) return SULFUR_STATUS_INVALID_ARGUMENT;
+    size_t offset = header;
+    for (uint32_t i = 0; i < runtime->model->node_count; ++i) {
+        uint64_t length;
+        if (size-offset < sizeof(struct x3d_node_snapshot)+sizeof(length)) return SULFUR_STATUS_INVALID_ARGUMENT;
+        offset += sizeof(struct x3d_node_snapshot);
+        memcpy(&length,bytes+offset,sizeof(length));
+        offset += sizeof(length);
+        if (length > size-offset) return SULFUR_STATUS_INVALID_ARGUMENT;
+        sulfur_embed_value script = {0};
+        if (length != 0) {
+            if (sulfur_embed_value_decode(bytes+offset,length,&script) != SULFUR_STATUS_SUCCESS ||
+                script.kind != SULFUR_EMBED_ARRAY) {
+                sulfur_embed_value_release(&script);
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            }
+            sulfur_embed_value_release(&script);
+        }
+        offset += length;
+    }
+    if (size-offset != runtime->model->motion_count*sizeof(*runtime->motions)) return SULFUR_STATUS_INVALID_ARGUMENT;
+    memcpy(&runtime->time,bytes+sizeof(uint64_t),sizeof(runtime->time));
+    runtime->initialized = bytes[sizeof(uint64_t)+sizeof(double)] != 0;
+    offset = header;
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    for (uint32_t i = 0; i < runtime->model->node_count; ++i) {
+        struct x3d_runtime_node *node = &runtime->nodes[i];
+        struct x3d_node_snapshot value;
+        uint64_t length;
+        memcpy(&value,bytes+offset,sizeof(value));
+        offset += sizeof(value);
+        memcpy(&length,bytes+offset,sizeof(length));
+        offset += sizeof(length);
+        node->transform = value.transform;
+        node->texture = value.texture;
+        node->navigation = value.navigation;
+        node->fog = value.fog;
+        sulfur_mesh_material_copy_references(&value.material,&node->material);
+        node->material = value.material;
+        value.light.name = node->light.name;
+        node->light = value.light;
+        node->rotation_baseline = value.rotation_baseline;
+        memcpy(node->acoustic_coefficients,value.acoustic_coefficients,sizeof(value.acoustic_coefficients));
+        node->integer_key = value.integer_key;
+        node->motion_loa = value.motion_loa;
+        node->sequence_index = (size_t)value.sequence_index;
+        node->acoustic_enabled = value.acoustic_enabled;
+        node->acoustic_edited = value.acoustic_edited;
+        node->material_initialized = value.material_initialized;
+        node->light_initialized = value.light_initialized;
+        node->visible = value.visible;
+        node->toggle = value.toggle;
+        node->sequence_emitted = value.sequence_emitted;
+        node->has_motion_loa = value.has_motion_loa;
+        if (length != 0 && status == SULFUR_STATUS_SUCCESS) {
+            sulfur_embed_value decoded = {0};
+            status = sulfur_embed_value_decode(bytes+offset,length,&decoded);
+            if (status == SULFUR_STATUS_SUCCESS && node->script != NULL) {
+                status = x3d_script_set_state(node->script,&decoded);
+                sulfur_embed_value_release(&decoded);
+            } else if (status == SULFUR_STATUS_SUCCESS) {
+                sulfur_embed_value_release(&node->script_state);
+                node->script_state = decoded;
+                node->script_state_pending = true;
+            }
+        }
+        offset += length;
+    }
+    memcpy(runtime->motions,bytes+offset,runtime->model->motion_count*sizeof(*runtime->motions));
     return status;
 }

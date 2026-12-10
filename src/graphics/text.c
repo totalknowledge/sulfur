@@ -1,6 +1,8 @@
 #include "graphics_internal.h"
 #include "text/font_internal.h"
 
+#include <sulfur/math/convolution.h>
+
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -418,3 +420,129 @@ sulfur_status sulfur_graphics_draw_font_text(
     return status;
 }
 
+
+static sulfur_status text_shadow_pass(sulfur_graphics_context *context, uint32_t width, uint32_t height,
+    const sulfur_graphics_filter_desc *filter, sulfur_graphics_texture **texture)
+{
+    sulfur_graphics_target *pass = NULL;
+    sulfur_status status = sulfur_graphics_offscreen_target_create(context, width, height, &pass);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_begin(pass, width, height, 1U);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_graphics_set_orthographic(pass, 0.0f, (float)width, 0.0f, (float)height);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                status = sulfur_graphics_apply_filter(pass, filter);
+            }
+            const sulfur_status ended = sulfur_graphics_end(pass);
+            status = status == SULFUR_STATUS_SUCCESS ? ended : status;
+        }
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_target_take_texture(pass, texture);
+    }
+    sulfur_graphics_target_destroy(pass);
+    return status;
+}
+
+sulfur_status sulfur_graphics_draw_text_shadow(sulfur_graphics_target *target, sulfur_graphics_font *font,
+    const char *utf8, float x, float baseline, float size, float max_width,
+    sulfur_graphics_text_alignment alignment, const sulfur_graphics_text_shadow *shadow)
+{
+    if (target == NULL || !target->frame_active || utf8 == NULL || shadow == NULL ||
+        !isfinite(shadow->offset_x) || !isfinite(shadow->offset_y) || !isfinite(shadow->blur) || shadow->blur < 0.0f ||
+        !isfinite(size) || size <= 0.0f || !isfinite(max_width) || max_width < 0.0f ||
+        !(shadow->color.alpha >= 0.0f && shadow->color.alpha <= 1.0f) ||
+        (font == NULL && alignment != SULFUR_GRAPHICS_TEXT_LEFT)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (shadow->color.alpha == 0.0f || utf8[0] == '\0') {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    const float shadow_x = x + shadow->offset_x, shadow_baseline = baseline + shadow->offset_y;
+    if (shadow->blur == 0.0f) {
+        return font == NULL ? sulfur_graphics_draw_text(target, utf8, shadow_x, shadow_baseline, size, max_width,
+            shadow->color) : sulfur_graphics_draw_font_text(target, font, utf8, shadow_x, shadow_baseline, size,
+            max_width, alignment, shadow->color);
+    }
+    sulfur_graphics_context *context = target->context;
+    sulfur_graphics_font *layout_font = font;
+    sulfur_status status = layout_font != NULL ? SULFUR_STATUS_SUCCESS :
+        sulfur_graphics_get_default_font(context, &layout_font);
+    sulfur_graphics_font_metrics metrics;
+    float width = 0.0f;
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_font_get_metrics(layout_font, size, &metrics);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_font_measure(layout_font, utf8, size, &width);
+    }
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    const float fraction = alignment == SULFUR_GRAPHICS_TEXT_LEFT ? 0.0f :
+        alignment == SULFUR_GRAPHICS_TEXT_CENTER ? 0.5f : 1.0f;
+    const float extent = max_width > 0.0f ? fminf(width, max_width) : width;
+    const float margin = shadow->blur * 1.5f + 1.0f;
+    const float left = (max_width > 0.0f ? shadow_x : shadow_x - width * fraction) - margin;
+    const float top = shadow_baseline - fabsf(metrics.ascent) - margin;
+    const float box_width = (max_width > 0.0f ? max_width : extent) + 2.0f * margin;
+    const float box_height = fabsf(metrics.ascent) + fabsf(metrics.descent) + 2.0f * margin;
+    const float pixel_scale = hypotf(target->mapping.m[0], target->mapping.m[4]) *
+        (float)(target->scale != 0U ? target->scale : 1U);
+    const float sigma = shadow->blur * 0.5f * pixel_scale;
+    const uint32_t radius = (uint32_t)ceilf(sigma * 3.0f);
+    const float pixel_width = ceilf(box_width * pixel_scale), pixel_height = ceilf(box_height * pixel_scale);
+    if (!isfinite(pixel_width) || !isfinite(pixel_height) || pixel_width < 1.0f || pixel_height < 1.0f ||
+        pixel_width > 16384.0f || pixel_height > 16384.0f || radius > 256U) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    const uint32_t texture_width = (uint32_t)pixel_width, texture_height = (uint32_t)pixel_height;
+    sulfur_graphics_target *layer = NULL;
+    status = sulfur_graphics_offscreen_target_create(context, texture_width, texture_height, &layer);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_begin(layer, texture_width, texture_height, 1U);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_graphics_clear(layer, (sulfur_graphics_color){0.0f, 0.0f, 0.0f, 0.0f});
+            if (status == SULFUR_STATUS_SUCCESS) {
+                status = sulfur_graphics_set_orthographic(layer, left, left + box_width, top, top + box_height);
+            }
+            if (status == SULFUR_STATUS_SUCCESS) {
+                status = font == NULL ? sulfur_graphics_draw_text(layer, utf8, shadow_x, shadow_baseline, size,
+                    max_width, shadow->color) : sulfur_graphics_draw_font_text(layer, font, utf8, shadow_x,
+                    shadow_baseline, size, max_width, alignment, shadow->color);
+            }
+            const sulfur_status ended = sulfur_graphics_end(layer);
+            status = status == SULFUR_STATUS_SUCCESS ? ended : status;
+        }
+    }
+    sulfur_graphics_texture *sharp = NULL, *horizontal = NULL, *blurred = NULL;
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_target_take_texture(layer, &sharp);
+    }
+    sulfur_graphics_target_destroy(layer);
+    float weights[513] = {1.0f};
+    if (status == SULFUR_STATUS_SUCCESS && radius != 0U) {
+        status = sulfur_gaussian_kernel_f32(radius, sigma, weights);
+    }
+    sulfur_graphics_filter_desc filter = {
+        .op = SULFUR_GRAPHICS_FILTER_GAUSSIAN_BLUR_H, .in1 = sharp, .sampler_filter = SULFUR_GRAPHICS_FILTER_LINEAR,
+        .subregion = {0.0f, 0.0f, pixel_width, pixel_height}, .scalar_params = {(float)radius, 0.0f, 0.0f, 0.0f},
+        .params = weights, .param_count = 2U * (size_t)radius + 1U,
+    };
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = text_shadow_pass(context, texture_width, texture_height, &filter, &horizontal);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        filter.op = SULFUR_GRAPHICS_FILTER_GAUSSIAN_BLUR_V;
+        filter.in1 = horizontal;
+        status = text_shadow_pass(context, texture_width, texture_height, &filter, &blurred);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_draw_masked(target, left, top, box_width, box_height, blurred,
+            SULFUR_GRAPHICS_FILTER_LINEAR, NULL, SULFUR_GRAPHICS_FILTER_LINEAR, SULFUR_GRAPHICS_MASK_ALPHA, 1.0f);
+    }
+    sulfur_graphics_texture_release(sharp);
+    sulfur_graphics_texture_release(horizontal);
+    sulfur_graphics_texture_release(blurred);
+    return status;
+}

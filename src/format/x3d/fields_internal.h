@@ -81,6 +81,8 @@ typedef struct sulfur_x3d_scene_document_api {
     void (*runtime_services)(const sulfur_x3d_runtime *runtime, double sample_period,
         sulfur_scene_document_runtime_state *state);
     bool (*runtime_evaluated_at)(const sulfur_x3d_runtime *runtime, double time);
+    sulfur_status (*runtime_capture_state)(const sulfur_x3d_runtime *runtime, sulfur_scene_state *state);
+    sulfur_status (*runtime_restore_state)(sulfur_x3d_runtime *runtime, const sulfur_scene_state *state);
 } sulfur_x3d_scene_document_api;
 
 const sulfur_x3d_scene_document_api *sulfur_x3d_scene_document_adapter(void);

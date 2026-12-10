@@ -643,6 +643,8 @@ struct x3d_runtime_node {
     char *script_urls;
     size_t script_url_count, script_url_bytes, script_source_bytes, script_next_bytes;
     bool script_replaced, script_job_ready, script_reload_ready, script_loading_enabled, script_deferred_url;
+    sulfur_embed_value script_state;
+    bool script_state_pending;
 };
 
 struct x3d_runtime_route {
@@ -1059,6 +1061,8 @@ sulfur_status x3d_internal_create_runtime(const sulfur_x3d *model,sulfur_scene_i
 sulfur_status x3d_internal_advance_runtime_timers(sulfur_x3d_runtime *runtime,double time);
 sulfur_status x3d_internal_refresh_runtime_tree(sulfur_x3d_runtime *runtime,double time);
 bool x3d_internal_runtime_evaluated_at(const sulfur_x3d_runtime *runtime,double time);
+sulfur_status x3d_internal_runtime_capture_state(const sulfur_x3d_runtime *runtime,sulfur_scene_state *state);
+sulfur_status x3d_internal_runtime_restore_state(sulfur_x3d_runtime *runtime,const sulfur_scene_state *state);
 void x3d_internal_runtime_services(const sulfur_x3d_runtime *runtime,double sample_period,
     sulfur_scene_document_runtime_state *state);
 

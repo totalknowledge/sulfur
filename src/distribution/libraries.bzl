@@ -59,7 +59,7 @@ SDK_LIBRARIES = {
     "image": {
         "owners": [":sulfur_image"],
         "requires": ["core"],
-        "linkopts": [],
+        "linkopts": ["-lm"],
         "symbol": "sulfur_image_create",
     },
     "format-image": {

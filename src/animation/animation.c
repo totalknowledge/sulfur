@@ -3340,3 +3340,75 @@ sulfur_status sulfur_animation_sample_surface(const sulfur_nurbs_surface *surfac
     const sulfur_vec2d clamped = {fmax(lower.x, fmin(upper.x, parameter.x)), fmax(lower.y, fmin(upper.y, parameter.y))};
     return sulfur_nurbs_surface_evaluate_f64(surface, clamped, result);
 }
+
+enum { TIME_SENSOR_STATE_VERSION = 1 };
+
+struct time_sensor_snapshot {
+    struct time_sensor sensor;
+    double workspace_time;
+};
+
+sulfur_status sulfur_time_sensors_capture_state(const sulfur_scene_instance *instance, sulfur_scene_state *state)
+{
+    if (instance == NULL || state == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    const struct time_workspace *workspace = sulfur_scene_get_time_workspace(instance);
+    const uint32_t count = workspace != NULL ? workspace->count : 0U;
+    const size_t size = sizeof(uint32_t) * 2U + sizeof(double) + (size_t)count * sizeof(struct time_sensor);
+    unsigned char *data = calloc(1U, size);
+    if (data == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    const uint32_t header[2] = {count, (uint32_t)sizeof(struct time_sensor)};
+    memcpy(data, header, sizeof(header));
+    if (workspace != NULL) {
+        memcpy(data + sizeof(header), &workspace->time, sizeof(workspace->time));
+        for (uint32_t i = 0U; i < count; ++i) {
+            struct time_sensor sensor = workspace->sensors[i];
+            sensor.state.name = NULL;
+            sensor.state.description = NULL;
+            memcpy(data + sizeof(header) + sizeof(double) + (size_t)i * sizeof(sensor), &sensor, sizeof(sensor));
+        }
+    }
+    const sulfur_status status = sulfur_scene_state_set_section(state, SULFUR_SCENE_STATE_TAG('T','I','M','E'),
+        TIME_SENSOR_STATE_VERSION, data, size);
+    free(data);
+    return status;
+}
+
+sulfur_status sulfur_time_sensors_restore_state(sulfur_scene_instance *instance, const sulfur_scene_state *state)
+{
+    const void *data;
+    size_t size;
+    uint32_t version;
+    if (instance == NULL || state == NULL ||
+        sulfur_scene_state_get_section(state, SULFUR_SCENE_STATE_TAG('T','I','M','E'), &version, &data, &size) !=
+        SULFUR_STATUS_SUCCESS || size < sizeof(uint32_t) * 2U + sizeof(double)) return SULFUR_STATUS_INVALID_ARGUMENT;
+    if (version != TIME_SENSOR_STATE_VERSION) return SULFUR_STATUS_UNSUPPORTED;
+    uint32_t header[2];
+    memcpy(header, data, sizeof(header));
+    uint32_t count = 0U;
+    sulfur_status status = header[0] != 0U ? sulfur_time_sensors_prepare(instance, &count) : SULFUR_STATUS_SUCCESS;
+    struct time_workspace *workspace = sulfur_scene_get_time_workspace(instance);
+    if (status == SULFUR_STATUS_SUCCESS && header[0] != 0U && workspace != NULL) count = workspace->count;
+    if (status != SULFUR_STATUS_SUCCESS || header[0] != count || header[1] != sizeof(struct time_sensor) ||
+        size != sizeof(header) + sizeof(double) + (size_t)count * sizeof(struct time_sensor)) {
+        return status != SULFUR_STATUS_SUCCESS ? status : SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const unsigned char *bytes = (const unsigned char *)data + sizeof(header) + sizeof(double);
+    for (uint32_t i = 0U; i < count; ++i) {
+        struct time_sensor sensor;
+        memcpy(&sensor, bytes + (size_t)i * sizeof(sensor), sizeof(sensor));
+        if (sensor.definition != workspace->sensors[i].definition ||
+            sensor.state.occurrence != workspace->sensors[i].state.occurrence) return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (workspace == NULL) return SULFUR_STATUS_SUCCESS;
+    memcpy(&workspace->time, (const unsigned char *)data + sizeof(header), sizeof(workspace->time));
+    for (uint32_t i = 0U; i < count; ++i) {
+        struct time_sensor sensor;
+        memcpy(&sensor, bytes + (size_t)i * sizeof(sensor), sizeof(sensor));
+        sensor.state.name = workspace->sensors[i].state.name;
+        sensor.state.description = workspace->sensors[i].state.description;
+        workspace->sensors[i] = sensor;
+    }
+    workspace->initialized = true;
+    workspace->processing = false;
+    return SULFUR_STATUS_SUCCESS;
+}

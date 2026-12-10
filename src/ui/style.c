@@ -38,6 +38,7 @@ static void apply(sulfur_ui_style_values *base,
     }
     if (fields & SULFUR_UI_STYLE_FOCUS_WIDTH) base->focus_width = values->focus_width;
     if (fields & SULFUR_UI_STYLE_FONT) base->font = values->font;
+    if (fields & SULFUR_UI_STYLE_TEXT_SHADOW) base->text_shadow = values->text_shadow;
 }
 
 static sulfur_graphics_color color(float red, float green, float blue, float alpha)
@@ -138,7 +139,7 @@ sulfur_status sulfur_ui_style_set(sulfur_ui_control *control,
         SULFUR_UI_STYLE_RADIUS | SULFUR_UI_STYLE_OPACITY |
         SULFUR_UI_STYLE_FONT_SIZE | SULFUR_UI_STYLE_PADDING |
         SULFUR_UI_STYLE_GAP | SULFUR_UI_STYLE_MIN_SIZE |
-        SULFUR_UI_STYLE_FOCUS_WIDTH | SULFUR_UI_STYLE_FONT;
+        SULFUR_UI_STYLE_FOCUS_WIDTH | SULFUR_UI_STYLE_FONT | SULFUR_UI_STYLE_TEXT_SHADOW;
     for (size_t i = 0U; i < SULFUR_UI_VISUAL_STATE_COUNT; ++i) {
         const sulfur_ui_style_override *override = &style->states[i];
         uint32_t fields = override->fields;
@@ -160,7 +161,14 @@ sulfur_status sulfur_ui_style_set(sulfur_ui_control *control,
                 (!isfinite(values->min_width) || !isfinite(values->min_height) ||
                  values->min_width < 0.0 || values->min_height < 0.0)) ||
             ((fields & SULFUR_UI_STYLE_FOCUS_WIDTH) &&
-                (!isfinite(values->focus_width) || values->focus_width < 0.0))) {
+                (!isfinite(values->focus_width) || values->focus_width < 0.0)) ||
+            ((fields & SULFUR_UI_STYLE_TEXT_SHADOW) &&
+                (!isfinite(values->text_shadow.offset_x) || !isfinite(values->text_shadow.offset_y) ||
+                 !isfinite(values->text_shadow.blur) || values->text_shadow.blur < 0.0f ||
+                 !(values->text_shadow.color.red >= 0.0f && values->text_shadow.color.red <= 1.0f) ||
+                 !(values->text_shadow.color.green >= 0.0f && values->text_shadow.color.green <= 1.0f) ||
+                 !(values->text_shadow.color.blue >= 0.0f && values->text_shadow.color.blue <= 1.0f) ||
+                 !(values->text_shadow.color.alpha >= 0.0f && values->text_shadow.color.alpha <= 1.0f)))) {
             return SULFUR_STATUS_INVALID_ARGUMENT;
         }
         const sulfur_graphics_color colors[] = {
