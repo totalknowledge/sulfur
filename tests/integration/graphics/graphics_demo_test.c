@@ -393,7 +393,7 @@ static int visual_suite(int argc, char **argv, const char *runfiles)
             "procedural_forest", "shared_buildings", "shared_animation",
             "dimensions", "panes", "buffered_panes", "hybrid", "virtual_pane",
             "text", "sprite_geometry", "textures", "coordinates", "geometry", "spatial", "polygons",
-            "balls", "window", "vulkan_interop", "physics_3d", "shader_resources", "particles",
+            "balls", "window", "vulkan_interop", "physics_3d", "shader_resources", "particles", "post_processing",
         };
         const bool images = strcmp(argv[i], "examples/graphics/images") == 0;
         const bool geometry = strcmp(argv[i], "examples/graphics/geometry") == 0;

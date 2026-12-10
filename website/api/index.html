@@ -220,6 +220,26 @@ void sulfur_mesh_destroy(sulfur_mesh *mesh);
 
 sulfur_status sulfur_animation_playback_advance(const sulfur_animation_clip *clip,
     double elapsed, sulfur_animation_playback *playback);</code></pre>
+        <h3>Capture and restore runtime state</h3>
+        <p>Capture a running scene into a versioned <code>sulfur_scene_state</code> and restore it into a runtime or instance created from the same document. The application decides when to capture and where to store the serialized bytes.</p>
+        <pre class="codehilite"><code>sulfur_status <span id="sulfur_scene_state_create">sulfur_scene_state_create</span>(sulfur_scene_state **state);
+sulfur_status <span id="sulfur_scene_document_runtime_capture_state">sulfur_scene_document_runtime_capture_state</span>(
+    const sulfur_scene_document_runtime *runtime, sulfur_scene_state *state);
+sulfur_status <span id="sulfur_scene_document_runtime_restore_state">sulfur_scene_document_runtime_restore_state</span>(
+    sulfur_scene_document_runtime *runtime, const sulfur_scene_state *state);
+sulfur_status <span id="sulfur_scene_instance_capture_state">sulfur_scene_instance_capture_state</span>(
+    const sulfur_scene_instance *instance, sulfur_scene_state *state);
+sulfur_status <span id="sulfur_scene_instance_restore_state">sulfur_scene_instance_restore_state</span>(
+    sulfur_scene_instance *instance, const sulfur_scene_state *state);
+sulfur_status <span id="sulfur_scene_state_serialize">sulfur_scene_state_serialize</span>(sulfur_scene_state *state,
+    const void **data, size_t *size);
+sulfur_status <span id="sulfur_scene_state_deserialize">sulfur_scene_state_deserialize</span>(const void *data, size_t size,
+    sulfur_scene_state **state);
+size_t sulfur_scene_state_unsupported_count(const sulfur_scene_state *state);
+const char *sulfur_scene_state_unsupported(const sulfur_scene_state *state, size_t index);
+void sulfur_scene_state_destroy(sulfur_scene_state *state);</code></pre>
+        <p>A document runtime captures its clock, animation playback, weights and paused state, time sensors, runtime-modified fields, switches and visibility, bindables and the active viewpoint, and the format adapter's own state, including script variables. Restoring does not restart animations, replay consumed events or run script initialization. Incompatible state is rejected before anything changes. State that cannot be captured is listed by <code>sulfur_scene_state_unsupported</code>. Serialized bytes stay owned by the state until it changes or is destroyed.</p>
+
         <p><a href="../technical-reference.html#format-independent-scene-documents">Scene diagnostics and runtime</a> · <a href="../gltf-phase1-api.html">glTF inspection</a> · <a href="../gltf-phase3-api.html">glTF materials</a></p>
         <details>
           <summary>Public Scene, Mesh, and Animation headers</summary>
@@ -264,6 +284,15 @@ sulfur_status sulfur_graphics_end(sulfur_graphics_target *target);
 sulfur_status sulfur_graphics_target_wait(sulfur_graphics_target *target);
 void sulfur_graphics_target_destroy(sulfur_graphics_target *target);</code></pre>
         <p>Match each successful begin with an end. Before releasing resources used by a target, finish pending work and release retained frame references. Keep the Scene instance alive until its renderer is destroyed.</p>
+
+        <h3>Post-process a target</h3>
+        <p>Enable screen-space ambient occlusion, bloom and color adjustment with an optional grading LUT on any window, pane or offscreen target, or pass the same description in <code>sulfur_graphics_scene_draw</code>.</p>
+        <pre class="codehilite"><code>sulfur_post_process <span id="sulfur_post_process_default">sulfur_post_process_default</span>(void);
+sulfur_status <span id="sulfur_graphics_target_set_post_process">sulfur_graphics_target_set_post_process</span>(sulfur_graphics_target *target,
+    const sulfur_post_process *post, sulfur_graphics_texture *grading_lut);
+sulfur_status <span id="sulfur_graphics_target_get_post_process">sulfur_graphics_target_get_post_process</span>(const sulfur_graphics_target *target,
+    sulfur_post_process *post, sulfur_graphics_texture **grading_lut);</code></pre>
+        <p>Effects apply in this order: ambient occlusion, bloom, tone mapping, then contrast, saturation, brightness and tint, then the LUT. A LUT is an RGBA texture strip N&times;N wide and N high, with N from 2 to 256. The target holds a reference to it, so destroying the LUT while it is set returns <code>SULFUR_STATUS_RESOURCE_BUSY</code>.</p>
 
         <h3>Load and measure fonts</h3>
         <p>Include <code>&lt;sulfur/text.h&gt;</code> and link <code>sulfur-scene</code> for font data and metrics.</p>
@@ -448,6 +477,18 @@ sulfur_status <span id="sulfur_embed_context_open">sulfur_embed_context_open</sp
     sulfur_embed_context **context, sulfur_embed_diagnostic *diagnostic);
 sulfur_status sulfur_embed_context_destroy(sulfur_embed_context *context);</code></pre>
         <p>Use <code>sulfur_embed_context_open</code> to register host bindings before execution. Ordinary context operations run on its owner thread. An execution error can return a context for diagnostics. Release runtime-owned values and destroy any returned context. Use host execution policies and workers for restricted execution.</p>
+        <h3>Capture and restore script state</h3>
+        <p>Capture a script's variables as portable data without registering them. Pass <code>NULL</code> names to capture automatically, or list the variables to capture.</p>
+        <pre class="codehilite"><code>sulfur_status <span id="sulfur_embed_state_capture">sulfur_embed_state_capture</span>(sulfur_embed_context *context,
+    const char *const *names, size_t count, sulfur_embed_value *state,
+    sulfur_embed_state_report *report);
+sulfur_status <span id="sulfur_embed_state_restore">sulfur_embed_state_restore</span>(sulfur_embed_context *context,
+    const sulfur_embed_value *state, sulfur_embed_state_report *report);
+sulfur_status sulfur_embed_state_encode(const sulfur_embed_value *state, void *data,
+    size_t capacity, size_t *size);
+sulfur_status sulfur_embed_state_decode(const void *data, size_t size, sulfur_embed_value *state);</code></pre>
+        <p>Automatic capture includes the script's own global variables that hold numbers, strings, booleans, arrays, lists, maps, dictionaries, plain objects and buffers. It leaves out host bindings, modules, functions and classes. For other state, such as class instances or closures, define <code>sulfur_capture_state()</code> in the script to return plain data and <code>sulfur_restore_state(value)</code> to rebuild it. Restore calls the hook after writing the variables. The report counts variables that could not be captured or restored. Release a captured state with <code>sulfur_embed_value_release</code>. Interpreter environments and execution stacks are never captured.</p>
+
         <p><a href="../technical-reference.html#embedded-languages">Language companions</a> · <a href="../technical-reference.html#execution-policy-and-linux-workers">Execution policies and workers</a></p>
         <details>
           <summary>Public Embed and worker headers</summary>

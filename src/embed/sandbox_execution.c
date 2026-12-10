@@ -309,6 +309,7 @@ sulfur_status sulfur_embed_sandbox_submit_request(sulfur_sandbox *sandbox, const
         fields[2] = (sulfur_embed_value){.kind = SULFUR_EMBED_U64, .as.u64 = request->as.tasks.limit};
         break;
     case SULFUR_EMBED_COLLECT:
+    case SULFUR_EMBED_LIST_VARIABLES:
         break;
     default:
         return SULFUR_STATUS_UNSUPPORTED;

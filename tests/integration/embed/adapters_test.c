@@ -312,6 +312,42 @@ static void test_language(const sulfur_embed_adapter *adapter, bool python)
     sulfur_embed_value_release(&decoded);
     sulfur_embed_value_release(&saved);
 
+    expect(context, evaluate(context, python ?
+        "config = {'depth': 2, 'tags': ['a', 'b']}\n"
+        "class Box:\n    def __init__(self, v):\n        self.v = v\n"
+        "box = Box(3)\n"
+        "def sulfur_capture_state():\n    return {'box': box.v}\n"
+        "def sulfur_restore_state(saved):\n    global box\n    box = Box(saved['box'])\n" :
+        "var config = {depth: 2, tags: ['a', 'b']};"
+        "class Box { constructor(v) { this.v = v; } }"
+        "var box = new Box(3);"
+        "function sulfur_capture_state() { return {box: box.v}; }"
+        "function sulfur_restore_state(saved) { box = new Box(saved.box); }", false, NULL));
+    expect(context, sulfur_embed_state_capture(context, NULL, 0U, &saved, &report));
+    assert_int_equal(saved.kind, SULFUR_EMBED_MAP);
+    bool found_config = false, found_hook = false, found_score = false;
+    for (size_t i = 0; i < saved.as.map.count; ++i) {
+        const sulfur_embed_pair *pair = &saved.as.map.items[i];
+        found_config |= pair->key_size == 6U && memcmp(pair->key, "config", 6U) == 0 &&
+            pair->value.kind == SULFUR_EMBED_MAP;
+        found_score |= pair->key_size == 5U && memcmp(pair->key, "score", 5U) == 0;
+        found_hook |= pair->key_size == 20U && memcmp(pair->key, "sulfur_capture_state", 20U) == 0;
+        assert_false(pair->key_size == 4U && memcmp(pair->key, "host", 4U) == 0);
+        assert_false(pair->key_size == 1U && pair->key[0] == 'f');
+        assert_false(pair->key_size == 3U && memcmp(pair->key, "box", 3U) == 0);
+    }
+    assert_true(found_config && found_score && found_hook);
+    assert_true(report.unsupported >= 1U);
+    expect(context, evaluate(context, python ? "score = 1\nconfig = None\nbox = Box(0)\n" :
+        "score = 1; config = null; box = new Box(0);", false, NULL));
+    expect(context, sulfur_embed_state_restore(context, &saved, &report));
+    assert_int_equal(report.unsupported, 0U);
+    expect(context, evaluate(context, python ? "score + config['depth'] + box.v + len(config['tags'])" :
+        "score + config.depth + box.v + config.tags.length", true, &value));
+    assert_true((value.kind == SULFUR_EMBED_F64 ? value.as.f64 : (double)value.as.i64) == 12.0);
+    sulfur_embed_value_release(&value);
+    sulfur_embed_value_release(&saved);
+
     thrd_t worker;
     assert_int_equal(thrd_create(&worker, request_interrupt, &test), thrd_success);
     assert_int_equal(evaluate(context, python ? "signal()\nwhile True:\n    pass\n" :

@@ -237,8 +237,11 @@ static const char counting_scene[] =
     "<field name='count' type='SFInt32' accessType='initializeOnly' value='0'/>"
     "<field name='fraction' type='SFFloat' accessType='inputOnly'/>"
     "<field name='position' type='SFVec3f' accessType='outputOnly'/>"
-    "<![CDATA[function initialize(){Browser.println('init');}"
-    "function fraction(v){count=count+1;position=[count,0,0];}]]>"
+    "<![CDATA[var history=[];class Tally{constructor(n){this.n=n;}}var tally=new Tally(0);"
+    "function sulfur_capture_state(){return {tally:tally.n};}"
+    "function sulfur_restore_state(saved){tally=new Tally(saved.tally);}"
+    "function initialize(){Browser.println('init');}"
+    "function fraction(v){count=count+1;history.push(count);tally.n+=2;position=[count,history.length,tally.n];}]]>"
     "</Script>"
     "<ROUTE fromNode='Clock' fromField='fraction_changed' toNode='Counter' toField='fraction'/>"
     "<ROUTE fromNode='Counter' fromField='position' toNode='Target' toField='set_translation'/>"
@@ -261,11 +264,16 @@ static void document_drain(sulfur_scene_document_runtime *runtime, double time)
     assert_false(sulfur_x3d_runtime_scripts_pending(x3d));
 }
 
-static double translation_x(sulfur_scene_instance *instance, uint32_t occurrence)
+static double translation(sulfur_scene_instance *instance, uint32_t occurrence, unsigned axis)
 {
     sulfur_mat4d world;
     assert_int_equal(sulfur_scene_instance_get_world_f64(instance, occurrence, &world, NULL), SULFUR_STATUS_SUCCESS);
-    return world.m[3];
+    return world.m[3 + 4 * axis];
+}
+
+static double translation_x(sulfur_scene_instance *instance, uint32_t occurrence)
+{
+    return translation(instance, occurrence, 0);
 }
 
 static void test_runtime_state_restore(void **unused)
@@ -319,10 +327,8 @@ static void test_runtime_state_restore(void **unused)
     sulfur_scene_state *state, *loaded;
     assert_int_equal(sulfur_scene_state_create(&state), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_scene_document_runtime_capture_state(runtime, state), SULFUR_STATUS_SUCCESS);
-    for (size_t i = 0; i < sulfur_scene_state_unsupported_count(state); ++i) {
-        print_error("unsupported: %s\n", sulfur_scene_state_unsupported(state, i));
-    }
-    assert_int_equal(sulfur_scene_state_unsupported_count(state), 0);
+    assert_int_equal(sulfur_scene_state_unsupported_count(state), 1);
+    assert_non_null(strstr(sulfur_scene_state_unsupported(state, 0), "variable tally"));
     const void *bytes;
     size_t size;
     assert_int_equal(sulfur_scene_state_serialize(state, &bytes, &size), SULFUR_STATUS_SUCCESS);
@@ -341,6 +347,8 @@ static void test_runtime_state_restore(void **unused)
     document_drain(runtime, 2.0 + 1.0 / 16);
     assert_true(translation_x(restored_instance, occurrence) == counted + 1);
     assert_true(translation_x(instance, occurrence) == counted + 1);
+    assert_true(translation(restored_instance, occurrence, 1) == counted + 1);
+    assert_true(translation(restored_instance, occurrence, 2) == 2 * (counted + 1));
 
     sulfur_scene_state_destroy(loaded);
     sulfur_scene_state_destroy(state);

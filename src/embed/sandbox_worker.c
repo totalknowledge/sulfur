@@ -368,6 +368,7 @@ static sulfur_status execute(script_worker *state, const sulfur_embed_value *inp
         return status;
     }
     case SULFUR_EMBED_COLLECT:
+    case SULFUR_EMBED_LIST_VARIABLES:
         break;
     default:
         return SULFUR_STATUS_UNSUPPORTED;

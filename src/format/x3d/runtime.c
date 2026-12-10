@@ -945,6 +945,18 @@ sulfur_status x3d_internal_runtime_capture_state(const sulfur_x3d_runtime *runti
                 status = sulfur_scene_state_add_unsupported(state,"X3D: script field values that cannot be encoded");
             encoded = 0;
         }
+        if (script != NULL && script->kind == SULFUR_EMBED_ARRAY && script->as.array.count == 4 &&
+            script->as.array.items[3].kind == SULFUR_EMBED_ARRAY) {
+            const sulfur_embed_value *skipped = &script->as.array.items[3];
+            for (size_t j = 0; j < skipped->as.array.count && status == SULFUR_STATUS_SUCCESS; ++j) {
+                const sulfur_embed_value *name = &skipped->as.array.items[j];
+                char text[192];
+                if (name->kind != SULFUR_EMBED_STRING) continue;
+                snprintf(text,sizeof(text),"X3D: script variable %.*s holds a value that is not plain data",
+                    (int)(name->as.string.size < 120 ? name->as.string.size : 120),name->as.string.data);
+                status = sulfur_scene_state_add_unsupported(state,text);
+            }
+        }
         const uint64_t length = encoded;
         x3d_state_append(&data,&size,&capacity,&length,sizeof(length),&failed);
         x3d_state_append(&data,&size,&capacity,bytes,encoded,&failed);

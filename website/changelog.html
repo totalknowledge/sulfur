@@ -19,6 +19,8 @@
 <li>Texture inspection reports dimensions, mip levels, layers, format, color encoding, usage, allocated size and a revision.</li>
 <li>Texture readback copies full textures or regions in their native RGBA8 or RGBA32F format, reports strides and sizes, handles render targets and compute-written textures, and converts through Image. Captured images recreate textures.</li>
 <li>Text shadows with color, opacity, offsets and Gaussian blur.</li>
+<li>Post-processing for windows, panes and offscreen targets: screen-space ambient occlusion with a depth-aware blur, bloom, and contrast, saturation, brightness and tint adjustment with an optional grading LUT. The Scene renderer accepts the same settings.</li>
+<li>Soft fading of blended material draws near opaque geometry.</li>
 </ul>
 <h3 id="unreleased-ui">UI</h3>
 <ul>
@@ -29,6 +31,13 @@
 <ul>
 <li>Definition and occurrence state getters for switch selection, visibility and hidden state, collision, billboards, navigation, fog and background transparency, separating configured and effective values.</li>
 <li>Velocity-relative particle acceleration, independent of damping.</li>
+<li>Soft particles that fade where they meet opaque geometry.</li>
+<li>Versioned runtime state capture and restore for Scene instances, time sensors and scene document runtimes, with serialization, compatibility checks and a list of unsupported state. Restore continues playback without restarting animations, replaying events or reinitializing scripts.</li>
+<li>X3D runtime state, including route-driven node state, sequencers, toggles, HAnim motions and script fields and variables.</li>
+</ul>
+<h3 id="unreleased-embed">Embed</h3>
+<ul>
+<li>Script state capture and restore through the generic Embed API. JavaScript and Python capture the script's own variables and data structures automatically. Scripts can add <code>sulfur_capture_state</code> and <code>sulfur_restore_state</code> hooks for other state. States encode with a version.</li>
 </ul>
 <h2 id="0261209">0.26.1209</h2>
 <p>Released December 9, 2026.</p>

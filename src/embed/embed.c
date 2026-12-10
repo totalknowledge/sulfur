@@ -683,6 +683,23 @@ static sulfur_status state_copy(const sulfur_embed_value *value, sulfur_embed_va
     return status;
 }
 
+static const char state_capture_hook[] = "sulfur_capture_state";
+static const char state_restore_hook[] = "sulfur_restore_state";
+
+static bool state_hook_defined(sulfur_embed_context *context, const char *name)
+{
+    if ((context->adapter->capabilities & SULFUR_EMBED_SUPPORTS(SULFUR_EMBED_READ)) == 0U ||
+        (context->adapter->capabilities & SULFUR_EMBED_SUPPORTS(SULFUR_EMBED_CALL)) == 0U) {
+        return false;
+    }
+    sulfur_embed_value value = {0};
+    const sulfur_embed_request request = {.operation = SULFUR_EMBED_READ, .as.variable = {name, NULL}};
+    const bool defined = sulfur_embed_execute(context, &request, &value) == SULFUR_STATUS_SUCCESS &&
+        value.kind == SULFUR_EMBED_CALLABLE;
+    sulfur_embed_value_release(&value);
+    return defined;
+}
+
 sulfur_status sulfur_embed_state_capture(sulfur_embed_context *context, const char *const *names, size_t count,
     sulfur_embed_value *state, sulfur_embed_state_report *report)
 {
@@ -692,39 +709,83 @@ sulfur_status sulfur_embed_state_capture(sulfur_embed_context *context, const ch
     if (context == NULL || state == NULL || state->owner != NULL || (count != 0U && names == NULL)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    if ((context->adapter->capabilities & SULFUR_EMBED_SUPPORTS(SULFUR_EMBED_READ)) == 0U) {
+    const uint64_t capabilities = context->adapter->capabilities;
+    const bool automatic = names == NULL;
+    const bool hook = state_hook_defined(context, state_capture_hook);
+    if ((capabilities & SULFUR_EMBED_SUPPORTS(SULFUR_EMBED_READ)) == 0U ||
+        (automatic && !hook && (capabilities & SULFUR_EMBED_SUPPORTS(SULFUR_EMBED_LIST_VARIABLES)) == 0U)) {
         return SULFUR_STATUS_UNSUPPORTED;
     }
-    sulfur_embed_value *values = count != 0U ? calloc(count, sizeof(*values)) : NULL;
-    sulfur_embed_pair *pairs = count != 0U ? calloc(count, sizeof(*pairs)) : NULL;
-    if (count != 0U && (values == NULL || pairs == NULL)) {
-        free(values);
-        free(pairs);
-        return SULFUR_STATUS_ALLOCATION_FAILED;
-    }
+    sulfur_embed_value listed = {0};
     sulfur_status status = SULFUR_STATUS_SUCCESS;
+    if (automatic && (capabilities & SULFUR_EMBED_SUPPORTS(SULFUR_EMBED_LIST_VARIABLES)) != 0U) {
+        const sulfur_embed_request request = {.operation = SULFUR_EMBED_LIST_VARIABLES};
+        status = sulfur_embed_execute(context, &request, &listed);
+        if (status == SULFUR_STATUS_SUCCESS && listed.kind != SULFUR_EMBED_ARRAY) status = SULFUR_STATUS_INVALID_PROGRAM;
+        if (status != SULFUR_STATUS_SUCCESS) {
+            sulfur_embed_value_release(&listed);
+            return status;
+        }
+        count = listed.as.array.count;
+    }
+    sulfur_embed_value *values = calloc(count + 1U, sizeof(*values));
+    sulfur_embed_pair *pairs = calloc(count + 1U, sizeof(*pairs));
+    char **owned = automatic ? calloc(count + 1U, sizeof(*owned)) : NULL;
+    if (values == NULL || pairs == NULL || (automatic && owned == NULL)) status = SULFUR_STATUS_ALLOCATION_FAILED;
     size_t used = 0U;
     for (size_t i = 0U; i < count && status == SULFUR_STATUS_SUCCESS; ++i) {
-        if (names[i] == NULL || names[i][0] == '\0') {
+        const char *name = NULL;
+        if (automatic) {
+            const sulfur_embed_value *item = &listed.as.array.items[i];
+            if (item->kind != SULFUR_EMBED_STRING || item->as.string.size == 0U || item->as.string.size > 255U ||
+                memchr(item->as.string.data, '\0', item->as.string.size) != NULL) {
+                continue;
+            }
+            owned[i] = malloc(item->as.string.size + 1U);
+            if (owned[i] == NULL) {
+                status = SULFUR_STATUS_ALLOCATION_FAILED;
+                break;
+            }
+            memcpy(owned[i], item->as.string.data, item->as.string.size);
+            owned[i][item->as.string.size] = '\0';
+            name = owned[i];
+        } else {
+            name = names[i];
+        }
+        if (name == NULL || name[0] == '\0') {
             status = SULFUR_STATUS_INVALID_ARGUMENT;
             break;
         }
-        const sulfur_embed_request request = {.operation = SULFUR_EMBED_READ, .as.variable = {names[i], NULL}};
+        if (strcmp(name, state_capture_hook) == 0 || strcmp(name, state_restore_hook) == 0) continue;
+        const sulfur_embed_request request = {.operation = SULFUR_EMBED_READ, .as.variable = {name, NULL}};
         const sulfur_status read = sulfur_embed_execute(context, &request, &values[i]);
         if (read != SULFUR_STATUS_SUCCESS || !sulfur_embed_state_portable(&values[i])) {
-            state_note(report, names[i], strlen(names[i]));
+            state_note(report, name, strlen(name));
             continue;
         }
-        pairs[used++] = (sulfur_embed_pair){names[i], strlen(names[i]), values[i]};
+        pairs[used++] = (sulfur_embed_pair){name, strlen(name), values[i]};
+    }
+    if (status == SULFUR_STATUS_SUCCESS && hook) {
+        const sulfur_embed_request request = {.operation = SULFUR_EMBED_CALL,
+            .as.call = {state_capture_hook, NULL, NULL, 0U}};
+        status = sulfur_embed_execute(context, &request, &values[count]);
+        if (status == SULFUR_STATUS_SUCCESS && sulfur_embed_state_portable(&values[count])) {
+            pairs[used++] = (sulfur_embed_pair){state_capture_hook, sizeof(state_capture_hook) - 1U, values[count]};
+        } else if (status == SULFUR_STATUS_SUCCESS) {
+            state_note(report, state_capture_hook, sizeof(state_capture_hook) - 1U);
+        }
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         const sulfur_embed_value map = {.kind = SULFUR_EMBED_MAP, .as.map = {pairs, used}};
         status = state_copy(&map, state);
         report->captured = status == SULFUR_STATUS_SUCCESS ? used : 0U;
     }
-    for (size_t i = 0U; i < count; ++i) sulfur_embed_value_release(&values[i]);
+    for (size_t i = 0U; values != NULL && i <= count; ++i) sulfur_embed_value_release(&values[i]);
+    for (size_t i = 0U; owned != NULL && i < count; ++i) free(owned[i]);
+    free(owned);
     free(values);
     free(pairs);
+    sulfur_embed_value_release(&listed);
     return status;
 }
 
@@ -738,6 +799,7 @@ sulfur_status sulfur_embed_state_restore(sulfur_embed_context *context, const su
     if ((context->adapter->capabilities & SULFUR_EMBED_SUPPORTS(SULFUR_EMBED_WRITE)) == 0U) {
         return SULFUR_STATUS_UNSUPPORTED;
     }
+    const sulfur_embed_value *hooked = NULL;
     for (size_t i = 0U; i < state->as.map.count; ++i) {
         const sulfur_embed_pair *pair = &state->as.map.items[i];
         if (pair->key == NULL || pair->key_size == 0U || pair->key_size > 255U ||
@@ -747,6 +809,11 @@ sulfur_status sulfur_embed_state_restore(sulfur_embed_context *context, const su
     }
     for (size_t i = 0U; i < state->as.map.count; ++i) {
         const sulfur_embed_pair *pair = &state->as.map.items[i];
+        if (pair->key_size == sizeof(state_capture_hook) - 1U &&
+            memcmp(pair->key, state_capture_hook, pair->key_size) == 0) {
+            hooked = &pair->value;
+            continue;
+        }
         char name[256];
         memcpy(name, pair->key, pair->key_size);
         name[pair->key_size] = '\0';
@@ -758,6 +825,22 @@ sulfur_status sulfur_embed_state_restore(sulfur_embed_context *context, const su
             ++report->restored;
         } else {
             state_note(report, pair->key, pair->key_size);
+        }
+    }
+    if (hooked != NULL) {
+        sulfur_status status = state_hook_defined(context, state_restore_hook) ? SULFUR_STATUS_SUCCESS :
+            SULFUR_STATUS_UNSUPPORTED;
+        if (status == SULFUR_STATUS_SUCCESS) {
+            const sulfur_embed_request request = {.operation = SULFUR_EMBED_CALL,
+                .as.call = {state_restore_hook, NULL, hooked, 1U}};
+            sulfur_embed_value result = {0};
+            status = sulfur_embed_execute(context, &request, &result);
+            sulfur_embed_value_release(&result);
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            ++report->restored;
+        } else {
+            state_note(report, state_restore_hook, sizeof(state_restore_hook) - 1U);
         }
     }
     return SULFUR_STATUS_SUCCESS;

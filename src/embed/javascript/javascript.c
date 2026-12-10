@@ -45,6 +45,7 @@ typedef struct javascript_state {
     JSContext *js;
     JSValue object_prototype;
     JSValue native_modules;
+    JSValue host_names;
     JSClassID array_buffer_class;
     JSClassID typed_array_classes[10];
     javascript_export *exports;
@@ -717,6 +718,8 @@ static void release_runtime(javascript_state *state)
     if (state->js != NULL) {
         JS_FreeValue(state->js, state->object_prototype);
         JS_FreeValue(state->js, state->native_modules);
+        JS_FreeValue(state->js, state->host_names);
+        state->host_names = JS_UNDEFINED;
         state->object_prototype = JS_UNDEFINED;
         JS_FreeContext(state->js);
         state->js = NULL;
@@ -727,6 +730,62 @@ static void release_runtime(javascript_state *state)
     }
 }
 
+/* Names the runtime and host bindings define on the global object are never script state. */
+static bool remember_host_names(javascript_state *state)
+{
+    JSContext *js = state->js;
+    JSValue global = JS_GetGlobalObject(js);
+    JSPropertyEnum *properties = NULL;
+    uint32_t count = 0U;
+    bool remembered = JS_GetOwnPropertyNames(js, &properties, &count, global, JS_GPN_STRING_MASK) >= 0;
+    for (uint32_t i = 0U; remembered && i < count; ++i) {
+        remembered = JS_SetProperty(js, state->host_names, properties[i].atom, JS_TRUE) >= 0;
+    }
+    if (properties != NULL) JS_FreePropertyEnum(js, properties, count);
+    JS_FreeValue(js, global);
+    return remembered;
+}
+
+/*
+ * Lists the script's own global variables: enumerable global properties that hold data
+ * rather than functions or classes and that neither the runtime nor a host binding defined.
+ * Top-level let and const declarations are not global properties in JavaScript; scripts
+ * expose such state through the sulfur_capture_state and sulfur_restore_state hooks.
+ */
+static JSValue list_variables(javascript_state *state)
+{
+    JSContext *js = state->js;
+    JSValue global = JS_GetGlobalObject(js);
+    JSValue names = JS_NewArray(js);
+    JSPropertyEnum *properties = NULL;
+    uint32_t count = 0U, used = 0U;
+    if (JS_IsException(names) ||
+        JS_GetOwnPropertyNames(js, &properties, &count, global, JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) < 0) {
+        JS_FreeValue(js, global);
+        JS_FreeValue(js, names);
+        return JS_EXCEPTION;
+    }
+    for (uint32_t i = 0U; i < count; ++i) {
+        const int host = JS_HasProperty(js, state->host_names, properties[i].atom);
+        if (host != 0) continue;
+        JSValue value = JS_GetProperty(js, global, properties[i].atom);
+        const bool data = !JS_IsException(value) && !JS_IsFunction(js, value) && !JS_IsUndefined(value);
+        JS_FreeValue(js, value);
+        if (!data) {
+            JS_FreeValue(js, JS_GetException(js));
+            continue;
+        }
+        if (JS_SetPropertyUint32(js, names, used++, JS_AtomToString(js, properties[i].atom)) < 0) {
+            JS_FreeValue(js, names);
+            names = JS_EXCEPTION;
+            break;
+        }
+    }
+    JS_FreePropertyEnum(js, properties, count);
+    JS_FreeValue(js, global);
+    return names;
+}
+
 static sulfur_status initialize(void *user, sulfur_embed_diagnostic *diagnostic)
 {
     javascript_state *state = user;
@@ -735,6 +794,7 @@ static sulfur_status initialize(void *user, sulfur_embed_diagnostic *diagnostic)
     state->runtime = JS_NewRuntime();
     state->object_prototype = JS_UNDEFINED;
     state->native_modules = JS_UNDEFINED;
+    state->host_names = JS_UNDEFINED;
     if (state->runtime == NULL) {
         return SULFUR_STATUS_ALLOCATION_FAILED;
     }
@@ -755,7 +815,9 @@ static sulfur_status initialize(void *user, sulfur_embed_diagnostic *diagnostic)
         JSContext *js = state->js;
         JS_SetContextOpaque(js, state);
         state->native_modules = JS_NewObjectProto(js, JS_NULL);
-        if (JS_IsException(state->native_modules)) {
+        state->host_names = JS_NewObjectProto(js, JS_NULL);
+        if (JS_IsException(state->native_modules) || JS_IsException(state->host_names) ||
+            !remember_host_names(state)) {
             goto failed;
         }
         JSValue object = JS_NewObject(js);
@@ -898,7 +960,9 @@ static JSValue bind(javascript_state *state, const sulfur_embed_binding *binding
         } else {
             value = to_javascript(state, &binding->as.constant, 0U);
         }
-        if (JS_IsException(value) || JS_SetPropertyStr(js, space, binding->name, value) < 0) {
+        if (JS_IsException(value) || JS_SetPropertyStr(js, space, binding->name, value) < 0 ||
+            JS_SetPropertyStr(js, state->host_names, binding->space != NULL ? binding->space : binding->name,
+                JS_TRUE) < 0) {
             result = JS_EXCEPTION;
         }
         JS_FreeValue(js, space);
@@ -1037,6 +1101,9 @@ static sulfur_status execute(void *user, const sulfur_embed_request *request,
     case SULFUR_EMBED_COLLECT:
         JS_RunGC(state->runtime);
         break;
+    case SULFUR_EMBED_LIST_VARIABLES:
+        value = list_variables(state);
+        break;
     default:
         status = SULFUR_STATUS_UNSUPPORTED;
         break;
@@ -1073,7 +1140,7 @@ const sulfur_embed_adapter *sulfur_embed_javascript_adapter(void)
         .abi_version = SULFUR_EMBED_ABI_VERSION, .struct_size = sizeof(adapter),
         .name = "javascript", .version = "QuickJS 2026-06-04",
         .capabilities = (SULFUR_EMBED_SUPPORTS(SULFUR_EMBED_REGISTER_TYPED_BINDING) - 1U) |
-            SULFUR_EMBED_MULTIPLE_CONTEXTS | SULFUR_EMBED_INTERRUPTIBLE | SULFUR_EMBED_REENTRANT |
+            SULFUR_EMBED_SUPPORTS(SULFUR_EMBED_LIST_VARIABLES) | SULFUR_EMBED_MULTIPLE_CONTEXTS | SULFUR_EMBED_INTERRUPTIBLE | SULFUR_EMBED_REENTRANT |
             SULFUR_EMBED_TIME_LIMIT | SULFUR_EMBED_MEMORY_LIMIT | SULFUR_EMBED_MODULE_POLICY |
             SULFUR_EMBED_ISOLATED_CONTEXTS | SULFUR_EMBED_CONCURRENT_CONTEXTS |
             SULFUR_EMBED_THREAD_HANDOFF | SULFUR_EMBED_RESTRICTED_EXECUTION | SULFUR_EMBED_TYPED_ARRAYS |

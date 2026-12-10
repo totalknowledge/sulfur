@@ -57,4 +57,6 @@ Read **only** the reference file(s) required for the current task before writing
 
 ## Cross-Cutting Verification Sources
 
+Embed script state: `sulfur_embed_state_capture(ctx, NULL, 0, &state, &report)` captures the script's own plain-data globals automatically (JavaScript global properties, Python module-level names; bindings, modules, functions and classes excluded); scripts define `sulfur_capture_state()` / `sulfur_restore_state(value)` for class instances, closures or JS `let`/`const`. Restore with `sulfur_embed_state_restore`; persist with `sulfur_embed_state_{encode,decode}`; release with `sulfur_embed_value_release`; check `report.unsupported`. Never register ordinary variables by hand.
+
 For capabilities outside the 7 primary guides above (such as `<sulfur/embed.h>` scripting runtimes, `<sulfur/network.h>` HTTP/WebTransport, or `<sulfur/format/asset.h>` custom URI providers), inspect the authoritative headers in `include/sulfur/`, public targets in `BUILD.bazel`, SDK package definitions in `src/distribution/libraries.bzl`, and runnable examples in `examples/`. Always verify actual implementation coverage and limits in `src/`—a header declaration alone does not guarantee runtime support.

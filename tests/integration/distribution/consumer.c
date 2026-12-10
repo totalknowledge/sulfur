@@ -234,6 +234,19 @@ static void check_primary(void)
     assert(sulfur_scene_get_subscene(sulfur_scene_instance_get_asset(instance), definition, &composed, &mapping)
            == SULFUR_STATUS_SUCCESS);
     assert(composed == &subscene && mapping.definition != 0);
+    sulfur_scene_state *saved = NULL, *loaded = NULL;
+    const void *saved_bytes = NULL;
+    size_t saved_size = 0;
+    assert(sulfur_scene_state_create(&saved) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_scene_instance_capture_state(instance, saved) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_scene_state_serialize(saved, &saved_bytes, &saved_size) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_scene_state_deserialize(saved_bytes, saved_size, &loaded) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_scene_instance_restore_state(instance, loaded) == SULFUR_STATUS_SUCCESS);
+    sulfur_scene_state_destroy(loaded);
+    sulfur_scene_state_destroy(saved);
+    sulfur_post_process post = sulfur_post_process_default();
+    post.bloom.enabled = true;
+    assert(sulfur_post_process_validate(&post) == SULFUR_STATUS_SUCCESS && sulfur_post_process_active(&post));
     sulfur_scene_instance_destroy(instance);
 
     const uint8_t pixel[4] = {255, 128, 0, 255};
@@ -653,6 +666,15 @@ static void check_adapters(void)
             int64_t number = 0;
             assert(sulfur_embed_execute(context, &request, &value) == SULFUR_STATUS_SUCCESS);
             assert(sulfur_embed_value_to_i64(&value, &number) == SULFUR_STATUS_SUCCESS && number == 42);
+            sulfur_embed_value_release(&value);
+            const char *define = index == 0 ? "var saved = [1, 2];" : "saved = [1, 2]";
+            const sulfur_embed_request assign = {.operation = SULFUR_EMBED_EVALUATE,
+                .as.evaluate = {.source = define, .size = strlen(define)}};
+            assert(sulfur_embed_execute(context, &assign, NULL) == SULFUR_STATUS_SUCCESS);
+            sulfur_embed_state_report report;
+            assert(sulfur_embed_state_capture(context, NULL, 0U, &value, &report) == SULFUR_STATUS_SUCCESS);
+            assert(report.captured == 1U);
+            assert(sulfur_embed_state_restore(context, &value, &report) == SULFUR_STATUS_SUCCESS && report.restored == 1U);
             sulfur_embed_value_release(&value);
         }
         assert(sulfur_embed_context_destroy(context) == SULFUR_STATUS_SUCCESS);

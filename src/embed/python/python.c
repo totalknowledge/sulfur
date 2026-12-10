@@ -23,6 +23,7 @@ typedef struct python_state {
     PyThreadState *thread;
     PyInterpreterState *interpreter;
     PyObject *globals;
+    PyObject *host_names;
     PyObject *buffer_type;
     PyObject *object_type;
     PyObject *trace_capsule;
@@ -912,6 +913,7 @@ static void end_interpreter(python_state *state)
     Py_CLEAR(state->object_type);
     Py_CLEAR(state->buffer_type);
     Py_CLEAR(state->globals);
+    Py_CLEAR(state->host_names);
     Py_EndInterpreter(state->thread);
     state->thread = NULL;
     state->interpreter = NULL;
@@ -955,7 +957,8 @@ static sulfur_status initialize(void *user, sulfur_embed_diagnostic *diagnostic)
         PyObject *main = PyImport_AddModuleRef("__main__");
         if (main != NULL) {
             state->globals = Py_NewRef(PyModule_GetDict(main));
-            state->buffer_type = PyType_FromSpec(&buffer);
+            state->host_names = PySet_New(NULL);
+            state->buffer_type = state->host_names != NULL ? PyType_FromSpec(&buffer) : NULL;
             if (state->buffer_type != NULL) {
                 state->object_type = PyType_FromSpec(&object);
             }
@@ -1097,6 +1100,31 @@ static PyObject *compile(const char *source, size_t size, const char *filename, 
     return code;
 }
 
+/*
+ * Lists the script's own module-level variables: names that hold data rather than modules,
+ * functions, classes or other callables, excluding dunder names and host bindings.
+ */
+static PyObject *list_variables(python_state *state)
+{
+    PyObject *names = PyList_New(0);
+    PyObject *key, *value;
+    Py_ssize_t position = 0;
+    while (names != NULL && PyDict_Next(state->globals, &position, &key, &value)) {
+        if (!PyUnicode_Check(key) || PyUnicode_GetLength(key) == 0) continue;
+        if (PyUnicode_READ_CHAR(key, 0) == '_' && PyUnicode_GetLength(key) > 1 && PyUnicode_READ_CHAR(key, 1) == '_') {
+            continue;
+        }
+        const int host = PySet_Contains(state->host_names, key);
+        if (host < 0) {
+            Py_CLEAR(names);
+            break;
+        }
+        if (host != 0 || PyModule_Check(value) || PyCallable_Check(value)) continue;
+        if (PyList_Append(names, key) < 0) Py_CLEAR(names);
+    }
+    return names;
+}
+
 static PyObject *bind(python_state *state, const sulfur_embed_binding *bindings, size_t count)
 {
     for (size_t i = 0U; i < count; ++i) {
@@ -1131,6 +1159,11 @@ static PyObject *bind(python_state *state, const sulfur_embed_binding *bindings,
             value = to_python(state, &binding->as.constant, 0U);
         }
         int status = value == NULL ? -1 : PyDict_SetItemString(space, binding->name, value);
+        if (status == 0) {
+            PyObject *name = PyUnicode_FromString(binding->space != NULL ? binding->space : binding->name);
+            status = name == NULL ? -1 : PySet_Add(state->host_names, name);
+            Py_XDECREF(name);
+        }
         Py_XDECREF(value);
         Py_XDECREF(module);
         if (status < 0) {
@@ -1219,6 +1252,9 @@ static sulfur_status execute(void *user, const sulfur_embed_request *request,
             value = Py_NewRef(Py_None);
         }
         break;
+    case SULFUR_EMBED_LIST_VARIABLES:
+        value = list_variables(state);
+        break;
     default:
         status = SULFUR_STATUS_UNSUPPORTED;
         break;
@@ -1278,7 +1314,7 @@ const sulfur_embed_adapter *sulfur_embed_python_adapter(void)
         .name = "python", .version = "CPython 3.15",
         .capabilities = ((SULFUR_EMBED_SUPPORTS(SULFUR_EMBED_REGISTER_TYPED_BINDING) - 1U) &
             ~SULFUR_EMBED_SUPPORTS(SULFUR_EMBED_PROCESS_TASKS)) |
-            SULFUR_EMBED_MULTIPLE_CONTEXTS | SULFUR_EMBED_INTERRUPTIBLE | SULFUR_EMBED_REENTRANT |
+            SULFUR_EMBED_SUPPORTS(SULFUR_EMBED_LIST_VARIABLES) | SULFUR_EMBED_MULTIPLE_CONTEXTS | SULFUR_EMBED_INTERRUPTIBLE | SULFUR_EMBED_REENTRANT |
             SULFUR_EMBED_TIME_LIMIT | SULFUR_EMBED_ISOLATED_CONTEXTS | SULFUR_EMBED_CONCURRENT_CONTEXTS |
             SULFUR_EMBED_THREAD_HANDOFF | SULFUR_EMBED_TYPED_ARRAYS | SULFUR_EMBED_TYPED_MAPS |
             SULFUR_EMBED_TYPED_BUFFERS | SULFUR_EMBED_TYPED_OPTIONALS | SULFUR_EMBED_TYPED_CALLABLES,

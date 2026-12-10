@@ -34,8 +34,13 @@ struct demo {
     uint32_t placements[MAX_PLACEMENTS], objects[MAX_PLACEMENTS];
     sulfur_mat4f original;
     bool moved[MAX_PLACEMENTS];
-    bool changed, shared, reset;
+    bool changed, shared, reset, capture, restore;
     sulfur_animation_playback playback;
+    sulfur_scene_state *saved;
+    struct {
+        uint32_t count, selected;
+        bool moved[MAX_PLACEMENTS], shared;
+    } saved_controls;
 };
 
 static sulfur_mat4f placement(float x, float y, float z, float sx, float sy, float sz)
@@ -257,6 +262,11 @@ static sulfur_event_flow key(const void *payload, void *data)
             case KEY_S: demo->shared = !demo->shared; break;
             case KEY_I: demo->moved[demo->selected] = !demo->moved[demo->selected]; break;
             case KEY_TAB: demo->selected = (demo->selected + 1U) % demo->count; break;
+            case KEY_C: demo->capture = true; break;
+            case KEY_L:
+                if (demo->saved == NULL) return SULFUR_EVENT_CONTINUE;
+                demo->restore = true;
+                break;
             case KEY_EQUAL:
                 if (demo->mode != FOREST || demo->count == demo->ceiling) return SULFUR_EVENT_CONTINUE;
                 ++demo->count;
@@ -365,8 +375,8 @@ static sulfur_status draw(struct demo *demo, sulfur_graphics_target *target, uin
         status = sulfur_graphics_draw_text(target, label, 24, 32, 15, (float)width - 48.f, white);
     }
     const char *const controls[] = {
-        "S change all crowns   I lift selected tree   Tab select   +/- tree count   R reset",
-        "S resize every window   I lift selected building   Tab select   R reset",
+        "S change all crowns   I lift selected tree   Tab select   +/- tree count   C capture   L restore   R reset",
+        "S resize every window   I lift selected building   Tab select   C capture   L restore   R reset",
         "Left: one shared pose   Right: independent phases   Space pause   R reset",
     };
     const char *hint = animated && demo->playback.paused ?
@@ -395,6 +405,25 @@ static sulfur_status prepare_demo(void *state, const showcase_frame *frame)
     if (demo->mode == ANIMATION) return advance_animation(demo, frame->window != NULL ? .016 : .6);
     if (!demo->changed) return SULFUR_STATUS_SUCCESS;
     demo->changed = false;
+    if (demo->capture) {
+        demo->capture = false;
+        sulfur_status status = demo->saved == NULL ? sulfur_scene_state_create(&demo->saved) : SULFUR_STATUS_SUCCESS;
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_instance_capture_state(demo->instances[0], demo->saved);
+        demo->saved_controls.count = demo->count;
+        demo->saved_controls.selected = demo->selected;
+        demo->saved_controls.shared = demo->shared;
+        memcpy(demo->saved_controls.moved, demo->moved, sizeof(demo->moved));
+        return status;
+    }
+    if (demo->restore) {
+        demo->restore = false;
+        demo->count = demo->saved_controls.count;
+        demo->selected = demo->saved_controls.selected;
+        demo->shared = demo->saved_controls.shared;
+        memcpy(demo->moved, demo->saved_controls.moved, sizeof(demo->moved));
+        const sulfur_status status = sulfur_scene_instance_restore_state(demo->instances[0], demo->saved);
+        return status == SULFUR_STATUS_SUCCESS ? sulfur_scene_instance_update(demo->instances[0]) : status;
+    }
     return apply_edits(demo);
 }
 
@@ -414,6 +443,7 @@ static sulfur_status close_demo(void *state)
         }
         sulfur_scene_instance_destroy(demo->instances[i]);
     }
+    sulfur_scene_state_destroy(demo->saved);
     sulfur_scene_destroy(demo->scene);
     for (uint32_t i = 0; i < demo->mesh_count; ++i) {
         sulfur_primitive_mesh_destroy(demo->resources[i].primitive);

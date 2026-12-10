@@ -51,5 +51,6 @@ extern const showcase_demo showcase_window;
 extern const showcase_demo showcase_native;
 extern const showcase_demo showcase_shader_resources;
 extern const showcase_demo showcase_particles;
+extern const showcase_demo showcase_post_processing;
 
 #endif

@@ -30,6 +30,7 @@ typedef enum sulfur_embed_operation {
     SULFUR_EMBED_PROCESS_TASKS,
     SULFUR_EMBED_COLLECT,
     SULFUR_EMBED_REGISTER_TYPED_BINDING,
+    SULFUR_EMBED_LIST_VARIABLES,
     SULFUR_EMBED_OPERATION_COUNT,
 } sulfur_embed_operation;
 
@@ -152,15 +153,29 @@ void *sulfur_embed_native(sulfur_embed_context *context);
 const sulfur_embed_diagnostic *sulfur_embed_last_diagnostic(const sulfur_embed_context *context);
 
 /*
- * Explicit script state. A state is a SULFUR_EMBED_MAP from variable name to a portable
- * value: null, boolean, integer, floating-point, string, bytes, array, map or buffer.
- * Interpreter environments, execution stacks, callables, runtime objects, native objects
- * and operating-system resources are never state. Each language adapter translates its
- * variables through its SULFUR_EMBED_READ and SULFUR_EMBED_WRITE operations; an adapter
- * without them returns SULFUR_STATUS_UNSUPPORTED. Variables that are missing or hold
- * non-portable values are left out and counted in the report, never dropped silently.
- * A captured state is owned by the caller and released with sulfur_embed_value_release.
- * The encoded form is versioned by SULFUR_EMBED_STATE_VERSION.
+ * Script state. A state is a SULFUR_EMBED_MAP from variable name to a portable value:
+ * null, boolean, integer, floating-point, string, bytes, array, map or buffer, so plain
+ * data structures such as lists, dictionaries and objects are captured whole.
+ *
+ * With names NULL, capture is automatic: the language adapter lists the script's own
+ * global variables through SULFUR_EMBED_LIST_VARIABLES (module-level names in Python,
+ * global object properties in JavaScript), leaving out host bindings, modules, functions
+ * and classes, and each is read through SULFUR_EMBED_READ. With a names array only those
+ * variables are captured. Restore writes each variable back through SULFUR_EMBED_WRITE.
+ *
+ * State the runtime cannot reach or represent, such as class instances, closures or
+ * JavaScript top-level let and const bindings, is supplied by explicit hooks: when the
+ * script defines a function sulfur_capture_state(), its portable result is stored under
+ * that name, and restore passes it to the script's sulfur_restore_state(value) after the
+ * variables are written. Interpreter environments, execution stacks, callables, runtime
+ * and native objects and operating-system resources are never state.
+ *
+ * An adapter without READ and WRITE returns SULFUR_STATUS_UNSUPPORTED, as does automatic
+ * capture from an adapter that neither lists variables nor finds a capture hook. Variables
+ * that hold non-portable values, and hooks that fail, are left out and counted in the
+ * report, never dropped silently. A captured state is owned by the caller and released
+ * with sulfur_embed_value_release. The encoded form is versioned by
+ * SULFUR_EMBED_STATE_VERSION.
  */
 #define SULFUR_EMBED_STATE_VERSION 1U
 

@@ -46,6 +46,7 @@ static const showcase_entry entries[] = {
     {"physics_3d", "Rigid bodies in 3D", "Watch angular motion and contact resolution as crates land.", &showcase_spatial, 1, true},
     {"shader_resources", "Shader resources", "Generate geometry, instance transforms and texture pixels in place across frames.", &showcase_shader_resources, 0, true},
     {"particles", "Particles", "Compare moving dust emitters with camera-facing textures, sparks and lit mesh debris.", &showcase_particles, 0, true},
+    {"post_processing", "Post-processing", "Toggle ambient occlusion, bloom, color adjustment and a grading LUT on a lit scene.", &showcase_post_processing, 0, true},
 };
 
 enum { GRAPHICS_DEMO_COUNT = 7, DEMO_COUNT = sizeof(entries) / sizeof(*entries) };
