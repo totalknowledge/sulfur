@@ -385,7 +385,7 @@ static sulfur_status handle(sulfur_sandbox_worker *worker, const void *request, 
     }
     script_worker *state = user;
     sulfur_embed_value input = {0}, result = {0};
-    sulfur_status status = embed_value_decode(request, request_size, &input, decode_callback, state);
+    sulfur_status status = embed_value_decode(request, request_size, NULL, &input, decode_callback, state);
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
@@ -413,7 +413,7 @@ static sulfur_status handle(sulfur_sandbox_worker *worker, const void *request, 
     };
     const sulfur_embed_value encoded = {.kind = SULFUR_EMBED_ARRAY, .as.array = {fields, 5}};
     worker_callback *previous = state->callbacks;
-    sulfur_status written = embed_value_encode(&encoded, reply, capacity, reply_size, encode_callback, state);
+    sulfur_status written = embed_value_encode(&encoded, NULL, reply, capacity, reply_size, encode_callback, state);
     if (written != SULFUR_STATUS_SUCCESS) {
         while (state->callbacks != previous) {
             callbacks_pop(state, &state->callbacks);

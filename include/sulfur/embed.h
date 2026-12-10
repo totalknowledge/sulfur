@@ -81,6 +81,9 @@ typedef struct sulfur_embed_config {
     void *policy_user;
     const void *adapter_config;
     const sulfur_execution_policy *execution_policy;
+    /* Serialization limits for the context's portable values; NULL selects the defaults
+     * of sulfur_embed_value_limits_default. Copied when the context is created. */
+    const sulfur_embed_value_limits *value_limits;
 } sulfur_embed_config;
 
 typedef struct sulfur_embed_request {
@@ -175,7 +178,9 @@ const sulfur_embed_diagnostic *sulfur_embed_last_diagnostic(const sulfur_embed_c
  * that hold non-portable values, and hooks that fail, are left out and counted in the
  * report, never dropped silently. A captured state is owned by the caller and released
  * with sulfur_embed_value_release. The encoded form is versioned by
- * SULFUR_EMBED_STATE_VERSION.
+ * SULFUR_EMBED_STATE_VERSION. Capture and restore copy state within the context's
+ * sulfur_embed_config.value_limits; sulfur_embed_state_encode and sulfur_embed_state_decode
+ * use the default serialization limits and the _with_limits variants take them per call.
  */
 #define SULFUR_EMBED_STATE_VERSION 1U
 
@@ -191,6 +196,10 @@ sulfur_status sulfur_embed_state_restore(sulfur_embed_context *context, const su
     sulfur_embed_state_report *report);
 sulfur_status sulfur_embed_state_encode(const sulfur_embed_value *state, void *data, size_t capacity, size_t *size);
 sulfur_status sulfur_embed_state_decode(const void *data, size_t size, sulfur_embed_value *state);
+sulfur_status sulfur_embed_state_encode_with_limits(const sulfur_embed_value *state,
+    const sulfur_embed_value_limits *limits, void *data, size_t capacity, size_t *size);
+sulfur_status sulfur_embed_state_decode_with_limits(const void *data, size_t size,
+    const sulfur_embed_value_limits *limits, sulfur_embed_value *state);
 
 #ifdef __cplusplus
 }

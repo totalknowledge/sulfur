@@ -356,7 +356,7 @@ sulfur_status sulfur_embed_sandbox_take_execution(sulfur_sandbox *sandbox, sulfu
         return SULFUR_STATUS_SUCCESS;
     }
     sulfur_embed_value packet = {0};
-    status = embed_value_decode(reply.data, reply.size, &packet, decode_callback, sandbox);
+    status = embed_value_decode(reply.data, reply.size, NULL, &packet, decode_callback, sandbox);
     if (status == SULFUR_STATUS_SUCCESS && packet.kind != SULFUR_EMBED_NULL) {
         if (packet.kind != SULFUR_EMBED_ARRAY || packet.as.array.count != 5) {
             status = SULFUR_STATUS_INVALID_PROGRAM;

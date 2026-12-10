@@ -214,12 +214,13 @@ static sulfur_status to_java(java_state *state, const sulfur_embed_value *value,
         break;
     case SULFUR_EMBED_BUFFER: {
         size_t size;
-        sulfur_status status = sulfur_embed_value_encode(value, NULL, 0, &size);
+        sulfur_status status = sulfur_embed_value_encode_with_limits(value, &state->context->value_limits,
+            NULL, 0, &size);
         if (status != SULFUR_STATUS_SUCCESS) return status;
         if (size > JAVA_MAX_BYTES) return SULFUR_STATUS_INVALID_RANGE;
         void *bytes = malloc(size);
         if (bytes == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
-        status = sulfur_embed_value_encode(value, bytes, size, &size);
+        status = sulfur_embed_value_encode_with_limits(value, &state->context->value_limits, bytes, size, &size);
         jbyteArray data = status == SULFUR_STATUS_SUCCESS ? to_bytes(jni, bytes, size) : NULL;
         free(bytes);
         if (data == NULL) return status == SULFUR_STATUS_SUCCESS ? SULFUR_STATUS_INVALID_PROGRAM : status;
@@ -396,7 +397,8 @@ static sulfur_status from_java(java_state *state, jobject raw, unsigned depth, s
         sulfur_embed_value encoded = {0};
         status = from_bytes(jni, data, false, &encoded);
         if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_embed_value_decode(encoded.as.bytes.data, encoded.as.bytes.size, value);
+            status = sulfur_embed_value_decode_with_limits(encoded.as.bytes.data, encoded.as.bytes.size,
+                &state->context->value_limits, value);
         }
         if (status == SULFUR_STATUS_SUCCESS && value->kind != SULFUR_EMBED_BUFFER) {
             sulfur_embed_value_release(value);

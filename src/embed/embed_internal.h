@@ -8,10 +8,10 @@ extern const char sulfur_embed_java_worker_thread;
 sulfur_status embed_sandbox_encode_packet(const sulfur_embed_value *value, void *data, size_t capacity, size_t *size);
 typedef sulfur_status (*embed_encode_callable)(const sulfur_embed_value *value, const void **data, size_t *size, void *user);
 typedef sulfur_status (*embed_decode_callable)(const void *data, size_t size, sulfur_embed_value *value, void *user);
-sulfur_status embed_value_encode(const sulfur_embed_value *value, void *data, size_t capacity, size_t *size,
-    embed_encode_callable callable, void *user);
-sulfur_status embed_value_decode(const void *data, size_t size, sulfur_embed_value *value,
-    embed_decode_callable callable, void *user);
+sulfur_status embed_value_encode(const sulfur_embed_value *value, const sulfur_embed_value_limits *limits,
+    void *data, size_t capacity, size_t *size, embed_encode_callable callable, void *user);
+sulfur_status embed_value_decode(const void *data, size_t size, const sulfur_embed_value_limits *limits,
+    sulfur_embed_value *value, embed_decode_callable callable, void *user);
 struct sulfur_sandbox;
 sulfur_status embed_sandbox_submit_packet(struct sulfur_sandbox *sandbox, const sulfur_embed_value *request,
     embed_encode_callable callable, void *user);
@@ -28,6 +28,7 @@ typedef struct sulfur_embed_typed_binding sulfur_embed_typed_binding;
 struct sulfur_embed_context {
     const sulfur_embed_adapter *adapter;
     sulfur_embed_config config;
+    sulfur_embed_value_limits value_limits;
     sulfur_execution_policy *execution_policy;
     void *state;
     mtx_t ownership;

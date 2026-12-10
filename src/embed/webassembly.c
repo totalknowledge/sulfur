@@ -502,7 +502,7 @@ static sulfur_status call_structured(wasm_state *state, wasm_function_inst_t fun
     const sulfur_embed_value input = {.kind = SULFUR_EMBED_ARRAY,
         .as.array = {request->as.call.arguments, request->as.call.count}};
     size_t size;
-    sulfur_status status = embed_value_encode(&input, NULL, 0, &size, encode_callable, state->context);
+    sulfur_status status = embed_value_encode(&input, &state->context->value_limits, NULL, 0, &size, encode_callable, state->context);
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
@@ -523,7 +523,8 @@ static sulfur_status call_structured(wasm_state *state, wasm_function_inst_t fun
     if (memory == NULL) {
         return SULFUR_STATUS_INVALID_RANGE;
     }
-    status = embed_value_encode(&input, memory, size, &size, encode_callable, state->context);
+    status = embed_value_encode(&input, &state->context->value_limits, memory, size, &size, encode_callable,
+        state->context);
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
@@ -537,14 +538,14 @@ static sulfur_status call_structured(wasm_state *state, wasm_function_inst_t fun
     }
     const uint64_t span = (uint64_t)returned.of.i64;
     const uint32_t bytes = (uint32_t)(span >> 32);
-    if (bytes == 0 || bytes > SULFUR_EMBED_PORTABLE_MAX_BYTES) {
+    if (bytes == 0 || bytes > state->context->value_limits.max_encoded_bytes) {
         return SULFUR_STATUS_INVALID_RANGE;
     }
     const void *result = guest_span(state->instance, (uint32_t)span, bytes);
     if (result == NULL) {
         return SULFUR_STATUS_INVALID_RANGE;
     }
-    return embed_value_decode(result, bytes, value, decode_callable, state);
+    return embed_value_decode(result, bytes, &state->context->value_limits, value, decode_callable, state);
 }
 
 static sulfur_status call(wasm_state *state, const sulfur_embed_request *request, sulfur_embed_value *value,
@@ -735,7 +736,8 @@ static sulfur_status typed_argument(const wasm_import_binding *binding, wasm_mod
     const char *bytes = size == 0 ? "" : guest_span(instance, (uint32_t)slots[0], size);
     if (structured_kind(kind)) {
         *value = (sulfur_embed_value){0};
-        const sulfur_status status = embed_value_decode(bytes, size, value, decode_callable, binding->context->state);
+        const sulfur_status status = embed_value_decode(bytes, size, &binding->context->value_limits, value,
+            decode_callable, binding->context->state);
         if (status != SULFUR_STATUS_SUCCESS) return status;
         return value->kind == kind ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_INVALID_ARGUMENT;
     }
@@ -779,12 +781,14 @@ static sulfur_status typed_result(const wasm_import_binding *binding, wasm_modul
     const uint32_t capacity = (uint32_t)slots[consumed + 1];
     if (structured_kind(kind)) {
         size_t size;
-        sulfur_status status = embed_value_encode(result, NULL, 0, &size, encode_callable, binding->context);
+        sulfur_status status = embed_value_encode(result, &binding->context->value_limits, NULL, 0, &size, encode_callable,
+            binding->context);
         if (status != SULFUR_STATUS_SUCCESS) return status;
         if (size > capacity) return SULFUR_STATUS_INVALID_RANGE;
         void *target = guest_span(instance, (uint32_t)slots[consumed], (uint32_t)size);
         if (target == NULL) return SULFUR_STATUS_INVALID_RANGE;
-        status = embed_value_encode(result, target, size, &size, encode_callable, binding->context);
+        status = embed_value_encode(result, &binding->context->value_limits, target, size, &size,
+            encode_callable, binding->context);
         if (status == SULFUR_STATUS_SUCCESS) slots[0] = size;
         return status;
     }

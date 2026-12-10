@@ -32,12 +32,12 @@ sulfur_status embed_sandbox_submit_packet(sulfur_sandbox *sandbox, const sulfur_
 {
     unsigned char bytes[SULFUR_SANDBOX_PACKET_BYTES];
     size_t size = 0;
-    sulfur_status status = embed_value_encode(request, bytes, sizeof(bytes), &size, callable, user);
+    sulfur_status status = embed_value_encode(request, NULL, bytes, sizeof(bytes), &size, callable, user);
     if (status == SULFUR_STATUS_SUCCESS) return sulfur_sandbox_submit(sandbox, bytes, size);
     if (status != SULFUR_STATUS_INVALID_RANGE || size <= sizeof(bytes)) return status;
     void *payload = malloc(size);
     if (payload == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
-    status = embed_value_encode(request, payload, size, &size, callable, user);
+    status = embed_value_encode(request, NULL, payload, size, &size, callable, user);
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_sandbox_submit(sandbox, payload, size);
     free(payload);
     return status;

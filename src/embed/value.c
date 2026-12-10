@@ -413,33 +413,86 @@ sulfur_status sulfur_embed_value_to_f64(const sulfur_embed_value *value, double 
     return SULFUR_STATUS_INVALID_RANGE;
 }
 
-enum {MAX_VALUE_DEPTH = 32, MAX_VALUE_NODES = 4096};
-
 static_assert(sizeof(double) == sizeof(uint64_t));
+
+enum {INLINE_FRAMES = SULFUR_EMBED_PORTABLE_MAX_DEPTH};
+
+sulfur_status sulfur_embed_value_limits_default(sulfur_embed_value_limits *limits)
+{
+    if (limits == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *limits = (sulfur_embed_value_limits){
+        .max_nodes = SULFUR_EMBED_PORTABLE_MAX_NODES,
+        .max_depth = SULFUR_EMBED_PORTABLE_MAX_DEPTH,
+        .max_encoded_bytes = SULFUR_EMBED_PORTABLE_MAX_BYTES,
+        .max_decoded_bytes = SULFUR_EMBED_PORTABLE_MAX_DECODED_BYTES,
+    };
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static const sulfur_embed_value_limits default_limits = {
+    .max_nodes = SULFUR_EMBED_PORTABLE_MAX_NODES,
+    .max_depth = SULFUR_EMBED_PORTABLE_MAX_DEPTH,
+    .max_encoded_bytes = SULFUR_EMBED_PORTABLE_MAX_BYTES,
+    .max_decoded_bytes = SULFUR_EMBED_PORTABLE_MAX_DECODED_BYTES,
+};
+
+static bool grow_frames(void **frames, size_t *capacity, size_t frame_size, void *inline_frames)
+{
+    if (*capacity > SIZE_MAX / 2U / frame_size) {
+        return false;
+    }
+    const size_t grown = *capacity * 2U;
+    void *resized = *frames == inline_frames ? malloc(grown * frame_size) : realloc(*frames, grown * frame_size);
+    if (resized == NULL) {
+        return false;
+    }
+    if (*frames == inline_frames) {
+        memcpy(resized, inline_frames, *capacity * frame_size);
+    }
+    *frames = resized;
+    *capacity = grown;
+    return true;
+}
+
+static bool has_items(const sulfur_embed_value *value)
+{
+    return (value->kind == SULFUR_EMBED_ARRAY && value->as.array.count != 0) ||
+        (value->kind == SULFUR_EMBED_MAP && value->as.map.count != 0);
+}
 
 typedef struct writer {
     unsigned char *data;
     size_t capacity, size, nodes;
+    const sulfur_embed_value_limits *limits;
     embed_encode_callable callable;
     void *user;
     sulfur_status status;
 } writer;
+
+typedef struct decoded_callbacks {
+    void *arena;
+    sulfur_embed_value **values;
+    size_t count;
+} decoded_callbacks;
 
 typedef struct reader {
     const unsigned char *data;
     size_t remaining, nodes;
     size_t used, capacity;
     unsigned char *arena;
+    const sulfur_embed_value_limits *limits;
     embed_decode_callable callable;
     void *user;
-    sulfur_embed_value **callables;
-    size_t callable_count, callable_capacity;
+    decoded_callbacks *callables;
+    size_t callable_count;
     sulfur_status status;
 } reader;
 
 static bool put(writer *output, const void *data, size_t size)
 {
-    if (size > SIZE_MAX - output->size || (size != 0 && data == NULL)) {
+    if (size > output->limits->max_encoded_bytes - output->size || (size != 0 && data == NULL)) {
         return false;
     }
     if (size != 0 && output->size <= output->capacity && size <= output->capacity - output->size) {
@@ -463,9 +516,15 @@ static bool put_blob(writer *output, const void *data, size_t size)
     return size <= UINT32_MAX && put_integer(output, size, 4) && put(output, data, size);
 }
 
-static bool encode(writer *output, const sulfur_embed_value *value, unsigned depth)
+static bool put_count(writer *output, size_t count, bool missing)
 {
-    if (depth >= MAX_VALUE_DEPTH || output->nodes == MAX_VALUE_NODES ||
+    return count <= output->limits->max_nodes - output->nodes && count <= UINT32_MAX && !missing &&
+        put_integer(output, count, 4);
+}
+
+static bool encode_node(writer *output, const sulfur_embed_value *value, size_t depth)
+{
+    if (depth >= output->limits->max_depth || output->nodes >= output->limits->max_nodes ||
         ((unsigned)value->kind > SULFUR_EMBED_BUFFER &&
             (value->kind != SULFUR_EMBED_CALLABLE || output->callable == NULL)) ||
         !put_integer(output, value->kind, 1)) {
@@ -496,30 +555,9 @@ static bool encode(writer *output, const sulfur_embed_value *value, unsigned dep
         return output->status == SULFUR_STATUS_SUCCESS && put_blob(output, data, size);
     }
     case SULFUR_EMBED_ARRAY:
-        if (value->as.array.count > MAX_VALUE_NODES - output->nodes ||
-            (value->as.array.count != 0 && value->as.array.items == NULL) ||
-            !put_integer(output, value->as.array.count, 4)) {
-            return false;
-        }
-        for (size_t i = 0; i < value->as.array.count; ++i) {
-            if (!encode(output, &value->as.array.items[i], depth + 1)) {
-                return false;
-            }
-        }
-        return true;
+        return put_count(output, value->as.array.count, value->as.array.count != 0 && value->as.array.items == NULL);
     case SULFUR_EMBED_MAP:
-        if (value->as.map.count > MAX_VALUE_NODES - output->nodes ||
-            (value->as.map.count != 0 && value->as.map.items == NULL) ||
-            !put_integer(output, value->as.map.count, 4)) {
-            return false;
-        }
-        for (size_t i = 0; i < value->as.map.count; ++i) {
-            const sulfur_embed_pair *pair = &value->as.map.items[i];
-            if (!put_blob(output, pair->key, pair->key_size) || !encode(output, &pair->value, depth + 1)) {
-                return false;
-            }
-        }
-        return true;
+        return put_count(output, value->as.map.count, value->as.map.count != 0 && value->as.map.items == NULL);
     case SULFUR_EMBED_BUFFER: {
         const sulfur_embed_buffer *buffer = &value->as.buffer;
         size_t bytes;
@@ -540,6 +578,53 @@ static bool encode(writer *output, const sulfur_embed_value *value, unsigned dep
     }
 }
 
+typedef struct encode_frame {
+    const sulfur_embed_value *container;
+    size_t index;
+} encode_frame;
+
+static bool encode(writer *output, const sulfur_embed_value *value)
+{
+    encode_frame inline_frames[INLINE_FRAMES];
+    void *frames = inline_frames;
+    size_t capacity = INLINE_FRAMES, depth = 0;
+    bool valid = encode_node(output, value, 0);
+    if (valid && has_items(value)) {
+        inline_frames[depth++] = (encode_frame){value, 0};
+    }
+    while (valid && depth != 0) {
+        encode_frame *frame = (encode_frame *)frames + depth - 1U;
+        const sulfur_embed_value *container = frame->container;
+        const bool map = container->kind == SULFUR_EMBED_MAP;
+        if (frame->index == (map ? container->as.map.count : container->as.array.count)) {
+            --depth;
+            continue;
+        }
+        const sulfur_embed_value *item;
+        if (map) {
+            const sulfur_embed_pair *pair = &container->as.map.items[frame->index];
+            valid = put_blob(output, pair->key, pair->key_size);
+            item = &pair->value;
+        } else {
+            item = &container->as.array.items[frame->index];
+        }
+        ++frame->index;
+        valid = valid && encode_node(output, item, depth);
+        if (valid && has_items(item)) {
+            if (depth == capacity && !grow_frames(&frames, &capacity, sizeof(encode_frame), inline_frames)) {
+                output->status = SULFUR_STATUS_ALLOCATION_FAILED;
+                valid = false;
+            } else {
+                ((encode_frame *)frames)[depth++] = (encode_frame){item, 0};
+            }
+        }
+    }
+    if (frames != inline_frames) {
+        free(frames);
+    }
+    return valid;
+}
+
 static bool get_integer(reader *input, unsigned length, uint64_t *integer)
 {
     if (input->remaining < length) {
@@ -555,41 +640,55 @@ static bool get_integer(reader *input, unsigned length, uint64_t *integer)
     return true;
 }
 
-static void *allocate(reader *input, size_t bytes, size_t alignment)
+static bool allocate(reader *input, size_t bytes, size_t alignment, void **memory)
 {
+    if (input->used > SIZE_MAX - (alignment - 1U)) {
+        return false;
+    }
     const size_t start = (input->used + alignment - 1U) & ~(alignment - 1U);
     if (start > input->capacity || bytes > input->capacity - start) {
-        return NULL;
+        if (input->arena == NULL) {
+            input->status = SULFUR_STATUS_INVALID_RANGE;
+        }
+        return false;
     }
     input->used = start + bytes;
-    return input->arena + start;
+    *memory = input->arena != NULL ? input->arena + start : NULL;
+    return true;
 }
 
-static void *get_blob(reader *input, size_t *length, bool string, size_t alignment)
+static bool get_blob(reader *input, size_t *length, bool string, size_t alignment, void **copy)
 {
     uint64_t size;
-    if (!get_integer(input, 4, &size) || size > input->remaining) {
-        return NULL;
+    if (!get_integer(input, 4, &size) || size > input->remaining || (string && size == SIZE_MAX) ||
+        !allocate(input, (size_t)size + (string ? 1U : 0U), alignment, copy)) {
+        return false;
     }
-    unsigned char *copy = allocate(input, (size_t)size + (string ? 1U : 0U), alignment);
-    if (copy == NULL) {
-        return NULL;
-    }
-    memcpy(copy, input->data, (size_t)size);
-    if (string) {
-        copy[size] = '\0';
+    unsigned char *target = *copy;
+    if (target != NULL) {
+        memcpy(target, input->data, (size_t)size);
+        if (string) {
+            target[size] = '\0';
+        }
     }
     input->data += size;
     input->remaining -= size;
     *length = (size_t)size;
-    return copy;
+    return true;
 }
 
-static bool decode(reader *input, sulfur_embed_value *value, unsigned depth)
+static bool get_items(reader *input, uint64_t count, size_t item_size, size_t alignment, void **items)
+{
+    return count <= input->limits->max_nodes - input->nodes && count <= SIZE_MAX / item_size &&
+        allocate(input, (size_t)count * item_size, alignment, items);
+}
+
+static bool decode_node(reader *input, sulfur_embed_value *value, size_t depth)
 {
     uint64_t kind, bits;
     size_t length;
-    if (depth >= MAX_VALUE_DEPTH || input->nodes == MAX_VALUE_NODES ||
+    void *memory;
+    if (depth >= input->limits->max_depth || input->nodes >= input->limits->max_nodes ||
         !get_integer(input, 1, &kind) ||
         (kind > SULFUR_EMBED_BUFFER && (kind != SULFUR_EMBED_CALLABLE || input->callable == NULL))) {
         return false;
@@ -620,104 +719,149 @@ static bool decode(reader *input, sulfur_embed_value *value, unsigned depth)
         memcpy(&value->as.f64, &bits, sizeof(bits));
         return true;
     case SULFUR_EMBED_STRING:
-        value->as.string.data = get_blob(input, &length, true, 1);
-        if (value->as.string.data != NULL) {
-            value->as.string.size = length;
-            return true;
-        }
-        return false;
-    case SULFUR_EMBED_BYTES:
-        value->as.bytes.data = get_blob(input, &length, false, 1);
-        if (value->as.bytes.data != NULL) {
-            value->as.bytes.size = length;
-            return true;
-        }
-        return false;
-    case SULFUR_EMBED_CALLABLE: {
-        const void *data = get_blob(input, &length, false, 1);
-        if (data == NULL) {
+        if (!get_blob(input, &length, true, 1, &memory)) {
             return false;
         }
-        if (input->callables == NULL) {
-            input->callables = malloc(input->callable_capacity * sizeof(*input->callables));
-            if (input->callables == NULL) {
-                input->status = SULFUR_STATUS_ALLOCATION_FAILED;
-                return false;
-            }
+        value->as.string.data = memory;
+        value->as.string.size = length;
+        return true;
+    case SULFUR_EMBED_BYTES:
+        if (!get_blob(input, &length, false, 1, &memory)) {
+            return false;
+        }
+        value->as.bytes.data = memory;
+        value->as.bytes.size = length;
+        return true;
+    case SULFUR_EMBED_CALLABLE: {
+        if (!get_blob(input, &length, false, 1, &memory)) {
+            return false;
+        }
+        if (input->arena == NULL) {
+            ++input->callable_count;
+            return true;
+        }
+        decoded_callbacks *callables = input->callables;
+        if (callables->count == input->callable_count) {
+            return false;
         }
         *value = (sulfur_embed_value){0};
-        input->callables[input->callable_count++] = value;
-        input->status = input->callable(data, length, value, input->user);
+        callables->values[callables->count++] = value;
+        input->status = input->callable(memory, length, value, input->user);
         return input->status == SULFUR_STATUS_SUCCESS;
     }
-    case SULFUR_EMBED_ARRAY: {
-        if (!get_integer(input, 4, &bits) || bits > MAX_VALUE_NODES - input->nodes || bits > input->remaining) {
+    case SULFUR_EMBED_ARRAY:
+        if (!get_integer(input, 4, &bits) || bits > input->remaining ||
+            !get_items(input, bits, sizeof(sulfur_embed_value), alignof(sulfur_embed_value), &memory)) {
             return false;
         }
-        sulfur_embed_value *items = allocate(input, (size_t)bits * sizeof(*items), alignof(sulfur_embed_value));
-        if (items == NULL) {
-            return false;
-        }
-        value->as.array.items = items;
+        value->as.array.items = memory;
         value->as.array.count = (size_t)bits;
-        for (size_t i = 0; i < bits; ++i) {
-            if (!decode(input, &items[i], depth + 1)) {
-                return false;
-            }
-        }
         return true;
-    }
-    case SULFUR_EMBED_MAP: {
-        if (!get_integer(input, 4, &bits) || bits > MAX_VALUE_NODES - input->nodes || bits > input->remaining / 5) {
+    case SULFUR_EMBED_MAP:
+        if (!get_integer(input, 4, &bits) || bits > input->remaining / 5 ||
+            !get_items(input, bits, sizeof(sulfur_embed_pair), alignof(sulfur_embed_pair), &memory)) {
             return false;
         }
-        sulfur_embed_pair *items = allocate(input, (size_t)bits * sizeof(*items), alignof(sulfur_embed_pair));
-        if (items == NULL) {
-            return false;
-        }
-        value->as.map.items = items;
+        value->as.map.items = memory;
         value->as.map.count = (size_t)bits;
-        for (size_t i = 0; i < bits; ++i) {
-            items[i].key = get_blob(input, &items[i].key_size, true, 1);
-            if (items[i].key == NULL || !decode(input, &items[i].value, depth + 1)) {
-                return false;
-            }
-        }
         return true;
-    }
     case SULFUR_EMBED_BUFFER: {
         uint64_t element, order, dimensions;
         if (!get_integer(input, 1, &element) || element > SULFUR_EMBED_F64_ELEMENT ||
             !get_integer(input, 1, &order) || order < SULFUR_EMBED_LITTLE_ENDIAN || order > SULFUR_EMBED_BIG_ENDIAN ||
-            !get_integer(input, 1, &dimensions) || dimensions > SULFUR_EMBED_MAX_DIMENSIONS) return false;
-        size_t *shape = allocate(input, (size_t)dimensions * sizeof(*shape), alignof(size_t));
-        if (shape == NULL) return false;
+            !get_integer(input, 1, &dimensions) || dimensions > SULFUR_EMBED_MAX_DIMENSIONS ||
+            !allocate(input, (size_t)dimensions * sizeof(size_t), alignof(size_t), &memory)) return false;
+        size_t measured[SULFUR_EMBED_MAX_DIMENSIONS];
+        size_t *shape = memory != NULL ? memory : measured;
         for (size_t i = 0; i < dimensions; ++i) {
             if (!get_integer(input, 8, &bits) || bits > SIZE_MAX) return false;
             shape[i] = (size_t)bits;
         }
         const size_t alignment = sulfur_embed_element_size((sulfur_embed_element)element);
-        void *data = get_blob(input, &length, false, alignment);
-        if (data == NULL) return false;
-        value->as.buffer = (sulfur_embed_buffer){.data = data, .size = length, .element = element,
+        if (!get_blob(input, &length, false, alignment, &memory)) return false;
+        value->as.buffer = (sulfur_embed_buffer){.data = memory, .size = length, .element = element,
             .byte_order = order, .alignment = alignment, .dimensions = dimensions, .shape = shape};
         size_t expected;
-        return sulfur_embed_buffer_contiguous(&value->as.buffer, &expected) == SULFUR_STATUS_SUCCESS && expected == length;
+        const bool valid = packed_bytes(&value->as.buffer, &expected) == SULFUR_STATUS_SUCCESS && expected == length;
+        if (input->arena == NULL) {
+            value->as.buffer.shape = NULL;
+        }
+        return valid;
     }
     default:
         return false;
     }
 }
 
-sulfur_status embed_value_encode(const sulfur_embed_value *value, void *data, size_t capacity, size_t *size,
-    embed_encode_callable callable, void *user)
+typedef struct decode_frame {
+    void *items;
+    size_t count, index;
+    bool map;
+} decode_frame;
+
+static bool decode(reader *input, sulfur_embed_value *value, sulfur_embed_owner *owner)
+{
+    decode_frame inline_frames[INLINE_FRAMES];
+    void *frames = inline_frames;
+    size_t capacity = INLINE_FRAMES, depth = 0;
+    sulfur_embed_value measured;
+    sulfur_embed_value *item = value;
+    bool valid = decode_node(input, value, 0);
+    while (valid) {
+        if (has_items(item)) {
+            if (depth == capacity && !grow_frames(&frames, &capacity, sizeof(decode_frame), inline_frames)) {
+                input->status = SULFUR_STATUS_ALLOCATION_FAILED;
+                valid = false;
+                break;
+            }
+            const bool map = item->kind == SULFUR_EMBED_MAP;
+            ((decode_frame *)frames)[depth++] = map ?
+                (decode_frame){(void *)item->as.map.items, item->as.map.count, 0, true} :
+                (decode_frame){(void *)item->as.array.items, item->as.array.count, 0, false};
+        }
+        while (depth != 0 && ((decode_frame *)frames)[depth - 1U].index == ((decode_frame *)frames)[depth - 1U].count) {
+            --depth;
+        }
+        if (depth == 0) {
+            break;
+        }
+        decode_frame *frame = (decode_frame *)frames + depth - 1U;
+        const size_t index = frame->index++;
+        item = &measured;
+        if (frame->map) {
+            sulfur_embed_pair *pairs = frame->items;
+            size_t key_size = 0;
+            void *key = NULL;
+            valid = get_blob(input, &key_size, true, 1, &key);
+            if (pairs != NULL) {
+                pairs[index].key = key;
+                pairs[index].key_size = key_size;
+                item = &pairs[index].value;
+            }
+        } else if (frame->items != NULL) {
+            item = (sulfur_embed_value *)frame->items + index;
+        }
+        valid = valid && decode_node(input, item, depth);
+        if (valid && owner != NULL && item->owner == NULL && item->kind >= SULFUR_EMBED_STRING) {
+            item->owner = owner;
+        }
+    }
+    if (frames != inline_frames) {
+        free(frames);
+    }
+    return valid;
+}
+
+sulfur_status embed_value_encode(const sulfur_embed_value *value, const sulfur_embed_value_limits *limits,
+    void *data, size_t capacity, size_t *size, embed_encode_callable callable, void *user)
 {
     if (value == NULL || size == NULL || (data == NULL && capacity != 0)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     *size = 0;
-    writer output = {.data = data, .capacity = capacity, .callable = callable, .user = user};
-    if (!encode(&output, value, 0) || output.size > SULFUR_EMBED_PORTABLE_MAX_BYTES) {
+    writer output = {.data = data, .capacity = capacity, .limits = limits != NULL ? limits : &default_limits,
+        .callable = callable, .user = user};
+    if (!encode(&output, value)) {
         return output.status != SULFUR_STATUS_SUCCESS ? output.status : SULFUR_STATUS_INVALID_RANGE;
     }
     *size = output.size;
@@ -726,14 +870,17 @@ sulfur_status embed_value_encode(const sulfur_embed_value *value, void *data, si
 
 sulfur_status sulfur_embed_value_encode(const sulfur_embed_value *value, void *data, size_t capacity, size_t *size)
 {
-    return embed_value_encode(value, data, capacity, size, NULL, NULL);
+    return embed_value_encode(value, &default_limits, data, capacity, size, NULL, NULL);
 }
 
-typedef struct decoded_callbacks {
-    void *arena;
-    sulfur_embed_value **values;
-    size_t count;
-} decoded_callbacks;
+sulfur_status sulfur_embed_value_encode_with_limits(const sulfur_embed_value *value,
+    const sulfur_embed_value_limits *limits, void *data, size_t capacity, size_t *size)
+{
+    if (limits == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    return embed_value_encode(value, limits, data, capacity, size, NULL, NULL);
+}
 
 static void release_decoded_callbacks(void *user)
 {
@@ -746,76 +893,79 @@ static void release_decoded_callbacks(void *user)
     free(callbacks);
 }
 
-static void set_decoded_owner(sulfur_embed_value *value, sulfur_embed_owner *owner)
+sulfur_status embed_value_decode(const void *data, size_t size, const sulfur_embed_value_limits *limits,
+    sulfur_embed_value *value, embed_decode_callable callable, void *user)
 {
-    if (value->owner == NULL && value->kind >= SULFUR_EMBED_STRING) {
-        value->owner = owner;
+    if (limits == NULL) {
+        limits = &default_limits;
     }
-    if (value->kind == SULFUR_EMBED_ARRAY) {
-        sulfur_embed_value *items = (sulfur_embed_value *)value->as.array.items;
-        for (size_t i = 0; i < value->as.array.count; ++i) {
-            set_decoded_owner(&items[i], owner);
-        }
-    }
-    if (value->kind == SULFUR_EMBED_MAP) {
-        sulfur_embed_pair *items = (sulfur_embed_pair *)value->as.map.items;
-        for (size_t i = 0; i < value->as.map.count; ++i) {
-            set_decoded_owner(&items[i].value, owner);
-        }
-    }
-}
-
-sulfur_status embed_value_decode(const void *data, size_t size, sulfur_embed_value *value,
-    embed_decode_callable callable, void *user)
-{
-    if (data == NULL || value == NULL || value->owner != NULL || size == 0 || size > SULFUR_EMBED_PORTABLE_MAX_BYTES) {
+    if (data == NULL || value == NULL || value->owner != NULL || size == 0 || size > limits->max_encoded_bytes) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    const size_t nodes = size < MAX_VALUE_NODES ? size : MAX_VALUE_NODES;
-    const size_t capacity = size + nodes * (sizeof(sulfur_embed_pair) + alignof(max_align_t) + 1U);
-    void *arena = malloc(capacity);
-    if (arena == NULL) {
+    reader input = {.data = data, .remaining = size, .capacity = limits->max_decoded_bytes, .limits = limits,
+        .callable = callable, .user = user};
+    sulfur_embed_value decoded = {0};
+    if (!decode(&input, &decoded, NULL) || input.remaining != 0) {
+        return input.status != SULFUR_STATUS_SUCCESS ? input.status : SULFUR_STATUS_INVALID_PROGRAM;
+    }
+    const size_t arena_bytes = input.used;
+    const size_t callable_count = input.callable_count;
+    const size_t table_bytes = callable_count * sizeof(sulfur_embed_value *);
+    if (callable_count > SIZE_MAX / sizeof(sulfur_embed_value *) ||
+        table_bytes > limits->max_decoded_bytes - arena_bytes) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    decoded_callbacks *callbacks = malloc(sizeof(*callbacks));
+    if (callbacks == NULL) {
         return SULFUR_STATUS_ALLOCATION_FAILED;
     }
-    reader input = {.data = data, .remaining = size, .arena = arena, .capacity = capacity,
-        .callable = callable, .user = user, .callable_capacity = nodes};
-    sulfur_embed_value decoded = {0};
-    const bool valid = decode(&input, &decoded, 0) && input.remaining == 0;
-    sulfur_status status;
-    if (!valid) {
-        status = input.status != SULFUR_STATUS_SUCCESS ? input.status : SULFUR_STATUS_INVALID_PROGRAM;
-    } else if (decoded.kind == SULFUR_EMBED_CALLABLE) {
-        *value = decoded;
-        decoded = (sulfur_embed_value){0};
-        status = SULFUR_STATUS_SUCCESS;
-    } else {
-        decoded_callbacks *callbacks = NULL;
-        if (input.callable_count == 0) {
-            status = sulfur_embed_value_own(&decoded, free, arena);
-        } else {
-            callbacks = malloc(sizeof(*callbacks));
-            status = SULFUR_STATUS_ALLOCATION_FAILED;
-            if (callbacks != NULL) {
-                *callbacks = (decoded_callbacks){arena, input.callables, input.callable_count};
-                status = sulfur_embed_value_own(&decoded, release_decoded_callbacks, callbacks);
-            }
-        }
-        if (status == SULFUR_STATUS_SUCCESS) {
-            set_decoded_owner(&decoded, decoded.owner);
-            *value = decoded;
+    *callbacks = (decoded_callbacks){.arena = malloc(arena_bytes != 0 ? arena_bytes : 1U),
+        .values = callable_count != 0 ? malloc(table_bytes) : NULL};
+    if (callbacks->arena == NULL || (callable_count != 0 && callbacks->values == NULL)) {
+        release_decoded_callbacks(callbacks);
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    sulfur_embed_value holder = {0};
+    if (decoded.kind != SULFUR_EMBED_CALLABLE) {
+        const sulfur_status status = sulfur_embed_value_own(&holder, release_decoded_callbacks, callbacks);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            release_decoded_callbacks(callbacks);
             return status;
         }
-        free(callbacks);
     }
-    for (size_t i = 0; i < input.callable_count; ++i) {
-        sulfur_embed_value_release(input.callables[i]);
+    input = (reader){.data = data, .remaining = size, .arena = callbacks->arena, .capacity = arena_bytes,
+        .limits = limits, .callable = callable, .user = user, .callables = callbacks,
+        .callable_count = callable_count};
+    decoded = (sulfur_embed_value){0};
+    const bool valid = decode(&input, &decoded, holder.owner) && input.remaining == 0;
+    const sulfur_status status = valid ? SULFUR_STATUS_SUCCESS :
+        input.status != SULFUR_STATUS_SUCCESS ? input.status : SULFUR_STATUS_INVALID_PROGRAM;
+    if (holder.owner == NULL) {
+        if (valid) {
+            callbacks->count = 0;
+        }
+        release_decoded_callbacks(callbacks);
+    } else if (!valid) {
+        sulfur_embed_value_release(&holder);
+    } else {
+        decoded.owner = holder.owner;
     }
-    free(input.callables);
-    free(arena);
+    if (valid) {
+        *value = decoded;
+    }
     return status;
 }
 
 sulfur_status sulfur_embed_value_decode(const void *data, size_t size, sulfur_embed_value *value)
 {
-    return embed_value_decode(data, size, value, NULL, NULL);
+    return embed_value_decode(data, size, &default_limits, value, NULL, NULL);
+}
+
+sulfur_status sulfur_embed_value_decode_with_limits(const void *data, size_t size,
+    const sulfur_embed_value_limits *limits, sulfur_embed_value *value)
+{
+    if (limits == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    return embed_value_decode(data, size, limits, value, NULL, NULL);
 }

@@ -158,6 +158,12 @@ sulfur_status sulfur_embed_context_create(const sulfur_embed_adapter *adapter,
         requested.execution_policy = created->execution_policy;
     }
     created->config = requested;
+    if (requested.value_limits != NULL) {
+        created->value_limits = *requested.value_limits;
+    } else {
+        sulfur_embed_value_limits_default(&created->value_limits);
+    }
+    created->config.value_limits = &created->value_limits;
     created->owner = thrd_current();
     created->owned = true;
     if (mtx_init(&created->ownership, mtx_plain) != thrd_success) {
@@ -671,14 +677,16 @@ static void state_note(sulfur_embed_state_report *report, const char *name, size
     }
 }
 
-static sulfur_status state_copy(const sulfur_embed_value *value, sulfur_embed_value *copy)
+static sulfur_status state_copy(const sulfur_embed_context *context, const sulfur_embed_value *value,
+    sulfur_embed_value *copy)
 {
+    const sulfur_embed_value_limits *limits = &context->value_limits;
     size_t size = 0U;
-    sulfur_status status = sulfur_embed_value_encode(value, NULL, 0U, &size);
+    sulfur_status status = sulfur_embed_value_encode_with_limits(value, limits, NULL, 0U, &size);
     unsigned char *bytes = status == SULFUR_STATUS_SUCCESS ? malloc(size != 0U ? size : 1U) : NULL;
     if (status == SULFUR_STATUS_SUCCESS && bytes == NULL) status = SULFUR_STATUS_ALLOCATION_FAILED;
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_embed_value_encode(value, bytes, size, &size);
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_embed_value_decode(bytes, size, copy);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_embed_value_encode_with_limits(value, limits, bytes, size, &size);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_embed_value_decode_with_limits(bytes, size, limits, copy);
     free(bytes);
     return status;
 }
@@ -777,7 +785,7 @@ sulfur_status sulfur_embed_state_capture(sulfur_embed_context *context, const ch
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         const sulfur_embed_value map = {.kind = SULFUR_EMBED_MAP, .as.map = {pairs, used}};
-        status = state_copy(&map, state);
+        status = state_copy(context, &map, state);
         report->captured = status == SULFUR_STATUS_SUCCESS ? used : 0U;
     }
     for (size_t i = 0U; values != NULL && i <= count; ++i) sulfur_embed_value_release(&values[i]);
@@ -848,34 +856,53 @@ sulfur_status sulfur_embed_state_restore(sulfur_embed_context *context, const su
 
 sulfur_status sulfur_embed_state_encode(const sulfur_embed_value *state, void *data, size_t capacity, size_t *size)
 {
-    if (state == NULL || size == NULL || state->kind != SULFUR_EMBED_MAP || !sulfur_embed_state_portable(state) ||
+    sulfur_embed_value_limits limits;
+    sulfur_embed_value_limits_default(&limits);
+    return sulfur_embed_state_encode_with_limits(state, &limits, data, capacity, size);
+}
+
+sulfur_status sulfur_embed_state_encode_with_limits(const sulfur_embed_value *state,
+    const sulfur_embed_value_limits *limits, void *data, size_t capacity, size_t *size)
+{
+    if (state == NULL || limits == NULL || size == NULL || state->kind != SULFUR_EMBED_MAP || !sulfur_embed_state_portable(state) ||
         (data == NULL && capacity != 0U)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     const size_t header = sizeof(embed_state_magic) + sizeof(uint32_t);
     size_t encoded = 0U;
-    sulfur_status status = sulfur_embed_value_encode(state, NULL, 0U, &encoded);
+    sulfur_status status = sulfur_embed_value_encode_with_limits(state, limits, NULL, 0U, &encoded);
     if (status != SULFUR_STATUS_SUCCESS) return status;
+    if (encoded > SIZE_MAX - header) return SULFUR_STATUS_INVALID_RANGE;
     *size = header + encoded;
     if (data == NULL) return SULFUR_STATUS_SUCCESS;
     if (capacity < *size) return SULFUR_STATUS_INVALID_RANGE;
     const uint32_t version = SULFUR_EMBED_STATE_VERSION;
     memcpy(data, embed_state_magic, sizeof(embed_state_magic));
     memcpy((unsigned char *)data + sizeof(embed_state_magic), &version, sizeof(version));
-    return sulfur_embed_value_encode(state, (unsigned char *)data + header, capacity - header, &encoded);
+    return sulfur_embed_value_encode_with_limits(state, limits, (unsigned char *)data + header, capacity - header,
+        &encoded);
 }
 
 sulfur_status sulfur_embed_state_decode(const void *data, size_t size, sulfur_embed_value *state)
 {
+    sulfur_embed_value_limits limits;
+    sulfur_embed_value_limits_default(&limits);
+    return sulfur_embed_state_decode_with_limits(data, size, &limits, state);
+}
+
+sulfur_status sulfur_embed_state_decode_with_limits(const void *data, size_t size,
+    const sulfur_embed_value_limits *limits, sulfur_embed_value *state)
+{
     const size_t header = sizeof(embed_state_magic) + sizeof(uint32_t);
-    if (data == NULL || state == NULL || state->owner != NULL || size < header ||
+    if (data == NULL || state == NULL || limits == NULL || state->owner != NULL || size < header ||
         memcmp(data, embed_state_magic, sizeof(embed_state_magic)) != 0) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     uint32_t version;
     memcpy(&version, (const unsigned char *)data + sizeof(embed_state_magic), sizeof(version));
     if (version != SULFUR_EMBED_STATE_VERSION) return SULFUR_STATUS_UNSUPPORTED;
-    sulfur_status status = sulfur_embed_value_decode((const unsigned char *)data + header, size - header, state);
+    sulfur_status status = sulfur_embed_value_decode_with_limits((const unsigned char *)data + header, size - header,
+        limits, state);
     if (status == SULFUR_STATUS_SUCCESS && (state->kind != SULFUR_EMBED_MAP || !sulfur_embed_state_portable(state))) {
         sulfur_embed_value_release(state);
         status = SULFUR_STATUS_INVALID_ARGUMENT;

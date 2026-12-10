@@ -54,6 +54,9 @@ typedef enum sulfur_embed_byte_order {
 
 #define SULFUR_EMBED_MAX_DIMENSIONS 32U
 #define SULFUR_EMBED_PORTABLE_MAX_BYTES (16U * 1024U * 1024U)
+#define SULFUR_EMBED_PORTABLE_MAX_NODES 4096U
+#define SULFUR_EMBED_PORTABLE_MAX_DEPTH 32U
+#define SULFUR_EMBED_PORTABLE_MAX_DECODED_BYTES (32U * 1024U * 1024U)
 
 typedef struct sulfur_embed_buffer {
     void *data;
@@ -110,6 +113,55 @@ sulfur_status sulfur_embed_value_to_u64(const sulfur_embed_value *value, uint64_
 sulfur_status sulfur_embed_value_to_f64(const sulfur_embed_value *value, double *number);
 sulfur_status sulfur_embed_value_encode(const sulfur_embed_value *value, void *data, size_t capacity, size_t *size);
 sulfur_status sulfur_embed_value_decode(const void *data, size_t size, sulfur_embed_value *value);
+
+/*
+ * Portable value serialization limits. Each limit is a budget for one encode, decode or size
+ * calculation and is enforced before memory is allocated for it:
+ *
+ *   max_nodes          values in the tree, the root, every array item and every map value
+ *                      included (default SULFUR_EMBED_PORTABLE_MAX_NODES).
+ *   max_depth          nesting levels; a scalar root uses one level and every array or map
+ *                      adds one (default SULFUR_EMBED_PORTABLE_MAX_DEPTH).
+ *   max_encoded_bytes  size of the encoded form, for encoding, size calculation and decoder
+ *                      input (default SULFUR_EMBED_PORTABLE_MAX_BYTES).
+ *   max_decoded_bytes  memory a decoded value holds: its strings, bytes, buffers, keys and
+ *                      item arrays, and its table of decoded callables (default
+ *                      SULFUR_EMBED_PORTABLE_MAX_DECODED_BYTES).
+ *
+ * Any limit may be raised up to SIZE_MAX or lowered to zero independently; the wire encoding
+ * is the same for every budget, so a single array, map, string, bytes or buffer remains
+ * limited to UINT32_MAX items or bytes. Memory follows the value actually serialized, never
+ * the configured budget: decoding measures its input, then makes one allocation of exactly
+ * the size the value needs, and encoding and decoding keep working storage proportional to
+ * the actual nesting depth.
+ *
+ * sulfur_embed_value_encode and sulfur_embed_value_decode use the defaults. The _with_limits
+ * variants take the limits for that call only; the structure is read during the call and
+ * not retained, there is no process-wide setting, and concurrent calls may use different
+ * limits. A decoded value is owned by the caller and released with
+ * sulfur_embed_value_release whatever limits decoded it.
+ *
+ * Encoding and size calculation return SULFUR_STATUS_INVALID_RANGE, with *size zero, for a
+ * value beyond max_nodes, max_depth or max_encoded_bytes. Decoding returns
+ * SULFUR_STATUS_INVALID_ARGUMENT for input larger than max_encoded_bytes,
+ * SULFUR_STATUS_INVALID_PROGRAM for malformed input or input beyond max_nodes or max_depth,
+ * and SULFUR_STATUS_INVALID_RANGE when the decoded value would exceed max_decoded_bytes.
+ * Embedding contexts take their limits from sulfur_embed_config.value_limits; sandbox workers
+ * and the sulfur_embed_sandbox_* functions always use the defaults, so a script cannot raise
+ * its own serialization budget.
+ */
+typedef struct sulfur_embed_value_limits {
+    size_t max_nodes;
+    size_t max_depth;
+    size_t max_encoded_bytes;
+    size_t max_decoded_bytes;
+} sulfur_embed_value_limits;
+
+sulfur_status sulfur_embed_value_limits_default(sulfur_embed_value_limits *limits);
+sulfur_status sulfur_embed_value_encode_with_limits(const sulfur_embed_value *value,
+    const sulfur_embed_value_limits *limits, void *data, size_t capacity, size_t *size);
+sulfur_status sulfur_embed_value_decode_with_limits(const void *data, size_t size,
+    const sulfur_embed_value_limits *limits, sulfur_embed_value *value);
 
 #ifdef __cplusplus
 }
