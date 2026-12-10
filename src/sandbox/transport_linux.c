@@ -14,7 +14,7 @@
 int sandbox_packet_send(int fd, const sandbox_packet *packet, int flags)
 {
     const bool external = packet->type == SANDBOX_PACKET_REQUEST_PAYLOAD;
-    if ((!external && packet->size > sizeof(packet->data)) || packet->size > SULFUR_SANDBOX_REQUEST_BYTES) {
+    if ((!external && packet->size > sizeof(packet->data)) || packet->size > UINT32_MAX) {
         return EMSGSIZE;
     }
     uint32_t header[] = {htole32(SANDBOX_PROTOCOL_VERSION), htole32(packet->type),
@@ -98,8 +98,9 @@ int sandbox_request_receive(int fd, sandbox_packet *packet, size_t maximum, int 
     int descriptor;
     const int error = receive_packet(fd, packet, 0, &descriptor);
     if (error != 0 || packet->type != SANDBOX_PACKET_REQUEST_PAYLOAD) return error;
-    if (descriptor != payload_fd || packet->size <= SULFUR_SANDBOX_PACKET_BYTES || packet->size > maximum ||
-        packet->size > SULFUR_SANDBOX_REQUEST_BYTES) return EPROTO;
+    if (descriptor != payload_fd || packet->size <= SULFUR_SANDBOX_PACKET_BYTES || packet->size > maximum) {
+        return EPROTO;
+    }
     unsigned char *data = malloc(packet->size);
     if (data == NULL) {
         close(descriptor);

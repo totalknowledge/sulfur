@@ -158,12 +158,22 @@ sulfur_status sulfur_embed_context_create(const sulfur_embed_adapter *adapter,
         requested.execution_policy = created->execution_policy;
     }
     created->config = requested;
+    sulfur_embed_value_limits *limits = &created->value_limits;
     if (requested.value_limits != NULL) {
-        created->value_limits = *requested.value_limits;
+        *limits = *requested.value_limits;
     } else {
-        sulfur_embed_value_limits_default(&created->value_limits);
+        sulfur_embed_value_limits_default(limits);
     }
-    created->config.value_limits = &created->value_limits;
+    sulfur_embed_value_limits allowed;
+    if (policy != NULL && sulfur_execution_policy_value_limits(policy, &allowed) == SULFUR_STATUS_SUCCESS) {
+        limits->max_nodes = limits->max_nodes < allowed.max_nodes ? limits->max_nodes : allowed.max_nodes;
+        limits->max_depth = limits->max_depth < allowed.max_depth ? limits->max_depth : allowed.max_depth;
+        limits->max_encoded_bytes = limits->max_encoded_bytes < allowed.max_encoded_bytes ?
+            limits->max_encoded_bytes : allowed.max_encoded_bytes;
+        limits->max_decoded_bytes = limits->max_decoded_bytes < allowed.max_decoded_bytes ?
+            limits->max_decoded_bytes : allowed.max_decoded_bytes;
+    }
+    created->config.value_limits = limits;
     created->owner = thrd_current();
     created->owned = true;
     if (mtx_init(&created->ownership, mtx_plain) != thrd_success) {
@@ -639,33 +649,78 @@ const sulfur_embed_diagnostic *sulfur_embed_last_diagnostic(const sulfur_embed_c
 
 static const unsigned char embed_state_magic[4] = {'S', 'F', 'E', 'S'};
 
+typedef struct state_portable_frame {
+    const sulfur_embed_value *container;
+    size_t index;
+} state_portable_frame;
+
 bool sulfur_embed_state_portable(const sulfur_embed_value *value)
 {
     if (value == NULL) return false;
-    switch (value->kind) {
-    case SULFUR_EMBED_NULL:
-    case SULFUR_EMBED_BOOL:
-    case SULFUR_EMBED_I64:
-    case SULFUR_EMBED_U64:
-    case SULFUR_EMBED_F64:
-    case SULFUR_EMBED_STRING:
-    case SULFUR_EMBED_BYTES:
-        return true;
-    case SULFUR_EMBED_BUFFER:
-        return sulfur_embed_buffer_validate(&value->as.buffer) == SULFUR_STATUS_SUCCESS;
-    case SULFUR_EMBED_ARRAY:
-        for (size_t i = 0U; i < value->as.array.count; ++i) {
-            if (!sulfur_embed_state_portable(&value->as.array.items[i])) return false;
+    state_portable_frame inline_frames[SULFUR_EMBED_PORTABLE_MAX_DEPTH];
+    state_portable_frame *frames = inline_frames;
+    size_t capacity = SULFUR_EMBED_PORTABLE_MAX_DEPTH, depth = 0U;
+    bool portable = true;
+    while (portable) {
+        switch (value->kind) {
+        case SULFUR_EMBED_NULL:
+        case SULFUR_EMBED_BOOL:
+        case SULFUR_EMBED_I64:
+        case SULFUR_EMBED_U64:
+        case SULFUR_EMBED_F64:
+        case SULFUR_EMBED_STRING:
+        case SULFUR_EMBED_BYTES:
+            break;
+        case SULFUR_EMBED_BUFFER:
+            portable = sulfur_embed_buffer_validate(&value->as.buffer) == SULFUR_STATUS_SUCCESS;
+            break;
+        case SULFUR_EMBED_ARRAY:
+        case SULFUR_EMBED_MAP:
+            if (value->kind == SULFUR_EMBED_ARRAY ? value->as.array.count != 0U && value->as.array.items == NULL :
+                value->as.map.count != 0U && value->as.map.items == NULL) {
+                portable = false;
+                break;
+            }
+            if (depth == capacity) {
+                state_portable_frame *grown = capacity > SIZE_MAX / 2U / sizeof(*frames) ? NULL :
+                    frames == inline_frames ? malloc(2U * capacity * sizeof(*frames)) :
+                    realloc(frames, 2U * capacity * sizeof(*frames));
+                if (grown == NULL) {
+                    portable = false;
+                    break;
+                }
+                if (frames == inline_frames) {
+                    memcpy(grown, inline_frames, sizeof(inline_frames));
+                }
+                frames = grown;
+                capacity *= 2U;
+            }
+            frames[depth++] = (state_portable_frame){value, 0U};
+            break;
+        default:
+            portable = false;
+            break;
         }
-        return true;
-    case SULFUR_EMBED_MAP:
-        for (size_t i = 0U; i < value->as.map.count; ++i) {
-            if (!sulfur_embed_state_portable(&value->as.map.items[i].value)) return false;
+        value = NULL;
+        while (portable && value == NULL && depth != 0U) {
+            state_portable_frame *frame = &frames[depth - 1U];
+            const sulfur_embed_value *container = frame->container;
+            const bool map = container->kind == SULFUR_EMBED_MAP;
+            if (frame->index == (map ? container->as.map.count : container->as.array.count)) {
+                --depth;
+            } else {
+                value = map ? &container->as.map.items[frame->index].value : &container->as.array.items[frame->index];
+                ++frame->index;
+            }
         }
-        return true;
-    default:
-        return false;
+        if (value == NULL) {
+            break;
+        }
     }
+    if (frames != inline_frames) {
+        free(frames);
+    }
+    return portable;
 }
 
 static void state_note(sulfur_embed_state_report *report, const char *name, size_t size)
@@ -675,6 +730,11 @@ static void state_note(sulfur_embed_state_report *report, const char *name, size
         memcpy(report->first_unsupported, name, length);
         report->first_unsupported[length] = '\0';
     }
+}
+
+void sulfur_embed_value_budget_start(sulfur_embed_value_budget *budget, const sulfur_embed_context *context)
+{
+    *budget = (sulfur_embed_value_budget){.limits = context->value_limits};
 }
 
 static sulfur_status state_copy(const sulfur_embed_context *context, const sulfur_embed_value *value,

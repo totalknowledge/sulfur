@@ -53,9 +53,31 @@ typedef struct sulfur_execution_grant {
     bool descendants;
 } sulfur_execution_grant;
 
+#define SULFUR_EMBED_PORTABLE_MAX_BYTES (16U * 1024U * 1024U)
+#define SULFUR_EMBED_PORTABLE_MAX_NODES 1048576U
+#define SULFUR_EMBED_PORTABLE_MAX_DEPTH 64U
+#define SULFUR_EMBED_PORTABLE_MAX_DECODED_BYTES (128U * 1024U * 1024U)
+/* The tighter value budget of the sandboxed X3D and game-mod default policies. */
+#define SULFUR_EXECUTION_SANDBOX_VALUE_NODES 4096U
+#define SULFUR_EXECUTION_SANDBOX_VALUE_DEPTH 32U
+
+/* Portable value budgets; see sulfur/embed/value.h. */
+typedef struct sulfur_embed_value_limits {
+    size_t max_nodes;
+    size_t max_depth;
+    size_t max_encoded_bytes;
+    size_t max_decoded_bytes;
+} sulfur_embed_value_limits;
+
+/*
+ * values bounds every portable value the execution exchanges with the host. A zero field
+ * selects that field's default; sulfur_execution_policy_value_limits returns the effective
+ * limits. In-process contexts use the smaller of these and sulfur_embed_config.value_limits.
+ */
 typedef struct sulfur_execution_limits {
     size_t memory_bytes, output_bytes, resources, events;
     uint64_t cpu_time_ns, wall_time_ns;
+    sulfur_embed_value_limits values;
 } sulfur_execution_limits;
 
 typedef struct sulfur_execution_rate {
@@ -86,6 +108,8 @@ sulfur_status sulfur_execution_policy_default_with_lifetime(sulfur_execution_pro
 sulfur_status sulfur_execution_policy_validate(const sulfur_execution_policy *policy);
 sulfur_status sulfur_execution_policy_copy(const sulfur_execution_policy *policy, sulfur_execution_policy **copy);
 void sulfur_execution_policy_destroy(sulfur_execution_policy *copy);
+sulfur_status sulfur_execution_policy_value_limits(const sulfur_execution_policy *policy,
+    sulfur_embed_value_limits *limits);
 bool sulfur_execution_policy_allows(const sulfur_execution_policy *policy, sulfur_execution_access access,
     const char *name, uint64_t identity);
 

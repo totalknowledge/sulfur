@@ -80,8 +80,12 @@ static size_t process_contexts;
 static const char callback_capsule[] = "sulfur.embed.callback";
 static const char trace_capsule[] = "sulfur.embed.trace";
 
-static PyObject *to_python(python_state *state, const sulfur_embed_value *value, unsigned depth);
-static sulfur_status from_python(python_state *state, PyObject *object, sulfur_embed_value *result, unsigned depth);
+static PyObject *to_python(python_state *state, const sulfur_embed_value *value, size_t depth,
+    sulfur_embed_value_budget *budget);
+static PyObject *to_python_value(python_state *state, const sulfur_embed_value *value, size_t depth,
+    sulfur_embed_value_budget *budget);
+static sulfur_status from_python(python_state *state, PyObject *object, sulfur_embed_value *result, size_t depth,
+    sulfur_embed_value_budget *budget);
 
 static python_scope enter(python_state *state)
 {
@@ -151,8 +155,10 @@ static PyObject *call_native(PyObject *capsule, PyObject *args)
     }
     sulfur_status status = SULFUR_STATUS_SUCCESS;
     Py_ssize_t used = 0;
+    sulfur_embed_value_budget budget;
+    sulfur_embed_value_budget_start(&budget, state->context);
     while (used < count && status == SULFUR_STATUS_SUCCESS) {
-        status = from_python(state, PyTuple_GET_ITEM(args, used), &values[used], 0U);
+        status = from_python(state, PyTuple_GET_ITEM(args, used), &values[used], 0U, &budget);
         ++used;
     }
     sulfur_embed_value result = {0};
@@ -168,7 +174,8 @@ static PyObject *call_native(PyObject *capsule, PyObject *args)
     }
     PyObject *returned = NULL;
     if (status == SULFUR_STATUS_SUCCESS) {
-        returned = to_python(state, &result, 0U);
+        sulfur_embed_value_budget_start(&budget, state->context);
+        returned = to_python(state, &result, 0U, &budget);
     } else if (!PyErr_Occurred()) {
         PyErr_SetString(PyExc_RuntimeError, diagnostic.message[0] == '\0' ? "Native callback failed" : diagnostic.message);
     }
@@ -358,11 +365,27 @@ static PyObject *export_buffer(python_state *state, const sulfur_embed_value *va
     return result;
 }
 
-static PyObject *to_python(python_state *state, const sulfur_embed_value *value, unsigned depth)
+static PyObject *to_python(python_state *state, const sulfur_embed_value *value, size_t depth,
+    sulfur_embed_value_budget *budget)
 {
-    if (depth >= 64U) {
-        return PyErr_Format(PyExc_RecursionError, "Value nesting exceeds 64 levels");
+    const size_t items = value->kind == SULFUR_EMBED_ARRAY ? value->as.array.count :
+        value->kind == SULFUR_EMBED_MAP ? value->as.map.count : 0U;
+    const size_t bytes = value->kind == SULFUR_EMBED_STRING ? value->as.string.size :
+        value->kind == SULFUR_EMBED_BYTES ? value->as.bytes.size : 0U;
+    if (sulfur_embed_value_budget_charge(budget, depth, items, bytes) != SULFUR_STATUS_SUCCESS) {
+        return PyErr_Format(PyExc_OverflowError, "Value exceeds the context's value budget");
     }
+    if (Py_EnterRecursiveCall(" while converting a Sulfur value") != 0) {
+        return NULL;
+    }
+    PyObject *converted = to_python_value(state, value, depth, budget);
+    Py_LeaveRecursiveCall();
+    return converted;
+}
+
+static PyObject *to_python_value(python_state *state, const sulfur_embed_value *value, size_t depth,
+    sulfur_embed_value_budget *budget)
+{
     switch (value->kind) {
     case SULFUR_EMBED_NULL:
         return Py_NewRef(Py_None);
@@ -401,7 +424,7 @@ static PyObject *to_python(python_state *state, const sulfur_embed_value *value,
         }
         for (size_t i = 0; i < count; ++i) {
             const sulfur_embed_pair *pair = array ? NULL : &value->as.map.items[i];
-            PyObject *item = to_python(state, array ? &value->as.array.items[i] : &pair->value, depth + 1U);
+            PyObject *item = to_python(state, array ? &value->as.array.items[i] : &pair->value, depth + 1U, budget);
             if (item == NULL) {
                 Py_DECREF(collection);
                 return NULL;
@@ -556,13 +579,26 @@ failure:
 }
 
 static sulfur_status import_collection(python_state *state, PyObject *object, bool map,
-                                        sulfur_embed_value *result, unsigned depth)
+                                        sulfur_embed_value *result, size_t depth, sulfur_embed_value_budget *budget)
 {
+    const Py_ssize_t length = PyObject_Length(object);
+    if (length < 0) {
+        return SULFUR_STATUS_INVALID_PROGRAM;
+    }
+    sulfur_status charged = sulfur_embed_value_budget_items(budget, (size_t)length,
+        map ? sizeof(sulfur_embed_pair) : sizeof(sulfur_embed_value));
+    if (charged != SULFUR_STATUS_SUCCESS) {
+        return charged;
+    }
     PyObject *collection = map ? PyDict_Items(object) : PySequence_Tuple(object);
     if (collection == NULL) {
         return SULFUR_STATUS_INVALID_PROGRAM;
     }
     Py_ssize_t count = map ? PyList_GET_SIZE(collection) : PyTuple_GET_SIZE(collection);
+    if (count != length) {
+        Py_DECREF(collection);
+        return SULFUR_STATUS_INVALID_PROGRAM;
+    }
     sulfur_embed_value *items = map ? NULL : calloc(count == 0 ? 1U : (size_t)count, sizeof(*items));
     sulfur_embed_pair *pairs = map ? calloc(count == 0 ? 1U : (size_t)count, sizeof(*pairs)) : NULL;
     sulfur_status status = (map ? pairs != NULL : items != NULL)
@@ -584,9 +620,13 @@ static sulfur_status import_collection(python_state *state, PyObject *object, bo
                 break;
             }
             pairs[i].key_size = (size_t)size;
+            status = sulfur_embed_value_budget_bytes(budget, (size_t)size + 1U);
+            if (status != SULFUR_STATUS_SUCCESS) {
+                break;
+            }
             item = PyTuple_GET_ITEM(item, 1);
         }
-        status = from_python(state, item, map ? &pairs[i].value : &items[i], depth + 1U);
+        status = from_python(state, item, map ? &pairs[i].value : &items[i], depth + 1U, budget);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         sulfur_embed_value value = map
@@ -603,13 +643,15 @@ static sulfur_status import_collection(python_state *state, PyObject *object, bo
     return status;
 }
 
-static sulfur_status from_python(python_state *state, PyObject *object, sulfur_embed_value *result, unsigned depth)
+static sulfur_status from_python(python_state *state, PyObject *object, sulfur_embed_value *result, size_t depth,
+    sulfur_embed_value_budget *budget)
 {
     if (object == NULL) {
         return SULFUR_STATUS_INVALID_PROGRAM;
     }
-    if (depth >= 64U) {
-        return SULFUR_STATUS_INVALID_RANGE;
+    const sulfur_status charged = sulfur_embed_value_budget_charge(budget, depth, 0U, 0U);
+    if (charged != SULFUR_STATUS_SUCCESS) {
+        return charged;
     }
     if (object == Py_None) {
         return SULFUR_STATUS_SUCCESS;
@@ -645,16 +687,27 @@ static sulfur_status from_python(python_state *state, PyObject *object, sulfur_e
         Py_ssize_t size = 0;
         const char *data = PyUnicode_AsUTF8AndSize(object, &size);
         const sulfur_embed_value value = {.kind = SULFUR_EMBED_STRING, .as.string = {data, (size_t)size}};
-        return data == NULL ? SULFUR_STATUS_INVALID_PROGRAM : sulfur_embed_value_retain(&value, result);
+        if (data == NULL) {
+            return SULFUR_STATUS_INVALID_PROGRAM;
+        }
+        const sulfur_status status = sulfur_embed_value_budget_bytes(budget, (size_t)size + 1U);
+        return status == SULFUR_STATUS_SUCCESS ? sulfur_embed_value_retain(&value, result) : status;
     }
     if (PyBytes_Check(object)) {
         const sulfur_embed_value value = {
             .kind = SULFUR_EMBED_BYTES, .as.bytes = {PyBytes_AS_STRING(object), (size_t)PyBytes_GET_SIZE(object)},
         };
-        return sulfur_embed_value_retain(&value, result);
+        const sulfur_status status = sulfur_embed_value_budget_bytes(budget, value.as.bytes.size);
+        return status == SULFUR_STATUS_SUCCESS ? sulfur_embed_value_retain(&value, result) : status;
     }
     if (PyList_CheckExact(object) || PyTuple_CheckExact(object) || PyDict_CheckExact(object)) {
-        return import_collection(state, object, PyDict_CheckExact(object), result, depth);
+        if (Py_EnterRecursiveCall(" while converting to a Sulfur value") != 0) {
+            PyErr_Clear();
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+        const sulfur_status status = import_collection(state, object, PyDict_CheckExact(object), result, depth, budget);
+        Py_LeaveRecursiveCall();
+        return status;
     }
     if (Py_TYPE(object) == (PyTypeObject *)state->object_type) {
         return sulfur_embed_value_retain(&((python_holder *)object)->value, result);
@@ -1052,8 +1105,10 @@ static PyObject *call(python_state *state, const sulfur_embed_request *request)
         request->as.call.count > SIZE_MAX / sizeof(PyObject *)) {
         return PyErr_Format(PyExc_OverflowError, "Too many arguments");
     }
+    sulfur_embed_value_budget budget;
+    sulfur_embed_value_budget_start(&budget, state->context);
     PyObject *function = request->as.call.callable == NULL ? lookup(state, request->as.call.name) :
-        to_python(state, request->as.call.callable, 0U);
+        to_python(state, request->as.call.callable, 0U, &budget);
     if (function == NULL) {
         return NULL;
     }
@@ -1066,7 +1121,7 @@ static PyObject *call(python_state *state, const sulfur_embed_request *request)
         PyErr_NoMemory();
     } else {
         for (; used < request->as.call.count; ++used) {
-            args[used] = to_python(state, &request->as.call.arguments[used], 0U);
+            args[used] = to_python(state, &request->as.call.arguments[used], 0U, &budget);
             if (args[used] == NULL) {
                 break;
             }
@@ -1156,7 +1211,9 @@ static PyObject *bind(python_state *state, const sulfur_embed_binding *bindings,
             const sulfur_embed_native_class *type = binding->as.native_class;
             value = make_callback(state, type->construct, type->user, NULL, type);
         } else {
-            value = to_python(state, &binding->as.constant, 0U);
+            sulfur_embed_value_budget budget;
+            sulfur_embed_value_budget_start(&budget, state->context);
+            value = to_python(state, &binding->as.constant, 0U, &budget);
         }
         int status = value == NULL ? -1 : PyDict_SetItemString(space, binding->name, value);
         if (status == 0) {
@@ -1238,7 +1295,9 @@ static sulfur_status execute(void *user, const sulfur_embed_request *request,
         value = lookup(state, request->as.variable.name);
         break;
     case SULFUR_EMBED_WRITE: {
-        PyObject *assigned = to_python(state, request->as.variable.value, 0U);
+        sulfur_embed_value_budget budget;
+        sulfur_embed_value_budget_start(&budget, state->context);
+        PyObject *assigned = to_python(state, request->as.variable.value, 0U, &budget);
         if (assigned != NULL) {
             if (PyDict_SetItemString(state->globals, request->as.variable.name, assigned) == 0) {
                 value = Py_NewRef(Py_None);
@@ -1267,7 +1326,9 @@ static sulfur_status execute(void *user, const sulfur_embed_request *request,
         PyEval_SetTrace(NULL, NULL);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = from_python(state, value, result, 0U);
+        sulfur_embed_value_budget budget;
+        sulfur_embed_value_budget_start(&budget, state->context);
+        status = from_python(state, value, result, 0U, &budget);
         if (status == SULFUR_STATUS_SUCCESS && state->stopped != SULFUR_EMBED_ERROR_NONE) {
             status = SULFUR_STATUS_INVALID_PROGRAM;
         }

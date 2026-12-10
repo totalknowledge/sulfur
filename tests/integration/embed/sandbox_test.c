@@ -1338,6 +1338,76 @@ static void test_java_contexts(void **unused)
     }
 }
 
+static void test_value_budgets(void **unused)
+{
+    (void)unused;
+    enum {COUNT = 5000};
+    sulfur_embed_value *numbers = calloc(COUNT, sizeof(*numbers));
+    assert_non_null(numbers);
+    for (size_t i = 0; i < COUNT; ++i) {
+        numbers[i] = (sulfur_embed_value){.kind = SULFUR_EMBED_I64, .as.i64 = (int64_t)i};
+    }
+    const sulfur_embed_value array = {.kind = SULFUR_EMBED_ARRAY, .as.array = {numbers, COUNT}};
+    sulfur_embed_value_limits limits;
+    assert_int_equal(sulfur_embed_value_limits_default(&limits), SULFUR_STATUS_SUCCESS);
+    const sulfur_embed_config config = {.value_limits = &limits};
+    for (size_t round = 0; round < 3; ++round) {
+        limits.max_nodes = round == 0 ? SULFUR_EMBED_PORTABLE_MAX_NODES : round == 1 ? COUNT + 1 : COUNT;
+        sulfur_embed_context *context = NULL;
+        assert_int_equal(sulfur_embed_load(java_class_path, &config, &context, NULL), SULFUR_STATUS_SUCCESS);
+        sulfur_embed_value result = {0};
+        const sulfur_status status = sulfur_embed_execute(context, &(sulfur_embed_request){
+            .operation = SULFUR_EMBED_CALL, .as.call = {"echo", NULL, &array, 1}}, &result);
+        if (round < 2) {
+            assert_int_equal(status, SULFUR_STATUS_SUCCESS);
+            assert_int_equal(result.kind, SULFUR_EMBED_ARRAY);
+            assert_int_equal(result.as.array.count, COUNT);
+            assert_int_equal(result.as.array.items[COUNT - 1].as.i64, COUNT - 1);
+        } else {
+            assert_int_equal(status, SULFUR_STATUS_INVALID_RANGE);
+        }
+        sulfur_embed_value_release(&result);
+        assert_int_equal(sulfur_embed_context_destroy(context), SULFUR_STATUS_SUCCESS);
+    }
+
+    const char *paths[] = {javascript_path, python_path};
+    const char *programs[] = {"Array.from({length: 5000}, (_, i) => i)", "list(range(5000))"};
+    for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); ++i) {
+        for (size_t round = 0; round < 2; ++round) {
+            sulfur_execution_policy policy;
+            assert_int_equal(sulfur_execution_policy_default_with_lifetime(SULFUR_EXECUTION_GAME_MOD,
+                SULFUR_EXECUTION_PERSISTENT, &policy), SULFUR_STATUS_SUCCESS);
+            assert_int_equal(policy.limits.values.max_nodes, SULFUR_EXECUTION_SANDBOX_VALUE_NODES);
+            if (i == 1) {
+                policy.limits.memory_bytes = (size_t)1 << 30;
+            }
+            if (round == 1) {
+                policy.limits.values.max_nodes = COUNT + 16;
+            }
+            sulfur_sandbox *sandbox = start_worker(paths[i], &policy);
+            sulfur_embed_request request = {.operation = SULFUR_EMBED_EVALUATE,
+                .as.evaluate = {.source = programs[i], .size = strlen(programs[i]), .expression = true}};
+            sulfur_embed_value result = {0};
+            sulfur_embed_diagnostic diagnostic;
+            const sulfur_status status = script_request(sandbox, &request, &result, &diagnostic);
+            if (round == 0) {
+                assert_int_equal(status, SULFUR_STATUS_INVALID_RANGE);
+            } else {
+                assert_int_equal(status, SULFUR_STATUS_SUCCESS);
+                assert_int_equal(result.kind, SULFUR_EMBED_ARRAY);
+                assert_int_equal(result.as.array.count, COUNT);
+            }
+            sulfur_embed_value_release(&result);
+            request = (sulfur_embed_request){.operation = SULFUR_EMBED_WRITE,
+                .as.variable = {.name = "budget", .value = &array}};
+            assert_int_equal(sulfur_embed_sandbox_submit_request(sandbox, &request),
+                round == 0 ? SULFUR_STATUS_INVALID_RANGE : SULFUR_STATUS_SUCCESS);
+            sulfur_sandbox_destroy(sandbox);
+        }
+    }
+    free(numbers);
+}
+
 static void test_java(void **unused)
 {
     (void)unused;
@@ -1481,6 +1551,6 @@ int main(void)
         cmocka_unit_test(test_webassembly),
         cmocka_unit_test(test_typed_wasm_contexts), cmocka_unit_test(test_typed_dynamic_contexts),
         cmocka_unit_test(test_java_contexts), cmocka_unit_test(test_java),
-        cmocka_unit_test(test_structured_interoperability)};
+        cmocka_unit_test(test_structured_interoperability), cmocka_unit_test(test_value_budgets)};
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

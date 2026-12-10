@@ -79,10 +79,10 @@ public final class SulfurJavaBridge extends ClassLoader {
         return BigInteger.valueOf(bits & Long.MAX_VALUE).setBit(63);
     }
 
-    public static Object[] unpack(Object array) {
+    public static Object[] unpack(Object array, int limit) {
         int length = Array.getLength(array);
-        if (length > 4096) {
-            throw new IllegalArgumentException("Java array exceeds transfer limit");
+        if (length > limit) {
+            throw new IndexOutOfBoundsException("Java array exceeds the value budget");
         }
         Object[] items = new Object[length];
         for (int i = 0; i < length; ++i) {
@@ -97,7 +97,7 @@ public final class SulfurJavaBridge extends ClassLoader {
 
     public static Object[] mapEntries(Map<?, ?> map, int limit) {
         if (map.size() > limit) {
-            throw new IllegalArgumentException("Java map exceeds transfer limit");
+            throw new IndexOutOfBoundsException("Java map exceeds the value budget");
         }
         Object[] items = new Object[2 * map.size()];
         int index = 0;
@@ -111,7 +111,7 @@ public final class SulfurJavaBridge extends ClassLoader {
         return items;
     }
 
-    public static Object normalize(Object value) {
+    public static Object normalize(Object value, int limit) {
         if (value == null || value instanceof Boolean || value instanceof Long || value instanceof Double ||
                 value instanceof String || value instanceof byte[] || value instanceof Object[] ||
                 value instanceof Function<?, ?> || value instanceof Map<?, ?> || value instanceof TypedBuffer) {
@@ -136,15 +136,15 @@ public final class SulfurJavaBridge extends ClassLoader {
             return (long)character;
         }
         if (value.getClass().isArray()) {
-            return unpack(value);
+            return unpack(value, limit);
         }
         throw new IllegalArgumentException("Unsupported Java result type");
     }
 
     public static void warm() throws Exception {
         decode(encode("Sulfur"));
-        normalize(unsignedLong(-1));
-        unpack(new long[] {1});
+        normalize(unsignedLong(-1), 1);
+        unpack(new long[] {1}, 1);
         Map<String, Object> map = createMap();
         map.put("Sulfur", 1);
         mapEntries(map, 1);

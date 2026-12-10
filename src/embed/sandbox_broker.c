@@ -186,12 +186,14 @@ sulfur_status sulfur_embed_sandbox_broker_handle(const void *request, size_t req
     }
     *reply_size = 0;
     sulfur_embed_value input = {0}, result = {0};
-    sulfur_status status = sulfur_embed_sandbox_decode(request, request_size, &input);
+    sulfur_embed_value_limits limits;
+    sulfur_execution_policy_value_limits(broker->policy, &limits);
+    sulfur_status status = embed_sandbox_decode_packet(request, request_size, &limits, &input);
     if (status == SULFUR_STATUS_SUCCESS) {
         status = invoke(broker, &input, &result);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = embed_sandbox_encode_packet(&result, reply, capacity, reply_size);
+        status = embed_sandbox_encode_packet(&result, &limits, reply, capacity, reply_size);
     }
     sulfur_embed_value_release(&result);
     sulfur_embed_value_release(&input);

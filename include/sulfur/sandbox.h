@@ -9,6 +9,8 @@ extern "C" {
 #endif
 
 #define SULFUR_SANDBOX_PACKET_BYTES 65536U
+/* Default request size limit; a policy's limits.values.max_encoded_bytes sets the actual limit,
+ * which is also bounded by half the worker's memory limit. */
 #define SULFUR_SANDBOX_REQUEST_BYTES (16U * 1024U * 1024U)
 
 typedef struct sulfur_sandbox sulfur_sandbox;

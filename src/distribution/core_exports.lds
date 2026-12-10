@@ -146,6 +146,10 @@
     sulfur_embed_source_suffix;
     sulfur_embed_value_own_context;
     sulfur_embed_value_owner_data;
+    sulfur_embed_value_budget_start;
+    sulfur_embed_value_budget_charge;
+    sulfur_embed_value_budget_bytes;
+    sulfur_embed_value_budget_items;
     embed_value_encode;
     embed_value_decode;
     sulfur_font_advance;

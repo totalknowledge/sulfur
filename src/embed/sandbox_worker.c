@@ -132,7 +132,7 @@ static bool allow_module(const char *name, void *user)
 static int setup(const sulfur_execution_limits *limits, void *user)
 {
     script_worker *state = user;
-    sulfur_embed_config config = {0};
+    sulfur_embed_config config = {.value_limits = &limits->values};
 #ifdef SULFUR_SANDBOX_PYTHON
     (void)limits;
     static const sulfur_embed_python_config runtime_config = {.skip_site = true};
@@ -385,7 +385,7 @@ static sulfur_status handle(sulfur_sandbox_worker *worker, const void *request, 
     }
     script_worker *state = user;
     sulfur_embed_value input = {0}, result = {0};
-    sulfur_status status = embed_value_decode(request, request_size, NULL, &input, decode_callback, state);
+    sulfur_status status = embed_value_decode(request, request_size, &state->context->value_limits, &input, decode_callback, state);
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
@@ -413,7 +413,7 @@ static sulfur_status handle(sulfur_sandbox_worker *worker, const void *request, 
     };
     const sulfur_embed_value encoded = {.kind = SULFUR_EMBED_ARRAY, .as.array = {fields, 5}};
     worker_callback *previous = state->callbacks;
-    sulfur_status written = embed_value_encode(&encoded, NULL, reply, capacity, reply_size, encode_callback, state);
+    sulfur_status written = embed_value_encode(&encoded, &state->context->value_limits, reply, capacity, reply_size, encode_callback, state);
     if (written != SULFUR_STATUS_SUCCESS) {
         while (state->callbacks != previous) {
             callbacks_pop(state, &state->callbacks);
@@ -425,7 +425,7 @@ static sulfur_status handle(sulfur_sandbox_worker *worker, const void *request, 
             static const char message[] = "Could not retain worker callback";
             fields[3].as.string.data = message;
             fields[3].as.string.size = sizeof(message) - 1;
-            written = embed_sandbox_encode_packet(&encoded, reply, capacity, reply_size);
+            written = embed_sandbox_encode_packet(&encoded, &state->context->value_limits, reply, capacity, reply_size);
         }
     }
     sulfur_embed_value_release(&result);

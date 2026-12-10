@@ -86,8 +86,10 @@ static const JSTypedArrayEnum typed_arrays[] = {
     JS_TYPED_ARRAY_FLOAT32, JS_TYPED_ARRAY_FLOAT64,
 };
 
-static JSValue to_javascript(javascript_state *state, const sulfur_embed_value *value, unsigned depth);
-static sulfur_status from_javascript(javascript_state *state, JSValue value, sulfur_embed_value *result, unsigned depth);
+static JSValue to_javascript(javascript_state *state, const sulfur_embed_value *value, size_t depth,
+    sulfur_embed_value_budget *budget);
+static sulfur_status from_javascript(javascript_state *state, JSValue value, sulfur_embed_value *result, size_t depth,
+    sulfur_embed_value_budget *budget);
 
 static void create_class(void)
 {
@@ -149,8 +151,10 @@ static JSValue native_callback(JSContext *js, JSValueConst receiver, int count,
     }
     sulfur_status status = SULFUR_STATUS_SUCCESS;
     int used = 0;
+    sulfur_embed_value_budget budget;
+    sulfur_embed_value_budget_start(&budget, state->context);
     while (used < count && status == SULFUR_STATUS_SUCCESS) {
-        status = from_javascript(state, arguments[used], &values[used], 0U);
+        status = from_javascript(state, arguments[used], &values[used], 0U, &budget);
         ++used;
     }
     sulfur_embed_value result = {0};
@@ -164,7 +168,8 @@ static JSValue native_callback(JSContext *js, JSValueConst receiver, int count,
             status = SULFUR_STATUS_INVALID_ARGUMENT;
         }
     }
-    JSValue returned = status == SULFUR_STATUS_SUCCESS ? to_javascript(state, &result, 0U) :
+    sulfur_embed_value_budget_start(&budget, state->context);
+    JSValue returned = status == SULFUR_STATUS_SUCCESS ? to_javascript(state, &result, 0U, &budget) :
         JS_ThrowTypeError(js, "%s", diagnostic.message[0] != '\0' ? diagnostic.message : "Native callback failed");
     sulfur_embed_value_release(&result);
     for (int i = 0; i < used; ++i) {
@@ -319,11 +324,16 @@ static JSValue export_buffer(javascript_state *state, const sulfur_embed_value *
     return converted;
 }
 
-static JSValue to_javascript(javascript_state *state, const sulfur_embed_value *value, unsigned depth)
+static JSValue to_javascript(javascript_state *state, const sulfur_embed_value *value, size_t depth,
+    sulfur_embed_value_budget *budget)
 {
     JSContext *js = state->js;
-    if (depth >= 64U) {
-        return JS_ThrowRangeError(js, "Value nesting exceeds 64 levels");
+    const size_t items = value->kind == SULFUR_EMBED_ARRAY ? value->as.array.count :
+        value->kind == SULFUR_EMBED_MAP ? value->as.map.count : 0U;
+    const size_t bytes = value->kind == SULFUR_EMBED_STRING ? value->as.string.size :
+        value->kind == SULFUR_EMBED_BYTES ? value->as.bytes.size : 0U;
+    if (sulfur_embed_value_budget_charge(budget, depth, items, bytes) != SULFUR_STATUS_SUCCESS) {
+        return JS_ThrowRangeError(js, "Value exceeds the context's value budget");
     }
     switch (value->kind) {
     case SULFUR_EMBED_NULL:
@@ -370,7 +380,7 @@ static JSValue to_javascript(javascript_state *state, const sulfur_embed_value *
                 JS_FreeValue(js, object);
                 return pair != NULL && pair->key == NULL ? JS_ThrowTypeError(js, "Invalid map key") : JS_EXCEPTION;
             }
-            JSValue item = to_javascript(state, array ? &value->as.array.items[i] : &pair->value, depth + 1U);
+            JSValue item = to_javascript(state, array ? &value->as.array.items[i] : &pair->value, depth + 1U, budget);
             int status = JS_IsException(item) ? -1 : JS_DefinePropertyValue(js, object, key, item, JS_PROP_C_W_E);
             JS_FreeAtom(js, key);
             if (status < 0) {
@@ -394,7 +404,7 @@ static JSValue to_javascript(javascript_state *state, const sulfur_embed_value *
 }
 
 static sulfur_status import_collection(javascript_state *state, JSValue object, bool array,
-                                        sulfur_embed_value *result, unsigned depth)
+                                        sulfur_embed_value *result, size_t depth, sulfur_embed_value_budget *budget)
 {
     JSContext *js = state->js;
     JSPropertyEnum *properties = NULL;
@@ -409,6 +419,12 @@ static sulfur_status import_collection(javascript_state *state, JSValue object, 
     } else if (JS_GetOwnPropertyNames(js, &properties, &count, object,
                                       JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) < 0) {
         return SULFUR_STATUS_INVALID_PROGRAM;
+    }
+    const sulfur_status charged = sulfur_embed_value_budget_items(budget, count,
+        array ? sizeof(sulfur_embed_value) : sizeof(sulfur_embed_pair));
+    if (charged != SULFUR_STATUS_SUCCESS) {
+        JS_FreePropertyEnum(js, properties, array ? 0U : count);
+        return charged;
     }
     sulfur_embed_value *items = array ? calloc(count == 0U ? 1U : count, sizeof(*items)) : NULL;
     sulfur_embed_pair *pairs = array ? NULL : calloc(count == 0U ? 1U : count, sizeof(*pairs));
@@ -425,10 +441,14 @@ static sulfur_status import_collection(javascript_state *state, JSValue object, 
                 status = SULFUR_STATUS_INVALID_PROGRAM;
                 break;
             }
+            status = sulfur_embed_value_budget_bytes(budget, pairs[i].key_size + 1U);
+            if (status != SULFUR_STATUS_SUCCESS) {
+                break;
+            }
         }
         JSValue item = array ? JS_GetPropertyUint32(js, object, i) :
             JS_GetProperty(js, object, properties[i].atom);
-        status = from_javascript(state, item, array ? &items[i] : &pairs[i].value, depth + 1U);
+        status = from_javascript(state, item, array ? &items[i] : &pairs[i].value, depth + 1U, budget);
         JS_FreeValue(js, item);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
@@ -510,14 +530,16 @@ static sulfur_status import_buffer(javascript_state *state, JSValue object, sulf
     return status;
 }
 
-static sulfur_status from_javascript(javascript_state *state, JSValue value, sulfur_embed_value *result, unsigned depth)
+static sulfur_status from_javascript(javascript_state *state, JSValue value, sulfur_embed_value *result, size_t depth,
+    sulfur_embed_value_budget *budget)
 {
     JSContext *js = state->js;
     if (JS_IsException(value)) {
         return SULFUR_STATUS_INVALID_PROGRAM;
     }
-    if (depth >= 64U) {
-        return SULFUR_STATUS_INVALID_RANGE;
+    const sulfur_status charged = sulfur_embed_value_budget_charge(budget, depth, 0U, 0U);
+    if (charged != SULFUR_STATUS_SUCCESS) {
+        return charged;
     }
     if (JS_IsNull(value) || JS_IsUndefined(value)) {
         return SULFUR_STATUS_SUCCESS;
@@ -546,7 +568,11 @@ static sulfur_status from_javascript(javascript_state *state, JSValue value, sul
         sulfur_status status = SULFUR_STATUS_SUCCESS;
         if (JS_IsString(value)) {
             const sulfur_embed_value string = {.kind = SULFUR_EMBED_STRING, .as.string = {text, length}};
-            status = valid_utf8(text, length) ? sulfur_embed_value_retain(&string, result) : SULFUR_STATUS_INVALID_ARGUMENT;
+            status = !valid_utf8(text, length) ? SULFUR_STATUS_INVALID_ARGUMENT :
+                sulfur_embed_value_budget_bytes(budget, length + 1U);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                status = sulfur_embed_value_retain(&string, result);
+            }
         } else {
             errno = 0;
             if (text[0] == '-') {
@@ -583,7 +609,8 @@ static sulfur_status from_javascript(javascript_state *state, JSValue value, sul
             return SULFUR_STATUS_INVALID_PROGRAM;
         }
         sulfur_embed_value buffer = {.kind = SULFUR_EMBED_BYTES, .as.bytes = {bytes, length}};
-        return sulfur_embed_value_retain(&buffer, result);
+        const sulfur_status status = sulfur_embed_value_budget_bytes(budget, length);
+        return status == SULFUR_STATUS_SUCCESS ? sulfur_embed_value_retain(&buffer, result) : status;
     }
     for (size_t i = 0U; i < sizeof(typed_arrays) / sizeof(typed_arrays[0]); ++i) {
         if (id == state->typed_array_classes[i]) {
@@ -591,7 +618,7 @@ static sulfur_status from_javascript(javascript_state *state, JSValue value, sul
         }
     }
     if (JS_IsArray(js, value) > 0) {
-        return import_collection(state, value, true, result, depth);
+        return import_collection(state, value, true, result, depth, budget);
     }
     bool callable = JS_IsFunction(js, value);
     if (!callable) {
@@ -602,7 +629,7 @@ static sulfur_status from_javascript(javascript_state *state, JSValue value, sul
         bool plain = JS_IsNull(prototype) || JS_StrictEq(js, prototype, state->object_prototype);
         JS_FreeValue(js, prototype);
         if (plain) {
-            return import_collection(state, value, false, result, depth);
+            return import_collection(state, value, false, result, depth, budget);
         }
     }
     javascript_reference *reference = malloc(sizeof(*reference));
@@ -897,9 +924,11 @@ static JSValue call(javascript_state *state, const sulfur_embed_request *request
         return JS_ThrowRangeError(js, "Too many arguments");
     }
     JSValue receiver = JS_UNDEFINED;
+    sulfur_embed_value_budget budget;
+    sulfur_embed_value_budget_start(&budget, state->context);
     JSValue function = request->as.call.callable == NULL
         ? lookup(js, request->as.call.name, &receiver)
-        : to_javascript(state, request->as.call.callable, 0U);
+        : to_javascript(state, request->as.call.callable, 0U, &budget);
     JSValue returned = JS_EXCEPTION;
     JSValue local[8];
     JSValue *arguments = request->as.call.count <= 8U ? local :
@@ -909,7 +938,7 @@ static JSValue call(javascript_state *state, const sulfur_embed_request *request
         returned = JS_ThrowOutOfMemory(js);
     } else if (!JS_IsException(function)) {
         for (; used < request->as.call.count; ++used) {
-            arguments[used] = to_javascript(state, &request->as.call.arguments[used], 0U);
+            arguments[used] = to_javascript(state, &request->as.call.arguments[used], 0U, &budget);
             if (JS_IsException(arguments[used])) {
                 break;
             }
@@ -958,7 +987,9 @@ static JSValue bind(javascript_state *state, const sulfur_embed_binding *binding
             const sulfur_embed_native_class *type = binding->as.native_class;
             value = make_callback(js, type->construct, type->user, NULL, type, 0);
         } else {
-            value = to_javascript(state, &binding->as.constant, 0U);
+            sulfur_embed_value_budget budget;
+            sulfur_embed_value_budget_start(&budget, state->context);
+            value = to_javascript(state, &binding->as.constant, 0U, &budget);
         }
         if (JS_IsException(value) || JS_SetPropertyStr(js, space, binding->name, value) < 0 ||
             JS_SetPropertyStr(js, state->host_names, binding->space != NULL ? binding->space : binding->name,
@@ -1075,7 +1106,9 @@ static sulfur_status execute(void *user, const sulfur_embed_request *request,
     }
     case SULFUR_EMBED_WRITE: {
         JSValue global = JS_GetGlobalObject(js);
-        JSValue assigned = to_javascript(state, request->as.variable.value, 0U);
+        sulfur_embed_value_budget budget;
+        sulfur_embed_value_budget_start(&budget, state->context);
+        JSValue assigned = to_javascript(state, request->as.variable.value, 0U, &budget);
         if (JS_IsException(assigned) || JS_SetPropertyStr(js, global, request->as.variable.name, assigned) < 0) {
             value = JS_EXCEPTION;
         }
@@ -1115,7 +1148,9 @@ static sulfur_status execute(void *user, const sulfur_embed_request *request,
             JS_FreeValue(js, value);
             value = JS_Throw(js, reason);
         }
-        status = from_javascript(state, value, result, 0U);
+        sulfur_embed_value_budget budget;
+        sulfur_embed_value_budget_start(&budget, state->context);
+        status = from_javascript(state, value, result, 0U, &budget);
     }
     JS_FreeValue(js, value);
     if (status != SULFUR_STATUS_SUCCESS && diagnostic->kind == SULFUR_EMBED_ERROR_NONE) {

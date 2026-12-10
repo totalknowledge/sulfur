@@ -26,6 +26,7 @@
 
 struct sulfur_sandbox_worker {
     uint64_t output;
+    sulfur_embed_value_limits values;
     uint32_t sequence;
     bool persistent;
 };
@@ -309,18 +310,32 @@ sulfur_status sulfur_sandbox_worker_call(sulfur_sandbox_worker *worker, const vo
     return packet.status;
 }
 
+void sandbox_worker_value_limits(const sulfur_sandbox_worker *worker, sulfur_embed_value_limits *limits)
+{
+    *limits = worker->values;
+}
+
 static int run_worker(int argc, char **argv, sulfur_sandbox_setup_fn setup,
     sulfur_sandbox_runtime_fd_fn runtime_fd, sulfur_sandbox_worker_fn handle, void *user, bool runtime_threads)
 {
-    uint64_t parent, memory, cpu, wall, output;
-    const bool persistent = argc == 7 && strcmp(argv[6], "persistent") == 0;
-    if ((!persistent && argc != 6) || handle == NULL || !parse_number(argv[1], &parent) ||
+    uint64_t parent, memory, cpu, wall, output, values[4];
+    const bool persistent = argc == 11 && strcmp(argv[10], "persistent") == 0;
+    if ((!persistent && argc != 10) || handle == NULL || !parse_number(argv[1], &parent) ||
         parent == 0 || parent > INT_MAX || !parse_number(argv[2], &memory) || memory == 0 ||
         memory >= RLIM_INFINITY || !parse_number(argv[3], &cpu) || !parse_number(argv[4], &wall) ||
         (!persistent && (cpu == 0 || wall == 0)) || !parse_number(argv[5], &output) ||
         output == 0 || output > SIZE_MAX) {
         return EXIT_FAILURE;
     }
+    for (size_t i = 0; i < 4; ++i) {
+        if (!parse_number(argv[6 + i], &values[i]) || values[i] > SIZE_MAX) {
+            return EXIT_FAILURE;
+        }
+    }
+    const sulfur_embed_value_limits value_limits = {(size_t)values[0], (size_t)values[1], (size_t)values[2],
+        (size_t)values[3]};
+    const size_t request_limit = value_limits.max_encoded_bytes < (size_t)memory / 2 ?
+        value_limits.max_encoded_bytes : (size_t)memory / 2;
     sandbox_packet reply = {0};
     int error = descriptors(-1);
     if (error != 0) {
@@ -340,7 +355,7 @@ static int run_worker(int argc, char **argv, sulfur_sandbox_setup_fn setup,
     int retained = -1;
     if (setup != NULL) {
         const sulfur_execution_limits applied = {.memory_bytes = (size_t)memory,
-            .cpu_time_ns = cpu, .wall_time_ns = wall, .output_bytes = (size_t)output};
+            .cpu_time_ns = cpu, .wall_time_ns = wall, .output_bytes = (size_t)output, .values = value_limits};
         error = setup(&applied, user);
         if (error == 0 && !runtime_threads) {
             error = verify_thread_count();
@@ -377,10 +392,10 @@ static int run_worker(int argc, char **argv, sulfur_sandbox_setup_fn setup,
         return EXIT_FAILURE;
     }
     sandbox_packet request;
-    sulfur_sandbox_worker worker = {.output = output, .persistent = persistent};
+    sulfur_sandbox_worker worker = {.output = output, .values = value_limits, .persistent = persistent};
     while (persistent || reply.sequence < UINT32_MAX) {
         void *payload;
-        error = sandbox_request_receive(SANDBOX_WORKER_FD, &request, (size_t)memory / 2, payload_fd, &payload);
+        error = sandbox_request_receive(SANDBOX_WORKER_FD, &request, request_limit, payload_fd, &payload);
         if (error == EPIPE || error == ECONNRESET) {
             return EXIT_SUCCESS;
         }

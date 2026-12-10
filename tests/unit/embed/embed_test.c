@@ -11,6 +11,34 @@
 #include <string.h>
 #include <threads.h>
 
+#ifdef __linux__
+static size_t allocations_until_failure = SIZE_MAX;
+
+void *__real_malloc(size_t size);
+void *__real_calloc(size_t count, size_t size);
+void *__real_realloc(void *data, size_t size);
+
+static bool fail_allocation(void)
+{
+    return allocations_until_failure != SIZE_MAX && allocations_until_failure-- == 0;
+}
+
+void *__wrap_malloc(size_t size)
+{
+    return fail_allocation() ? NULL : __real_malloc(size);
+}
+
+void *__wrap_calloc(size_t count, size_t size)
+{
+    return fail_allocation() ? NULL : __real_calloc(count, size);
+}
+
+void *__wrap_realloc(void *data, size_t size)
+{
+    return fail_allocation() ? NULL : __real_realloc(data, size);
+}
+#endif
+
 typedef struct fixture {
     size_t initialized;
     size_t destroyed;
@@ -219,17 +247,17 @@ static size_t decoded_depth(const sulfur_embed_value *value)
         value = &value->as.array.items[0];
         ++depth;
     }
-    return value->kind == SULFUR_EMBED_I64 && value->as.i64 == (int64_t)depth ? depth : 0U;
+    return value->kind == SULFUR_EMBED_I64 && value->as.i64 >= (int64_t)depth ? depth : 0U;
 }
 
 static void test_value_limits_defaults(void **unused)
 {
     (void)unused;
     const sulfur_embed_value_limits limits = defaults();
-    assert_int_equal(limits.max_nodes, 4096U);
-    assert_int_equal(limits.max_depth, 32U);
+    assert_int_equal(limits.max_nodes, 1048576U);
+    assert_int_equal(limits.max_depth, 64U);
     assert_int_equal(limits.max_encoded_bytes, 16U * 1024U * 1024U);
-    assert_int_equal(limits.max_decoded_bytes, SULFUR_EMBED_PORTABLE_MAX_DECODED_BYTES);
+    assert_int_equal(limits.max_decoded_bytes, 128U * 1024U * 1024U);
     assert_int_equal(sulfur_embed_value_limits_default(NULL), SULFUR_STATUS_INVALID_ARGUMENT);
 
     double samples[3] = {1.0, 2.0, 3.0};
@@ -272,26 +300,32 @@ static void test_value_limits_defaults(void **unused)
 
     sulfur_embed_value *nulls = calloc(4096U, sizeof(*nulls));
     assert_non_null(nulls);
-    sulfur_embed_value array = {.kind = SULFUR_EMBED_ARRAY, .as.array = {nulls, 4095U}};
+    sulfur_embed_value array = {.kind = SULFUR_EMBED_ARRAY, .as.array = {nulls, 4096U}};
     assert_int_equal(sulfur_embed_value_encode(&array, NULL, 0U, &size), SULFUR_STATUS_SUCCESS);
-    array.as.array.count = 4096U;
-    assert_int_equal(sulfur_embed_value_encode(&array, NULL, 0U, &size), SULFUR_STATUS_INVALID_RANGE);
+    const sulfur_embed_value_limits sandboxed = {SULFUR_EXECUTION_SANDBOX_VALUE_NODES,
+        SULFUR_EXECUTION_SANDBOX_VALUE_DEPTH, SULFUR_EMBED_PORTABLE_MAX_BYTES, SULFUR_EMBED_PORTABLE_MAX_DECODED_BYTES};
+    assert_int_equal(sulfur_embed_value_encode_with_limits(&array, &sandboxed, NULL, 0U, &size),
+        SULFUR_STATUS_INVALID_RANGE);
     assert_int_equal(size, 0U);
-    sulfur_embed_value_limits larger = limits;
-    larger.max_nodes = 4097U;
-    assert_int_equal(encode_copy(&array, &larger, &bytes, &size), SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_embed_value_decode(bytes, size, &decoded), SULFUR_STATUS_INVALID_PROGRAM);
+    assert_int_equal(encode_copy(&array, &limits, &bytes, &size), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_embed_value_decode(bytes, size, &decoded), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(decoded.as.array.count, 4096U);
+    sulfur_embed_value_release(&decoded);
+    assert_int_equal(sulfur_embed_value_decode_with_limits(bytes, size, &sandboxed, &decoded), SULFUR_STATUS_INVALID_RANGE);
     free(bytes);
     free(nulls);
 
-    sulfur_embed_value *chain = nested_arrays(33U);
+    sulfur_embed_value *chain = nested_arrays(65U);
     assert_int_equal(sulfur_embed_value_encode(&chain[1], NULL, 0U, &size), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_embed_value_encode(&chain[0], NULL, 0U, &size), SULFUR_STATUS_INVALID_RANGE);
     free(chain);
 
     unsigned char oversized[1] = {0};
     assert_int_equal(sulfur_embed_value_decode(oversized, SULFUR_EMBED_PORTABLE_MAX_BYTES + 1U, &decoded),
-        SULFUR_STATUS_INVALID_ARGUMENT);
+        SULFUR_STATUS_INVALID_RANGE);
+    assert_int_equal(sulfur_embed_value_decode(oversized, 0U, &decoded), SULFUR_STATUS_INVALID_ARGUMENT);
+    const sulfur_embed_value runtime = {.kind = SULFUR_EMBED_RUNTIME_OBJECT};
+    assert_int_equal(sulfur_embed_value_encode(&runtime, NULL, 0U, &size), SULFUR_STATUS_INVALID_ARGUMENT);
 }
 
 static void test_value_limits_independent(void **unused)
@@ -316,7 +350,7 @@ static void test_value_limits_independent(void **unused)
     limits.max_nodes = 10U;
     assert_int_equal(sulfur_embed_value_encode_with_limits(&array, &limits, NULL, 0U, &size), SULFUR_STATUS_INVALID_RANGE);
     assert_int_equal(sulfur_embed_value_decode_with_limits(bytes, 1U + 4U + 10U * 11U, &limits, &decoded),
-        SULFUR_STATUS_INVALID_PROGRAM);
+        SULFUR_STATUS_INVALID_RANGE);
     size = 1U + 4U + 10U * 11U;
 
     limits = base;
@@ -326,7 +360,7 @@ static void test_value_limits_independent(void **unused)
     limits.max_depth = 1U;
     assert_int_equal(sulfur_embed_value_encode_with_limits(&array, &limits, NULL, 0U, &size), SULFUR_STATUS_INVALID_RANGE);
     size = 1U + 4U + 10U * 11U;
-    assert_int_equal(sulfur_embed_value_decode_with_limits(bytes, size, &limits, &decoded), SULFUR_STATUS_INVALID_PROGRAM);
+    assert_int_equal(sulfur_embed_value_decode_with_limits(bytes, size, &limits, &decoded), SULFUR_STATUS_INVALID_RANGE);
     const sulfur_embed_value scalar = {.kind = SULFUR_EMBED_U64, .as.u64 = 7U};
     assert_int_equal(sulfur_embed_value_encode_with_limits(&scalar, &limits, NULL, 0U, &size), SULFUR_STATUS_SUCCESS);
     limits.max_depth = 0U;
@@ -341,7 +375,7 @@ static void test_value_limits_independent(void **unused)
     assert_int_equal(sulfur_embed_value_encode_with_limits(&array, &limits, NULL, 0U, &size), SULFUR_STATUS_INVALID_RANGE);
     assert_int_equal(size, 0U);
     size = 1U + 4U + 10U * 11U;
-    assert_int_equal(sulfur_embed_value_decode_with_limits(bytes, size, &limits, &decoded), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_embed_value_decode_with_limits(bytes, size, &limits, &decoded), SULFUR_STATUS_INVALID_RANGE);
 
     limits = base;
     size_t lower = 0U, upper = 1U << 20;
@@ -376,15 +410,19 @@ static void test_value_limits_large(void **unused)
     const sulfur_embed_value array = {.kind = SULFUR_EMBED_ARRAY, .as.array = {numbers, count}};
     sulfur_embed_value_limits limits = defaults();
     size_t size = 0U;
-    assert_int_equal(sulfur_embed_value_encode(&array, NULL, 0U, &size), SULFUR_STATUS_INVALID_RANGE);
+    limits.max_nodes = count;
+    assert_int_equal(sulfur_embed_value_encode_with_limits(&array, &limits, NULL, 0U, &size), SULFUR_STATUS_INVALID_RANGE);
     limits.max_nodes = count + 1U;
     unsigned char *bytes = NULL;
     assert_int_equal(encode_copy(&array, &limits, &bytes, &size), SULFUR_STATUS_SUCCESS);
     assert_int_equal(size, 1U + 4U + count * 9U);
     sulfur_embed_value decoded = {0};
+    limits.max_decoded_bytes = count * sizeof(sulfur_embed_value) - 1U;
     assert_int_equal(sulfur_embed_value_decode_with_limits(bytes, size, &limits, &decoded), SULFUR_STATUS_INVALID_RANGE);
     limits.max_decoded_bytes = count * sizeof(sulfur_embed_value);
     assert_int_equal(sulfur_embed_value_decode_with_limits(bytes, size, &limits, &decoded), SULFUR_STATUS_SUCCESS);
+    sulfur_embed_value_release(&decoded);
+    assert_int_equal(sulfur_embed_value_decode(bytes, size, &decoded), SULFUR_STATUS_SUCCESS);
     assert_int_equal(decoded.as.array.count, count);
     for (size_t i = 0U; i < count; ++i) {
         assert_int_equal(decoded.as.array.items[i].as.i64, (int64_t)i * 3);
@@ -416,7 +454,7 @@ static void test_value_limits_large(void **unused)
     assert_int_equal(decoded.as.map.items[123456].value.as.array.items[1].as.u64, 123456U);
     sulfur_embed_value_release(&decoded);
     limits.max_nodes -= 1U;
-    assert_int_equal(sulfur_embed_value_decode_with_limits(bytes, size, &limits, &decoded), SULFUR_STATUS_INVALID_PROGRAM);
+    assert_int_equal(sulfur_embed_value_decode_with_limits(bytes, size, &limits, &decoded), SULFUR_STATUS_INVALID_RANGE);
     free(bytes);
     free(points);
     free(keys);
@@ -434,7 +472,7 @@ static void test_value_limits_large(void **unused)
     limits.max_decoded_bytes = 32U * 1024U * 1024U;
     assert_int_equal(encode_copy(&string, &limits, &bytes, &size), SULFUR_STATUS_SUCCESS);
     assert_int_equal(size, 1U + 4U + text_size);
-    assert_int_equal(sulfur_embed_value_decode(bytes, size, &decoded), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_embed_value_decode(bytes, size, &decoded), SULFUR_STATUS_INVALID_RANGE);
     assert_int_equal(sulfur_embed_value_decode_with_limits(bytes, size, &limits, &decoded), SULFUR_STATUS_SUCCESS);
     assert_int_equal(decoded.as.string.size, text_size);
     assert_int_equal(decoded.as.string.data[text_size - 1U], 'y');
@@ -465,7 +503,20 @@ static void test_value_limits_depth(void **unused)
     limits.max_depth = depth - 1U;
     assert_int_equal(sulfur_embed_value_encode_with_limits(&chain[0], &limits, NULL, 0U, &size), SULFUR_STATUS_INVALID_RANGE);
     size = 1U + (depth - 1U) * 5U + 8U;
-    assert_int_equal(sulfur_embed_value_decode_with_limits(bytes, size, &limits, &decoded), SULFUR_STATUS_INVALID_PROGRAM);
+    assert_int_equal(sulfur_embed_value_decode_with_limits(bytes, size, &limits, &decoded), SULFUR_STATUS_INVALID_RANGE);
+    sulfur_embed_value retained = {0};
+    limits.max_depth = depth;
+    assert_int_equal(sulfur_embed_value_retain_with_limits(&chain[0], &limits, &retained), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(decoded_depth(&retained), depth);
+    sulfur_embed_value copy = {0};
+    assert_int_equal(sulfur_embed_value_retain(&retained.as.array.items[0], &copy), SULFUR_STATUS_SUCCESS);
+    sulfur_embed_value_release(&retained);
+    assert_int_equal(decoded_depth(&copy), depth - 1U);
+    sulfur_embed_value_release(&copy);
+    limits.max_depth = depth - 1U;
+    assert_int_equal(sulfur_embed_value_retain_with_limits(&chain[0], &limits, &retained), SULFUR_STATUS_INVALID_RANGE);
+    assert_null(retained.owner);
+    assert_true(sulfur_embed_state_portable(&chain[0]));
     free(bytes);
     free(chain);
 }
@@ -536,7 +587,7 @@ static void test_value_limits_overflow(void **unused)
         assert_int_equal(sulfur_embed_value_encode_with_limits(&bytes, &open, NULL, 0U, &size), SULFUR_STATUS_INVALID_RANGE);
     }
     const sulfur_embed_value missing = {.kind = SULFUR_EMBED_MAP, .as.map = {NULL, 2U}};
-    assert_int_equal(sulfur_embed_value_encode_with_limits(&missing, &open, NULL, 0U, &size), SULFUR_STATUS_INVALID_RANGE);
+    assert_int_equal(sulfur_embed_value_encode_with_limits(&missing, &open, NULL, 0U, &size), SULFUR_STATUS_INVALID_ARGUMENT);
     const size_t shape[] = {SIZE_MAX / 2U, 4U};
     const sulfur_embed_value buffer = {.kind = SULFUR_EMBED_BUFFER, .as.buffer = {.data = (void *)&item,
         .size = sizeof(item), .element = SULFUR_EMBED_U8_ELEMENT, .dimensions = 2U, .shape = shape}};
@@ -649,21 +700,160 @@ static void test_value_limits_context(void **unused)
     const sulfur_embed_pair entries[] = {{"numbers", 7U, {.kind = SULFUR_EMBED_ARRAY, .as.array = {numbers, 5000U}}}};
     const sulfur_embed_value state = {.kind = SULFUR_EMBED_MAP, .as.map = {entries, 1U}};
     size_t size = 0U;
-    assert_int_equal(sulfur_embed_state_encode(&state, NULL, 0U, &size), SULFUR_STATUS_INVALID_RANGE);
     limits = defaults();
+    limits.max_nodes = 5001U;
+    assert_int_equal(sulfur_embed_state_encode_with_limits(&state, &limits, NULL, 0U, &size), SULFUR_STATUS_INVALID_RANGE);
     limits.max_nodes = 5002U;
     assert_int_equal(sulfur_embed_state_encode_with_limits(&state, &limits, NULL, 0U, &size), SULFUR_STATUS_SUCCESS);
     unsigned char *bytes = malloc(size);
     assert_non_null(bytes);
-    assert_int_equal(sulfur_embed_state_encode_with_limits(&state, &limits, bytes, size, &size), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_embed_state_encode(&state, bytes, size, &size), SULFUR_STATUS_SUCCESS);
     sulfur_embed_value decoded = {0};
-    assert_int_equal(sulfur_embed_state_decode(bytes, size, &decoded), SULFUR_STATUS_INVALID_PROGRAM);
+    limits.max_nodes = 5001U;
+    assert_int_equal(sulfur_embed_state_decode_with_limits(bytes, size, &limits, &decoded), SULFUR_STATUS_INVALID_RANGE);
+    limits.max_nodes = 5002U;
     assert_int_equal(sulfur_embed_state_decode_with_limits(bytes, size, &limits, &decoded), SULFUR_STATUS_SUCCESS);
     assert_int_equal(decoded.as.map.items[0].value.as.array.count, 5000U);
     sulfur_embed_value_release(&decoded);
     assert_int_equal(sulfur_embed_state_decode_with_limits(bytes, size, NULL, &decoded), SULFUR_STATUS_INVALID_ARGUMENT);
     free(bytes);
     free(numbers);
+}
+
+static void test_value_limits_policy(void **unused)
+{
+    (void)unused;
+    sulfur_execution_policy policy = {0};
+    sulfur_embed_value_limits limits = {0};
+    assert_int_equal(sulfur_execution_policy_value_limits(&policy, &limits), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(limits.max_nodes, SULFUR_EMBED_PORTABLE_MAX_NODES);
+    assert_int_equal(limits.max_depth, SULFUR_EMBED_PORTABLE_MAX_DEPTH);
+    assert_int_equal(limits.max_encoded_bytes, SULFUR_EMBED_PORTABLE_MAX_BYTES);
+    assert_int_equal(limits.max_decoded_bytes, SULFUR_EMBED_PORTABLE_MAX_DECODED_BYTES);
+    assert_int_equal(sulfur_execution_policy_value_limits(NULL, &limits), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_execution_policy_default(SULFUR_EXECUTION_X3D, &policy), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_execution_policy_value_limits(&policy, &limits), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(limits.max_nodes, 4096U);
+    assert_int_equal(limits.max_depth, 32U);
+    assert_int_equal(sulfur_execution_policy_default(SULFUR_EXECUTION_GAME_MOD, &policy), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(policy.limits.values.max_nodes, 4096U);
+
+    assert_int_equal(sulfur_execution_policy_default(SULFUR_EXECUTION_SCIENTIFIC, &policy), SULFUR_STATUS_SUCCESS);
+    policy.limits.values.max_nodes = 100U;
+    policy.limits.values.max_decoded_bytes = 1U << 30;
+    fixture test = {0};
+    sulfur_embed_value_limits requested = defaults();
+    requested.max_nodes = 1000U;
+    sulfur_embed_config config = {.policy_user = &test, .value_limits = &requested, .execution_policy = &policy};
+    sulfur_embed_context *context = NULL;
+    assert_int_equal(sulfur_embed_context_create(&adapter, &config, &context, NULL), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(test.value_limits->max_nodes, 100U);
+    assert_int_equal(test.value_limits->max_depth, SULFUR_EMBED_PORTABLE_MAX_DEPTH);
+    assert_int_equal(test.value_limits->max_decoded_bytes, SULFUR_EMBED_PORTABLE_MAX_DECODED_BYTES);
+    assert_int_equal(sulfur_embed_context_destroy(context), SULFUR_STATUS_SUCCESS);
+    requested.max_nodes = 10U;
+    assert_int_equal(sulfur_embed_context_create(&adapter, &config, &context, NULL), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(test.value_limits->max_nodes, 10U);
+    assert_int_equal(sulfur_embed_context_destroy(context), SULFUR_STATUS_SUCCESS);
+}
+
+static void test_value_retain_limits(void **unused)
+{
+    (void)unused;
+    const sulfur_embed_value items[] = {
+        {.kind = SULFUR_EMBED_STRING, .as.string = {"abc", 3U}},
+        {.kind = SULFUR_EMBED_I64, .as.i64 = 5},
+    };
+    const sulfur_embed_pair entries[] = {{"list", 4U, {.kind = SULFUR_EMBED_ARRAY, .as.array = {items, 2U}}}};
+    const sulfur_embed_value map = {.kind = SULFUR_EMBED_MAP, .as.map = {entries, 1U}};
+    sulfur_embed_value_limits limits = defaults();
+    sulfur_embed_value retained = {0};
+    limits.max_nodes = 4U;
+    assert_int_equal(sulfur_embed_value_retain_with_limits(&map, &limits, &retained), SULFUR_STATUS_SUCCESS);
+    assert_string_equal(retained.as.map.items[0].value.as.array.items[0].as.string.data, "abc");
+    limits.max_nodes = 1U;
+    sulfur_embed_value shared = {0};
+    assert_int_equal(sulfur_embed_value_retain_with_limits(&retained, &limits, &shared), SULFUR_STATUS_SUCCESS);
+    sulfur_embed_value_release(&shared);
+    limits.max_nodes = 3U;
+    sulfur_embed_value rejected = {0};
+    assert_int_equal(sulfur_embed_value_retain_with_limits(&map, &limits, &rejected), SULFUR_STATUS_INVALID_RANGE);
+    assert_null(rejected.owner);
+    limits = defaults();
+    limits.max_depth = 2U;
+    assert_int_equal(sulfur_embed_value_retain_with_limits(&map, &limits, &rejected), SULFUR_STATUS_INVALID_RANGE);
+    limits = defaults();
+    limits.max_decoded_bytes = sizeof(sulfur_embed_pair) + 5U + 2U * sizeof(sulfur_embed_value) + 4U;
+    assert_int_equal(sulfur_embed_value_retain_with_limits(&map, &limits, &shared), SULFUR_STATUS_SUCCESS);
+    sulfur_embed_value_release(&shared);
+    limits.max_decoded_bytes -= 1U;
+    assert_int_equal(sulfur_embed_value_retain_with_limits(&map, &limits, &rejected), SULFUR_STATUS_INVALID_RANGE);
+    assert_int_equal(sulfur_embed_value_retain_with_limits(&map, NULL, &rejected), SULFUR_STATUS_INVALID_ARGUMENT);
+    const sulfur_embed_value missing = {.kind = SULFUR_EMBED_ARRAY, .as.array = {NULL, 1U}};
+    assert_int_equal(sulfur_embed_value_retain(&missing, &rejected), SULFUR_STATUS_INVALID_ARGUMENT);
+
+    unsigned char *bytes = NULL;
+    size_t size = 0U;
+    assert_int_equal(encode_copy(&map, &limits, &bytes, &size), SULFUR_STATUS_SUCCESS);
+    sulfur_embed_value decoded = {0};
+    assert_int_equal(sulfur_embed_value_decode(bytes, size, &decoded), SULFUR_STATUS_SUCCESS);
+    sulfur_embed_value inner = {0};
+    assert_int_equal(sulfur_embed_value_retain(&decoded.as.map.items[0].value, &inner), SULFUR_STATUS_SUCCESS);
+    sulfur_embed_value_release(&decoded);
+    assert_string_equal(inner.as.array.items[0].as.string.data, "abc");
+    sulfur_embed_value_release(&inner);
+    sulfur_embed_value_release(&retained);
+    free(bytes);
+}
+
+static void test_value_limits_allocation_failures(void **unused)
+{
+    (void)unused;
+#ifdef __linux__
+    sulfur_embed_value *chain = nested_arrays(SULFUR_EMBED_PORTABLE_MAX_DEPTH + 8U);
+    chain[3] = (sulfur_embed_value){.kind = SULFUR_EMBED_MAP, .as.map = {NULL, 0U}};
+    const sulfur_embed_pair entry = {"key", 3U, {.kind = SULFUR_EMBED_ARRAY, .as.array = {&chain[4], 1U}}};
+    chain[3].as.map.items = &entry;
+    chain[3].as.map.count = 1U;
+    sulfur_embed_value_limits limits = defaults();
+    limits.max_depth = SIZE_MAX;
+    unsigned char *bytes = NULL;
+    size_t size = 0U;
+    sulfur_status status = SULFUR_STATUS_ALLOCATION_FAILED;
+    for (size_t failure = 0U; status == SULFUR_STATUS_ALLOCATION_FAILED; ++failure) {
+        allocations_until_failure = failure;
+        status = sulfur_embed_value_encode_with_limits(&chain[0], &limits, NULL, 0U, &size);
+        allocations_until_failure = SIZE_MAX;
+        assert_true(status == SULFUR_STATUS_SUCCESS || status == SULFUR_STATUS_ALLOCATION_FAILED);
+    }
+    assert_int_equal(encode_copy(&chain[0], &limits, &bytes, &size), SULFUR_STATUS_SUCCESS);
+    status = SULFUR_STATUS_ALLOCATION_FAILED;
+    size_t attempts = 0U;
+    for (size_t failure = 0U; status == SULFUR_STATUS_ALLOCATION_FAILED; ++failure, ++attempts) {
+        sulfur_embed_value decoded = {0};
+        allocations_until_failure = failure;
+        status = sulfur_embed_value_decode_with_limits(bytes, size, &limits, &decoded);
+        allocations_until_failure = SIZE_MAX;
+        assert_true(status == SULFUR_STATUS_SUCCESS || status == SULFUR_STATUS_ALLOCATION_FAILED);
+        assert_true(status == SULFUR_STATUS_SUCCESS || decoded.owner == NULL);
+        sulfur_embed_value_release(&decoded);
+    }
+    assert_true(attempts > 1U);
+    status = SULFUR_STATUS_ALLOCATION_FAILED;
+    attempts = 0U;
+    for (size_t failure = 0U; status == SULFUR_STATUS_ALLOCATION_FAILED; ++failure, ++attempts) {
+        sulfur_embed_value retained = {0};
+        allocations_until_failure = failure;
+        status = sulfur_embed_value_retain_with_limits(&chain[0], &limits, &retained);
+        allocations_until_failure = SIZE_MAX;
+        assert_true(status == SULFUR_STATUS_SUCCESS || status == SULFUR_STATUS_ALLOCATION_FAILED);
+        assert_true(status == SULFUR_STATUS_SUCCESS || retained.owner == NULL);
+        sulfur_embed_value_release(&retained);
+    }
+    assert_true(attempts > 100U);
+    free(bytes);
+    free(chain);
+#endif
 }
 
 static bool allow_binding(const char *name, void *user)
@@ -764,6 +954,8 @@ int main(void)
         cmocka_unit_test(test_value_limits_large), cmocka_unit_test(test_value_limits_depth),
         cmocka_unit_test(test_value_limits_malformed), cmocka_unit_test(test_value_limits_overflow),
         cmocka_unit_test(test_value_limits_concurrent), cmocka_unit_test(test_value_limits_context),
+        cmocka_unit_test(test_value_limits_policy), cmocka_unit_test(test_value_retain_limits),
+        cmocka_unit_test(test_value_limits_allocation_failures),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

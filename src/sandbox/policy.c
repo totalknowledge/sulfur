@@ -74,7 +74,9 @@ sulfur_status sulfur_execution_policy_default_with_lifetime(sulfur_execution_pro
         *policy = (sulfur_execution_policy){.mode = SULFUR_EXECUTION_SANDBOXED,
             .limits = {.memory_bytes = (x3d ? 64U : 256U) << 20, .output_bytes = 1U << 20,
                 .resources = x3d ? 64U : 256U, .events = x3d ? 256U : 1024U,
-                .cpu_time_ns = UINT64_C(1000000000), .wall_time_ns = UINT64_C(2000000000)}};
+                .cpu_time_ns = UINT64_C(1000000000), .wall_time_ns = UINT64_C(2000000000),
+                .values = {.max_nodes = SULFUR_EXECUTION_SANDBOX_VALUE_NODES,
+                    .max_depth = SULFUR_EXECUTION_SANDBOX_VALUE_DEPTH}}};
     }
     policy->profile = profile;
     policy->lifetime = lifetime;
@@ -199,6 +201,23 @@ sulfur_status sulfur_execution_policy_copy(const sulfur_execution_policy *policy
 void sulfur_execution_policy_destroy(sulfur_execution_policy *copy)
 {
     free(copy);
+}
+
+sulfur_status sulfur_execution_policy_value_limits(const sulfur_execution_policy *policy,
+    sulfur_embed_value_limits *limits)
+{
+    if (policy == NULL || limits == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const sulfur_embed_value_limits *values = &policy->limits.values;
+    *limits = (sulfur_embed_value_limits){
+        .max_nodes = values->max_nodes != 0 ? values->max_nodes : SULFUR_EMBED_PORTABLE_MAX_NODES,
+        .max_depth = values->max_depth != 0 ? values->max_depth : SULFUR_EMBED_PORTABLE_MAX_DEPTH,
+        .max_encoded_bytes = values->max_encoded_bytes != 0 ? values->max_encoded_bytes : SULFUR_EMBED_PORTABLE_MAX_BYTES,
+        .max_decoded_bytes = values->max_decoded_bytes != 0 ? values->max_decoded_bytes :
+            SULFUR_EMBED_PORTABLE_MAX_DECODED_BYTES,
+    };
+    return SULFUR_STATUS_SUCCESS;
 }
 
 bool sulfur_execution_policy_allows(const sulfur_execution_policy *policy, sulfur_execution_access access,

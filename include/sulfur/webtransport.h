@@ -98,6 +98,8 @@ typedef struct sulfur_webtransport_config {
     const char *server_path;
     const char *allowed_origin;
     bool allow_native_clients;
+    const char *const *server_paths;
+    size_t server_path_count;
 } sulfur_webtransport_config;
 
 typedef struct sulfur_webtransport_options {
@@ -130,6 +132,8 @@ sulfur_status sulfur_webtransport_session_close(sulfur_webtransport_session *ses
 sulfur_status sulfur_webtransport_session_shutdown(sulfur_webtransport_session *session, uint32_t code, const char *reason);
 sulfur_status sulfur_webtransport_session_close_info(const sulfur_webtransport_session *session,
     uint32_t *code, const char **reason);
+sulfur_status sulfur_webtransport_session_path(const sulfur_webtransport_session *session,
+    const char **path, size_t *path_size);
 void sulfur_webtransport_session_destroy(sulfur_webtransport_session *session);
 
 uint64_t sulfur_webtransport_endpoint_id(const sulfur_webtransport_endpoint *endpoint);

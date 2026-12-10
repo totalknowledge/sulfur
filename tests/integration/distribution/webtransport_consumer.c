@@ -825,6 +825,115 @@ static void deadline_tests(const sulfur_webtransport_config *server_config, cons
     }
 }
 
+static bool authorize_service(const sulfur_webtransport_session_request *request, void *user)
+{
+    unsigned *count = user;
+    ++*count;
+    static const char denied[] = "/chat?deny";
+    return request->path_size != sizeof(denied) - 1 || memcmp(request->path, denied, request->path_size) != 0;
+}
+
+static bool session_path_is(const sulfur_webtransport_session *session, const char *expected)
+{
+    const char *path;
+    size_t size;
+    return sulfur_webtransport_session_path(session, &path, &size) == SULFUR_STATUS_SUCCESS &&
+        size == strlen(expected) && memcmp(path, expected, size) == 0 && path[size] == '\0';
+}
+
+static void multiple_paths(const sulfur_webtransport_config *single, const char *ca)
+{
+    sulfur_webtransport_diagnostic diagnostic = {0};
+    sulfur_webtransport_endpoint *server = NULL;
+    const char *const services[] = {"/chat", "/game"};
+    const char *const duplicated[] = {"/chat", "/chat"};
+    const char *const malformed[] = {"/chat", "game"};
+    sulfur_webtransport_config config = *single;
+    config.server_path = NULL;
+    config.server_paths = duplicated;
+    config.server_path_count = 2;
+    check(sulfur_webtransport_endpoint_create(&config, &server, &diagnostic) == SULFUR_STATUS_INVALID_ARGUMENT &&
+        server == NULL, "reject duplicated server paths", &diagnostic);
+    config.server_paths = malformed;
+    check(sulfur_webtransport_endpoint_create(&config, &server, &diagnostic) == SULFUR_STATUS_INVALID_ARGUMENT &&
+        server == NULL, "reject malformed server path in list", &diagnostic);
+    config.server_paths = NULL;
+    check(sulfur_webtransport_endpoint_create(&config, &server, &diagnostic) == SULFUR_STATUS_INVALID_ARGUMENT &&
+        server == NULL, "reject server path count without paths", &diagnostic);
+    config.server_paths = services;
+    config.server_path = "/session";
+    check(sulfur_webtransport_endpoint_create(&config, &server, &diagnostic) == SULFUR_STATUS_INVALID_ARGUMENT &&
+        server == NULL, "reject single and multiple server paths together", &diagnostic);
+    config.server_path = NULL;
+
+    unsigned attempts = 0;
+    const sulfur_webtransport_options options = {.authorize = authorize_service, .authorize_user = &attempts};
+    check(sulfur_webtransport_endpoint_create_with_options(&config, &options, &server, &diagnostic) == SULFUR_STATUS_SUCCESS,
+        "create multiple-path server", &diagnostic);
+    const char *const requested[] = {"/chat", "/game", "/game?token", "/chat?deny", "/missing", "/chatroom"};
+    const sulfur_webtransport_state expected[] = {SULFUR_WEBTRANSPORT_OPEN, SULFUR_WEBTRANSPORT_OPEN,
+        SULFUR_WEBTRANSPORT_OPEN, SULFUR_WEBTRANSPORT_FAILED, SULFUR_WEBTRANSPORT_FAILED, SULFUR_WEBTRANSPORT_FAILED};
+    enum { REQUESTS = sizeof(requested) / sizeof(requested[0]) };
+    const sulfur_webtransport_config client_config = {.max_sessions = REQUESTS, .ca_file = ca};
+    sulfur_webtransport_endpoint *client;
+    check(sulfur_webtransport_endpoint_create(&client_config, &client, &diagnostic) == SULFUR_STATUS_SUCCESS,
+        "create multiple-session client", &diagnostic);
+    sulfur_webtransport_session *local[REQUESTS], *remote[REQUESTS] = {NULL};
+    for (unsigned i = 0; i < REQUESTS; ++i) {
+        check(sulfur_webtransport_connect(client, "localhost", sulfur_webtransport_endpoint_port(server), requested[i],
+            &local[i], &diagnostic) == SULFUR_STATUS_SUCCESS && session_path_is(local[i], requested[i]),
+            "start concurrent sessions on one endpoint", &diagnostic);
+    }
+    bool settled = false;
+    for (unsigned i = 0; i < 600 && !settled; ++i) {
+        pump(client, server);
+        settled = true;
+        for (unsigned j = 0; j < REQUESTS; ++j) {
+            settled = settled && sulfur_webtransport_session_state(local[j], NULL) != SULFUR_WEBTRANSPORT_CONNECTING;
+        }
+    }
+    for (unsigned i = 0; i < REQUESTS; ++i) {
+        if (sulfur_webtransport_session_state(local[i], &diagnostic) != expected[i]) {
+            fprintf(stderr, "Unexpected WebTransport state for %s: %s\n", requested[i], diagnostic.message);
+            exit(1);
+        }
+    }
+    check(attempts == 4, "authorize every routed path including the rejected one", NULL);
+
+    sulfur_webtransport_session *accepted;
+    unsigned accepted_count = 0;
+    while (sulfur_webtransport_accept(server, &accepted) == SULFUR_STATUS_SUCCESS) {
+        bool matched = false;
+        for (unsigned i = 0; i < REQUESTS && !matched; ++i) {
+            if (expected[i] == SULFUR_WEBTRANSPORT_OPEN && remote[i] == NULL && session_path_is(accepted, requested[i])) {
+                remote[i] = accepted;
+                matched = true;
+            }
+        }
+        check(matched, "accepted session preserves its requested path", NULL);
+        ++accepted_count;
+    }
+    check(accepted_count == 3, "accept only the sessions on configured paths", NULL);
+    const char *path;
+    size_t path_size;
+    check(sulfur_webtransport_session_path(NULL, &path, &path_size) == SULFUR_STATUS_INVALID_ARGUMENT &&
+        sulfur_webtransport_session_path(remote[0], NULL, &path_size) == SULFUR_STATUS_INVALID_ARGUMENT &&
+        sulfur_webtransport_session_path(remote[0], &path, NULL) == SULFUR_STATUS_INVALID_ARGUMENT,
+        "validate session path arguments", NULL);
+    for (unsigned i = 0; i < REQUESTS; ++i) {
+        if (remote[i] != NULL) {
+            stream_round_trip(client, server, local[i], remote[i]);
+            datagram_round_trip(client, server, local[i], remote[i]);
+        }
+    }
+    for (unsigned i = 0; i < REQUESTS; ++i) {
+        sulfur_webtransport_session_destroy(remote[i]);
+        sulfur_webtransport_session_destroy(local[i]);
+    }
+    sulfur_webtransport_endpoint_destroy(client);
+    sulfur_webtransport_endpoint_destroy(server);
+}
+
 int main(int argc, char **argv)
 {
     check(argc == 5, "expected CA, certificate, key and unrelated CA paths", NULL);
@@ -845,6 +954,7 @@ int main(int argc, char **argv)
     sulfur_webtransport_endpoint_destroy(server);
     constrained_transport(&config, argv[1]);
     deadline_tests(&config, argv[1]);
+    multiple_paths(&config, argv[1]);
 
     config.allow_native_clients = false;
     config.allowed_origin = "https://allowed.example";

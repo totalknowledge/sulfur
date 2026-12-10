@@ -15,6 +15,18 @@ bool sulfur_embed_module_policy_active(const sulfur_embed_config *config);
 bool sulfur_embed_module_allowed(const sulfur_embed_config *config, const char *name);
 sulfur_status sulfur_embed_value_own_context(sulfur_embed_context *context,
     sulfur_embed_value *value, sulfur_embed_release_fn release, void *user);
+/* A running budget for one structured value operation, such as a language adapter converting a
+ * value tree. Charge each node before allocating for it: depth is the node's nesting level,
+ * items the child slots it allocates and bytes the storage it holds. INVALID_RANGE on excess. */
+typedef struct sulfur_embed_value_budget {
+    sulfur_embed_value_limits limits;
+    size_t nodes, bytes;
+} sulfur_embed_value_budget;
+void sulfur_embed_value_budget_start(sulfur_embed_value_budget *budget, const sulfur_embed_context *context);
+sulfur_status sulfur_embed_value_budget_charge(sulfur_embed_value_budget *budget, size_t depth, size_t items,
+    size_t bytes);
+sulfur_status sulfur_embed_value_budget_bytes(sulfur_embed_value_budget *budget, size_t bytes);
+sulfur_status sulfur_embed_value_budget_items(sulfur_embed_value_budget *budget, size_t count, size_t item_size);
 void *sulfur_embed_value_owner_data(const sulfur_embed_value *value, sulfur_embed_context *context,
                                      sulfur_embed_release_fn release);
 

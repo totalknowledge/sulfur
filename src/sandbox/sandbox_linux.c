@@ -117,8 +117,14 @@ static int launch_worker(const char *path, const char *runtime_directory,
         }
     }
     if (error == 0) {
-        char parent[32], memory[32], cpu[32], wall[32], output[32];
+        char parent[32], memory[32], cpu[32], wall[32], output[32], nodes[32], depth[32], encoded[32], decoded[32];
         const sulfur_execution_limits *limits = &policy->limits;
+        sulfur_embed_value_limits values;
+        sulfur_execution_policy_value_limits(policy, &values);
+        snprintf(nodes, sizeof(nodes), "%zu", values.max_nodes);
+        snprintf(depth, sizeof(depth), "%zu", values.max_depth);
+        snprintf(encoded, sizeof(encoded), "%zu", values.max_encoded_bytes);
+        snprintf(decoded, sizeof(decoded), "%zu", values.max_decoded_bytes);
         const bool persistent = policy->lifetime == SULFUR_EXECUTION_PERSISTENT;
         snprintf(parent, sizeof(parent), "%jd", (intmax_t)getpid());
         snprintf(memory, sizeof(memory), "%zu", limits->memory_bytes);
@@ -126,7 +132,8 @@ static int launch_worker(const char *path, const char *runtime_directory,
         snprintf(wall, sizeof(wall), "%" PRIu64, limits->wall_time_ns);
         snprintf(output, sizeof(output), "%zu",
             persistent ? policy->session.output_bytes_per_request : limits->output_bytes);
-        char *argv[] = {(char *)path, parent, memory, cpu, wall, output, persistent ? "persistent" : NULL, NULL};
+        char *argv[] = {(char *)path, parent, memory, cpu, wall, output, nodes, depth, encoded, decoded,
+            persistent ? "persistent" : NULL, NULL};
         char search[sizeof("LD_LIBRARY_PATH=") + PATH_MAX];
         if (runtime_directory != NULL) {
             snprintf(search, sizeof(search), "LD_LIBRARY_PATH=%s", runtime_directory);
@@ -514,8 +521,13 @@ static int stage_payload(const void *request, size_t size)
 
 sulfur_status sulfur_sandbox_submit(sulfur_sandbox *sandbox, const void *request, size_t size)
 {
-    if (sandbox == NULL || (request == NULL && size != 0) || size > SULFUR_SANDBOX_REQUEST_BYTES) {
+    if (sandbox == NULL || (request == NULL && size != 0)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_embed_value_limits values;
+    sandbox_value_limits(sandbox, &values);
+    if (size > values.max_encoded_bytes || size > UINT32_MAX) {
+        return SULFUR_STATUS_INVALID_RANGE;
     }
     if (sandbox->state != SULFUR_SANDBOX_IDLE) {
         return SULFUR_STATUS_RESOURCE_BUSY;
@@ -701,6 +713,11 @@ bool sulfur_sandbox_allows(const sulfur_sandbox *sandbox, sulfur_execution_acces
     const char *name, uint64_t identity)
 {
     return sandbox != NULL && sulfur_execution_policy_allows(sandbox->policy, access, name, identity);
+}
+
+void sandbox_value_limits(const sulfur_sandbox *sandbox, sulfur_embed_value_limits *limits)
+{
+    sulfur_execution_policy_value_limits(sandbox->policy, limits);
 }
 
 size_t sandbox_resource_limit(const sulfur_sandbox *sandbox)

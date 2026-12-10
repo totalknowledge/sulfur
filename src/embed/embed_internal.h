@@ -5,7 +5,10 @@
 
 int sulfur_embed_java_runtime_image_fd(void);
 extern const char sulfur_embed_java_worker_thread;
-sulfur_status embed_sandbox_encode_packet(const sulfur_embed_value *value, void *data, size_t capacity, size_t *size);
+sulfur_status embed_sandbox_encode_packet(const sulfur_embed_value *value, const sulfur_embed_value_limits *limits,
+    void *data, size_t capacity, size_t *size);
+sulfur_status embed_sandbox_decode_packet(const void *data, size_t size, const sulfur_embed_value_limits *limits,
+    sulfur_embed_value *value);
 typedef sulfur_status (*embed_encode_callable)(const sulfur_embed_value *value, const void **data, size_t *size, void *user);
 typedef sulfur_status (*embed_decode_callable)(const void *data, size_t size, sulfur_embed_value *value, void *user);
 sulfur_status embed_value_encode(const sulfur_embed_value *value, const sulfur_embed_value_limits *limits,

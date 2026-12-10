@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <limits.h>
 #include <netdb.h>
+#include <stddef.h>
 #include <poll.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -46,8 +47,9 @@ struct sulfur_webtransport_endpoint {
     uint32_t max_sessions, session_count;
     sulfur_webtransport_session *sessions;
     picohttp_server_parameters_t server;
-    picohttp_server_path_item_t route;
-    char *path, *origin;
+    picohttp_server_path_item_t *routes;
+    size_t route_count;
+    char *origin;
     bool allow_native;
     sulfur_webtransport_options options;
     size_t allocated;
@@ -77,6 +79,8 @@ struct sulfur_webtransport_session {
     picowt_capsule_t capsule;
     datagram_queue incoming, outgoing;
     sulfur_webtransport_datagram_stats stats;
+    size_t path_size;
+    char path[];
 };
 
 struct sulfur_webtransport_stream {
@@ -453,15 +457,18 @@ static bool identity_valid(const char *certificate, const char *private_key)
 }
 
 static sulfur_webtransport_session *add_session(sulfur_webtransport_endpoint *endpoint,
-    picoquic_cnx_t *connection, h3zero_stream_ctx_t *control, sulfur_webtransport_state state)
+    picoquic_cnx_t *connection, h3zero_stream_ctx_t *control, sulfur_webtransport_state state,
+    const char *path, size_t path_size)
 {
-    sulfur_webtransport_session *session = calloc(1, sizeof(*session));
+    sulfur_webtransport_session *session = calloc(1, sizeof(*session) + path_size + 1);
     if (session != NULL) {
         session->endpoint = endpoint;
-        if (!reserve(session, sizeof(*session))) {
+        if (!reserve(session, sizeof(*session) + path_size + 1)) {
             free(session);
             return NULL;
         }
+        memcpy(session->path, path, path_size);
+        session->path_size = path_size;
         session->connection = connection;
         session->control = control;
         session->state = state;
@@ -586,12 +593,17 @@ static int session_event(picoquic_cnx_t *connection, uint8_t *bytes, size_t leng
     return 0;
 }
 
+static sulfur_webtransport_endpoint *connection_endpoint(picoquic_cnx_t *connection)
+{
+    picohttp_server_parameters_t *config = picoquic_get_default_callback_context(picoquic_get_quic_ctx(connection));
+    return (sulfur_webtransport_endpoint *)((char *)config - offsetof(sulfur_webtransport_endpoint, server));
+}
+
 static int connection_event(picoquic_cnx_t *connection, uint64_t stream_id, uint8_t *bytes, size_t length,
     picoquic_call_back_event_t event, void *h3, void *stream)
 {
     if (event == picoquic_callback_prepare_datagram) {
-        picohttp_server_parameters_t *config = picoquic_get_default_callback_context(picoquic_get_quic_ctx(connection));
-        sulfur_webtransport_endpoint *endpoint = config->path_table->path_app_ctx;
+        sulfur_webtransport_endpoint *endpoint = connection_endpoint(connection);
         for (sulfur_webtransport_session *session = endpoint->sessions; session != NULL; session = session->next) {
             if (session->connection == connection) {
                 return provide_datagram(session, bytes, length);
@@ -601,8 +613,7 @@ static int connection_event(picoquic_cnx_t *connection, uint64_t stream_id, uint
     }
     if (event == picoquic_callback_close || event == picoquic_callback_application_close ||
         event == picoquic_callback_stateless_reset) {
-        picohttp_server_parameters_t *config = picoquic_get_default_callback_context(picoquic_get_quic_ctx(connection));
-        sulfur_webtransport_endpoint *endpoint = config->path_table->path_app_ctx;
+        sulfur_webtransport_endpoint *endpoint = connection_endpoint(connection);
         for (sulfur_webtransport_session *session = endpoint->sessions; session != NULL; session = session->next) {
             if (session->connection == connection) {
                 session->connection = NULL;
@@ -660,10 +671,13 @@ static int incoming_session(picoquic_cnx_t *connection, uint8_t *path, size_t le
     picohttp_call_back_event_t event, h3zero_stream_ctx_t *stream, void *user)
 {
     sulfur_webtransport_endpoint *endpoint = user;
-    const size_t route_size = strlen(endpoint->path);
-    if (event != picohttp_callback_connect || endpoint->session_count >= endpoint->max_sessions ||
-        length < route_size || length > 512 || memcmp(path, endpoint->path, route_size) != 0 ||
-        (length != route_size && (endpoint->options.authorize == NULL || path[route_size] != '?')) ||
+    bool routed = false;
+    for (size_t i = 0; i < endpoint->route_count && !routed && length <= 512; ++i) {
+        const size_t route_size = endpoint->routes[i].path_length;
+        routed = length >= route_size && memcmp(path, endpoint->routes[i].path, route_size) == 0 &&
+            (length == route_size || (endpoint->options.authorize != NULL && path[route_size] == '?'));
+    }
+    if (event != picohttp_callback_connect || endpoint->session_count >= endpoint->max_sessions || !routed ||
         !picowt_is_webtransport_connect(stream) || !origin_allowed(endpoint, &stream->ps.stream_state.header)) {
         if (event == picohttp_callback_connect) {
             notify(endpoint, NULL, NULL, SULFUR_WEBTRANSPORT_EVENT_SESSION_REJECTED, SULFUR_STATUS_TRANSFER_FAILED);
@@ -680,7 +694,8 @@ static int incoming_session(picoquic_cnx_t *connection, uint8_t *path, size_t le
         notify(endpoint, NULL, NULL, SULFUR_WEBTRANSPORT_EVENT_SESSION_REJECTED, SULFUR_STATUS_TRANSFER_FAILED);
         return -1;
     }
-    sulfur_webtransport_session *session = add_session(endpoint, connection, stream, SULFUR_WEBTRANSPORT_OPEN);
+    sulfur_webtransport_session *session = add_session(endpoint, connection, stream, SULFUR_WEBTRANSPORT_OPEN,
+        (const char *)path, length);
     if (session == NULL) {
         return -1;
     }
@@ -688,7 +703,7 @@ static int incoming_session(picoquic_cnx_t *connection, uint8_t *path, size_t le
     if (h3zero_declare_stream_prefix(h3, stream->stream_id, session_event, session) != 0) {
         endpoint->sessions = session->next;
         --endpoint->session_count;
-        release(session, sizeof(*session));
+        release(session, sizeof(*session) + session->path_size + 1);
         free(session);
         return -1;
     }
@@ -777,8 +792,22 @@ sulfur_status sulfur_webtransport_endpoint_create_with_options(const sulfur_webt
         limits->session_bytes < sizeof(sulfur_webtransport_session) || limits->session_bytes > UINT32_MAX) {
         return report(diagnostic, SULFUR_STATUS_INVALID_ARGUMENT, "Invalid WebTransport memory limits");
     }
-    const bool listening = config->server_path != NULL;
-    if ((listening && (!path_valid(config->server_path) || config->certificate_file == NULL ||
+    const char *const *paths = config->server_path_count == 0 ? &config->server_path : config->server_paths;
+    const size_t path_count = config->server_path_count == 0 ? (config->server_path == NULL ? 0 : 1) :
+        config->server_path_count;
+    const bool listening = path_count != 0;
+    bool paths_valid = (config->server_paths == NULL) == (config->server_path_count == 0) &&
+        (config->server_path == NULL || config->server_paths == NULL);
+    size_t path_bytes = 0;
+    for (size_t i = 0; i < path_count && paths_valid; ++i) {
+        paths_valid = path_valid(paths[i]);
+        for (size_t j = 0; j < i && paths_valid; ++j) {
+            paths_valid = strcmp(paths[i], paths[j]) != 0;
+        }
+        path_bytes += paths_valid ? strlen(paths[i]) + 1 : 0;
+    }
+    if (!paths_valid || path_count > (SIZE_MAX - path_bytes) / sizeof(picohttp_server_path_item_t) ||
+        (listening && (config->certificate_file == NULL ||
                       config->private_key_file == NULL || (!config->allow_native_clients && config->allowed_origin == NULL))) ||
         (!listening && (config->certificate_file != NULL || config->private_key_file != NULL))) {
         return report(diagnostic, SULFUR_STATUS_INVALID_ARGUMENT, "Invalid WebTransport server configuration");
@@ -811,29 +840,35 @@ sulfur_status sulfur_webtransport_endpoint_create_with_options(const sulfur_webt
         sulfur_webtransport_endpoint_destroy(endpoint);
         return report(diagnostic, SULFUR_STATUS_INITIALIZATION_FAILED, "Could not bind the WebTransport UDP socket");
     }
-    endpoint->route.path_app_ctx = endpoint;
-    endpoint->server.path_table = &endpoint->route;
     if (listening) {
-        endpoint->path = strdup(config->server_path);
+        const size_t table_bytes = path_count * sizeof(picohttp_server_path_item_t);
+        endpoint->routes = malloc(table_bytes + path_bytes);
         endpoint->origin = config->allowed_origin == NULL ? NULL : strdup(config->allowed_origin);
-        if (endpoint->path == NULL || (config->allowed_origin != NULL && endpoint->origin == NULL)) {
+        if (endpoint->routes == NULL || (config->allowed_origin != NULL && endpoint->origin == NULL)) {
             sulfur_webtransport_endpoint_destroy(endpoint);
             return report(diagnostic, SULFUR_STATUS_ALLOCATION_FAILED, "Could not copy the WebTransport route");
         }
         endpoint->allow_native = config->allow_native_clients;
-        const size_t route_memory = strlen(endpoint->path) + 1 +
-            (endpoint->origin == NULL ? 0 : strlen(endpoint->origin) + 1);
-        if (route_memory > limits->endpoint_bytes - endpoint->allocated - sizeof(sulfur_webtransport_session)) {
+        const size_t origin_bytes = endpoint->origin == NULL ? 0 : strlen(endpoint->origin) + 1;
+        const size_t available = limits->endpoint_bytes - endpoint->allocated - sizeof(sulfur_webtransport_session);
+        if (table_bytes + path_bytes > available || origin_bytes > available - table_bytes - path_bytes) {
             sulfur_webtransport_endpoint_destroy(endpoint);
             return report(diagnostic, SULFUR_STATUS_INVALID_ARGUMENT, "WebTransport route exceeds the endpoint memory limit");
         }
-        endpoint->allocated += route_memory;
-        endpoint->route = (picohttp_server_path_item_t){
-            .path = endpoint->path, .path_length = strlen(endpoint->path), .path_callback = incoming_session,
-            .path_app_ctx = endpoint, .connect_protocol = H3ZERO_WEBTRANSPORT_H3_PROTOCOL,
-            .connect_protocol_length = sizeof(H3ZERO_WEBTRANSPORT_H3_PROTOCOL) - 1,
-        };
-        endpoint->server = (picohttp_server_parameters_t){.path_table = &endpoint->route, .path_table_nb = 1};
+        endpoint->allocated += table_bytes + path_bytes + origin_bytes;
+        char *route_path = (char *)endpoint->routes + table_bytes;
+        for (size_t i = 0; i < path_count; ++i) {
+            const size_t route_size = strlen(paths[i]);
+            memcpy(route_path, paths[i], route_size + 1);
+            endpoint->routes[i] = (picohttp_server_path_item_t){
+                .path = route_path, .path_length = route_size, .path_callback = incoming_session,
+                .path_app_ctx = endpoint, .connect_protocol = H3ZERO_WEBTRANSPORT_H3_PROTOCOL,
+                .connect_protocol_length = sizeof(H3ZERO_WEBTRANSPORT_H3_PROTOCOL) - 1,
+            };
+            route_path += route_size + 1;
+        }
+        endpoint->route_count = path_count;
+        endpoint->server = (picohttp_server_parameters_t){.path_table = endpoint->routes, .path_table_nb = path_count};
     }
     endpoint->quic = picoquic_create(config->max_sessions, config->certificate_file, config->private_key_file,
         config->ca_file, "h3", listening ? h3zero_callback : NULL, &endpoint->server,
@@ -892,7 +927,7 @@ void sulfur_webtransport_endpoint_destroy(sulfur_webtransport_endpoint *endpoint
     if (endpoint->socket >= 0) {
         close(endpoint->socket);
     }
-    free(endpoint->path);
+    free(endpoint->routes);
     free(endpoint->origin);
     free(endpoint);
 }
@@ -1028,7 +1063,7 @@ sulfur_status sulfur_webtransport_connect(sulfur_webtransport_endpoint *endpoint
         return report(diagnostic, SULFUR_STATUS_INVALID_ARGUMENT, "Missing session output");
     }
     *out = NULL;
-    if (endpoint == NULL || endpoint->path != NULL || host == NULL || host[0] == '\0' || strlen(host) > 253 ||
+    if (endpoint == NULL || endpoint->route_count != 0 || host == NULL || host[0] == '\0' || strlen(host) > 253 ||
         strpbrk(host, " \t\r\n/#@[]%") != NULL || !path_valid(path) || port == 0) {
         return report(diagnostic, SULFUR_STATUS_INVALID_ARGUMENT, "Invalid WebTransport client address or path");
     }
@@ -1060,7 +1095,7 @@ sulfur_status sulfur_webtransport_connect(sulfur_webtransport_endpoint *endpoint
     picowt_set_transport_parameters(connection);
     h3zero_stream_ctx_t *control = picowt_set_control_stream(connection, h3);
     sulfur_webtransport_session *session = control == NULL ? NULL :
-        add_session(endpoint, connection, control, SULFUR_WEBTRANSPORT_CONNECTING);
+        add_session(endpoint, connection, control, SULFUR_WEBTRANSPORT_CONNECTING, path, strlen(path));
     if (session == NULL) {
         picoquic_delete_cnx(connection);
         return report(diagnostic, SULFUR_STATUS_ALLOCATION_FAILED, "Could not allocate the WebTransport session");
@@ -1084,7 +1119,7 @@ sulfur_status sulfur_webtransport_accept(sulfur_webtransport_endpoint *endpoint,
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     *out = NULL;
-    if (endpoint == NULL || endpoint->path == NULL) {
+    if (endpoint == NULL || endpoint->route_count == 0) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     for (sulfur_webtransport_session *session = endpoint->sessions; session != NULL; session = session->next) {
@@ -1152,6 +1187,17 @@ sulfur_status sulfur_webtransport_session_close_info(const sulfur_webtransport_s
     return SULFUR_STATUS_SUCCESS;
 }
 
+sulfur_status sulfur_webtransport_session_path(const sulfur_webtransport_session *session,
+    const char **path, size_t *path_size)
+{
+    if (session == NULL || path == NULL || path_size == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *path = session->path;
+    *path_size = session->path_size;
+    return SULFUR_STATUS_SUCCESS;
+}
+
 void sulfur_webtransport_session_destroy(sulfur_webtransport_session *session)
 {
     if (session != NULL) {
@@ -1176,7 +1222,7 @@ void sulfur_webtransport_session_destroy(sulfur_webtransport_session *session)
         }
         *link = session->next;
         --endpoint->session_count;
-        release(session, sizeof(*session));
+        release(session, sizeof(*session) + session->path_size + 1);
         free(session);
     }
 }

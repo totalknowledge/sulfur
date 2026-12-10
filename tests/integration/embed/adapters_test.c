@@ -378,6 +378,45 @@ static void test_javascript(void **unused)
     test_language(sulfur_embed_javascript_adapter(), false);
 }
 
+static void test_value_budgets(void **unused)
+{
+    (void)unused;
+    const sulfur_embed_adapter *adapters[] = {sulfur_embed_python_adapter(), sulfur_embed_javascript_adapter()};
+    const char *large[] = {"list(range(5000))", "Array.from({length: 5000}, (_, i) => i)"};
+    const char *deep[] = {"[[[[1]]]]", "[[[[1]]]]"};
+    const char *text[] = {"'x' * 1000", "'x'.repeat(1000)"};
+    for (size_t i = 0; i < sizeof(adapters) / sizeof(adapters[0]); ++i) {
+        sulfur_embed_value_limits limits;
+        assert_int_equal(sulfur_embed_value_limits_default(&limits), SULFUR_STATUS_SUCCESS);
+        const sulfur_embed_config config = {.value_limits = &limits};
+        sulfur_embed_context *context = open_context(adapters[i], &config);
+        sulfur_embed_value value = {0};
+        expect(context, evaluate(context, large[i], true, &value));
+        assert_int_equal(value.as.array.count, 5000U);
+        sulfur_embed_value_release(&value);
+        expect(context, evaluate(context, deep[i], true, &value));
+        sulfur_embed_value_release(&value);
+        assert_int_equal(sulfur_embed_context_destroy(context), SULFUR_STATUS_SUCCESS);
+
+        limits.max_nodes = 4096U;
+        limits.max_depth = 4U;
+        limits.max_decoded_bytes = 512U;
+        context = open_context(adapters[i], &config);
+        assert_int_equal(evaluate(context, large[i], true, &value), SULFUR_STATUS_INVALID_RANGE);
+        assert_int_equal(evaluate(context, deep[i], true, &value), SULFUR_STATUS_INVALID_RANGE);
+        expect(context, evaluate(context, "[[[1]]]", true, &value));
+        sulfur_embed_value_release(&value);
+        assert_int_equal(evaluate(context, text[i], true, &value), SULFUR_STATUS_INVALID_RANGE);
+        sulfur_embed_value *items = calloc(5000U, sizeof(*items));
+        assert_non_null(items);
+        const sulfur_embed_value array = {.kind = SULFUR_EMBED_ARRAY, .as.array = {items, 5000U}};
+        const sulfur_embed_request write = {.operation = SULFUR_EMBED_WRITE, .as.variable = {"budget", &array}};
+        assert_int_not_equal(sulfur_embed_execute(context, &write, NULL), SULFUR_STATUS_SUCCESS);
+        free(items);
+        assert_int_equal(sulfur_embed_context_destroy(context), SULFUR_STATUS_SUCCESS);
+    }
+}
+
 static void test_coexistence(void **unused)
 {
     (void)unused;
@@ -695,6 +734,7 @@ int main(void)
 {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_python), cmocka_unit_test(test_javascript), cmocka_unit_test(test_coexistence),
+        cmocka_unit_test(test_value_budgets),
         cmocka_unit_test(test_concurrency), cmocka_unit_test(test_execution_controls),
         cmocka_unit_test(test_artifacts_and_files), cmocka_unit_test(test_generic_load), cmocka_unit_test(test_thread_handoff),
     };

@@ -1,30 +1,38 @@
 #include <sulfur/embed/sandbox.h>
 
 #include "embed_internal.h"
+#include "src/sandbox/transport.h"
 
 #include <stdlib.h>
 #include <string.h>
 
-sulfur_status embed_sandbox_encode_packet(const sulfur_embed_value *value, void *data, size_t capacity, size_t *size)
+sulfur_status embed_sandbox_encode_packet(const sulfur_embed_value *value, const sulfur_embed_value_limits *limits,
+    void *data, size_t capacity, size_t *size)
 {
     if (data == NULL || capacity > SULFUR_SANDBOX_PACKET_BYTES) return SULFUR_STATUS_INVALID_ARGUMENT;
-    return sulfur_embed_value_encode(value, data, capacity, size);
+    return embed_value_encode(value, limits, data, capacity, size, NULL, NULL);
+}
+
+sulfur_status embed_sandbox_decode_packet(const void *data, size_t size, const sulfur_embed_value_limits *limits,
+    sulfur_embed_value *value)
+{
+    if (value == NULL || size > SULFUR_SANDBOX_PACKET_BYTES) return SULFUR_STATUS_INVALID_ARGUMENT;
+    sulfur_embed_value decoded = {0};
+    const sulfur_status status = embed_value_decode(data, size, limits, &decoded, NULL, NULL);
+    if (status == SULFUR_STATUS_SUCCESS) *value = decoded;
+    return status;
 }
 
 sulfur_status sulfur_embed_sandbox_encode(const sulfur_embed_value *value, void *data, size_t capacity, size_t *size)
 {
-    const sulfur_status status = embed_sandbox_encode_packet(value, data, capacity, size);
+    const sulfur_status status = embed_sandbox_encode_packet(value, NULL, data, capacity, size);
     if (status == SULFUR_STATUS_INVALID_RANGE) *size = 0;
     return status;
 }
 
 sulfur_status sulfur_embed_sandbox_decode(const void *data, size_t size, sulfur_embed_value *value)
 {
-    if (value == NULL || size > SULFUR_SANDBOX_PACKET_BYTES) return SULFUR_STATUS_INVALID_ARGUMENT;
-    sulfur_embed_value decoded = {0};
-    const sulfur_status status = sulfur_embed_value_decode(data, size, &decoded);
-    if (status == SULFUR_STATUS_SUCCESS) *value = decoded;
-    return status;
+    return embed_sandbox_decode_packet(data, size, NULL, value);
 }
 
 sulfur_status embed_sandbox_submit_packet(sulfur_sandbox *sandbox, const sulfur_embed_value *request,
@@ -32,12 +40,14 @@ sulfur_status embed_sandbox_submit_packet(sulfur_sandbox *sandbox, const sulfur_
 {
     unsigned char bytes[SULFUR_SANDBOX_PACKET_BYTES];
     size_t size = 0;
-    sulfur_status status = embed_value_encode(request, NULL, bytes, sizeof(bytes), &size, callable, user);
+    sulfur_embed_value_limits limits;
+    sandbox_value_limits(sandbox, &limits);
+    sulfur_status status = embed_value_encode(request, &limits, bytes, sizeof(bytes), &size, callable, user);
     if (status == SULFUR_STATUS_SUCCESS) return sulfur_sandbox_submit(sandbox, bytes, size);
     if (status != SULFUR_STATUS_INVALID_RANGE || size <= sizeof(bytes)) return status;
     void *payload = malloc(size);
     if (payload == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
-    status = embed_value_encode(request, NULL, payload, size, &size, callable, user);
+    status = embed_value_encode(request, &limits, payload, size, &size, callable, user);
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_sandbox_submit(sandbox, payload, size);
     free(payload);
     return status;
@@ -63,7 +73,9 @@ sulfur_status sulfur_embed_sandbox_take_reply(sulfur_sandbox *sandbox, sulfur_st
         *value = (sulfur_embed_value){0};
         return SULFUR_STATUS_SUCCESS;
     }
-    return sulfur_embed_sandbox_decode(reply.data, reply.size, value);
+    sulfur_embed_value_limits limits;
+    sandbox_value_limits(sandbox, &limits);
+    return embed_sandbox_decode_packet(reply.data, reply.size, &limits, value);
 }
 
 sulfur_status sulfur_embed_sandbox_worker_call(sulfur_sandbox_worker *worker, const char *name,
@@ -79,9 +91,11 @@ sulfur_status sulfur_embed_sandbox_worker_call(sulfur_sandbox_worker *worker, co
     const sulfur_embed_value request = {.kind = SULFUR_EMBED_ARRAY, .as.array = {fields, 2}};
     unsigned char bytes[SULFUR_SANDBOX_PACKET_BYTES];
     size_t size;
-    sulfur_status status = embed_sandbox_encode_packet(&request, bytes, sizeof(bytes), &size);
+    sulfur_embed_value_limits limits;
+    sandbox_worker_value_limits(worker, &limits);
+    sulfur_status status = embed_sandbox_encode_packet(&request, &limits, bytes, sizeof(bytes), &size);
     if (status == SULFUR_STATUS_SUCCESS || (status == SULFUR_STATUS_INVALID_RANGE && size > sizeof(bytes))) {
         status = sulfur_sandbox_worker_call(worker, bytes, size, bytes, sizeof(bytes), &size);
     }
-    return status == SULFUR_STATUS_SUCCESS ? sulfur_embed_sandbox_decode(bytes, size, result) : status;
+    return status == SULFUR_STATUS_SUCCESS ? embed_sandbox_decode_packet(bytes, size, &limits, result) : status;
 }

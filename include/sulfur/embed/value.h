@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #include <sulfur/device.h>
+#include <sulfur/execution_policy.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -53,10 +54,6 @@ typedef enum sulfur_embed_byte_order {
 } sulfur_embed_byte_order;
 
 #define SULFUR_EMBED_MAX_DIMENSIONS 32U
-#define SULFUR_EMBED_PORTABLE_MAX_BYTES (16U * 1024U * 1024U)
-#define SULFUR_EMBED_PORTABLE_MAX_NODES 4096U
-#define SULFUR_EMBED_PORTABLE_MAX_DEPTH 32U
-#define SULFUR_EMBED_PORTABLE_MAX_DECODED_BYTES (32U * 1024U * 1024U)
 
 typedef struct sulfur_embed_buffer {
     void *data;
@@ -102,6 +99,8 @@ sulfur_status sulfur_embed_buffer_validate(const sulfur_embed_buffer *buffer);
 sulfur_status sulfur_embed_buffer_contiguous(const sulfur_embed_buffer *buffer, size_t *bytes);
 
 sulfur_status sulfur_embed_value_retain(const sulfur_embed_value *value, sulfur_embed_value *retained);
+sulfur_status sulfur_embed_value_retain_with_limits(const sulfur_embed_value *value,
+    const sulfur_embed_value_limits *limits, sulfur_embed_value *retained);
 void sulfur_embed_value_release(sulfur_embed_value *value);
 sulfur_status sulfur_embed_value_own(sulfur_embed_value *value,
     sulfur_embed_release_fn release, void *user);
@@ -115,8 +114,8 @@ sulfur_status sulfur_embed_value_encode(const sulfur_embed_value *value, void *d
 sulfur_status sulfur_embed_value_decode(const void *data, size_t size, sulfur_embed_value *value);
 
 /*
- * Portable value serialization limits. Each limit is a budget for one encode, decode or size
- * calculation and is enforced before memory is allocated for it:
+ * Portable value limits. sulfur_embed_value_limits (declared in sulfur/execution_policy.h) holds
+ * four independent budgets, each enforced before memory is allocated for it:
  *
  *   max_nodes          values in the tree, the root, every array item and every map value
  *                      included (default SULFUR_EMBED_PORTABLE_MAX_NODES).
@@ -124,39 +123,45 @@ sulfur_status sulfur_embed_value_decode(const void *data, size_t size, sulfur_em
  *                      adds one (default SULFUR_EMBED_PORTABLE_MAX_DEPTH).
  *   max_encoded_bytes  size of the encoded form, for encoding, size calculation and decoder
  *                      input (default SULFUR_EMBED_PORTABLE_MAX_BYTES).
- *   max_decoded_bytes  memory a decoded value holds: its strings, bytes, buffers, keys and
- *                      item arrays, and its table of decoded callables (default
- *                      SULFUR_EMBED_PORTABLE_MAX_DECODED_BYTES).
+ *   max_decoded_bytes  memory a decoded, retained or converted value holds: its strings, bytes,
+ *                      buffers, keys and item arrays, and its table of decoded callables
+ *                      (default SULFUR_EMBED_PORTABLE_MAX_DECODED_BYTES).
  *
- * Any limit may be raised up to SIZE_MAX or lowered to zero independently; the wire encoding
+ * Any limit may be raised up to SIZE_MAX or lowered to zero independently. The wire encoding
  * is the same for every budget, so a single array, map, string, bytes or buffer remains
- * limited to UINT32_MAX items or bytes. Memory follows the value actually serialized, never
+ * limited to UINT32_MAX items or bytes. Memory follows the value actually processed, never
  * the configured budget: decoding measures its input, then makes one allocation of exactly
- * the size the value needs, and encoding and decoding keep working storage proportional to
- * the actual nesting depth.
+ * the size the value needs. Encoding, decoding, retaining and releasing walk nested values
+ * without recursion, keeping working storage proportional to the actual nesting depth.
  *
- * sulfur_embed_value_encode and sulfur_embed_value_decode use the defaults. The _with_limits
- * variants take the limits for that call only; the structure is read during the call and
- * not retained, there is no process-wide setting, and concurrent calls may use different
- * limits. A decoded value is owned by the caller and released with
- * sulfur_embed_value_release whatever limits decoded it.
+ * sulfur_embed_value_encode and sulfur_embed_value_decode use the defaults;
+ * sulfur_embed_value_retain copies without limits. The _with_limits variants take the limits
+ * for that call only; the structure is read during the call and not retained, there is no
+ * process-wide setting, and concurrent calls may use different limits. Values that already
+ * have an owner, such as every decoded value and its items, are retained by reference and
+ * cost one node. A decoded or retained value is owned by the caller and released with
+ * sulfur_embed_value_release whatever limits produced it.
  *
- * Encoding and size calculation return SULFUR_STATUS_INVALID_RANGE, with *size zero, for a
- * value beyond max_nodes, max_depth or max_encoded_bytes. Decoding returns
- * SULFUR_STATUS_INVALID_ARGUMENT for input larger than max_encoded_bytes,
- * SULFUR_STATUS_INVALID_PROGRAM for malformed input or input beyond max_nodes or max_depth,
- * and SULFUR_STATUS_INVALID_RANGE when the decoded value would exceed max_decoded_bytes.
- * Embedding contexts take their limits from sulfur_embed_config.value_limits; sandbox workers
- * and the sulfur_embed_sandbox_* functions always use the defaults, so a script cannot raise
- * its own serialization budget.
+ * Status codes separate budgets from bad data:
+ *   SULFUR_STATUS_INVALID_RANGE     the value or input exceeds a configured limit, including
+ *                                   decoder input larger than max_encoded_bytes, or a single
+ *                                   item exceeds the UINT32_MAX wire format limit. Encoding sets
+ *                                   *size to zero; an output buffer that is merely too small
+ *                                   also returns this status with *size set to the size needed.
+ *   SULFUR_STATUS_INVALID_PROGRAM   decoder input is malformed: truncated, trailing bytes,
+ *                                   unknown kinds, invalid booleans, counts larger than the
+ *                                   remaining input, or buffers whose data does not match
+ *                                   their shape. Checks for malformed input come before budget
+ *                                   checks on the same item.
+ *   SULFUR_STATUS_INVALID_ARGUMENT  invalid API arguments or an invalid in-memory value, such
+ *                                   as a collection with a NULL items pointer or a value kind
+ *                                   that has no portable form.
+ *
+ * Embedding contexts take their limits from sulfur_embed_config.value_limits, capped by the
+ * execution policy's limits.values; language adapters apply the same budget to every value
+ * they convert. Sandboxed workers receive their limits from the trusted host's execution
+ * policy, so a script cannot raise its own budget.
  */
-typedef struct sulfur_embed_value_limits {
-    size_t max_nodes;
-    size_t max_depth;
-    size_t max_encoded_bytes;
-    size_t max_decoded_bytes;
-} sulfur_embed_value_limits;
-
 sulfur_status sulfur_embed_value_limits_default(sulfur_embed_value_limits *limits);
 sulfur_status sulfur_embed_value_encode_with_limits(const sulfur_embed_value *value,
     const sulfur_embed_value_limits *limits, void *data, size_t capacity, size_t *size);

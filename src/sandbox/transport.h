@@ -27,6 +27,8 @@ int sandbox_packet_receive(int fd, sandbox_packet *packet, int flags);
 int sandbox_request_receive(int fd, sandbox_packet *packet, size_t maximum, int payload_fd, void **payload);
 bool sandbox_packet_ends_phase(const sandbox_packet *packet, sulfur_sandbox_state state, uint32_t sequence);
 size_t sandbox_resource_limit(const sulfur_sandbox *sandbox);
+void sandbox_value_limits(const sulfur_sandbox *sandbox, sulfur_embed_value_limits *limits);
+void sandbox_worker_value_limits(const sulfur_sandbox_worker *worker, sulfur_embed_value_limits *limits);
 void *sandbox_request_state(const sulfur_sandbox *sandbox);
 void sandbox_set_request_state(sulfur_sandbox *sandbox, void *state, void (*release)(void *));
 

@@ -4,5 +4,10 @@ cc_test(
     name = "embed_test",
     srcs = ["embed_test.c"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    linkopts = select({
+        "@platforms//os:linux": ["-Wl,--wrap=malloc", "-Wl,--wrap=calloc", "-Wl,--wrap=realloc"],
+        "//conditions:default": [],
+    }),
+    linkstatic = True,
     deps = ["//:sulfur_embed", "@cmocka//:cmocka"],
 )
