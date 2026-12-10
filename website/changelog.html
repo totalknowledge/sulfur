@@ -12,100 +12,32 @@
 <a class="source-link" href="https://github.com/totalknowledge/sulfur">GitHub <span aria-hidden="true">↗</span></a>
 </div></header>
 <main id="content" class="layout"><article class="prose"><h1 id="changelog">Changelog</h1>
-<p>Each release lists its changes by capability. Download releases from <a href="https://github.com/totalknowledge/sulfur/releases">GitHub Releases</a>.</p>
+<p>Download published SDK builds from <a href="https://github.com/totalknowledge/sulfur/releases">GitHub Releases</a>.</p>
 <h2 id="unreleased">Unreleased</h2>
-<h3 id="unreleased-graphics">Graphics</h3>
 <ul>
-<li>Texture inspection reports dimensions, mip levels, layers, format, color encoding, usage, allocated size and a revision.</li>
-<li>Texture readback copies full textures or regions in their native RGBA8 or RGBA32F format, reports strides and sizes, handles render targets and compute-written textures, and converts through Image. Captured images recreate textures.</li>
-<li>Text shadows with color, opacity, offsets and Gaussian blur.</li>
-<li>Post-processing for windows, panes and offscreen targets: screen-space ambient occlusion with a depth-aware blur, bloom, and contrast, saturation, brightness and tint adjustment with an optional grading LUT. The Scene renderer accepts the same settings.</li>
-<li>Soft fading of blended material draws near opaque geometry.</li>
-</ul>
-<h3 id="unreleased-ui">UI</h3>
-<ul>
-<li>Text shadow style property for labels, buttons, text fields and sliders. It works with alignment, clipping and UI scaling.</li>
-<li>Run-time inspection of splitters, tab order and selection, collection model and presentation order, parents, children, checked and expanded items, and checked dropdown items.</li>
-</ul>
-<h3 id="unreleased-scene">Scene</h3>
-<ul>
-<li>Definition and occurrence state getters for switch selection, visibility and hidden state, collision, billboards, navigation, fog and background transparency, separating configured and effective values.</li>
-<li>Velocity-relative particle acceleration, independent of damping.</li>
-<li>Soft particles that fade where they meet opaque geometry.</li>
-<li>Versioned runtime state capture and restore for Scene instances, time sensors and scene document runtimes, with serialization, compatibility checks and a list of unsupported state. Restore continues playback without restarting animations, replaying events or reinitializing scripts.</li>
-<li>X3D runtime state, including route-driven node state, sequencers, toggles, HAnim motions and script fields and variables.</li>
-</ul>
-<h3 id="unreleased-embed">Embed</h3>
-<ul>
-<li>Script state capture and restore through the generic Embed API. JavaScript and Python capture the script's own variables and data structures automatically. Scripts can add <code>sulfur_capture_state</code> and <code>sulfur_restore_state</code> hooks for other state. States encode with a version.</li>
+<li id="unreleased-graphics">Added post-processing effects, including bloom, ambient occlusion, and color grading.</li>
+<li>Added soft particles and text shadows.</li>
+<li>Added texture inspection and readback.</li>
+<li id="unreleased-ui">Added UI state inspection.</li>
+<li id="unreleased-scene">Added scene state inspection and restoration.</li>
+<li id="unreleased-embed">Added script state capture and restore.</li>
 </ul>
 <h2 id="0261209">0.26.1209</h2>
-<p>Released December 9, 2026.</p>
-<h3 id="particle-support">Particle support</h3>
+<p>Source version · <time datetime="2026-12-09">December 9, 2026</time></p>
 <ul>
-<li>Scene particle emitters with point, line, box, sphere, cone and disc emission shapes, rates, start bursts, explicit emission and seeded, reproducible variation.</li>
-<li>Particles can simulate in world space or in the emitter's local space. They can also be confined to a plane.</li>
-<li>Gravity, acceleration, and linear and angular damping, each with per-particle variation. Damped motion advances in fixed steps, so a particle's path does not depend on the frame rate.</li>
-<li>Size, color and opacity, velocity, and angular velocity curves with any number of points. Constant, linear, smooth and explicit-tangent cubic segments are evaluated over each particle's normalized age.</li>
-<li>A complete lifecycle:</li>
-<li>Start, stop, pause and resume.</li>
-<li>Restart with a burst and warmup.</li>
-<li>Clear, which removes live particles.</li>
-<li>Destroy, which removes the emitter and its particles at once.</li>
-<li>Retire, which stops emission and keeps existing particles moving after their source is removed. A retired emitter is released automatically once its last particle expires.</li>
-<li>Lifetime, time scale and warmup controls. Particles advance only with simulation time, so paused scenes stay still.</li>
-<li>The Graphics Scene renderer draws particles as billboards, axis-aligned billboards or meshes. Particles can align to their velocity and use texture atlases, materials, blending, depth and optional lighting.</li>
-<li>On-demand rendering continues while effects are in progress and stops when they finish.</li>
-</ul>
-<h3 id="decals">Decals</h3>
-<ul>
-<li>Projected Scene decals with box and perspective projection, placement, attachment to occurrences, materials and textures, color and opacity.</li>
-<li>Angle and distance fading, receiver inclusion and exclusion layers, and ordering of overlapping decals.</li>
-<li>The Graphics Scene renderer draws decals over opaque surfaces with depth testing and reuses their meshes. Blob shadows are decals attached to their casters.</li>
-</ul>
-<h3 id="ui-scaling">UI scaling</h3>
-<ul>
-<li>Resolution-independent UI with a reference size and fixed, stretch, fit, fill, width and height modes. Input, clipping, shapes, text and artwork follow the logical mapping.</li>
-</ul>
-<h3 id="physics">Physics</h3>
-<ul>
-<li>Scene and physics coordinate interoperability. Bodies, shapes, velocities, joints, poses, rays and document-authored bodies convert between scene and physics axes, handedness and units.</li>
-<li>Rigid-body worlds with bodies, shapes, convex collision, contacts, triggers and collision events.</li>
-<li>Scene integration lets physics bodies drive scene occurrences, and animated occurrences drive kinematic bodies.</li>
-</ul>
-<h3 id="graphics-and-materials">Graphics and materials</h3>
-<ul>
-<li>Advanced optical materials, including transmission and refraction, clearcoat, sheen and iridescence.</li>
-<li>Shader resources integrated with the Graphics API, with a window example.</li>
-<li>Fullscreen and resized windows render at the correct size.</li>
-</ul>
-<h3 id="animation-and-gltf">Animation and glTF</h3>
-<ul>
-<li>Expanded animation support, including texture-transform animation.</li>
-<li>glTF animation pointers and glTF validation.</li>
-<li>A glTF viewer example with remote scene loading and shared resource caching.</li>
-<li>Clearer X3D and glTF diagnostics in the examples, and large X3D functions restructured.</li>
-</ul>
-<h3 id="video-and-audio">Video and audio</h3>
-<ul>
-<li>Hardware-accelerated AV1 encoding and decoding.</li>
-<li>Video playback mute and gain control.</li>
-<li>Audio renderer gain inspection.</li>
-</ul>
-<h3 id="windows-runtime-and-ui">Windows, runtime and UI</h3>
-<ul>
-<li>Runtime window sizing and display selection.</li>
-<li>A runtime frame-rate limit.</li>
-<li>Grouped buttons.</li>
-<li>Tables, collapsible panes, collapsible cards and accordions.</li>
-</ul>
-<h3 id="embedded-scripting">Embedded scripting</h3>
-<ul>
-<li>Values marshal in both directions between native code and embedded JavaScript and WebAssembly, including sandboxed execution.</li>
+<li id="particle-support">Added particle support.</li>
+<li id="decals">Added projected decals.</li>
+<li id="physics">Expanded rigid-body physics and Scene integration.</li>
+<li id="graphics-and-materials">Expanded material and shader support.</li>
+<li id="animation-and-gltf">Expanded glTF animation support and added a glTF viewer.</li>
+<li id="video-and-audio">Added hardware-accelerated AV1 encoding and decoding and video playback controls.</li>
+<li id="ui-scaling">Added resolution-independent UI scaling, tables, and collapsible panels.</li>
+<li id="windows-runtime-and-ui">Improved window sizing, display selection, and frame-rate control.</li>
+<li id="embedded-scripting">Expanded data exchange with embedded JavaScript and WebAssembly.</li>
 </ul>
 <h2 id="0261206">0.26.1206</h2>
-<p>Released December 6, 2026.</p>
-<p>Initial release.</p></article></main>
+<p><time datetime="2026-12-06">December 6, 2026</time></p>
+<p>Initial release</p></article></main>
 <footer><div class="wrap footer-grid"><div><a class="wordmark" href="index.html">Sulfur</a>
 <p>C23 · Open source under the MIT license</p></div>
 <nav aria-label="Site directory"><a href="about.html">About</a><a href="capabilities.html">Capabilities</a><a href="getting-started.html">Get started</a><a href="api/index.html">API</a><a href="examples.html">Examples</a><a href="benchmarks.html">Benchmarks</a><a href="architecture.html">Architecture</a><a href="projects.html">Projects</a><a href="downloads.html">Downloads</a><a href="changelog.html">Changelog</a><a href="contributing.html">Contributing</a></nav></div></footer>
