@@ -15,6 +15,20 @@ static const char prelude_start[] =
     "const nodes=new WeakMap(), handles=new Map(), tuples=new WeakMap();"
     "const unwrap=node=>{if(!nodes.has(node))throw new TypeError('Expected authorized X3D node');return nodes.get(node);};"
     "const elements=v=>tuples.get(v)??v;"
+    "const arith=(name,fallback,a,b)=>{"
+    "if(a!=null&&typeof a[name]==='function')return a[name](b);"
+    "if(name==='add'&&typeof a!=='string'&&b!=null&&typeof b.add==='function')return b.add(a);"
+    "if(name==='multiply'&&typeof a==='number'&&b!=null&&typeof b.multiply==='function')return b.multiply(a);"
+    "return fallback(a,b);};"
+    "own(g,'__sulfur_add',{value:(a,b)=>arith('add',(x,y)=>x+y,a,b)});"
+    "own(g,'__sulfur_sub',{value:(a,b)=>arith('subtract',(x,y)=>x-y,a,b)});"
+    "own(g,'__sulfur_mul',{value:(a,b)=>arith('multiply',(x,y)=>x*y,a,b)});"
+    "own(g,'__sulfur_div',{value:(a,b)=>arith('divide',(x,y)=>x/y,a,b)});"
+    "own(g,'__sulfur_mix',{value:(start,end,base,scale)=>{"
+    "const s=elements(start),e=elements(end),o=elements(base);"
+    "if(!array(s)||!array(e)||!array(o)||typeof scale!=='number')return start+(end-base)*scale;"
+    "return tuple(s.length===4?'SFColorRGBA':'SFColor',s.map((c,i)=>{"
+    "const next=c+((e[i]??0)-(o[i]??0))*scale;return Math.min(1,Math.max(0,next));}),noop);}});"
     "function wire(v){if(nodes.has(v))return unwrap(v);"
     "const value=elements(v);return array(value)?Array.from(value,wire):value;}"
     "const sai=(op,args)=>g.__sulfur_sai(op,wire(args));"
@@ -30,7 +44,9 @@ static const char prelude_start[] =
     "const node=new Proxy(Object.create(null),{get(_,name){"
     "if(Object.hasOwn(methods,name))return methods[name];"
     "if(typeof name!=='string')return undefined;"
-    "const [kind,value]=sai('read',[unwrap(node),name]);return field(kind,value,noop);},set(_,name,value){"
+    "const [kind,value]=sai('read',[unwrap(node),name]);"
+    "const incoming=kind==='SFNode'?nodeRef(value):kind==='MFNode'?value.map(nodeRef):value;"
+    "return field(kind,incoming,noop);},set(_,name,value){"
     "sai('write',[unwrap(node),name,value]);return true;}});nodes.set(node,token);handles.set(token,node);return node;}"
     "const unsupported=name=>function(){return sai('unsupported',[name]);};"
     "const scene=Object.freeze({get worldURL(){return sai('worldURL',[]);},"
@@ -136,6 +152,7 @@ static const char prelude_arrays[] =
     "const rotate=v=>tuple('SFVec3f',sai('math',['multVec',result,v]),noop);"
     "own(result,'multVec',{value:rotate});own(result,'multiVec',{value:rotate});}"
     "if(type.startsWith('SFColor')){"
+    "colorArithmetic(result,type,components);"
     "own(result,'getHSV',{value(){return sai('getHSV',components.slice(0,3));}});"
     "own(result,'setHSV',{value(h,s,v){const rgb=sai('setHSV',[h,s,v]);"
     "for(let i=0;i<3;i++)components[i]=rgb[i];changed();}});}"
@@ -209,6 +226,17 @@ static const char prelude_matrix[] =
     "own(matrix.prototype,'toString',{value(){return elements(this).join(' ');}});"
     "own(g,'Matrix'+size,{value:matrix});own(g,'X3DMatrix'+size,{value:matrix});"
     "if(size===4)own(g,'VrmlMatrix',{value:matrix});}";
+
+static const char prelude_color[] =
+    "function colorArithmetic(result,type,components){"
+    "const apply=(op,v)=>{const right=typeof v==='number'?v:elements(v);const scale=typeof right==='number';"
+    "return tuple(type,components.map((c,i)=>{const b=scale?right:right[i]??0;"
+    "const next=op==='add'?c+b:op==='sub'?c-b:op==='mul'?c*b:c/b;"
+    "return Math.min(1,Math.max(0,next));}),noop);};"
+    "own(result,'add',{value(v){return apply('add',v);}});"
+    "own(result,'subtract',{value(v){return apply('sub',v);}});"
+    "own(result,'multiply',{value(v){return apply('mul',v);}});"
+    "own(result,'divide',{value(v){return apply('div',v);}});}" ;
 
 static const char prelude_events[] =
     "let baseline=new Set();"
@@ -556,6 +584,145 @@ sulfur_status x3d_script_input(x3d_script *script, const char *name, const sulfu
     return SULFUR_STATUS_SUCCESS;
 }
 
+static bool script_ident_start(char value)
+{
+    return (value >= 'A' && value <= 'Z') || (value >= 'a' && value <= 'z') || value == '_' || value == '$';
+}
+
+static bool script_ident(char value)
+{
+    return script_ident_start(value) || (value >= '0' && value <= '9');
+}
+
+static void script_skip_space(const char *code, size_t length, size_t *cursor)
+{
+    while (*cursor < length && (code[*cursor] == ' ' || code[*cursor] == '\t' || code[*cursor] == '\n' || code[*cursor] == '\r'))
+        ++*cursor;
+}
+
+static bool script_take_ident(const char *code, size_t length, size_t *cursor, size_t *begin, size_t *end)
+{
+    script_skip_space(code, length, cursor);
+    if (*cursor >= length || !script_ident_start(code[*cursor])) return false;
+    *begin = *cursor;
+    while (*cursor < length && script_ident(code[*cursor])) ++*cursor;
+    *end = *cursor;
+    return true;
+}
+
+static bool script_take_index(const char *code, size_t length, size_t *cursor, size_t *begin, size_t *end)
+{
+    size_t name_begin, name_end, at = *cursor;
+    if (!script_take_ident(code, length, &at, &name_begin, &name_end)) return false;
+    script_skip_space(code, length, &at);
+    if (at >= length || code[at] != '[') return false;
+    ++at;
+    script_skip_space(code, length, &at);
+    if (at >= length || !(script_ident_start(code[at]) || (code[at] >= '0' && code[at] <= '9'))) return false;
+    while (at < length && script_ident(code[at])) ++at;
+    script_skip_space(code, length, &at);
+    if (at >= length || code[at] != ']') return false;
+    *begin = *cursor;
+    *end = at + 1;
+    *cursor = *end;
+    return true;
+}
+
+static bool script_take_char(const char *code, size_t length, size_t *cursor, char expected)
+{
+    script_skip_space(code, length, cursor);
+    if (*cursor >= length || code[*cursor] != expected) return false;
+    ++*cursor;
+    return true;
+}
+
+static bool script_append(char **out, size_t *used, size_t *capacity, const char *text, size_t length)
+{
+    if (*used + length + 1 > *capacity) {
+        size_t next = *capacity == 0 ? 256 : *capacity;
+        while (*used + length + 1 > next) next *= 2;
+        char *grown = realloc(*out, next);
+        if (grown == NULL) return false;
+        *out = grown;
+        *capacity = next;
+    }
+    memcpy(*out + *used, text, length);
+    *used += length;
+    (*out)[*used] = '\0';
+    return true;
+}
+
+static char *rewrite_color_expressions(const char *code)
+{
+    const size_t length = strlen(code);
+    char *out = NULL;
+    size_t used = 0, capacity = 0;
+    for (size_t i = 0; i < length;) {
+        if (code[i] == '/' && i + 1 < length && (code[i + 1] == '/' || code[i + 1] == '*')) {
+            const size_t begin = i;
+            if (code[i + 1] == '/') {
+                i += 2;
+                while (i < length && code[i] != '\n') ++i;
+            } else {
+                i += 2;
+                while (i + 1 < length && !(code[i] == '*' && code[i + 1] == '/')) ++i;
+                if (i + 1 < length) i += 2;
+            }
+            if (!script_append(&out, &used, &capacity, code + begin, i - begin)) {
+                free(out);
+                return NULL;
+            }
+            continue;
+        }
+        if (code[i] == '\'' || code[i] == '"' || code[i] == '`') {
+            const char quote = code[i];
+            const size_t begin = i++;
+            while (i < length && code[i] != quote) {
+                if (code[i] == '\\' && i + 1 < length) i += 2;
+                else ++i;
+            }
+            if (i < length) ++i;
+            if (!script_append(&out, &used, &capacity, code + begin, i - begin)) {
+                free(out);
+                return NULL;
+            }
+            continue;
+        }
+        size_t at = i, left_begin, left_end, right_begin, right_end, base_begin, base_end, scale_begin, scale_end;
+        if (script_take_index(code, length, &at, &left_begin, &left_end) &&
+            script_take_char(code, length, &at, '+') && script_take_char(code, length, &at, '(') &&
+            script_take_index(code, length, &at, &right_begin, &right_end) &&
+            script_take_char(code, length, &at, '-') &&
+            script_take_index(code, length, &at, &base_begin, &base_end) &&
+            script_take_char(code, length, &at, ')') && script_take_char(code, length, &at, '*') &&
+            script_take_ident(code, length, &at, &scale_begin, &scale_end)) {
+            const char open[] = "__sulfur_mix(", close[] = ")";
+            const bool ok = script_append(&out, &used, &capacity, open, sizeof(open) - 1) &&
+                script_append(&out, &used, &capacity, code + left_begin, left_end - left_begin) &&
+                script_append(&out, &used, &capacity, ",", 1) &&
+                script_append(&out, &used, &capacity, code + right_begin, right_end - right_begin) &&
+                script_append(&out, &used, &capacity, ",", 1) &&
+                script_append(&out, &used, &capacity, code + base_begin, base_end - base_begin) &&
+                script_append(&out, &used, &capacity, ",", 1) &&
+                script_append(&out, &used, &capacity, code + scale_begin, scale_end - scale_begin) &&
+                script_append(&out, &used, &capacity, close, sizeof(close) - 1);
+            if (!ok) {
+                free(out);
+                return NULL;
+            }
+            i = at;
+            continue;
+        }
+        if (!script_append(&out, &used, &capacity, code + i, 1)) {
+            free(out);
+            return NULL;
+        }
+        ++i;
+    }
+    if (out == NULL && !script_append(&out, &used, &capacity, "", 0)) return NULL;
+    return out;
+}
+
 static sulfur_status evaluate(x3d_script *script, const char *source, const char *file)
 {
     script->callback = NULL;
@@ -718,9 +885,9 @@ static void pump(x3d_script *script, double cascade_time, uint64_t input_order, 
     if (script->phase == START) {
         script->phase = BOOT;
         char prelude[sizeof(prelude_start)+sizeof(prelude_browser)+sizeof(prelude_fields)+sizeof(prelude_arrays)+
-            sizeof(prelude_dispatch)+sizeof(prelude_matrix)+sizeof(prelude_events)-6];
+            sizeof(prelude_dispatch)+sizeof(prelude_matrix)+sizeof(prelude_color)+sizeof(prelude_events)-7];
         const char *const fragments[] = {prelude_start,prelude_browser,prelude_fields,prelude_arrays,
-            prelude_dispatch,prelude_matrix,prelude_events};
+            prelude_dispatch,prelude_matrix,prelude_color,prelude_events};
         size_t used = 0;
         for (size_t i = 0; i < sizeof(fragments)/sizeof(*fragments); ++i) {
             const size_t length = strlen(fragments[i]);
@@ -757,7 +924,9 @@ static void pump(x3d_script *script, double cascade_time, uint64_t input_order, 
             }
         }
         script->phase = SOURCE;
-        status = evaluate(script, script->source->code, script->source->file);
+        char *rewritten = rewrite_color_expressions(script->source->code);
+        status = evaluate(script, rewritten != NULL ? rewritten : script->source->code, script->source->file);
+        free(rewritten);
     } else if (script->phase == SOURCE && script->restore_pending) {
         script->phase = INITIALIZE;
         status = restore_fields(script);

@@ -31,10 +31,10 @@ void sulfur_gltf_config_default(sulfur_gltf_config *config)
         *config = (sulfur_gltf_config){.limits = {
             .max_source_bytes = 128U * mib, .max_resource_bytes = 256U * mib,
             .max_external_bytes = 512U * mib, .max_external_requests = 256,
-            .max_embedded_bytes = 256U * mib, .max_retained_bytes = 768U * mib,
-            .max_temporary_bytes = 128U * mib, .max_duration_ms = 30000,
+            .max_embedded_bytes = 256U * mib, .max_retained_bytes = 1536U * mib,
+            .max_temporary_bytes = 640U * mib, .max_duration_ms = 30000,
         }, .max_images = 4096, .max_image_source_bytes = 64U * mib, .max_image_decoded_bytes = 128U * mib,
-            .max_decoded_image_bytes = 256U * mib, .max_image_dimension = 8192};
+            .max_decoded_image_bytes = 1024U * mib, .max_image_dimension = 8192};
     }
 }
 

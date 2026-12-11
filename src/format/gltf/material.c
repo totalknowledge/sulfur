@@ -167,11 +167,83 @@ static void layer_texture_views(const cgltf_material *material, const cgltf_text
     views[SULFUR_PBR_THICKNESS] = &material->volume.thickness_texture;
     views[SULFUR_PBR_IRIDESCENCE] = &material->iridescence.iridescence_texture;
     views[SULFUR_PBR_IRIDESCENCE_THICKNESS] = &material->iridescence.iridescence_thickness_texture;
+    views[SULFUR_PBR_DIFFUSE_TRANSMISSION] = &material->diffuse_transmission.diffuse_transmission_texture;
+    views[SULFUR_PBR_DIFFUSE_TRANSMISSION_COLOR] = &material->diffuse_transmission.diffuse_transmission_color_texture;
+}
+
+static bool unit_factor(float value)
+{
+    return value >= 0.f && value <= 1.f;
+}
+
+static sulfur_status specular_glossiness_material(const sulfur_gltf_document *document, const cgltf_material *source,
+    sulfur_mesh_material *out)
+{
+    *out = sulfur_mesh_material_default(SULFUR_SHADING_TRADITIONAL);
+    out->color_encoding = SULFUR_COLOR_LINEAR;
+    const cgltf_pbr_specular_glossiness *spec = &source->pbr_specular_glossiness;
+    for (size_t i = 0; i < 4; ++i) {
+        if (!unit_factor(spec->diffuse_factor[i])) return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    for (size_t i = 0; i < 3; ++i) {
+        if (!unit_factor(spec->specular_factor[i]) || !unit_factor(source->emissive_factor[i])) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+    }
+    if (!unit_factor(spec->glossiness_factor) || !isfinite(source->alpha_cutoff) || source->alpha_cutoff < 0.f) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    float emissive_strength = 1.f;
+    if (source->has_emissive_strength) {
+        emissive_strength = source->emissive_strength.emissive_strength;
+        if (!isfinite(emissive_strength) || emissive_strength < 0.f) return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    out->diffuse = (sulfur_vec3f){spec->diffuse_factor[0], spec->diffuse_factor[1], spec->diffuse_factor[2]};
+    out->opacity = spec->diffuse_factor[3];
+    out->specular = (sulfur_vec3f){spec->specular_factor[0], spec->specular_factor[1], spec->specular_factor[2]};
+    out->normalized_shininess = spec->glossiness_factor;
+    out->normalized_shininess_explicit = true;
+    out->alpha_cutoff = source->alpha_cutoff;
+    out->double_sided = source->double_sided;
+    switch (source->alpha_mode) {
+    case cgltf_alpha_mode_opaque: break;
+    case cgltf_alpha_mode_mask: out->coverage = SULFUR_COVERAGE_MASKED; break;
+    case cgltf_alpha_mode_blend: out->coverage = SULFUR_COVERAGE_BLENDED; break;
+    default: return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    out->emissive = (sulfur_vec3f){source->emissive_factor[0] * emissive_strength,
+        source->emissive_factor[1] * emissive_strength, source->emissive_factor[2] * emissive_strength};
+    sulfur_status status = binding(document, &spec->diffuse_texture, &out->diffuse_map);
+    if (status == SULFUR_STATUS_SUCCESS) status = binding(document, &spec->specular_glossiness_texture, &out->specular_map);
+    if (status == SULFUR_STATUS_SUCCESS && out->specular_map.enabled) {
+        out->shininess_map = out->specular_map;
+        out->shininess_map.channel = SULFUR_TEXTURE_ALPHA;
+    }
+    if (status == SULFUR_STATUS_SUCCESS) status = binding(document, &source->emissive_texture, &out->emissive_map);
+    if (status == SULFUR_STATUS_SUCCESS) status = binding(document, &source->normal_texture, &out->normal_map);
+    if (status == SULFUR_STATUS_SUCCESS && out->normal_map.enabled) {
+        if (!isfinite(source->normal_texture.scale)) return SULFUR_STATUS_INVALID_ARGUMENT;
+        out->normal_map.strength = source->normal_texture.scale;
+        out->normal_map.options |= SULFUR_MESH_MAP_STRENGTH;
+    }
+    if (status == SULFUR_STATUS_SUCCESS) status = binding(document, &source->occlusion_texture, &out->pbr.occlusion_map);
+    if (status == SULFUR_STATUS_SUCCESS && out->pbr.occlusion_map.enabled) {
+        const float strength = source->occlusion_texture.scale;
+        if (!unit_factor(strength)) return SULFUR_STATUS_INVALID_ARGUMENT;
+        out->pbr.occlusion_map.channel = SULFUR_MESH_MAP_RED;
+        out->pbr.occlusion_map.options |= SULFUR_MESH_MAP_VALUE_RANGE;
+        out->pbr.occlusion_map.value_base = 1.f - strength;
+        out->pbr.occlusion_map.value_gain = strength;
+    }
+    return status;
 }
 
 static sulfur_status material_from_gltf(const sulfur_gltf_document *document, const cgltf_material *source,
     sulfur_mesh_material *out)
 {
+    if (source != NULL && source->has_pbr_specular_glossiness) {
+        return specular_glossiness_material(document, source, out);
+    }
     *out = sulfur_mesh_material_default(source != NULL && source->unlit ? SULFUR_SHADING_UNLIT : SULFUR_SHADING_PBR);
     out->color_encoding = SULFUR_COLOR_LINEAR;
     out->pbr.metallic = 1.f;
@@ -238,6 +310,8 @@ static sulfur_status material_from_gltf(const sulfur_gltf_document *document, co
         [SULFUR_PBR_THICKNESS] = SULFUR_TEXTURE_GREEN,
         [SULFUR_PBR_IRIDESCENCE] = SULFUR_TEXTURE_RED,
         [SULFUR_PBR_IRIDESCENCE_THICKNESS] = SULFUR_TEXTURE_GREEN,
+        [SULFUR_PBR_DIFFUSE_TRANSMISSION] = SULFUR_TEXTURE_ALPHA,
+        [SULFUR_PBR_DIFFUSE_TRANSMISSION_COLOR] = SULFUR_TEXTURE_RED,
     };
     const sulfur_pbr_optics defaults = out->pbr.layers.optics;
     out->pbr.layers = (sulfur_pbr_layers){
@@ -268,6 +342,28 @@ static sulfur_status material_from_gltf(const sulfur_gltf_document *document, co
             .dispersion = source->dispersion.dispersion,
         },
     };
+    if (source->has_diffuse_transmission) {
+        const cgltf_diffuse_transmission *transmission = &source->diffuse_transmission;
+        const float *color = transmission->diffuse_transmission_color_factor;
+        if (!unit_factor(transmission->diffuse_transmission_factor) || !unit_factor(color[0]) ||
+            !unit_factor(color[1]) || !unit_factor(color[2])) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        out->pbr.layers.optics.diffuse_transmission = transmission->diffuse_transmission_factor;
+        out->pbr.layers.optics.diffuse_transmission_color = (sulfur_vec3f){color[0], color[1], color[2]};
+    }
+    bool scatter = false;
+    float scatter_strength = 0.f, scatter_anisotropy = 0.f;
+    sulfur_vec3f scatter_color = {1.f, 1.f, 1.f};
+    status = gltf_material_scatter(source, &scatter, &scatter_strength, &scatter_color, &scatter_anisotropy);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    if (scatter) {
+        out->pbr.layers.optics.scatter_strength = scatter_strength;
+        out->pbr.layers.optics.scatter_color = scatter_color;
+        out->pbr.layers.optics.scatter_anisotropy = scatter_anisotropy;
+    }
     for (size_t i = 0; i < SULFUR_PBR_LAYER_MAP_COUNT; ++i) {
         status = binding(document, layer_views[i], &out->pbr.layer_maps[i]);
         if (status != SULFUR_STATUS_SUCCESS) return status;
@@ -307,11 +403,14 @@ static sulfur_status validate_primitive_material(const cgltf_primitive *primitiv
         if (!normal || !tangent) return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     const cgltf_pbr_metallic_roughness *pbr = &material->pbr_metallic_roughness;
-    const cgltf_texture_view *views[] = {&pbr->base_color_texture, &pbr->metallic_roughness_texture,
+    const cgltf_pbr_specular_glossiness *spec = &material->pbr_specular_glossiness;
+    const cgltf_texture_view *views[] = {
+        material->has_pbr_specular_glossiness ? &spec->diffuse_texture : &pbr->base_color_texture,
+        material->has_pbr_specular_glossiness ? &spec->specular_glossiness_texture : &pbr->metallic_roughness_texture,
         &material->normal_texture, &material->occlusion_texture, &material->emissive_texture,
         [4 + SULFUR_PBR_LAYER_MAP_COUNT] = NULL};
     layer_texture_views(material, views + 5);
-    const size_t count = material->unlit ? 1 : sizeof(views) / sizeof(*views);
+    const size_t count = material->unlit && !material->has_pbr_specular_glossiness ? 1 : sizeof(views) / sizeof(*views);
     for (size_t i = 0; i < count; ++i) {
         if (views[i]->texture == NULL) {
             continue;
@@ -366,6 +465,11 @@ sulfur_status gltf_load_materials(sulfur_gltf_document *document, sulfur_gltf_di
             return status;
         }
         const cgltf_material *source = i < data->materials_count ? &data->materials[i] : NULL;
+        if (source != NULL && source->unlit && source->has_pbr_specular_glossiness) {
+            return gltf_failure(diagnostic, SULFUR_GLTF_DIAGNOSTIC_EXTENSION, i, "KHR_materials_pbrSpecularGlossiness",
+                SULFUR_ASSET_FAILURE_NONE, SULFUR_STATUS_INVALID_ARGUMENT,
+                "Specular-glossiness cannot be combined with KHR_materials_unlit");
+        }
         if (source != NULL && (source->unlit || source->has_pbr_specular_glossiness)) {
             const char *extension = source->has_specular ? "KHR_materials_specular" :
                 source->has_clearcoat ? "KHR_materials_clearcoat" :
@@ -374,7 +478,17 @@ sulfur_status gltf_load_materials(sulfur_gltf_document *document, sulfur_gltf_di
                 source->has_transmission ? "KHR_materials_transmission" :
                 source->has_volume ? "KHR_materials_volume" :
                 source->has_iridescence ? "KHR_materials_iridescence" :
-                source->has_dispersion ? "KHR_materials_dispersion" : NULL;
+                source->has_dispersion ? "KHR_materials_dispersion" :
+                source->has_diffuse_transmission ? "KHR_materials_diffuse_transmission" : NULL;
+            if (extension == NULL) {
+                for (size_t extension_index = 0; extension_index < source->extensions_count; ++extension_index) {
+                    const char *name = source->extensions[extension_index].name;
+                    if (name != NULL && strcmp(name, "KHR_materials_scatter") == 0) {
+                        extension = "KHR_materials_scatter";
+                        break;
+                    }
+                }
+            }
             if (extension != NULL) {
                 return gltf_failure(diagnostic, SULFUR_GLTF_DIAGNOSTIC_EXTENSION, i, extension,
                     SULFUR_ASSET_FAILURE_NONE, SULFUR_STATUS_INVALID_ARGUMENT,

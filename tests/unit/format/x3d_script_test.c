@@ -359,9 +359,101 @@ static void test_runtime_state_restore(void **unused)
     sulfur_scene_document_destroy(document);
 }
 
+static void capture_line(double time, const char *text, void *user)
+{
+    (void)time;
+    snprintf(user, 64, "%s", text);
+}
+
+static void test_direct_skin_coordinate(void **unused)
+{
+    (void)unused;
+    static const char markup[] =
+        "<X3D profile='Immersive' version='4.0'><Scene>"
+        "<HAnimHumanoid DEF='Figure' name='Figure' version='2.0'>"
+        "<HAnimJoint DEF='Root' containerField='skeleton' name='humanoid_root'/>"
+        "<Coordinate DEF='Pts' containerField='skinCoord' point='1 2 3 4 5 6'/>"
+        "</HAnimHumanoid>"
+        "<Script DEF='Engine' directOutput='true'>"
+        "<field name='humanoid' type='SFNode' accessType='initializeOnly'>"
+        "<HAnimHumanoid USE='Figure'/></field>"
+        "<![CDATA[function initialize(){var p=humanoid.skinCoord.point;"
+        "Browser.println(p.length+' '+p[0].x+' '+p[1].z);}]]>"
+        "</Script></Scene></X3D>";
+    sulfur_x3d_config config;
+    sulfur_x3d_config_default(&config);
+    config.enable_scripts = true;
+    sulfur_x3d_document *document;
+    sulfur_x3d *model;
+    assert_int_equal(sulfur_x3d_document_load_memory(markup, sizeof(markup) - 1, "skin.x3d",
+        &config, NULL, &document), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_document_convert(document, NULL, &model), SULFUR_STATUS_SUCCESS);
+    const sulfur_scene_asset *asset = sulfur_x3d_get_scene(model);
+    sulfur_scene_instance *instance;
+    sulfur_x3d_runtime *runtime;
+    assert_int_equal(sulfur_scene_instance_create(asset, &instance), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_create(model, instance, &runtime), SULFUR_STATUS_SUCCESS);
+    char worker[4096], line[64] = "";
+    assert_true(snprintf(worker, sizeof(worker), "%s/%s/sulfur_embed_javascript_worker",
+        getenv("TEST_SRCDIR"), getenv("TEST_WORKSPACE")) < (int)sizeof(worker));
+    const sulfur_x3d_script_config scripts = {.worker_path = worker, .print = capture_line, .print_user = line};
+    assert_int_equal(sulfur_x3d_runtime_enable_scripts(runtime, &scripts), SULFUR_STATUS_SUCCESS);
+    drain(runtime, 1);
+    const char *error = sulfur_x3d_runtime_script_error(runtime);
+    if (error != NULL) print_error("%s\n", error);
+    assert_null(error);
+    assert_string_equal(line, "2 1 6");
+    sulfur_x3d_runtime_destroy(runtime);
+    sulfur_scene_instance_destroy(instance);
+    sulfur_x3d_destroy(model);
+    sulfur_x3d_document_destroy(document);
+}
+
+static void test_color_array_interpolation(void **unused)
+{
+    (void)unused;
+    static const char markup[] =
+        "<X3D profile='Immersive' version='4.0'><Scene>"
+        "<Script DEF='Colors'>"
+        "<field name='dawn' type='MFColor' accessType='initializeOnly' value='1 0 0 0 1 0'/>"
+        "<field name='day' type='MFColor' accessType='initializeOnly' value='0 0 1 0 0 1'/>"
+        "<![CDATA[function initialize(){var f=0.5;"
+        "var mixed=dawn[0]+(day[0]-dawn[0])*f;"
+        "Browser.println(mixed.r+' '+mixed.g+' '+mixed.b);}]]>"
+        "</Script></Scene></X3D>";
+    sulfur_x3d_config config;
+    sulfur_x3d_config_default(&config);
+    config.enable_scripts = true;
+    sulfur_x3d_document *document;
+    sulfur_x3d *model;
+    assert_int_equal(sulfur_x3d_document_load_memory(markup, sizeof(markup) - 1, "colors.x3d",
+        &config, NULL, &document), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_document_convert(document, NULL, &model), SULFUR_STATUS_SUCCESS);
+    sulfur_scene_instance *instance;
+    sulfur_x3d_runtime *runtime;
+    assert_int_equal(sulfur_scene_instance_create(sulfur_x3d_get_scene(model), &instance), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_create(model, instance, &runtime), SULFUR_STATUS_SUCCESS);
+    char worker[4096], line[64] = "";
+    assert_true(snprintf(worker, sizeof(worker), "%s/%s/sulfur_embed_javascript_worker",
+        getenv("TEST_SRCDIR"), getenv("TEST_WORKSPACE")) < (int)sizeof(worker));
+    const sulfur_x3d_script_config scripts = {.worker_path = worker, .print = capture_line, .print_user = line};
+    assert_int_equal(sulfur_x3d_runtime_enable_scripts(runtime, &scripts), SULFUR_STATUS_SUCCESS);
+    drain(runtime, 1);
+    const char *error = sulfur_x3d_runtime_script_error(runtime);
+    if (error != NULL) print_error("%s\n", error);
+    assert_null(error);
+    assert_string_equal(line, "0.5 0 0.5");
+    sulfur_x3d_runtime_destroy(runtime);
+    sulfur_scene_instance_destroy(instance);
+    sulfur_x3d_destroy(model);
+    sulfur_x3d_document_destroy(document);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {cmocka_unit_test(test_time_sensor_script_session),
-        cmocka_unit_test(test_script_origins), cmocka_unit_test(test_runtime_state_restore)};
+        cmocka_unit_test(test_script_origins), cmocka_unit_test(test_runtime_state_restore),
+        cmocka_unit_test(test_direct_skin_coordinate),
+        cmocka_unit_test(test_color_array_interpolation)};
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

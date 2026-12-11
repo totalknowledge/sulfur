@@ -789,6 +789,8 @@ sulfur_status sulfur_scene_instance_set_definition_associations(sulfur_scene_ins
 sulfur_status sulfur_scene_instance_get_associations(const sulfur_scene_instance *instance, uint32_t occurrence,
     uint32_t *mesh, uint32_t *camera, uint32_t *light);
 sulfur_status sulfur_scene_instance_set_switch(sulfur_scene_instance *instance, uint32_t definition, int32_t choice);
+sulfur_status sulfur_scene_instance_lod_level(const sulfur_scene_instance *instance, uint32_t definition,
+    uint32_t *level);
 sulfur_status sulfur_scene_instance_set_billboard_axis(sulfur_scene_instance *instance,uint32_t definition,sulfur_vec3f axis);
 typedef struct sulfur_scene_texture_image {
     const sulfur_image *image;

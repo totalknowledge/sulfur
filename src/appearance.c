@@ -42,6 +42,12 @@ bool sulfur_pbr_layers_valid(const sulfur_pbr_layers *layers)
         isfinite(optics->iridescence_thickness_min_nm) && optics->iridescence_thickness_min_nm >= 0.f &&
         isfinite(optics->iridescence_thickness_max_nm) && optics->iridescence_thickness_max_nm >= 0.f &&
         isfinite(optics->dispersion) && optics->dispersion >= 0.f &&
+        optics->diffuse_transmission >= 0.f && optics->diffuse_transmission <= 1.f &&
+        sulfur_light_color_valid(optics->diffuse_transmission_color, SULFUR_COLOR_SRGB) &&
+        optics->scatter_strength >= 0.f && optics->scatter_strength <= 1.f &&
+        sulfur_light_color_valid(optics->scatter_color, SULFUR_COLOR_SRGB) &&
+        isfinite(optics->scatter_anisotropy) && optics->scatter_anisotropy >= -1.f &&
+        optics->scatter_anisotropy <= 1.f &&
         (!layers->specular_enabled ||
         (sulfur_appearance_color_valid(layers->specular_color) &&
          layers->specular_strength >= 0.f && layers->specular_strength <= 1.f)) &&
@@ -58,7 +64,9 @@ bool sulfur_pbr_layer_map_uses_data(sulfur_pbr_layer_map map)
 {
     return map == SULFUR_PBR_CLEARCOAT || map == SULFUR_PBR_CLEARCOAT_ROUGHNESS ||
         map == SULFUR_PBR_CLEARCOAT_NORMAL || map == SULFUR_PBR_ANISOTROPY ||
-        (map >= SULFUR_PBR_TRANSMISSION && map < SULFUR_PBR_LAYER_MAP_COUNT);
+        map == SULFUR_PBR_TRANSMISSION || map == SULFUR_PBR_THICKNESS ||
+        map == SULFUR_PBR_IRIDESCENCE || map == SULFUR_PBR_IRIDESCENCE_THICKNESS ||
+        map == SULFUR_PBR_DIFFUSE_TRANSMISSION;
 }
 
 bool sulfur_texture_sampler_valid(sulfur_texture_sampler sampler)

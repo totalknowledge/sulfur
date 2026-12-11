@@ -39,6 +39,11 @@ static const char *const supported_extensions[] = {
     "KHR_materials_dispersion",
     "KHR_materials_variants",
     "KHR_animation_pointer",
+    "KHR_materials_pbrSpecularGlossiness",
+    "KHR_node_visibility",
+    "KHR_materials_diffuse_transmission",
+    "KHR_materials_scatter",
+    "KHR_xmp_json_ld",
 };
 
 void gltf_remote_http_config(sulfur_http_config *config)
@@ -199,6 +204,43 @@ static bool append_utf8(char **buffer, size_t *length, size_t *capacity, uint32_
     return true;
 }
 
+static bool json_decode_utf8(json_reader *r, unsigned char lead, uint32_t *cp)
+{
+    unsigned need;
+    uint32_t minimum, value;
+    if ((lead & 0xE0U) == 0xC0U) {
+        need = 1U;
+        value = lead & 0x1FU;
+        minimum = 0x80U;
+    } else if ((lead & 0xF0U) == 0xE0U) {
+        need = 2U;
+        value = lead & 0x0FU;
+        minimum = 0x800U;
+    } else if ((lead & 0xF8U) == 0xF0U && lead <= 0xF4U) {
+        need = 3U;
+        value = lead & 0x07U;
+        minimum = 0x10000U;
+    } else {
+        return false;
+    }
+    if (r->size - r->pos < need) {
+        return false;
+    }
+    for (unsigned i = 0U; i < need; ++i) {
+        const unsigned char continuation = (unsigned char)r->text[r->pos];
+        if ((continuation & 0xC0U) != 0x80U) {
+            return false;
+        }
+        ++r->pos;
+        value = (value << 6) | (uint32_t)(continuation & 0x3FU);
+    }
+    if (value < minimum || value > 0x10FFFFU || (value >= 0xD800U && value <= 0xDFFFU)) {
+        return false;
+    }
+    *cp = value;
+    return true;
+}
+
 static bool json_parse_string(json_reader *r, char **out)
 {
     json_skip_ws(r);
@@ -228,7 +270,12 @@ static bool json_parse_string(json_reader *r, char **out)
             return false;
         }
         if (c != '\\') {
-            if (out != NULL && !append_utf8(&buffer, &length, &capacity, c)) {
+            uint32_t cp = c;
+            if (c >= 0x80U && !json_decode_utf8(r, c, &cp)) {
+                free(buffer);
+                return false;
+            }
+            if (out != NULL && !append_utf8(&buffer, &length, &capacity, cp)) {
                 free(buffer);
                 return false;
             }

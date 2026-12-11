@@ -353,7 +353,7 @@ enum { X3D_SCENE_DEPTH = 256, X3D_SCENE_OCCURRENCES = 1048576 };
 
 enum x3d_sensor_kind {
     SENSOR_NONE, SENSOR_TOUCH, SENSOR_PLANE, SENSOR_CYLINDER, SENSOR_SPHERE, SENSOR_KEY, SENSOR_STRING,
-    SENSOR_PROXIMITY, SENSOR_VISIBILITY, SENSOR_TRANSFORM, SENSOR_COLLISION, SENSOR_ANCHOR,
+    SENSOR_PROXIMITY, SENSOR_VISIBILITY, SENSOR_TRANSFORM, SENSOR_COLLISION, SENSOR_ANCHOR, SENSOR_LOAD,
 };
 
 struct x3d_sensor_config {
@@ -365,6 +365,9 @@ struct x3d_sensor_config {
     sulfur_quatd axis, orientation;
     double disk_angle, minimum_angle, maximum_angle, angle;
     char description[160];
+    uint32_t watch_nodes[16];
+    uint32_t watch_count;
+    double timeout;
     const char *anchor_source;
     const char *const *anchor_urls, *const *anchor_parameters;
     size_t anchor_url_count, anchor_parameter_count;
@@ -551,7 +554,8 @@ struct x3d_runtime_sensor {
     sulfur_scene_drag drag;
     sulfur_vec3d translation, position, pivot;
     sulfur_quatd rotation, orientation, drag_axis;
-    double angle;
+    double angle, load_began, load_progress;
+    bool load_active, load_settled;
     char *entered;
     size_t entered_size;
 };
@@ -633,6 +637,8 @@ struct x3d_runtime_node {
     sulfur_quatd rotation_baseline;
     size_t displacer_index_count, displacement_count;
     uint32_t occurrence, sensor;
+    int32_t lod_level;
+    bool lod_reported;
     struct x3d_runtime_sensor *interactive;
     struct x3d_runtime_inline *inline_state;
     x3d_script *script;
@@ -1094,6 +1100,7 @@ void x3d_internal_shutdown_scripts(sulfur_x3d_runtime *runtime,double time,bool 
 
 void x3d_internal_copy_sensor_text(char *destination,size_t capacity,const char *source);
 enum x3d_sensor_kind x3d_internal_sensor_kind(const char *type);
+sulfur_status x3d_internal_advance_load_sensors(sulfur_x3d_runtime *runtime, double time);
 sulfur_status x3d_internal_prepare_sensor_config(struct conversion *conversion,const struct inline_instance *scope,
     const sulfur_x3d_node *node,struct x3d_route_node *record);
 sulfur_status x3d_internal_prepare_anchor_config(struct conversion *conversion,const sulfur_x3d_node *node,

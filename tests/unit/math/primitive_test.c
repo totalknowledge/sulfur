@@ -419,6 +419,27 @@ static void test_extrusion_frames_and_seams(void **state)
     desc.spine_count = 2;
     assert_int_equal(sulfur_primitive_extrusion(&desc, NULL, &mesh), SULFUR_STATUS_SUCCESS);
     assert_null(mesh);
+
+    const sulfur_vec3d tapered[] = {{0,0,0},{0,1,0}};
+    const sulfur_vec2d tip[] = {{1,1},{0,0}};
+    desc.spine = tapered;
+    desc.scales = tip;
+    desc.scale_count = 2;
+    desc.closed_spine = false;
+    assert_int_equal(sulfur_primitive_extrusion(&desc, NULL, &mesh), SULFUR_STATUS_SUCCESS);
+    assert_non_null(mesh);
+    assert_true(mesh->geometry.index_count > 0);
+    bool pinched = false;
+    for (uint32_t i = 0; i < mesh->geometry.vertex_count; ++i) {
+        if (mesh->source_vertices[i] >= 4) {
+            pinched = true;
+            assert_float_equal(mesh->positions[i].x, 0, 1e-6);
+            assert_float_equal(mesh->positions[i].y, 1, 1e-6);
+            assert_float_equal(mesh->positions[i].z, 0, 1e-6);
+        }
+    }
+    assert_true(pinched);
+    sulfur_primitive_mesh_destroy(mesh);
 }
 
 static void test_extrusion_concave_cap(void **state)

@@ -324,7 +324,13 @@ sulfur_status x3d_internal_resolve_texture_image(struct conversion *conversion, 
             snprintf(attempt.effective_url,sizeof(attempt.effective_url),"%s",data ? "data URI" : effective_url);
             const char *source = x3d_document_url_source(conversion->document, node->id, value->name, &attempt);
             if (source != NULL) snprintf(attempt.source, sizeof(attempt.source), "%s", source);
-            attempts[attempt_count++] = attempt;
+            bool duplicate = false;
+            for (size_t previous = 0; previous < attempt_count; ++previous) {
+                duplicate = strcmp(attempts[previous].effective_url, attempt.effective_url) == 0 &&
+                    strcmp(attempts[previous].reason, attempt.reason) == 0;
+                if (duplicate) break;
+            }
+            if (!duplicate) attempts[attempt_count++] = attempt;
         } else {
             ++omitted;
         }

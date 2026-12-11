@@ -116,6 +116,8 @@ struct sulfur_graphics_scene_renderer {
     sulfur_graphics_scene_stats stats;
     size_t mesh_draw_calls;
     bool prepared, lights_prepared, shadow_ready, has_scoped_lights, items_prepared;
+    bool upload_incomplete;
+    uint32_t upload_budget;
     bool shared_mesh_buffers;
 };
 
@@ -660,7 +662,8 @@ sulfur_status sulfur_graphics_scene_renderer_prepare(sulfur_graphics_scene_rende
     const uint64_t materials = sulfur_scene_instance_material_revision(instance);
     const uint64_t structure = sulfur_scene_instance_structure_revision(instance);
     const uint64_t particle_resources = sulfur_scene_instance_particle_resource_revision(instance);
-    if (renderer->prepared && renderer->revision == revision && renderer->material_revision == materials &&
+    if (renderer->prepared && !renderer->upload_incomplete && renderer->revision == revision &&
+        renderer->material_revision == materials &&
         renderer->policy == policy && renderer->particle_resource_revision == particle_resources && !renderer->retiring_occurrences &&
         renderer->decal_revision == sulfur_scene_instance_decal_revision(instance) && !renderer->decals_pending) {
         for (uint32_t i = 0; renderer->shared_mesh_buffers && i < renderer->occurrence_count; ++i) {
@@ -675,9 +678,12 @@ sulfur_status sulfur_graphics_scene_renderer_prepare(sulfur_graphics_scene_rende
         }
         return renderer->retiring_meshes ? retire_scene_meshes(renderer) : SULFUR_STATUS_SUCCESS;
     }
+    const bool continuing_upload = renderer->upload_incomplete;
     renderer->prepared = false;
-    if (renderer->material_revision != materials) {
+    if (!continuing_upload) graphics_mesh_clear_image_requirements(renderer->context);
+    if (continuing_upload || renderer->material_revision != materials) {
         renderer->items_prepared = false;
+        renderer->item_revision = 0U;
         renderer->shadow_ready = false;
     }
     renderer->asset = sulfur_scene_instance_get_asset(instance);
@@ -695,6 +701,8 @@ sulfur_status sulfur_graphics_scene_renderer_prepare(sulfur_graphics_scene_rende
     }
     renderer->stats.visible_occurrences = 0U;
     renderer->retiring_occurrences = false;
+    uint32_t new_uploads = 0U;
+    bool upload_limited = false;
     for (uint32_t i = 0U; i < renderer->asset->node_count; ++i) {
         const sulfur_scene_mesh *source = sulfur_scene_node_mesh(instance,i);
         if (source == NULL || source->geometry.vertex_count == 0U || source->geometry.index_count == 0U ||
@@ -743,7 +751,9 @@ sulfur_status sulfur_graphics_scene_renderer_prepare(sulfur_graphics_scene_rende
         }
         item->occurrence = i;
         sulfur_status status = SULFUR_STATUS_SUCCESS;
+        const bool uploading = mesh_id < renderer->mesh_slots && renderer->meshes[mesh_id] == NULL;
         status = prepare_mesh(renderer, mesh_id, source);
+        if (uploading && status == SULFUR_STATUS_SUCCESS && renderer->meshes[mesh_id] != NULL) ++new_uploads;
         if (status != SULFUR_STATUS_SUCCESS) return status;
         sulfur_graphics_mesh *mesh = renderer->meshes[mesh_id];
         const uint64_t mesh_revision = renderer->mesh_revisions[mesh_id];
@@ -792,6 +802,23 @@ sulfur_status sulfur_graphics_scene_renderer_prepare(sulfur_graphics_scene_rende
         if (status != SULFUR_STATUS_SUCCESS) return status;
         renderer->visible = visible_occurrences;
         renderer->visible[renderer->stats.visible_occurrences++] = i;
+        if (renderer->upload_budget != 0U && new_uploads >= renderer->upload_budget) {
+            upload_limited = true;
+            break;
+        }
+    }
+    if (upload_limited) {
+        renderer->upload_incomplete = true;
+        renderer->items_prepared = false;
+        renderer->item_revision = 0U;
+        renderer->shadow_ready = false;
+        renderer->revision = revision;
+        renderer->material_revision = materials;
+        renderer->particle_resource_revision = particle_resources;
+        renderer->decal_revision = sulfur_scene_instance_decal_revision(instance);
+        renderer->policy = policy;
+        renderer->prepared = true;
+        return SULFUR_STATUS_SUCCESS;
     }
     storage_status = prepare_particle_meshes(renderer, check_meshes);
     if (storage_status != SULFUR_STATUS_SUCCESS) return storage_status;
@@ -806,8 +833,22 @@ sulfur_status sulfur_graphics_scene_renderer_prepare(sulfur_graphics_scene_rende
     renderer->revision = revision;
     renderer->material_revision = materials;
     renderer->policy = policy;
+    renderer->upload_incomplete = false;
     renderer->prepared = true;
     return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_graphics_scene_renderer_set_mesh_upload_budget(sulfur_graphics_scene_renderer *renderer,
+    uint32_t mesh_uploads)
+{
+    if (renderer == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    renderer->upload_budget = mesh_uploads;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+bool sulfur_graphics_scene_renderer_mesh_upload_pending(const sulfur_graphics_scene_renderer *renderer)
+{
+    return renderer != NULL && renderer->upload_incomplete;
 }
 
 static struct occurrence_resource *occurrence_resource(const sulfur_graphics_scene_renderer *renderer, uint32_t occurrence)

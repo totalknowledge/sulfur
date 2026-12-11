@@ -7,7 +7,7 @@
 [![MIT license](https://img.shields.io/badge/license-MIT-yellow)](LICENSE)
 [![Documentation](https://img.shields.io/badge/docs-Sulfur-f4cf32)](https://totalknowledge.github.io/sulfur/)
 
-[**Download Sulfur SDK**](https://github.com/totalknowledge/sulfur/releases/latest/download/sulfur-linux-x86_64.tar.gz) · [SHA-256 checksum](https://github.com/totalknowledge/sulfur/releases/latest/download/sulfur-linux-x86_64.tar.gz.sha256)
+[**Download Sulfur SDK 0.26.1211**](https://github.com/totalknowledge/sulfur/releases/download/v0.26.1211/sulfur-linux-x86_64.tar.gz) · [SHA-256 checksum](https://github.com/totalknowledge/sulfur/releases/download/v0.26.1211/sulfur-linux-x86_64.tar.gz.sha256) · [Changelog](https://totalknowledge.github.io/sulfur/changelog.html#0261211) · [Release issue](https://github.com/totalknowledge/sulfur/issues/18)
 
 Sulfur is a C23 foundation for native applications. It brings together scientific computing, simulation, Vulkan rendering, desktop UI, multimedia and embedded scripting. Use it to build a numerical tool, a visualization, a desktop application or a game.
 
@@ -16,7 +16,7 @@ Sulfur is a C23 foundation for native applications. It brings together scientifi
 - Load mixed-format scenes, images, SVG, audio, video and scripts through capability-based APIs.
 - Link the individual libraries you use or choose the bundled SDK.
 
-[Website](https://totalknowledge.github.io/sulfur/) · [API reference](https://totalknowledge.github.io/sulfur/api/index.html) · [Examples](https://totalknowledge.github.io/sulfur/examples.html) · [Benchmarks](https://totalknowledge.github.io/sulfur/benchmarks.html)
+[Website](https://totalknowledge.github.io/sulfur/) · [API reference](https://totalknowledge.github.io/sulfur/api/index.html) · [Examples](https://totalknowledge.github.io/sulfur/examples.html) · [Benchmarks](https://totalknowledge.github.io/sulfur/benchmarks.html) · [Changelog](https://totalknowledge.github.io/sulfur/changelog.html)
 
 ## Install the SDK
 

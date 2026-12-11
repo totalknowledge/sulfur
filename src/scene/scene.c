@@ -610,6 +610,18 @@ static void dirty_definition(sulfur_scene_instance *instance, uint32_t index, ui
     }
 }
 
+sulfur_status sulfur_scene_instance_lod_level(const sulfur_scene_instance *instance, uint32_t definition, uint32_t *level)
+{
+    if (instance == NULL || level == NULL || instance->asset == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    const uint32_t occurrence = sulfur_scene_next_occurrence(instance->asset, definition, UINT32_MAX);
+    if (occurrence == UINT32_MAX || occurrence >= instance->asset->node_count ||
+        !instance->asset->nodes[occurrence].lod) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *level = instance->nodes[occurrence].lod_level;
+    return SULFUR_STATUS_SUCCESS;
+}
+
 sulfur_status sulfur_scene_instance_set_switch(sulfur_scene_instance *instance, uint32_t definition, int32_t choice)
 {
     const sulfur_scene_node *node = sulfur_scene_get_definition(instance != NULL ? instance->asset->native_scene : NULL,definition);

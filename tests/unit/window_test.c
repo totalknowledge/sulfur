@@ -1386,6 +1386,31 @@ static void test_general_text_and_fonts(void **state)
     assert_int_equal(target.primitive_count, 5U);
     assert_float_equal(target.primitives[3].color[3], 0.5f, 0.001);
 
+    bool heart = false;
+    assert_int_equal(sulfur_graphics_font_has_glyph(font, 0x2764U, &heart), SULFUR_STATUS_SUCCESS);
+    const size_t primitives_before_symbols = target.primitive_count;
+    assert_int_equal(sulfur_graphics_draw_font_text(&target, font, "\xE2\x9D\xA4\xE2\x99\xBB",
+        10.0f, 40.0f, 24.0f, 0.0f, SULFUR_GRAPHICS_TEXT_LEFT, white), SULFUR_STATUS_SUCCESS);
+    assert_true(target.primitive_count > primitives_before_symbols);
+    if (!heart) {
+        assert_non_null(context.symbol_font.native);
+        bool symbol_heart = false;
+        bool symbol_recycle = false;
+        assert_int_equal(sulfur_graphics_font_has_glyph(&context.symbol_font, 0x2764U, &symbol_heart),
+            SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_graphics_font_has_glyph(&context.symbol_font, 0x267BU, &symbol_recycle),
+            SULFUR_STATUS_SUCCESS);
+        assert_true(symbol_heart);
+        assert_true(symbol_recycle);
+        size_t primary_cached = 0U;
+        for (uint32_t i = 0U; i < font->native->glyph_count; ++i) {
+            if (font->native->glyph_cache[i] != NULL) {
+                ++primary_cached;
+            }
+        }
+        assert_int_equal(primary_cached, 1U);
+    }
+
     sulfur_graphics_font *other_font = NULL;
     assert_int_equal(sulfur_graphics_font_create(&other_context, default_font->native->data,
         default_font->native->size, &other_font), SULFUR_STATUS_SUCCESS);
@@ -1398,6 +1423,7 @@ static void test_general_text_and_fonts(void **state)
     assert_int_equal(context.font_count, 0U);
     free(target.primitives);
     free(target.edges);
+    sulfur_graphics_font_release(&context.symbol_font);
     sulfur_graphics_font_release(&context.font);
 }
 

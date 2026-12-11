@@ -7,6 +7,52 @@
 #include <stdlib.h>
 #include <string.h>
 
+struct text_glyph {
+    uint16_t id;
+    sulfur_graphics_font *font;
+};
+
+static sulfur_graphics_font *graphics_symbol_font(sulfur_graphics_context *context)
+{
+    if (!context->symbol_font_ready) {
+        static const char *const paths[] = {
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
+            "/usr/share/fonts/TTF/DejaVuSans.ttf",
+        };
+        context->symbol_font_ready = true;
+        for (size_t i = 0U; i < sizeof(paths) / sizeof(paths[0]); ++i) {
+            if (sulfur_font_load(paths[i], &context->symbol_font.native) == SULFUR_STATUS_SUCCESS) {
+                context->symbol_font.context = context;
+                break;
+            }
+        }
+    }
+    return context->symbol_font.native != NULL ? &context->symbol_font : NULL;
+}
+
+static struct text_glyph text_resolve_glyph(sulfur_graphics_context *context,
+    sulfur_graphics_font *font, uint32_t codepoint)
+{
+    uint16_t glyph = sulfur_font_glyph(font->native, codepoint);
+    if (glyph != 0U) {
+        return (struct text_glyph){glyph, font};
+    }
+    sulfur_graphics_font *symbols = graphics_symbol_font(context);
+    if (symbols != NULL && symbols->native != font->native) {
+        glyph = sulfur_font_glyph(symbols->native, codepoint);
+        if (glyph != 0U) {
+            return (struct text_glyph){glyph, symbols};
+        }
+    }
+    return (struct text_glyph){sulfur_font_glyph(font->native, '?'), font};
+}
+
+static float text_glyph_scale(const struct text_glyph *glyph, float size)
+{
+    return size / (float)glyph->font->native->units_per_em;
+}
+
 sulfur_status sulfur_graphics_font_create(sulfur_graphics_context *context,
     const uint8_t *ttf_data, size_t byte_count, sulfur_graphics_font **font)
 {
@@ -232,7 +278,7 @@ sulfur_status sulfur_graphics_draw_text(sulfur_graphics_target *target, const ch
     if (bytes > SIZE_MAX / sizeof(uint16_t)) {
         return SULFUR_STATUS_INVALID_RANGE;
     }
-    uint16_t *glyphs = malloc((bytes + 1U) * sizeof(*glyphs));
+    struct text_glyph *glyphs = malloc((bytes + 1U) * sizeof(*glyphs));
     if (glyphs == NULL) {
         return SULFUR_STATUS_ALLOCATION_FAILED;
     }
@@ -246,9 +292,10 @@ sulfur_status sulfur_graphics_draw_text(sulfur_graphics_target *target, const ch
     size_t count = 0U;
     float measured = 0.0f;
     while (*cursor != '\0') {
-        uint16_t glyph = sulfur_font_glyph(font->native, sulfur_font_next_codepoint(&cursor));
-        glyphs[count++] = glyph != 0U ? glyph : sulfur_font_glyph(font->native, '?');
-        measured += sulfur_font_advance(font->native, glyphs[count - 1U]) * pixels_per_unit;
+        glyphs[count] = text_resolve_glyph(context, font, sulfur_font_next_codepoint(&cursor));
+        const float scale = text_glyph_scale(&glyphs[count], size);
+        measured += sulfur_font_advance(glyphs[count].font->native, glyphs[count].id) * scale;
+        ++count;
     }
     uint16_t ellipsis = sulfur_font_glyph(font->native, 0x2026U);
     float ellipsis_width = ellipsis != 0U ?
@@ -256,7 +303,9 @@ sulfur_status sulfur_graphics_draw_text(sulfur_graphics_target *target, const ch
     bool truncated = measured > available;
     if (truncated) {
         while (count != 0U && measured + ellipsis_width > available) {
-            measured -= sulfur_font_advance(font->native, glyphs[--count]) * pixels_per_unit;
+            --count;
+            measured -= sulfur_font_advance(glyphs[count].font->native, glyphs[count].id) *
+                text_glyph_scale(&glyphs[count], size);
         }
     }
     float pen_x = x;
@@ -265,12 +314,12 @@ sulfur_status sulfur_graphics_draw_text(sulfur_graphics_target *target, const ch
     size_t edge_start = target->edge_count;
     sulfur_status status = SULFUR_STATUS_SUCCESS;
     for (size_t i = 0U; i < count; ++i) {
-        status = graphics_emit_glyph(target, font, glyphs[i], pen_x, pen_y,
-                                     pixels_per_unit, color);
+        const float scale = text_glyph_scale(&glyphs[i], size);
+        status = graphics_emit_glyph(target, glyphs[i].font, glyphs[i].id, pen_x, pen_y, scale, color);
         if (status != SULFUR_STATUS_SUCCESS) {
             break;
         }
-        pen_x += sulfur_font_advance(font->native, glyphs[i]) * pixels_per_unit;
+        pen_x += sulfur_font_advance(glyphs[i].font->native, glyphs[i].id) * scale;
     }
     if (status == SULFUR_STATUS_SUCCESS && truncated && ellipsis != 0U &&
         pen_x + ellipsis_width <= x + max_width) {
@@ -358,7 +407,7 @@ sulfur_status sulfur_graphics_draw_font_text(
     if (bytes >= SIZE_MAX / sizeof(uint16_t)) {
         return SULFUR_STATUS_INVALID_RANGE;
     }
-    uint16_t *glyphs = malloc((bytes + 1U) * sizeof(*glyphs));
+    struct text_glyph *glyphs = malloc((bytes + 1U) * sizeof(*glyphs));
     if (glyphs == NULL) {
         return SULFUR_STATUS_ALLOCATION_FAILED;
     }
@@ -367,9 +416,9 @@ sulfur_status sulfur_graphics_draw_font_text(
     size_t count = 0U;
     const char *cursor = utf8;
     while (*cursor != '\0') {
-        uint16_t glyph = sulfur_font_glyph(font->native, sulfur_font_next_codepoint(&cursor));
-        glyphs[count] = glyph != 0U ? glyph : sulfur_font_glyph(font->native, '?');
-        measured += sulfur_font_advance(font->native, glyphs[count]) * pixels_per_unit;
+        glyphs[count] = text_resolve_glyph(font->context, font, sulfur_font_next_codepoint(&cursor));
+        measured += sulfur_font_advance(glyphs[count].font->native, glyphs[count].id) *
+            text_glyph_scale(&glyphs[count], size);
         ++count;
     }
     if (!isfinite(measured) || !isfinite(pixels_per_unit)) {
@@ -382,7 +431,9 @@ sulfur_status sulfur_graphics_draw_font_text(
     bool truncated = max_width > 0.0f && measured > max_width;
     if (truncated) {
         while (count != 0U && measured + ellipsis_width > max_width) {
-            measured -= sulfur_font_advance(font->native, glyphs[--count]) * pixels_per_unit;
+            --count;
+            measured -= sulfur_font_advance(glyphs[count].font->native, glyphs[count].id) *
+                text_glyph_scale(&glyphs[count], size);
         }
     }
     bool append_ellipsis = truncated && ellipsis != 0U &&
@@ -401,12 +452,12 @@ sulfur_status sulfur_graphics_draw_font_text(
     size_t edge_start = target->edge_count;
     sulfur_status status = SULFUR_STATUS_SUCCESS;
     for (size_t i = 0U; i < count; ++i) {
-        status = graphics_emit_glyph(target, font, glyphs[i], pen_x, baseline,
-                                     pixels_per_unit, color);
+        const float scale = text_glyph_scale(&glyphs[i], size);
+        status = graphics_emit_glyph(target, glyphs[i].font, glyphs[i].id, pen_x, baseline, scale, color);
         if (status != SULFUR_STATUS_SUCCESS) {
             break;
         }
-        pen_x += sulfur_font_advance(font->native, glyphs[i]) * pixels_per_unit;
+        pen_x += sulfur_font_advance(glyphs[i].font->native, glyphs[i].id) * scale;
     }
     if (status == SULFUR_STATUS_SUCCESS && append_ellipsis) {
         status = graphics_emit_glyph(target, font, ellipsis, pen_x, baseline,

@@ -722,6 +722,25 @@ static sulfur_status refresh_runtime_topology(sulfur_x3d_runtime *runtime,double
     return status;
 }
 
+static sulfur_status publish_lod_levels(sulfur_x3d_runtime *runtime, double time)
+{
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    for (uint32_t i = 0; status == SULFUR_STATUS_SUCCESS && i < runtime->model->node_count; ++i) {
+        const struct x3d_route_node *node = &runtime->model->route_nodes[i];
+        struct x3d_runtime_node *state = &runtime->nodes[i];
+        uint32_t level = 0;
+        if (node->kind != ROUTE_GROUP || node->node_type == NULL || strcmp(node->node_type, "LOD") != 0 ||
+            node->definition == UINT32_MAX) continue;
+        if (sulfur_scene_instance_lod_level(runtime->instance, node->definition, &level) != SULFUR_STATUS_SUCCESS) continue;
+        if (state->lod_reported && state->lod_level == (int32_t)level) continue;
+        state->lod_reported = true;
+        state->lod_level = (int32_t)level;
+        status = x3d_internal_emit_route_field(runtime, i, "level_changed", time,
+            &(const struct x3d_event_value){.count = 1, .scalar = {(double)level}});
+    }
+    return status;
+}
+
 sulfur_status x3d_internal_advance_runtime_timers(sulfur_x3d_runtime *runtime,double time)
 {
     runtime->error = SULFUR_STATUS_SUCCESS;
@@ -730,6 +749,8 @@ sulfur_status x3d_internal_advance_runtime_timers(sulfur_x3d_runtime *runtime,do
     if (status == SULFUR_STATUS_SUCCESS) status = x3d_internal_advance_motion_frames(runtime,time);
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_time_sensors_step(runtime->instance,time,x3d_internal_receive_time_output,runtime);
     if (status == SULFUR_STATUS_SUCCESS) status = runtime->error;
+    if (status == SULFUR_STATUS_SUCCESS) status = x3d_internal_advance_load_sensors(runtime, time);
+    if (status == SULFUR_STATUS_SUCCESS) status = publish_lod_levels(runtime, time);
     if (status == SULFUR_STATUS_SUCCESS) status = x3d_internal_dispatch_routes(runtime);
     if (status == SULFUR_STATUS_SUCCESS) status = x3d_internal_advance_motion_frames(runtime,time);
     if (status == SULFUR_STATUS_SUCCESS) status = x3d_internal_dispatch_routes(runtime);

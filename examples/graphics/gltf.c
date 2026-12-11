@@ -176,6 +176,7 @@ typedef struct gallery {
     size_t scroll, last_scroll;
 
     bool redraw, load_pending, load_pending_refresh, scene_current, scene_dirty, inspect, error, render_blocked;
+    uint32_t mesh_upload_budget;
     char render_issue[256];
     char status[384];
     uint64_t window_id;
@@ -244,6 +245,7 @@ static const char *diagnostic_kind_name(sulfur_scene_document_diagnostic_kind ki
     case SULFUR_SCENE_DOCUMENT_DIAGNOSTIC_LIMIT: return "Resource limit";
     case SULFUR_SCENE_DOCUMENT_DIAGNOSTIC_UNSUPPORTED: return "Unsupported extension or feature";
     case SULFUR_SCENE_DOCUMENT_DIAGNOSTIC_CONVERSION: return "Scene conversion";
+    case SULFUR_SCENE_DOCUMENT_DIAGNOSTIC_SCRIPT: return "Script";
     case SULFUR_SCENE_DOCUMENT_DIAGNOSTIC_RUNTIME: return "Runtime";
     default: return "glTF";
     }
@@ -572,6 +574,7 @@ static bool activate_scene_document(gallery *state, gltf_remote_scene *remote, b
     sulfur_scene_document_runtime_config_default(&rt_cfg);
     const double now = monotonic_now();
     rt_cfg.start_time = now;
+    rt_cfg.event_loop = state->loop;
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_scene_document_runtime_create(loaded, instance, &rt_cfg, &runtime);
     }
@@ -590,7 +593,10 @@ static bool activate_scene_document(gallery *state, gltf_remote_scene *remote, b
     }
     if (status == SULFUR_STATUS_SUCCESS && inst_asset != NULL && inst_asset->mesh_count != 0U) {
         status = sulfur_graphics_scene_renderer_create(state->graphics, instance, &renderer);
-        if (status == SULFUR_STATUS_SUCCESS) {
+        if (status == SULFUR_STATUS_SUCCESS && state->mesh_upload_budget != 0U) {
+            status = sulfur_graphics_scene_renderer_set_mesh_upload_budget(renderer, state->mesh_upload_budget);
+        }
+        if (status == SULFUR_STATUS_SUCCESS && state->mesh_upload_budget == 0U) {
             status = sulfur_graphics_scene_renderer_prepare(renderer, SULFUR_DEFORMATION_AUTO);
         }
         graphics_failed = status != SULFUR_STATUS_SUCCESS;
@@ -650,6 +656,7 @@ static bool activate_scene_document(gallery *state, gltf_remote_scene *remote, b
     (void)apply_environment(state);
     state->scene_current = true;
     state->scene_dirty = true;
+    state->redraw = true;
     state->render_blocked = false;
     state->render_issue[0] = '\0';
     state->scroll = 0U;
@@ -2061,6 +2068,10 @@ static sulfur_status draw_3d_scene(gallery *state, sulfur_graphics_target *targe
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_graphics_clear(target, (sulfur_graphics_color){.045f, .058f, .085f, 1.f});
     }
+    if (status == SULFUR_STATUS_SUCCESS &&
+        sulfur_graphics_scene_renderer_mesh_upload_pending(state->renderer)) {
+        params.shadow_atlas_size = 0U;
+    }
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_graphics_scene_renderer_draw(state->renderer, target, &params);
     }
@@ -2086,8 +2097,13 @@ static sulfur_status render_scene_pane(gallery *state)
     }
     status = draw_3d_scene(state, state->scene_target, viewport_aspect(state));
     const sulfur_status end = sulfur_pane_frame_end(state->scene_pane);
-    if (status == SULFUR_STATUS_SUCCESS && end == SULFUR_STATUS_SUCCESS) {
+    const bool upload_pending = state->renderer != NULL &&
+        sulfur_graphics_scene_renderer_mesh_upload_pending(state->renderer);
+    if (status == SULFUR_STATUS_SUCCESS && end == SULFUR_STATUS_SUCCESS && !upload_pending) {
         state->scene_dirty = false;
+    } else if (upload_pending) {
+        state->scene_dirty = true;
+        state->redraw = true;
     }
     return status == SULFUR_STATUS_SUCCESS ? end : status;
 }
@@ -2528,6 +2544,7 @@ int main(int argc, char **argv)
     STEP(sulfur_event_on(events, &sulfur_input_event_type, 0, on_input_event, &state, &sub));
     STEP(setup_layout(&state, pane));
     STEP(sync_layout_bounds(&state, &info));
+    state.mesh_upload_budget = 64U;
     if (status == SULFUR_STATUS_SUCCESS) {
         select_model(&state, state.selected_model, state.selected_variant, state.scene_selection, false);
     }
@@ -2553,7 +2570,9 @@ int main(int argc, char **argv)
             bool presented = false;
             status = render_frame(&state, pane, &info, &presented);
             state.redraw |= !presented;
-            if (status == SULFUR_STATUS_SUCCESS && presented && finite_render && ++frames >= limit) {
+            const bool uploading = state.renderer != NULL &&
+                sulfur_graphics_scene_renderer_mesh_upload_pending(state.renderer);
+            if (status == SULFUR_STATUS_SUCCESS && presented && finite_render && !uploading && ++frames >= limit) {
                 break;
             }
         }

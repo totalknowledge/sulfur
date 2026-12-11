@@ -24,9 +24,8 @@
 #include <sys/wait.h>
 #include <time.h>
 
-#define WEB3D_EXAMPLES "/x3d/content/examples/"
-#define ARCHIVE "https://www.web3d.org" WEB3D_EXAMPLES "X3dForWebAuthors/"
-#define ARCHIVE_LICENSE "https://www.web3d.org/x3d/content/examples/license.txt"
+#define ARCHIVE X3D_EXAMPLES_HTTP2 "X3dForWebAuthors/"
+#define ARCHIVE_LICENSE X3D_EXAMPLES_HTTP2 "license.txt"
 #define HEADER "Chapter01TechnicalOverview/"
 #define PRIMITIVES "Chapter02GeometryPrimitives/"
 #define GROUPING "Chapter03Grouping/"
@@ -40,14 +39,14 @@
 #define ELEVATION_FIXTURE "examples/graphics/elevation_grid/"
 #define GEOMETRY2D "Chapter10Geometry2D/"
 #define EXTRUSION_FIXTURE "examples/graphics/extrusion/"
-#define BASIC "https://www.web3d.org" WEB3D_EXAMPLES "Basic/course/"
-#define NURBS "https://www.web3d.org" WEB3D_EXAMPLES "Basic/NURBS/"
+#define BASIC X3D_EXAMPLES_HTTP2 "Basic/course/"
+#define NURBS X3D_EXAMPLES_HTTP2 "Basic/NURBS/"
 #define NURBS_FIXTURE "examples/graphics/nurbs/"
 #define CAMERA_FIXTURE "examples/graphics/cameras/"
 #define VIEWING "Chapter04ViewingNavigation/"
 #define LIGHTING "Chapter11LightingEnvironmentalEffects/"
 #define TRIANGLES "Chapter13GeometryTrianglesQuadrilaterals/"
-#define HANIM "https://www.web3d.org/x3d/content/examples/HumanoidAnimation/"
+#define HANIM X3D_EXAMPLES_HTTP2 "HumanoidAnimation/"
 #define ENTRY(title, chapter, file, category, milestone) {title, ARCHIVE chapter file ".x3d", category, \
     milestone, "Web3D · X3D for Web Authors", ARCHIVE_LICENSE, NULL}
 
@@ -258,11 +257,11 @@ static const struct gallery_entry {
     ENTRY("Collision Kelp Forest", ENVIRONMENT_SENSORS, "CollisionKelpForestMain", "Sensors", "Authored navigation collision settings"),
     [SWITCH_RUNTIME_EXAMPLE] = ENTRY("Switch Example", GROUPING, "SwitchExample", "Hierarchy", "G · Reorder Switch children"),
     ENTRY("Inline Load Sensor Example", ENVIRONMENT_SENSORS, "LoadSensorExample", "Hierarchy", "L · Toggle Inline"),
-    {"LOD Inline Example", "https://www.web3d.org" WEB3D_EXAMPLES "Basic/development/LODlevelChangedExample.x3d", "Hierarchy",
+    {"LOD Inline Example", X3D_EXAMPLES_HTTP2 "Basic/development/LODlevelChangedExample.x3d", "Hierarchy",
         "L · Toggle Inline · Shift+L · Select Inline", "Web3D · Basic examples", ARCHIVE_LICENSE, NULL},
-    {"Inline Import", "https://www.web3d.org" WEB3D_EXAMPLES "Basic/X3dSpecifications/InlineImport.x3d", "Networking",
+    {"Inline Import", X3D_EXAMPLES_HTTP2 "Basic/X3dSpecifications/InlineImport.x3d", "Networking",
         "ROUTEs to an exported Inline node", "Web3D · X3D Specifications", ARCHIVE_LICENSE, NULL},
-    {"Inline Export", "https://www.web3d.org" WEB3D_EXAMPLES "Basic/X3dSpecifications/InlineExport.x3d", "Networking",
+    {"Inline Export", X3D_EXAMPLES_HTTP2 "Basic/X3dSpecifications/InlineExport.x3d", "Networking",
         "Exported node namespace", "Web3D · X3D Specifications", ARCHIVE_LICENSE, NULL},
     ENTRY("Text String Prototype", PROTOTYPES, "TextStringPrototype", "Prototypes", "Typed text and font parameters"),
     ENTRY("Art Deco Prototypes Excerpt", PROTOTYPES, "ArtDecoPrototypesExcerpt", "Prototypes", "Material prototype declarations"),
@@ -293,7 +292,7 @@ static const struct gallery_entry {
     ENTRY("Kelp Forest Fish", "KelpForestExhibit/", "Fish", "Kelp Forest", "Animated polygon mesh"),
     ENTRY("Kelp Tank", "KelpForestExhibit/", "KelpTank", "Kelp Forest", "Tank polygon mesh"),
     ENTRY("Kelp Forest Main", "KelpForestExhibit/", "KelpForestMain", "Kelp Forest", "Composed reference scene"),
-    HANIM_ENTRY("Nancy Diving", "Legacy/NancyDiving", "Extrusion caps"),
+    ENTRY("Kelp Flexible Stipe", "KelpForestExhibit/", "KelpFlexibleStipe", "Kelp Forest", "Tapered extrusion, open end"),
     {"X3D, glTF and GLB Inline", NULL, "Scene composition", "Shared Scene rendering", "Sulfur", NULL, NULL},
 };
 
@@ -427,10 +426,16 @@ static bool same_diagnostic_group(const sulfur_x3d_document_diagnostic *a, const
             strcmp(a->effective_url,b->effective_url) == 0);
 }
 
+static bool reported_diagnostic(const sulfur_x3d_document_diagnostic *entry)
+{
+    return entry != NULL && !entry->recovered;
+}
+
 static void log_diagnostics(const sulfur_x3d_scene_info *scene)
 {
     for (size_t i = 0; i < scene->diagnostic_count; ++i) {
         const sulfur_x3d_document_diagnostic *entry = &scene->diagnostics[i];
+        if (!reported_diagnostic(entry)) continue;
         size_t first = 0;
         while (first < i && !same_diagnostic_group(entry, &scene->diagnostics[first])) ++first;
         if (first != i) continue;
@@ -463,9 +468,12 @@ static void note(gallery *state, bool error, const char *format, ...)
 static void count_diagnostic(struct gallery_diagnostics *totals, const sulfur_x3d_document_diagnostic *entry,
     const sulfur_scene_document_diagnostic *diagnostic)
 {
+    if (!reported_diagnostic(entry)) return;
     if (entry->kind == SULFUR_X3D_DIAGNOSTIC_IO) {
-        totals->retrieval_failures += entry->occurrences;
-        totals->retrieval_incomplete |= !entry->recovered;
+        if (!entry->recovered) {
+            totals->retrieval_failures += entry->occurrences;
+            totals->retrieval_incomplete = true;
+        }
     } else if (diagnostic->kind == SULFUR_SCENE_DOCUMENT_DIAGNOSTIC_UNSUPPORTED && !entry->recovered) {
         totals->unsupported += entry->occurrences;
     } else {
@@ -521,6 +529,7 @@ static void poll_runtime_diagnostics(gallery *state)
     }
     for (size_t i = state->logged_diagnostics; i < count; ++i) {
         const sulfur_x3d_document_diagnostic *entry = &diagnostics[i];
+        if (!reported_diagnostic(entry)) continue;
         fprintf(stderr,"X3D runtime [%s%s] ×%zu %s%s%s%s%s · %s (%s:%zu:%zu, %s)\n",
             entry->recovered ? "Fallback · " : "",diagnostic_category(entry->kind),entry->occurrences,
             entry->node,entry->def[0] ? " DEF " : "",entry->def,
@@ -853,14 +862,18 @@ static bool show_document(gallery *state, sulfur_scene_document *loaded)
     behavior.start_time = now - (double)state->audio_frame / GALLERY_AUDIO_RATE;
     behavior.audio_renderer = state->audio_renderer;
     behavior.audio_sample_rate = GALLERY_AUDIO_RATE;
+    if (!state->disable_scripts && state->script_worker[0] != '\0') {
+        behavior.script_worker_path = state->script_worker;
+        behavior.event_loop = state->loop;
+        behavior.print = print_script_console;
+        behavior.print_user = state;
+        behavior.script_request_timeout_ns = UINT64_C(5000000000);
+        behavior.script_value_limits.max_nodes = SULFUR_EMBED_PORTABLE_MAX_NODES;
+        behavior.script_value_limits.max_depth = SULFUR_EMBED_PORTABLE_MAX_DEPTH;
+    }
     if (status == SULFUR_STATUS_SUCCESS)
         status = sulfur_scene_document_runtime_create(loaded, instance, &behavior, &document_runtime);
     sulfur_x3d_runtime *runtime = sulfur_scene_document_runtime_get_x3d(document_runtime);
-    if (status == SULFUR_STATUS_SUCCESS && runtime != NULL && !state->disable_scripts && state->script_worker[0] != '\0') {
-        const sulfur_x3d_script_config config = {.worker_path = state->script_worker, .event_loop = state->loop,
-            .request_timeout_ns = UINT64_C(5000000000), .print = print_script_console, .print_user = state};
-        status = sulfur_x3d_runtime_enable_scripts(runtime, &config);
-    }
     if (status == SULFUR_STATUS_SUCCESS && (asset->mesh_count != 0 ||
         asset->initial_bindings[SULFUR_SCENE_BIND_BACKGROUND] != 0)) {
         if (info.initial_viewpoint != SULFUR_SCENE_DOCUMENT_NONE)
@@ -948,8 +961,15 @@ static bool show_document(gallery *state, sulfur_scene_document *loaded)
         sulfur_x3d_runtime_script_stats(runtime).unavailable != 0;
     totals.warnings += worker_unavailable;
     state->composition_diagnostics = totals;
-    const sulfur_x3d_document_diagnostic *issue = scene->unsupported_count != 0 ? &scene->first_unsupported :
-        scene->diagnostic_count != 0 ? &scene->diagnostics[0] : NULL;
+    const sulfur_x3d_document_diagnostic *issue = scene->unsupported_count != 0 ? &scene->first_unsupported : NULL;
+    if (issue == NULL) {
+        for (size_t i = 0; i < scene->diagnostic_count; ++i) {
+            if (reported_diagnostic(&scene->diagnostics[i])) {
+                issue = &scene->diagnostics[i];
+                break;
+            }
+        }
+    }
     if (issue != NULL) {
         note(state, false, "%s%s · %s · I for details", issue->recovered ? "Fallback · " : "",
             diagnostic_category(issue->kind), issue->reason);
@@ -1676,6 +1696,7 @@ static void details(gallery *state, inspector *tree, inspector *fields, const su
         row(fields,accent,0,"Live diagnostics");
         for (size_t i = 0; i < runtime_count; ++i) {
             const sulfur_x3d_document_diagnostic *entry = &runtime[i];
+            if (!reported_diagnostic(entry)) continue;
             row(fields,entry->recovered ? muted : warning,0,"%s%s ×%zu · %s%s%s%s%s",
                 entry->recovered ? "Fallback · " : "",diagnostic_category(entry->kind),entry->occurrences,
                 entry->node,entry->def[0] ? " DEF " : "",entry->def,entry->field[0] ? "." : "",entry->field);
@@ -1694,10 +1715,16 @@ static void details(gallery *state, inspector *tree, inspector *fields, const su
         }
         if (omitted != 0) row(fields,warning,0,"%zu additional runtime occurrences",omitted);
     }
-    if (scene != NULL && (scene->diagnostic_count != 0 || scene->dropped_diagnostic_count != 0)) {
-        row(fields, accent, 0, "Diagnostics · %zu locations", scene->diagnostic_count);
+    size_t visible_diagnostics = 0;
+    if (scene != NULL) {
+        for (size_t i = 0; i < scene->diagnostic_count; ++i)
+            visible_diagnostics += reported_diagnostic(&scene->diagnostics[i]);
+    }
+    if (scene != NULL && (visible_diagnostics != 0 || scene->dropped_diagnostic_count != 0)) {
+        row(fields, accent, 0, "Diagnostics · %zu locations", visible_diagnostics);
         for (size_t i = 0; i < scene->diagnostic_count; ++i) {
             const sulfur_x3d_document_diagnostic *entry = &scene->diagnostics[i];
+            if (!reported_diagnostic(entry)) continue;
             row(fields,entry->recovered ? muted : warning,0,"%s%s ×%zu · %s%s%s%s%s",
                 entry->recovered ? "Fallback · " : "",diagnostic_category(entry->kind),entry->occurrences,
                 entry->node, entry->def[0] ? " DEF " : "", entry->def, entry->field[0] ? "." : "", entry->field);

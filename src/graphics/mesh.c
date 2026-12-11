@@ -881,6 +881,26 @@ static uint8_t *mesh_image_mip_requirements(const sulfur_mesh_asset *asset)
     return requirements;
 }
 
+static const uint8_t *mesh_image_requirements_cached(sulfur_graphics_context *context, const sulfur_mesh_asset *asset)
+{
+    if (context != NULL && context->mesh_image_requirements != NULL &&
+        context->mesh_image_requirement_images == asset->images &&
+        context->mesh_image_requirement_materials == asset->materials &&
+        context->mesh_image_requirement_image_count == asset->image_count &&
+        context->mesh_image_requirement_material_count == asset->material_count) {
+        return context->mesh_image_requirements;
+    }
+    uint8_t *requirements = mesh_image_mip_requirements(asset);
+    if (requirements == NULL || context == NULL) return requirements;
+    free(context->mesh_image_requirements);
+    context->mesh_image_requirements = requirements;
+    context->mesh_image_requirement_images = asset->images;
+    context->mesh_image_requirement_materials = asset->materials;
+    context->mesh_image_requirement_image_count = asset->image_count;
+    context->mesh_image_requirement_material_count = asset->material_count;
+    return requirements;
+}
+
 static bool image_matches_mip_requirements(const sulfur_graphics_texture *texture, uint8_t requirements)
 {
     if (texture == NULL) return false;
@@ -960,14 +980,17 @@ bool sulfur_graphics_mesh_images_match(const sulfur_graphics_mesh *mesh, const s
         mesh = mesh->base != NULL ? mesh->base : mesh->image_owner;
     }
     if (asset->image_count == 0U) return true;
-    uint8_t *requirements = mesh_image_mip_requirements(asset);
+    sulfur_graphics_context *context = mesh->context;
+    const bool cached = context != NULL;
+    const uint8_t *requirements = cached ? mesh_image_requirements_cached(context, asset) :
+        mesh_image_mip_requirements(asset);
     if (requirements == NULL) return false;
     bool matches = true;
     for (uint32_t i = 0U; i < asset->image_count && matches; ++i) {
         matches = mesh->source_image_ids[i] == asset->images[i].image &&
             (asset->images[i].backdrop_only || image_matches_mip_requirements(mesh->images[i], requirements[i]));
     }
-    free(requirements);
+    if (!cached) free((void *)requirements);
     return matches;
 }
 

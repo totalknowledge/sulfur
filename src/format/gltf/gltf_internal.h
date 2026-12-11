@@ -76,6 +76,9 @@ sulfur_status gltf_validate_layout(sulfur_gltf_document *document, sulfur_gltf_d
 sulfur_status gltf_validate_values(sulfur_gltf_document *document, sulfur_gltf_diagnostic *diagnostic);
 sulfur_gltf_component_type gltf_component(cgltf_component_type type);
 sulfur_status gltf_node_transform(const cgltf_node *source, sulfur_scene_node *node);
+sulfur_status gltf_node_visibility(const cgltf_node *node, bool *visible);
+sulfur_status gltf_material_scatter(const cgltf_material *material, bool *present, float *strength,
+    sulfur_vec3f *color, float *anisotropy);
 void gltf_inspect(sulfur_gltf_document *document, sulfur_gltf_format format);
 
 typedef enum gltf_pointer_kind {
@@ -84,6 +87,7 @@ typedef enum gltf_pointer_kind {
     GLTF_POINTER_NODE_ROTATION,
     GLTF_POINTER_NODE_SCALE,
     GLTF_POINTER_NODE_WEIGHTS,
+    GLTF_POINTER_NODE_VISIBILITY,
     GLTF_POINTER_CAMERA_PROPERTY,
     GLTF_POINTER_LIGHT_PROPERTY,
     GLTF_POINTER_MATERIAL_PROPERTY,

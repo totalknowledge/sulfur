@@ -125,6 +125,7 @@ static bool valid_pointer_keyframe(const cgltf_data *data, const gltf_pointer_ta
         default: return false;
         }
     }
+    if (resolved->kind == GLTF_POINTER_NODE_VISIBILITY) return isfinite(value.x);
     if (resolved->kind == GLTF_POINTER_TEXTURE_TRANSFORM) {
         return resolved->texture_property == SULFUR_ANIMATION_TEXTURE_ROTATION ?
             isfinite(value.x) : (isfinite(value.x) && isfinite(value.y));
@@ -147,6 +148,7 @@ static size_t animation_channel_layout(const cgltf_animation_channel *channel, c
         case GLTF_POINTER_NODE_TRANSLATION:
         case GLTF_POINTER_NODE_ROTATION:
         case GLTF_POINTER_NODE_SCALE:
+        case GLTF_POINTER_NODE_VISIBILITY:
             return definitions[local.index] == UINT32_MAX ? 0U : 1U;
         case GLTF_POINTER_NODE_WEIGHTS: {
             if (definitions[local.index] == UINT32_MAX) return 0U;
@@ -203,6 +205,7 @@ static sulfur_status read_animation_channel(const scene_storage *storage, const 
         case GLTF_POINTER_NODE_ROTATION: target = SULFUR_ANIMATION_ROTATION; break;
         case GLTF_POINTER_NODE_SCALE: target = SULFUR_ANIMATION_SCALE; break;
         case GLTF_POINTER_NODE_WEIGHTS: target = SULFUR_ANIMATION_MORPH; break;
+        case GLTF_POINTER_NODE_VISIBILITY: target = SULFUR_ANIMATION_VISIBILITY; break;
         case GLTF_POINTER_CAMERA_PROPERTY:
             target = SULFUR_ANIMATION_APPEARANCE;
             appearance_target = SULFUR_ANIMATION_SHARED_CAMERA;
@@ -352,7 +355,7 @@ static sulfur_status add_animations(const scene_storage *storage, const uint32_t
                     channel->target_node->has_mesh_gpu_instancing) {
                     target_index = order[target_index].first_instance;
                 }
-            } else if (resolved.kind <= GLTF_POINTER_NODE_WEIGHTS) {
+            } else if (resolved.kind <= GLTF_POINTER_NODE_VISIBILITY) {
                 target_index = definitions[resolved.index];
                 if (resolved.kind == GLTF_POINTER_NODE_WEIGHTS && data->nodes[resolved.index].has_mesh_gpu_instancing) {
                     target_index = order[target_index].first_instance;
@@ -1225,6 +1228,14 @@ static sulfur_status build_scene(const sulfur_gltf_document *document, size_t se
                 SULFUR_ASSET_FAILURE_NONE, status, "Node transform is not a finite, decomposable affine transform");
             break;
         }
+        bool visible = true;
+        status = gltf_node_visibility(source, &visible);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            gltf_failure(diagnostic, SULFUR_GLTF_DIAGNOSTIC_EXTENSION, source_index, "KHR_node_visibility",
+                SULFUR_ASSET_FAILURE_NONE, status, "KHR_node_visibility visible must be a boolean");
+            break;
+        }
+        node.visible = visible;
         if (source->camera != NULL) {
             const size_t camera = (size_t)(source->camera - data->cameras);
             if (camera_indices[camera] == 0) {

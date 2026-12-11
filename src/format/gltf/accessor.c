@@ -177,11 +177,14 @@ static sulfur_status validate_usage(const sulfur_gltf_document *document, sulfur
                 const bool small_integer = a->component_type == cgltf_component_type_r_8 ||
                     a->component_type == cgltf_component_type_r_8u || a->component_type == cgltf_component_type_r_16 ||
                     a->component_type == cgltf_component_type_r_16u;
+                const bool boolean_scalar = resolved.kind == GLTF_POINTER_NODE_VISIBILITY &&
+                    resolved.expected_type == cgltf_type_scalar && small_integer;
                 const size_t width = resolved.kind == GLTF_POINTER_NODE_WEIGHTS ?
                     data->nodes[resolved.index].mesh->primitives[0].targets_count : 1U;
                 const size_t parts = channel->sampler->interpolation == cgltf_interpolation_type_cubic_spline ? 3U : 1U;
                 if (input->count < (parts == 3U ? 2U : 1U) || a->type != resolved.expected_type ||
-                    (a->component_type != cgltf_component_type_r_32f && !(quantizable && small_integer && a->normalized)) ||
+                    (a->component_type != cgltf_component_type_r_32f &&
+                        !(quantizable && small_integer && a->normalized) && !boolean_scalar) ||
                     a->count % parts != 0 || (a->count / parts) % width != 0 ||
                     a->count / parts / width != input->count) {
                     return invalid_accessor(diagnostic, (size_t)(a - data->accessors),

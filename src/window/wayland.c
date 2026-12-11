@@ -1498,17 +1498,18 @@ static void keyboard_key(void *data, struct wl_keyboard *keyboard, uint32_t seri
         .kind = pressed ? SULFUR_INPUT_KEY_PRESSED : SULFUR_INPUT_KEY_RELEASED,
         .control_index = key, .native_timestamp = time, .value = pressed ? 1.0 : 0.0,
     });
-    if (pressed) {
-        if (native->key_state != NULL && native->repeat_rate > 0 &&
-            xkb_keymap_key_repeats(xkb_state_get_keymap(native->key_state), key + 8U)) {
+    if (!pressed) {
+        if (native->repeat_key == key)
             cancel_repeat(native);
-            native->repeat_key = key;
-            sulfur_status status = sulfur_event_loop_after(native->owner->event_loop,
-                (uint64_t)native->repeat_delay * 1000000U, repeat_keyboard_key, native,
-                &native->repeat_timer);
-            if (status != SULFUR_STATUS_SUCCESS) {
-                native->owner->event_status = status;
-            }
+    } else if (native->key_state != NULL && native->repeat_rate > 0 &&
+        xkb_keymap_key_repeats(xkb_state_get_keymap(native->key_state), key + 8U)) {
+        cancel_repeat(native);
+        native->repeat_key = key;
+        sulfur_status status = sulfur_event_loop_after(native->owner->event_loop,
+            (uint64_t)native->repeat_delay * 1000000U, repeat_keyboard_key, native,
+            &native->repeat_timer);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            native->owner->event_status = status;
         }
     }
     if (pressed && native->key_state != NULL) {

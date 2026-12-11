@@ -73,6 +73,8 @@ typedef enum sulfur_pbr_layer_map {
     SULFUR_PBR_THICKNESS,
     SULFUR_PBR_IRIDESCENCE,
     SULFUR_PBR_IRIDESCENCE_THICKNESS,
+    SULFUR_PBR_DIFFUSE_TRANSMISSION,
+    SULFUR_PBR_DIFFUSE_TRANSMISSION_COLOR,
     SULFUR_PBR_LAYER_MAP_COUNT,
 } sulfur_pbr_layer_map;
 
@@ -83,6 +85,11 @@ typedef struct sulfur_pbr_optics {
     float iridescence, iridescence_ior;
     float iridescence_thickness_min_nm, iridescence_thickness_max_nm;
     float dispersion;
+    float diffuse_transmission;
+    sulfur_vec3f diffuse_transmission_color;
+    float scatter_strength;
+    sulfur_vec3f scatter_color;
+    float scatter_anisotropy;
 } sulfur_pbr_optics;
 
 sulfur_pbr_optics sulfur_pbr_optics_default(void);

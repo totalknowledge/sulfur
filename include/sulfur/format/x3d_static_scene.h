@@ -250,6 +250,8 @@ typedef struct sulfur_x3d_script_config {
     void (*print)(double timestamp, const char *message, void *user);
     void *print_user;
     sulfur_event_loop *event_loop;
+    /* Applied only when policy is NULL. A non-NULL policy is an allow-list and keeps its own budgets. */
+    sulfur_embed_value_limits value_limits;
 } sulfur_x3d_script_config;
 typedef struct sulfur_x3d_script_stats {
     size_t declared, initializing, initialized, running, failed, unavailable, loading;

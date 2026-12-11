@@ -263,7 +263,7 @@ sulfur_status sulfur_primitive_extrusion_ex(const sulfur_primitive_extrusion_des
         }
         if (desc->scale_count != 0) {
             const sulfur_vec2d scale = desc->scales[desc->scale_count == 1 ? 0 : i];
-            if (!(scale.x > 0 && scale.y > 0 && isfinite(scale.x) && isfinite(scale.y))) {
+            if (!(scale.x >= 0 && scale.y >= 0 && isfinite(scale.x) && isfinite(scale.y))) {
                 result->spine_point = i;
                 return extrusion_failure(result, SULFUR_EXTRUSION_SCALE, SULFUR_STATUS_INVALID_ARGUMENT);
             }

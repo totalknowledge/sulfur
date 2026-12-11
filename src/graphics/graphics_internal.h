@@ -56,6 +56,8 @@ struct sulfur_graphics_context {
     uint32_t resource_class;
     const struct graphics_resource_request *resource_request;
     struct sulfur_graphics_font font;
+    struct sulfur_graphics_font symbol_font;
+    bool symbol_font_ready;
     uint32_t font_count;
     uint32_t target_count;
     uint32_t geometry_count;
@@ -78,6 +80,11 @@ struct sulfur_graphics_context {
     sulfur_graphics_texture *material_neutral;
     float retention_preference;
     uint64_t retained_pane_bytes;
+    const void *mesh_image_requirement_images;
+    const void *mesh_image_requirement_materials;
+    uint32_t mesh_image_requirement_image_count;
+    uint32_t mesh_image_requirement_material_count;
+    uint8_t *mesh_image_requirements;
 };
 
 sulfur_status graphics_resource_acquire(sulfur_graphics_context *context, const char *key,
@@ -323,6 +330,7 @@ static inline bool graphics_material_transmits(const sulfur_graphics_lit_materia
 }
 
 void graphics_destroy_material_samplers(sulfur_graphics_context *context);
+void graphics_mesh_clear_image_requirements(sulfur_graphics_context *context);
 sulfur_status graphics_apply_soft_fade(sulfur_graphics_target *target, size_t first_draw,
     const sulfur_graphics_soft_fade *soft, sulfur_mat4f projection);
 VkSamplerCreateInfo graphics_material_sampler_info(sulfur_graphics_map_sampling sampling,

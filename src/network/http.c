@@ -330,6 +330,7 @@ static CURLcode prepare(CURL *easy, sulfur_http_request *request, char *error)
 #define SET(option, value) if (status == CURLE_OK) status = curl_easy_setopt(easy, option, value)
     SET(CURLOPT_ERRORBUFFER, error);
     SET(CURLOPT_FOLLOWLOCATION, 0L);
+    SET(CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_2TLS);
     SET(CURLOPT_PROTOCOLS_STR, request->config.require_https ? "https" : "http,https");
     SET(CURLOPT_NOSIGNAL, 1L);
     SET(CURLOPT_SSL_VERIFYPEER, 1L);

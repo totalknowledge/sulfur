@@ -423,12 +423,13 @@ sulfur_status x3d_internal_spatial_definition(struct conversion *conversion, con
     }
     if (sensor != SENSOR_NONE && sensor != SENSOR_COLLISION) {
         x3d_internal_inspect_fields(conversion,node,"enabled description autoOffset axisRotation minPosition maxPosition offset "
-            "diskAngle minAngle maxAngle deletionAllowed center size targetObject");
+            "diskAngle minAngle maxAngle deletionAllowed center size targetObject timeOut watchList");
         for (const sulfur_x3d_node *child = sulfur_x3d_get_node(conversion->document,node->first_child); child != NULL;
             child = sulfur_x3d_get_node(conversion->document,child->next_sibling)) {
             if (strncmp(child->type,"Metadata",8) == 0) continue;
             if (sensor == SENSOR_TRANSFORM && child->container_field != NULL &&
                 strcmp(child->container_field,"targetObject") == 0) continue;
+            if (sensor == SENSOR_LOAD && (child->container_field == NULL || strcmp(child->container_field,"watchList") == 0)) continue;
             x3d_internal_unsupported(conversion,child,NULL,"Unsupported sensor child");
         }
         const sulfur_status status = sulfur_scene_add_definition(scene,&definition,&binding->definition);
@@ -558,7 +559,7 @@ sulfur_status x3d_internal_spatial_definition(struct conversion *conversion, con
             transform ? "bboxCenter bboxSize visible center rotation scale scaleOrientation translation" :
             switch_node ? "bboxCenter bboxSize visible whichChoice" :
             collision ? "bboxCenter bboxSize visible enabled" :
-            lod ? "bboxCenter bboxSize visible center range forceTransitions" :
+            lod ? "bboxCenter bboxSize visible center range forceTransitions level_changed" :
             billboard ? "bboxCenter bboxSize visible axisOfRotation" :
             anchor ? "bboxCenter bboxSize visible url description parameter" :
             viewpoint_group ? "center size description displayed retainUserOffsets" : "bboxCenter bboxSize visible");
@@ -584,21 +585,26 @@ sulfur_status x3d_internal_spatial_definition(struct conversion *conversion, con
                     (strcmp(field,"motions") == 0 && strcmp(child->type,"HAnimMotion") == 0)) {
                     continue;
                 }
+                if (strcmp(child->type,"HAnimDisplacer") == 0 &&
+                    (field[0] == '\0' || strcmp(field,"displacers") == 0)) {
+                    continue;
+                }
                 if ((strcmp(field,"skeleton") != 0 || !x3d_internal_token_in("HAnimJoint HAnimSite",child->type)) &&
                     (strcmp(field,"viewpoints") != 0 || strcmp(child->type,"HAnimSite") != 0) && strcmp(field,"skin") != 0) {
                     x3d_internal_unsupported(conversion,child,"containerField","Unsupported HAnimHumanoid child");
                     continue;
                 }
                 child_container = field;
-            } else if ((joint || segment) && strcmp(child->type,"HAnimDisplacer") == 0 && child->container_field != NULL &&
-                strcmp(child->container_field,"displacers") == 0) {
+            } else if (hanim && strcmp(child->type,"HAnimDisplacer") == 0 &&
+                (child->container_field == NULL || strcmp(child->container_field,"displacers") == 0)) {
                 continue;
             } else if (joint && !x3d_internal_token_in("HAnimJoint HAnimSegment",child->type) &&
                 !(strcmp(child->type,"HAnimSite") == 0 && strcmp(sulfur_x3d_get_info(document)->version,"4.1") == 0)) {
                 x3d_internal_conversion_warning(conversion,child,"containerField", "HAnimJoint children must be joints or segments",
                 SULFUR_X3D_DIAGNOSTIC_STRUCTURE, false);
                 continue;
-            } else if (segment && child->container_field != NULL && strcmp(child->container_field,"coord") == 0 &&
+            } else if ((segment || strcmp(node->type,"HAnimSite") == 0) && child->container_field != NULL &&
+                strcmp(child->container_field,"coord") == 0 &&
                 x3d_internal_token_in("Coordinate CoordinateDouble",child->type)) {
                 continue;
             }

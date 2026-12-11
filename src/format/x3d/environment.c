@@ -330,7 +330,9 @@ sulfur_status x3d_internal_update_route_atmosphere(sulfur_x3d_runtime *runtime,u
         const uint32_t stops_count = ground ? backdrop->ground_count : backdrop->sky_count;
         const sulfur_environment_color_stop *previous = ground ? backdrop->ground : backdrop->sky;
         const size_t angles = stops_count != 0 ? stops_count-1 : 0;
-        if ((colors && (count % 3 != 0 || (count != (size_t)stops_count*3 && (stops_count > 1 || count > 3)))) ||
+        const size_t received = count / 3;
+        const bool surplus = colors && count % 3 == 0 && stops_count > 1 && received > stops_count;
+        if ((colors && (count % 3 != 0 || (!surplus && count != (size_t)stops_count*3 && (stops_count > 1 || count > 3)))) ||
             (!colors && count != angles)) {
             char message[120];
             if (colors) snprintf(message,sizeof(message),"Received %zu colors for %zu angles. Expected %zu colors.",
@@ -340,7 +342,7 @@ sulfur_status x3d_internal_update_route_atmosphere(sulfur_x3d_runtime *runtime,u
             x3d_internal_runtime_diagnostic(runtime,index,SULFUR_X3D_DIAGNOSTIC_RUNTIME_UPDATE,name,NULL,message);
             return SULFUR_STATUS_INVALID_RANGE;
         }
-        const uint32_t total = colors ? (uint32_t)(count/3) : stops_count;
+        const uint32_t total = colors ? (uint32_t)(surplus ? stops_count : count/3) : stops_count;
         sulfur_environment_color_stop stops[1024];
         if (total > sizeof(stops)/sizeof(*stops)) return SULFUR_STATUS_INVALID_RANGE;
         for (uint32_t i = 0; i < total; ++i) {

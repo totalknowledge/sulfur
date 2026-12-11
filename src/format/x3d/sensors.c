@@ -17,9 +17,10 @@ void x3d_internal_copy_sensor_text(char *destination,size_t capacity,const char 
 enum x3d_sensor_kind x3d_internal_sensor_kind(const char *type)
 {
     static const char *const names[] = {NULL,"TouchSensor","PlaneSensor","CylinderSensor","SphereSensor",
-        "KeySensor","StringSensor","ProximitySensor","VisibilitySensor","TransformSensor","Collision"};
+        "KeySensor","StringSensor","ProximitySensor","VisibilitySensor","TransformSensor","Collision",
+        NULL,"LoadSensor"};
     for (unsigned i = 1; i < sizeof(names)/sizeof(names[0]); ++i) {
-        if (strcmp(type,names[i]) == 0) return (enum x3d_sensor_kind)i;
+        if (names[i] != NULL && strcmp(type,names[i]) == 0) return (enum x3d_sensor_kind)i;
     }
     return SENSOR_NONE;
 }
@@ -72,6 +73,19 @@ sulfur_status x3d_internal_prepare_sensor_config(struct conversion *conversion,c
                 SULFUR_X3D_DIAGNOSTIC_REFERENCE, false);
             }
             break;
+        }
+    }
+    if (kind == SENSOR_LOAD) {
+        config->timeout = x3d_internal_document_number(conversion,node,"timeOut",0);
+        if (config->timeout < 0) return x3d_internal_invalid_field(conversion,node,"timeOut","LoadSensor timeout must be nonnegative");
+        for (const sulfur_x3d_node *child = sulfur_x3d_get_node(conversion->document,node->first_child); child != NULL;
+            child = sulfur_x3d_get_node(conversion->document,child->next_sibling)) {
+            if (strncmp(child->type,"Metadata",8) == 0) continue;
+            if (child->container_field != NULL && strcmp(child->container_field,"watchList") != 0) continue;
+            if (config->watch_count == sizeof(config->watch_nodes)/sizeof(config->watch_nodes[0])) {
+                return x3d_internal_geometry_limit(conversion,node,"watchList","LoadSensor watch list exceeds the supported count");
+            }
+            config->watch_nodes[config->watch_count++] = child->use != NULL ? child->use_target : child->id;
         }
     }
     if (kind == SENSOR_PLANE || kind == SENSOR_CYLINDER) {
@@ -161,6 +175,60 @@ static sulfur_status sensor_active(sulfur_x3d_runtime *runtime,uint32_t index,do
     if (sensor->info.active == active) return SULFUR_STATUS_SUCCESS;
     sensor->info.active = active;
     return sensor_number(runtime,index,"isActive",time,active);
+}
+
+static struct x3d_runtime_inline *watched_inline(const sulfur_x3d_runtime *runtime, uint32_t document_node)
+{
+    for (uint32_t i = 0; i < runtime->model->node_count; ++i) {
+        const struct x3d_route_node *node = &runtime->model->route_nodes[i];
+        if (node->kind == ROUTE_INLINE && node->document_node == document_node) return runtime->nodes[i].inline_state;
+    }
+    return NULL;
+}
+
+sulfur_status x3d_internal_advance_load_sensors(sulfur_x3d_runtime *runtime, double time)
+{
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    for (uint32_t s = 0; status == SULFUR_STATUS_SUCCESS && s < runtime->interactive_count; ++s) {
+        const uint32_t index = runtime->interactive_nodes[s];
+        struct x3d_runtime_sensor *sensor = runtime->nodes[index].interactive;
+        if (sensor == NULL || sensor->config.kind != SENSOR_LOAD || sensor->load_settled || !sensor->config.enabled) continue;
+        if (sensor->load_began == 0) sensor->load_began = time == 0 ? -1 : time;
+        uint32_t loaded = 0;
+        bool waiting = false;
+        const uint32_t total = sensor->config.watch_count;
+        for (uint32_t w = 0; w < total; ++w) {
+            const struct x3d_runtime_inline *inline_state = watched_inline(runtime, sensor->config.watch_nodes[w]);
+            if (inline_state == NULL) {
+                waiting = true;
+                continue;
+            }
+            if (inline_state->loaded) ++loaded;
+            else if (inline_state->load && (inline_state->pending || inline_state->job != NULL || inline_state->url_count != 0))
+                waiting = true;
+        }
+        const bool done = total == 0 || (loaded == total && !waiting);
+        const double began = sensor->load_began < 0 ? 0 : sensor->load_began;
+        const bool timed_out = !done && sensor->config.timeout > 0 && time >= began + sensor->config.timeout;
+        const double progress = total == 0 || done ? 1 : (double)loaded / (double)total;
+        if (!done && !timed_out && !sensor->load_active) {
+            status = sensor_number(runtime, index, "isActive", time, 1);
+            sensor->load_active = true;
+        }
+        if (status == SULFUR_STATUS_SUCCESS && progress != sensor->load_progress) {
+            status = sensor_number(runtime, index, "progress", time, progress);
+            sensor->load_progress = progress;
+        }
+        if (status != SULFUR_STATUS_SUCCESS || (!done && !timed_out)) continue;
+        if (done) {
+            status = sensor_number(runtime, index, "isLoaded", time, 1);
+            if (status == SULFUR_STATUS_SUCCESS) status = sensor_number(runtime, index, "loadTime", time, time);
+        }
+        if (status == SULFUR_STATUS_SUCCESS && sensor->load_active)
+            status = sensor_number(runtime, index, "isActive", time, 0);
+        if (status == SULFUR_STATUS_SUCCESS) sensor->load_settled = true;
+    }
+    return status;
 }
 
 sulfur_status x3d_internal_sensor_over(sulfur_x3d_runtime *runtime,uint32_t index,double time,bool over)

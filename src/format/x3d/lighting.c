@@ -64,9 +64,8 @@ sulfur_status x3d_internal_light_from_document(struct conversion *conversion, co
             if (!conversion->composition->config->recover_malformed_assets) {
                 return x3d_internal_invalid_field(conversion, node, "direction", "Light direction must be nonzero");
             }
+            /* X3D's authored default is 0 0 -1. Archive humanoids leave the placeholder 0 0 0. */
             normalized = (sulfur_vec3d){0,0,-1};
-            x3d_internal_conversion_warning(conversion,node,"direction", "Used the default direction for a zero-length light direction",
-            SULFUR_X3D_DIAGNOSTIC_FIELD, true);
         }
         light.direction = (sulfur_vec3f){(float)normalized.x,(float)normalized.y,(float)normalized.z};
     }

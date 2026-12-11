@@ -2572,6 +2572,65 @@ static void test_authored_lights(void **state)
     sulfur_x3d_destroy(model);
 }
 
+static void test_archive_content_recovery(void **state)
+{
+    (void)state;
+    const sulfur_x3d_config config = {.recover_malformed_assets = true};
+    const char lights[] = START "<SpotLight DEF='Placeholder' direction='0 0 0'/>"
+        "<Shape><LineSet vertexCount='2'><Coordinate point='0 0 0 1 0 0'/></LineSet></Shape>"
+        "<Shape><LineSet vertexCount='2'><Coordinate point='0 0 0 0 0 0'/></LineSet></Shape>" END;
+    sulfur_x3d_document *document;
+    sulfur_x3d_document_diagnostic diagnostic = {0};
+    sulfur_x3d *model;
+    assert_int_equal(load(lights, &config, &diagnostic, &document), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_document_convert(document, &diagnostic, &model), SULFUR_STATUS_SUCCESS);
+    const sulfur_x3d_scene_info *info = sulfur_x3d_get_scene_info(model);
+    for (size_t i = 0; i < info->diagnostic_count; ++i) {
+        assert_ptr_equal(strstr(info->diagnostics[i].reason, "zero-length light direction"), NULL);
+        assert_ptr_equal(strstr(info->diagnostics[i].reason, "nonzero segments"), NULL);
+    }
+    const sulfur_scene_asset *asset = sulfur_x3d_get_scene(model);
+    assert_float_equal(asset->lights[0].direction.x, 0, 1e-6f);
+    assert_float_equal(asset->lights[0].direction.y, 0, 1e-6f);
+    assert_float_equal(asset->lights[0].direction.z, -1, 1e-6f);
+    assert_int_equal(asset->mesh_count, 1);
+    sulfur_x3d_destroy(model);
+    sulfur_x3d_document_destroy(document);
+
+    const char hanim[] =
+        "<X3D profile='Immersive' version='4.1'><Scene>"
+        "<HAnimHumanoid DEF='Human' name='figure' version='4.1'>"
+        "<HAnimJoint DEF='Root' containerField='skeleton' name='humanoid_root'>"
+        "<HAnimSite DEF='Tip' name='tip'>"
+        "<Coordinate DEF='Pts' point='0 0 0 1 0 0 0 1 0'/>"
+        "<HAnimDisplacer DEF='Move' coordIndex='0' displacements='0 1 0' name='move'/>"
+        "</HAnimSite></HAnimJoint>"
+        "<HAnimDisplacer DEF='Skull' coordIndex='0' displacements='0 0.1 0' name='skull'/>"
+        "</HAnimHumanoid>"
+        "<HAnimJoint DEF='Figure_l_talocrural' name='l_talocrural'/>"
+        "<OrientationInterpolator DEF='Spin' key='0 1' keyValue='0 1 0 0 0 1 0 1'/>"
+        "<ROUTE fromNode='Spin' fromField='value_changed' toNode='Figure_l_ankle' toField='set_rotation'/>"
+        "</Scene></X3D>";
+    assert_int_equal(load(hanim, &config, &diagnostic, &document), SULFUR_STATUS_SUCCESS);
+    const sulfur_status converted = sulfur_x3d_document_convert(document, &diagnostic, &model);
+    if (converted != SULFUR_STATUS_SUCCESS) {
+        fprintf(stderr, "HAnim recovery %s: %s\n", diagnostic.field, diagnostic.reason);
+    }
+    assert_int_equal(converted, SULFUR_STATUS_SUCCESS);
+    info = sulfur_x3d_get_scene_info(model);
+    for (size_t i = 0; i < info->diagnostic_count; ++i) {
+        assert_ptr_equal(strstr(info->diagnostics[i].reason, "Unsupported grouping child"), NULL);
+        assert_ptr_equal(strstr(info->diagnostics[i].reason, "Unsupported HAnimHumanoid child"), NULL);
+        assert_ptr_equal(strstr(info->diagnostics[i].reason, "ROUTE DEF is missing"), NULL);
+    }
+    assert_int_equal(sulfur_x3d_route_count(model), 1);
+    const sulfur_x3d_route_info *route = sulfur_x3d_get_route(model, 0);
+    assert_int_equal(route->status, SULFUR_X3D_ROUTE_ACTIVE);
+    assert_string_equal(route->to_node, "Figure_l_ankle");
+    sulfur_x3d_destroy(model);
+    sulfur_x3d_document_destroy(document);
+}
+
 static void test_authored_light_versions(void **state)
 {
     (void)state;
@@ -7338,6 +7397,39 @@ static void test_script_inline_lifecycle(void **state)
     sulfur_x3d_document_destroy(document);
 }
 
+static void test_recovered_animation_and_sensors(void **state)
+{
+    (void)state;
+    const char xml[] = START
+        "<OrientationInterpolator DEF='Neck' key='0 0.5 1' keyValue='0.7 0 0 0.4 0 0 0 0.4 0.7 0 0 0.4'/>"
+        "<Transform DEF='Joint'/>"
+        "<ROUTE fromNode='Neck' fromField='value_changed' toNode='Joint' toField='set_rotation'/>"
+        "<LOD DEF='activeLOD' range='6 10'><Group/><Group/></LOD>"
+        "<Script DEF='Preload'><field name='level_changed' type='SFInt32' accessType='inputOnly'/>"
+        "<![CDATA[function level_changed(value){}]]></Script>"
+        "<ROUTE fromNode='activeLOD' fromField='level_changed' toNode='Preload' toField='level_changed'/>"
+        "<Inline DEF='Hello' load='false'/>"
+        "<LoadSensor DEF='InlineLoadSensor' timeOut='5'><Inline USE='Hello' containerField='watchList'/></LoadSensor>"
+        "<TimeSensor DEF='Clock'/>"
+        "<ROUTE fromNode='InlineLoadSensor' fromField='loadTime' toNode='Clock' toField='set_startTime'/>"
+        "<ROUTE fromNode='InlineLoadSensor' fromField='isLoaded' toNode='Clock' toField='set_enabled'/>"
+        END;
+    const sulfur_x3d_config config = {.skip_invalid_interpolators = true, .enable_scripts = true};
+    sulfur_x3d_document *document = NULL;
+    sulfur_x3d *model = NULL;
+    assert_int_equal(load(xml, &config, NULL, &document), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_document_convert(document, NULL, &model), SULFUR_STATUS_SUCCESS);
+    const sulfur_x3d_scene_info *info = sulfur_x3d_get_scene_info(model);
+    for (size_t i = 0; i < info->diagnostic_count; ++i) {
+        assert_ptr_equal(strstr(info->diagnostics[i].reason, "Skipped interpolator"), NULL);
+        assert_ptr_equal(strstr(info->diagnostics[i].reason, "unavailable"), NULL);
+        assert_ptr_equal(strstr(info->diagnostics[i].reason, "unsupported node"), NULL);
+    }
+    assert_true(sulfur_x3d_route_count(model) >= 3);
+    sulfur_x3d_destroy(model);
+    sulfur_x3d_document_destroy(document);
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2) {
@@ -7382,6 +7474,8 @@ int main(int argc, char **argv)
         cmocka_unit_test(test_x3d_runtime_inline_proto_url),
         cmocka_unit_test(test_x3d_external_prototype_diagnostics),
         cmocka_unit_test(test_x3d_hanim_skeleton), cmocka_unit_test(test_x3d_hanim_deformation),
+        cmocka_unit_test(test_archive_content_recovery),
+        cmocka_unit_test(test_recovered_animation_and_sensors),
         cmocka_unit_test(test_x3d_hanim_motion), cmocka_unit_test(test_x3d_invalid_hanim_motion),
         cmocka_unit_test(test_interpolator_nodes), cmocka_unit_test(test_invalid_interpolator_nodes),
         cmocka_unit_test(test_conversion_diagnostics), cmocka_unit_test(test_group_transforms),

@@ -1065,15 +1065,16 @@ sulfur_status sulfur_scene_document_runtime_create_with_script_permissions(const
     sulfur_status status = SULFUR_STATUS_SUCCESS;
     if (document->x3d != NULL) {
         status = document->x3d_api->runtime_create(document->x3d, instance, &runtime->x3d);
-        if (status == SULFUR_STATUS_SUCCESS && document->retain_scripts && config->script_worker_path != NULL) {
-            const sulfur_x3d_script_config scripts = {.worker_path = config->script_worker_path,
-                .policy = config->script_policy, .event_loop = config->event_loop,
-                .print = config->print, .print_user = config->print_user};
-            status = runtime->document->x3d_api->runtime_enable_scripts_with_permission(runtime->x3d, &scripts,
-                permissions != NULL ? permissions->allow_script : NULL, permissions != NULL ? permissions->user : NULL);
-        }
         if (status == SULFUR_STATUS_SUCCESS && config->audio_renderer != NULL) {
             status = sulfur_scene_document_runtime_set_audio(runtime, config->audio_renderer, config->audio_sample_rate);
+        }
+        if (status == SULFUR_STATUS_SUCCESS && document->retain_scripts && config->script_worker_path != NULL) {
+            const sulfur_x3d_script_config scripts = {.worker_path = config->script_worker_path,
+                .policy = config->script_policy, .request_timeout_ns = config->script_request_timeout_ns,
+                .event_loop = config->event_loop, .print = config->print, .print_user = config->print_user,
+                .value_limits = config->script_value_limits};
+            status = runtime->document->x3d_api->runtime_enable_scripts_with_permission(runtime->x3d, &scripts,
+                permissions != NULL ? permissions->allow_script : NULL, permissions != NULL ? permissions->user : NULL);
         }
     }
     if (status == SULFUR_STATUS_SUCCESS && config->animation != SULFUR_SCENE_DOCUMENT_NONE) {

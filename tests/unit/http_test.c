@@ -292,6 +292,10 @@ static void *serve(void *user)
                 "Content-Length: %zu\r\nConnection: close\r\n\r\n", sizeof(bad) - 1U);
             reply(client, header);
             reply_bytes(client, bad, sizeof(bad) - 1U);
+        } else if (strncmp(request, "GET /textures/BlueRockFishPatch.jpg?format=raw ",
+                       sizeof("GET /textures/BlueRockFishPatch.jpg?format=raw ") - 1) == 0) {
+            reply(client, "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: 4\r\n"
+                "Connection: close\r\n\r\njpeg");
         } else {
             reply(client, "HTTP/1.1 404 Not Found\r\nContent-Length: 7\r\nConnection: close\r\n\r\nmissing");
         }
@@ -829,6 +833,27 @@ static bool cancel_scene(void *user)
     return ++*polls > 2;
 }
 
+static void test_image_case_retry_keeps_query(void **state)
+{
+    const server *local = *state;
+    char url[192];
+    snprintf(url, sizeof(url), "http://127.0.0.1:%u/textures/blueRockfishPatch.jpg?format=raw", local->port);
+    sulfur_http_config http;
+    sulfur_http_config_default(&http);
+    http.require_https = false;
+    http.no_cache = true;
+    const char *hosts[] = {"127.0.0.1"};
+    http.allowed_hosts = hosts;
+    http.allowed_host_count = 1;
+    const sulfur_asset_load_options options = {.http = &http};
+    sulfur_asset_resource resource = {0};
+    sulfur_asset_location location = {0};
+    assert_int_equal(sulfur_asset_resolve(NULL, url, 64, &options, &resource, &location), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(resource.size, 4);
+    assert_memory_equal(resource.data, "jpeg", 4);
+    sulfur_asset_resource_release(&resource);
+}
+
 static void test_x3d_remote(void **state)
 {
     x3d_remote_scene scene = {0};
@@ -906,6 +931,30 @@ static void test_x3d_remote_reload(void **state)
         assert_int_equal(open_local_scene(&scene, *state, "scene"), SULFUR_STATUS_INVALID_ARGUMENT);
         x3d_remote_close(&scene);
     }
+}
+
+static void test_gltf_catalog_unicode(void **state)
+{
+    (void)state;
+    const char raw[] =
+        "[{\"name\":\"Unicode\xE2\x9D\xA4\xE2\x99\xBBTest\","
+        "\"label\":\"Unicode\\u2764\\u267BTest\","
+        "\"variants\":{\"glTF\":\"Unicode\xE2\x9D\xA4\xE2\x99\xBBTest.gltf\"}}]";
+    gltf_catalog catalog = {0};
+    assert_int_equal(gltf_catalog_parse_json(raw, sizeof(raw) - 1U,
+        "https://example.test/Models/", &catalog), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(catalog.count, 1);
+    assert_string_equal(catalog.entries[0].name, "Unicode\xE2\x9D\xA4\xE2\x99\xBBTest");
+    assert_string_equal(catalog.entries[0].label, "Unicode\xE2\x9D\xA4\xE2\x99\xBBTest");
+    char url[256];
+    assert_true(gltf_catalog_model_url(&catalog, 0, 0, url, sizeof(url)));
+    assert_string_equal(url,
+        "https://example.test/Models/Unicode%E2%9D%A4%E2%99%BBTest/glTF/Unicode%E2%9D%A4%E2%99%BBTest.gltf");
+    gltf_catalog_destroy(&catalog);
+
+    const char broken[] = "[{\"name\":\"\xE2\x9D\",\"variants\":{\"glTF\":\"a.gltf\"}}]";
+    assert_int_equal(gltf_catalog_parse_json(broken, sizeof(broken) - 1U, NULL, &catalog),
+        SULFUR_STATUS_INVALID_ARGUMENT);
 }
 
 static void test_gltf_remote(void **state)
@@ -1004,6 +1053,7 @@ int main(void)
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_url_resolution),
         cmocka_unit_test(test_unicode_url_resolution),
+        cmocka_unit_test(test_gltf_catalog_unicode),
         cmocka_unit_test_setup_teardown(test_completion, server_start, server_stop),
         cmocka_unit_test_setup_teardown(test_request_methods, server_start, server_stop),
         cmocka_unit_test_setup_teardown(test_transfer_bodies, server_start, server_stop),
@@ -1013,6 +1063,7 @@ int main(void)
         cmocka_unit_test_setup_teardown(test_cancel, server_start, server_stop),
         cmocka_unit_test_setup_teardown(test_redirects, server_start, server_stop),
         cmocka_unit_test_setup_teardown(test_asset_http_cache, server_start, server_stop),
+        cmocka_unit_test_setup_teardown(test_image_case_retry_keeps_query, server_start, server_stop),
         cmocka_unit_test_setup_teardown(test_x3d_remote, server_start, server_stop),
         cmocka_unit_test_setup_teardown(test_x3d_remote_reload, server_start, server_stop),
         cmocka_unit_test_setup_teardown(test_gltf_remote, server_start, server_stop),

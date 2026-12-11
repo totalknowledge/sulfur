@@ -906,9 +906,6 @@ sulfur_status x3d_internal_explicit_mesh_from_document(struct conversion *conver
                 collapsed = first.x == next.x && first.y == next.y && first.z == next.z;
             }
             if (collapsed) {
-                if (!mesh->script_geometry && !runtime_build)
-                    x3d_internal_conversion_warning(conversion,node,type->index, "Line geometry has no nonzero segments in the authored state",
-                        SULFUR_X3D_DIAGNOSTIC_FIELD, false);
                 topology.count = 0;
             }
         }
@@ -1129,7 +1126,7 @@ const char *x3d_internal_extrusion_diagnostic(const sulfur_extrusion_result *res
         [SULFUR_EXTRUSION_ARGUMENT] = "Invalid extrusion configuration",
         [SULFUR_EXTRUSION_CROSS_SECTION] = "Invalid or insufficient cross-section coordinates",
         [SULFUR_EXTRUSION_SPINE] = "Invalid spine coordinates or fewer than two distinct positions",
-        [SULFUR_EXTRUSION_SCALE] = "Scale must be finite and positive with one value or one per spine point",
+        [SULFUR_EXTRUSION_SCALE] = "Scale must be finite and nonnegative with one value or one per spine point",
         [SULFUR_EXTRUSION_ORIENTATION] = "Orientation requires a finite axis and angle with one value or one per spine point",
         [SULFUR_EXTRUSION_FRAME] = "Cannot construct a finite spine-aligned frame",
         [SULFUR_EXTRUSION_SIDE] = "Side cell triangulation failed",

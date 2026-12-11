@@ -107,6 +107,9 @@ typedef struct sulfur_scene_document_runtime_config {
     void *print_user;
     sulfur_audio_renderer *audio_renderer;
     uint32_t audio_sample_rate;
+    uint64_t script_request_timeout_ns;
+    /* Forwarded when script_policy is NULL. Zero fields keep the X3D session defaults. */
+    sulfur_embed_value_limits script_value_limits;
 } sulfur_scene_document_runtime_config;
 
 typedef struct sulfur_scene_document_runtime_state {

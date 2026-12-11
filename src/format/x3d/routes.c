@@ -120,7 +120,7 @@ bool x3d_internal_route_field_supported(enum x3d_route_node_kind kind, const sul
     case ROUTE_MOTION:
         return field->type != SULFUR_X3D_SFNODE;
     case ROUTE_GROUP:
-        return x3d_internal_token_in("addChildren removeChildren children visible axisOfRotation",name);
+        return x3d_internal_token_in("addChildren removeChildren children visible axisOfRotation level_changed",name);
     case ROUTE_INLINE:
         return x3d_internal_token_in("load url autoRefresh autoRefreshTimeLimit",name);
     case ROUTE_SENSOR: case ROUTE_BOOLEAN_FILTER: case ROUTE_BOOLEAN_TOGGLE: case ROUTE_TIME_TRIGGER:
@@ -552,6 +552,43 @@ const sulfur_x3d_field_definition *x3d_internal_resolve_route_field(const sulfur
     return alias;
 }
 
+/* HAnim 1 joint names still appear in ROUTEs after the skeleton DEF was renamed. */
+static const sulfur_x3d_node *route_def(const sulfur_x3d_document *document, uint32_t id, const char *name)
+{
+    const sulfur_x3d_node *node = x3d_document_find_def(document, id, name);
+    if (node != NULL || name == NULL) {
+        return node;
+    }
+    static const char *const legacy[][2] = {
+        {"_l_ankle", "_l_talocrural"},
+        {"_r_ankle", "_r_talocrural"},
+        {"_l_wrist", "_l_radiocarpal"},
+        {"_r_wrist", "_r_radiocarpal"},
+        {"_l_midtarsal", "_l_metatarsophalangeal_2"},
+        {"_r_midtarsal", "_r_metatarsophalangeal_2"},
+    };
+    const size_t length = strlen(name);
+    for (size_t i = 0; i < sizeof(legacy) / sizeof(*legacy); ++i) {
+        const size_t from_length = strlen(legacy[i][0]);
+        const size_t to_length = strlen(legacy[i][1]);
+        if (length < from_length || strcmp(name + length - from_length, legacy[i][0]) != 0) {
+            continue;
+        }
+        const size_t prefix = length - from_length;
+        if (prefix > 160 || to_length > 80) {
+            continue;
+        }
+        char renamed[256];
+        memcpy(renamed, name, prefix);
+        memcpy(renamed + prefix, legacy[i][1], to_length + 1);
+        node = x3d_document_find_def(document, id, renamed);
+        if (node != NULL) {
+            return node;
+        }
+    }
+    return NULL;
+}
+
 sulfur_status x3d_internal_prepare_routes(struct composition *composition, const struct inline_instance *scope)
 {
     sulfur_x3d *root = composition->root;
@@ -680,8 +717,8 @@ sulfur_status x3d_internal_prepare_routes(struct composition *composition, const
         const char *reason = "ROUTE requires four non-empty endpoint attributes";
         bool deferred = false, unsupported_route = false;
         const uint32_t name_scope = x3d_document_name_scope(scope->document,i);
-        const sulfur_x3d_node *from = x3d_document_find_def(scope->document,i,route->info.from_node);
-        const sulfur_x3d_node *to = x3d_document_find_def(scope->document,i,route->info.to_node);
+        const sulfur_x3d_node *from = route_def(scope->document,i,route->info.from_node);
+        const sulfur_x3d_node *to = route_def(scope->document,i,route->info.to_node);
         if (from == NULL) route->from_import = x3d_internal_find_name(root,scope->scope,name_scope,route->info.from_node,true);
         if (to == NULL) route->to_import = x3d_internal_find_name(root,scope->scope,name_scope,route->info.to_node,true);
         if (bad_field == NULL && (route->from_import != UINT32_MAX || route->to_import != UINT32_MAX)) {

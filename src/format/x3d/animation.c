@@ -82,6 +82,40 @@ static uint64_t x3d_key_bytes(const struct x3d_interpolator_type *type, const su
         ((uint64_t)values->value_count + values->velocity_count)) + sizeof(float)*type->components*outputs;
 }
 
+static sulfur_status x3d_repair_rotation_axes(const struct conversion *conversion, const struct x3d_interpolator_type *type,
+    const sulfur_x3d_interpolator_values *values, double **out)
+{
+    *out = NULL;
+    const sulfur_x3d_config *config = conversion->composition->config;
+    if (type->output != SULFUR_X3D_SFROTATION || type->components != 4 || values->values == NULL ||
+        values->value_count == 0 || config == NULL ||
+        (!config->recover_malformed_assets && !config->skip_invalid_interpolators)) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    bool repair = false;
+    for (uint32_t i = 0; i < values->value_count; ++i) {
+        const double *rotation = values->values + (size_t)i * 4;
+        const sulfur_vec3d axis = {rotation[0], rotation[1], rotation[2]};
+        if (rotation[3] != 0 && sulfur_vec3d_length(axis) <= 1e-12) repair = true;
+    }
+    if (!repair) return SULFUR_STATUS_SUCCESS;
+    double *copy = malloc((size_t)values->value_count * 4 * sizeof(*copy));
+    if (copy == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    memcpy(copy, values->values, (size_t)values->value_count * 4 * sizeof(*copy));
+    for (uint32_t i = 0; i < values->value_count; ++i) {
+        double *rotation = copy + (size_t)i * 4;
+        const sulfur_vec3d axis = {rotation[0], rotation[1], rotation[2]};
+        if (rotation[3] != 0 && sulfur_vec3d_length(axis) <= 1e-12) {
+            rotation[0] = 0;
+            rotation[1] = 0;
+            rotation[2] = 1;
+            rotation[3] = 0;
+        }
+    }
+    *out = copy;
+    return SULFUR_STATUS_SUCCESS;
+}
+
 static sulfur_status x3d_interpolator_keys(const struct x3d_interpolator *interpolator,
     const sulfur_x3d_interpolator_values *values, sulfur_animation_interpolator **sampler)
 {
@@ -189,11 +223,15 @@ static sulfur_status x3d_load_interpolator(struct conversion *conversion, const 
         const sulfur_x3d_field *velocity = sulfur_x3d_find_field(document, node->id, "keyVelocity");
         const sulfur_x3d_field *closed = sulfur_x3d_find_field(document, node->id, "closed");
         const sulfur_x3d_field *normalize = sulfur_x3d_find_field(document, node->id, "normalizeVelocity");
-        const sulfur_x3d_interpolator_values fields = {
+        sulfur_x3d_interpolator_values fields = {
             .keys = key != NULL ? key->value.numbers : NULL, .key_count = key != NULL ? key->count : 0,
             .values = value != NULL ? value->value.numbers : NULL, .value_count = value != NULL ? value->count : 0,
             .velocities = velocity != NULL ? velocity->value.numbers : NULL, .velocity_count = velocity != NULL ? velocity->count : 0,
             .closed = closed != NULL && closed->value.boolean, .normalize_velocity = normalize != NULL && normalize->value.boolean};
+        double *repaired_rotations = NULL;
+        status = x3d_repair_rotation_axes(conversion, type, &fields, &repaired_rotations);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        if (repaired_rotations != NULL) fields.values = repaired_rotations;
         const size_t key_components = fields.key_count;
         const size_t value_components = (size_t)fields.value_count*type->components;
         const size_t velocity_components = (size_t)fields.velocity_count*type->components;
@@ -203,7 +241,10 @@ static sulfur_status x3d_load_interpolator(struct conversion *conversion, const 
             status = x3d_interpolator_keys(interpolator, &fields, &interpolator->keys);
             if (status == SULFUR_STATUS_SUCCESS && components != 0) {
                 double *retained = malloc(components*sizeof(*retained));
-                if (retained == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+                if (retained == NULL) {
+                    free(repaired_rotations);
+                    return SULFUR_STATUS_ALLOCATION_FAILED;
+                }
                 interpolator->authored_values = retained;
                 interpolator->authored = fields;
                 if (key_components != 0) memcpy(retained,fields.keys,key_components*sizeof(*retained));
@@ -216,6 +257,7 @@ static sulfur_status x3d_load_interpolator(struct conversion *conversion, const 
             }
         }
         if (status == SULFUR_STATUS_INVALID_ARGUMENT) {
+            free(repaired_rotations);
             return x3d_internal_invalid_field(conversion, node, "keyValue", "Invalid interpolator keys or values");
         }
         if (fields.key_count != 0) {
@@ -223,6 +265,7 @@ static sulfur_status x3d_load_interpolator(struct conversion *conversion, const 
             interpolator->info.lower.x = fields.keys[0];
             interpolator->info.upper.x = fields.keys[fields.key_count-1];
         }
+        free(repaired_rotations);
     }
     if (status == SULFUR_STATUS_INVALID_RANGE ||
         bytes > X3D_INTERPOLATOR_BYTES - conversion->composition->interpolator_bytes - model->interpolator_bytes) {

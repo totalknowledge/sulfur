@@ -181,6 +181,19 @@ sulfur_status sulfur_graphics_context_create(sulfur_graphics_context **context)
     return SULFUR_STATUS_SUCCESS;
 }
 
+void graphics_mesh_clear_image_requirements(sulfur_graphics_context *context)
+{
+    if (context == NULL) {
+        return;
+    }
+    free(context->mesh_image_requirements);
+    context->mesh_image_requirements = NULL;
+    context->mesh_image_requirement_images = NULL;
+    context->mesh_image_requirement_materials = NULL;
+    context->mesh_image_requirement_image_count = 0U;
+    context->mesh_image_requirement_material_count = 0U;
+}
+
 sulfur_status sulfur_graphics_context_destroy(sulfur_graphics_context *context)
 {
     if (context == NULL) {
@@ -230,8 +243,10 @@ sulfur_status sulfur_graphics_context_destroy(sulfur_graphics_context *context)
             return status;
         }
     }
+    sulfur_graphics_font_release(&context->symbol_font);
     sulfur_graphics_font_release(&context->font);
     sulfur_device_destroy(context->device_context);
+    graphics_mesh_clear_image_requirements(context);
     free(context);
     return SULFUR_STATUS_SUCCESS;
 }
@@ -8785,6 +8800,20 @@ sulfur_status sulfur_graphics_shadow_views(const sulfur_graphics_light *light,
     return SULFUR_STATUS_SUCCESS;
 }
 
+static uint32_t graphics_material_map_binding(uint32_t map)
+{
+    if (map >= SULFUR_GRAPHICS_BASE_MATERIAL_MAP_COUNT) {
+        const uint32_t layer = map - SULFUR_GRAPHICS_BASE_MATERIAL_MAP_COUNT;
+        if (layer == SULFUR_PBR_DIFFUSE_TRANSMISSION) {
+            return 28U;
+        }
+        if (layer == SULFUR_PBR_DIFFUSE_TRANSMISSION_COLOR) {
+            return 29U;
+        }
+    }
+    return map + 1U + (map >= SULFUR_GRAPHICS_BASE_MATERIAL_MAP_COUNT);
+}
+
 static bool graphics_material_binding_used(enum graphics_material_layout layout, uint32_t map)
 {
     if (map < SULFUR_GRAPHICS_BASE_MATERIAL_MAP_COUNT) {
@@ -8860,7 +8889,9 @@ static sulfur_status graphics_draw_material_range(sulfur_graphics_target *target
         if (reflection_only) default_environment.diffuse_intensity = 0.f;
         environment_settings = &default_environment;
     }
-    const size_t camera_offset = (pbr != NULL ? 28U : 15U) + 9U * light_count;
+    /* 15 base values, plus 5 PBR map transforms and 11 layer vectors. draw.frag header_size must match. */
+    const size_t material_header = pbr != NULL ? 31U : 15U;
+    const size_t camera_offset = material_header + 9U * light_count;
     const size_t settings_offset = shadows != NULL ? camera_offset + 1U + 6U * shadows->shadow_view_count : 0U;
     const size_t environment_offset = environment != NULL ?
         (shadows != NULL ? settings_offset + 2U * light_count : camera_offset) : 0U;
@@ -9102,10 +9133,17 @@ static sulfur_status graphics_draw_material_range(sulfur_graphics_target *target
             {{(float)pbr->transmission_channel, (float)pbr->thickness_channel,
                 (float)pbr->iridescence_channel, (float)pbr->iridescence_thickness_channel}},
             {{0.f, normal_scale}},
+            {{optics->diffuse_transmission, optics->diffuse_transmission_color.x,
+                optics->diffuse_transmission_color.y, optics->diffuse_transmission_color.z}},
+            {{optics->scatter_strength, optics->scatter_color.x, optics->scatter_color.y, optics->scatter_color.z}},
+            {{optics->scatter_anisotropy, 0.f, 0.f, 0.f}},
         };
         for (size_t i = 0U; i < sizeof(layer_values) / sizeof(*layer_values) && status == SULFUR_STATUS_SUCCESS; ++i) {
             status = graphics_add_aux(target, layer_values[i], SULFUR_AUX_TAG_PLAIN);
         }
+    }
+    if (status == SULFUR_STATUS_SUCCESS && target->aux_count - aux_start != material_header) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     if (lit) {
         for (size_t i = 0U; i < light_count && status == SULFUR_STATUS_SUCCESS; ++i) {
@@ -11546,7 +11584,7 @@ static sulfur_status graphics_prepare_materials(sulfur_graphics_target *target,
         for (uint32_t j = 0U; j < map_count; ++j) {
             if (graphics_material_binding_used(layout, j)) {
                 bindings[binding_count++] = (VkDescriptorSetLayoutBinding){
-                    .binding = j + 1U + (j >= SULFUR_GRAPHICS_BASE_MATERIAL_MAP_COUNT),
+                    .binding = graphics_material_map_binding(j),
                     .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
                     .descriptorCount = 1U, .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
                 };
@@ -11671,7 +11709,7 @@ static sulfur_status graphics_prepare_materials(sulfur_graphics_target *target,
             }
             writes[write_count++] = (VkWriteDescriptorSet){
                 .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = draw->material_set,
-                .dstBinding = j + 1U + layer, .descriptorCount = 1U,
+                .dstBinding = graphics_material_map_binding(j), .descriptorCount = 1U,
                 .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &images[j],
             };
         }

@@ -279,7 +279,8 @@ static bool valid_magnification(float value)
     return isfinite(value) && value != 0.f && fabsf(value) <= FLT_MAX * .5f;
 }
 
-static_assert(SULFUR_ANIMATION_TEXTURE_IRIDESCENCE_THICKNESS - SULFUR_ANIMATION_TEXTURE_PBR_SPECULAR_STRENGTH + 1 ==
+static_assert(SULFUR_ANIMATION_TEXTURE_DIFFUSE_TRANSMISSION_COLOR -
+        SULFUR_ANIMATION_TEXTURE_PBR_SPECULAR_STRENGTH + 1 ==
     SULFUR_PBR_LAYER_MAP_COUNT, "PBR layer texture binding enum must match sulfur_pbr_layer_map");
 static_assert(SULFUR_ANIMATION_TEXTURE_REFLECTION_CUBE_BACK - SULFUR_ANIMATION_TEXTURE_REFLECTION_SPHERE + 1 ==
     SULFUR_MESH_REFLECTION_COUNT, "Reflection texture binding enum must match sulfur_mesh_reflection_type");
@@ -383,6 +384,8 @@ static sulfur_status resolve_material_maps(sulfur_mesh_material *material, sulfu
     case SULFUR_ANIMATION_TEXTURE_THICKNESS:
     case SULFUR_ANIMATION_TEXTURE_IRIDESCENCE:
     case SULFUR_ANIMATION_TEXTURE_IRIDESCENCE_THICKNESS:
+    case SULFUR_ANIMATION_TEXTURE_DIFFUSE_TRANSMISSION:
+    case SULFUR_ANIMATION_TEXTURE_DIFFUSE_TRANSMISSION_COLOR:
         if (!pbr) return SULFUR_STATUS_INVALID_ARGUMENT;
         *primary = &material->pbr.layer_maps[binding - SULFUR_ANIMATION_TEXTURE_PBR_SPECULAR_STRENGTH];
         return SULFUR_STATUS_SUCCESS;
@@ -840,6 +843,7 @@ sulfur_status sulfur_animation_bind_with_diagnostic(const sulfur_scene_asset *so
     for (uint32_t i = 0U; i < clip->track_count; ++i) {
         const sulfur_animation_track *track = &clip->tracks[i];
         if (track->target == SULFUR_ANIMATION_SCALAR) continue;
+        if (track->target == SULFUR_ANIMATION_VISIBILITY && track->scope != SULFUR_ANIMATION_OCCURRENCE) continue;
         if (track->target == SULFUR_ANIMATION_APPEARANCE || track->target == SULFUR_ANIMATION_TEXTURE_TRANSFORM) {
             if (track->appearance_target != SULFUR_ANIMATION_OCCURRENCE_LIGHT &&
                 track->appearance_target != SULFUR_ANIMATION_OCCURRENCE_MATERIAL &&
@@ -1063,7 +1067,7 @@ static sulfur_status evaluate_sample(sulfur_scene_instance *instance, const stru
     for (uint32_t i = 0U; i < clip->track_count; ++i) {
         const sulfur_animation_track *track = &clip->tracks[i];
         if (track->target == SULFUR_ANIMATION_SCALAR || track->target == SULFUR_ANIMATION_APPEARANCE ||
-            track->target == SULFUR_ANIMATION_TEXTURE_TRANSFORM) continue;
+            track->target == SULFUR_ANIMATION_TEXTURE_TRANSFORM || track->target == SULFUR_ANIMATION_VISIBILITY) continue;
         if (track->scope != SULFUR_ANIMATION_DEFINITION && track->scope != SULFUR_ANIMATION_OCCURRENCE) {
             return SULFUR_STATUS_INVALID_ARGUMENT;
         }
@@ -1251,6 +1255,22 @@ static sulfur_status read_authored_property(const sulfur_scene_instance *instanc
 {
     const sulfur_scene_asset *asset = sulfur_scene_instance_get_asset(instance);
     *out = (sulfur_vec4f){0};
+    if (edit->kind == SULFUR_ANIMATION_VISIBILITY) {
+        bool visible = false;
+        sulfur_status status;
+        if (edit->target == SULFUR_ANIMATION_OCCURRENCE_LIGHT) {
+            sulfur_scene_occurrence_state state = {0};
+            status = sulfur_scene_instance_get_occurrence_state(instance, edit->index, &state);
+            visible = state.visible;
+        } else {
+            sulfur_scene_definition_state state = {0};
+            status = sulfur_scene_instance_get_definition_state(instance, edit->index, &state);
+            visible = state.visible;
+        }
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        *out = (sulfur_vec4f){visible ? 1.f : 0.f, 0.f, 0.f, 0.f};
+        return SULFUR_STATUS_SUCCESS;
+    }
     if (edit->target == SULFUR_ANIMATION_SHARED_CAMERA || edit->target == SULFUR_ANIMATION_OCCURRENCE_CAMERA) {
         uint32_t camera_id = edit->index;
         if (edit->target == SULFUR_ANIMATION_OCCURRENCE_CAMERA &&
@@ -1403,6 +1423,43 @@ static sulfur_status collect_property_edits(struct animation_workspace *workspac
     const sulfur_animation_clip *clip = sample->clip;
     for (uint32_t i = 0U; i < clip->track_count; ++i) {
         const sulfur_animation_track *track = &clip->tracks[i];
+        if (track->target == SULFUR_ANIMATION_VISIBILITY) {
+            if (track->scope != SULFUR_ANIMATION_DEFINITION && track->scope != SULFUR_ANIMATION_OCCURRENCE) {
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            }
+            const bool occurrence = track->scope == SULFUR_ANIMATION_OCCURRENCE;
+            uint32_t index = track->index;
+            const uint32_t *mapping = occurrence ? sample->node_mapping : sample->definition_mapping;
+            const uint32_t mapping_count = occurrence ? sample->mapping_count : sample->definition_mapping_count;
+            if (mapping != NULL) {
+                if (index >= mapping_count) return SULFUR_STATUS_INVALID_ARGUMENT;
+                index = mapping[index];
+            }
+            sulfur_vec4f value;
+            sulfur_status status = sulfur_animation_track_sample(track, sample->time, &value);
+            if (status != SULFUR_STATUS_SUCCESS) return status;
+            const struct animation_property_edit key = {
+                .kind = SULFUR_ANIMATION_VISIBILITY,
+                .target = occurrence ? SULFUR_ANIMATION_OCCURRENCE_LIGHT : SULFUR_ANIMATION_SHARED_LIGHT,
+                .index = index,
+            };
+            struct animation_property_edit *edit;
+            status = find_or_add_property_edit(workspace, &key, &edit);
+            if (status != SULFUR_STATUS_SUCCESS) return status;
+            if (layered) {
+                const float fraction = (float)(weight / (edit->weight + weight));
+                edit->weight += weight;
+                edit->first = edit->has_first ? mix4(edit->first, value, fraction) : value;
+                edit->has_first = true;
+            } else if (second_slot) {
+                edit->second = value;
+                edit->has_second = true;
+            } else {
+                edit->first = value;
+                edit->has_first = true;
+            }
+            continue;
+        }
         if (track->target != SULFUR_ANIMATION_APPEARANCE && track->target != SULFUR_ANIMATION_TEXTURE_TRANSFORM) {
             continue;
         }
@@ -1453,6 +1510,17 @@ static sulfur_status commit_property_edits(sulfur_scene_instance *instance, stru
                 edit->first = edit->has_first ? mix4(edit->first, authored, blend) : mix4(authored, edit->second, blend);
             }
         }
+    }
+    for (size_t i = 0U; i < workspace->property_count; ++i) {
+        struct animation_property_edit *edit = &workspace->property_edits[i];
+        if (edit->kind != SULFUR_ANIMATION_VISIBILITY || edit->committed) continue;
+        edit->committed = true;
+        if (!isfinite(edit->first.x)) return SULFUR_STATUS_INVALID_ARGUMENT;
+        const bool visible = edit->first.x >= 0.5f;
+        const sulfur_status status = edit->target == SULFUR_ANIMATION_OCCURRENCE_LIGHT ?
+            sulfur_scene_instance_set_visible(instance, edit->index, visible) :
+            sulfur_scene_instance_set_definition_visible(instance, edit->index, visible);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
     }
     for (size_t i = 0U; i < workspace->property_count; ++i) {
         struct animation_property_edit *group = &workspace->property_edits[i];

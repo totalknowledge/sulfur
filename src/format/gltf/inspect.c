@@ -50,7 +50,12 @@ void gltf_inspect(sulfur_gltf_document *document, sulfur_gltf_format format)
                 strcmp(extension, "KHR_materials_iridescence") == 0 ||
                 strcmp(extension, "KHR_materials_dispersion") == 0 ||
                 strcmp(extension, "KHR_materials_variants") == 0 ||
-                strcmp(extension, "KHR_animation_pointer") == 0) {
+                strcmp(extension, "KHR_animation_pointer") == 0 ||
+                strcmp(extension, "KHR_materials_pbrSpecularGlossiness") == 0 ||
+                strcmp(extension, "KHR_node_visibility") == 0 ||
+                strcmp(extension, "KHR_materials_diffuse_transmission") == 0 ||
+                strcmp(extension, "KHR_materials_scatter") == 0 ||
+                strcmp(extension, "KHR_xmp_json_ld") == 0) {
                 continue;
             }
             gltf_failure(&document->warning, SULFUR_GLTF_DIAGNOSTIC_EXTENSION, i,

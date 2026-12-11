@@ -174,9 +174,41 @@ static const sulfur_x3d_node *script_reference(const sulfur_x3d_document *docume
         target : NULL;
 }
 
+static bool script_direct_output(const sulfur_x3d_document *document,const sulfur_x3d_node *source)
+{
+    const sulfur_x3d_field *direct = sulfur_x3d_find_field(document,source->id,"directOutput");
+    return direct != NULL && direct->value.boolean;
+}
+
+static bool script_readable_node(enum x3d_route_node_kind kind,const struct x3d_binding *binding)
+{
+    if (kind == ROUTE_COORDINATE || kind == ROUTE_NORMAL) return true;
+    if (kind == ROUTE_INTERPOLATOR) return binding->interpolator != NULL;
+    return binding->published.definition != UINT32_MAX &&
+        (kind == ROUTE_TRANSFORM || kind == ROUTE_GROUP || kind == ROUTE_SWITCH);
+}
+
+static sulfur_status prepare_script_node(struct conversion *conversion,const struct inline_instance *scope,
+    const sulfur_x3d_node *target)
+{
+    const struct x3d_binding *binding = &scope->model->bindings[target->id];
+    const enum x3d_route_node_kind kind = x3d_internal_route_node_kind(target);
+    if (!script_readable_node(kind,binding)) return SULFUR_STATUS_SUCCESS;
+    size_t count;
+    const sulfur_x3d_field_definition *fields = sulfur_x3d_get_field_definitions(target->type,&count);
+    uint32_t ready;
+    sulfur_status status = x3d_internal_prepare_route_field(conversion,scope,target,kind,NULL,&ready);
+    for (size_t i = 0; i < count && status == SULFUR_STATUS_SUCCESS; ++i) {
+        if (x3d_internal_route_field_supported(kind,&fields[i]) && fields[i].access != SULFUR_X3D_INITIALIZE_ONLY)
+            status = x3d_internal_prepare_route_field(conversion,scope,target,kind,&fields[i],&ready);
+    }
+    return status;
+}
+
 sulfur_status x3d_internal_prepare_script_references(struct conversion *conversion,const struct inline_instance *scope,
     const sulfur_x3d_node *source)
 {
+    const bool direct = script_direct_output(scope->document,source);
     for (const sulfur_x3d_node *field = sulfur_x3d_get_node(scope->document,source->first_child); field != NULL;
         field = sulfur_x3d_get_node(scope->document,field->next_sibling)) {
         if (strcmp(field->type,"field") != 0) continue;
@@ -184,18 +216,14 @@ sulfur_status x3d_internal_prepare_script_references(struct conversion *conversi
             child = sulfur_x3d_get_node(scope->document,child->next_sibling)) {
             const sulfur_x3d_node *target = script_reference(scope->document,source,child);
             if (target == NULL) continue;
-            const struct x3d_binding *binding = &scope->model->bindings[target->id];
-            const enum x3d_route_node_kind kind = x3d_internal_route_node_kind(target);
-            if (kind == ROUTE_INTERPOLATOR ? binding->interpolator == NULL :
-                binding->published.definition == UINT32_MAX ||
-                (kind != ROUTE_TRANSFORM && kind != ROUTE_GROUP && kind != ROUTE_SWITCH)) continue;
-            size_t count;
-            const sulfur_x3d_field_definition *fields = sulfur_x3d_get_field_definitions(target->type,&count);
-            uint32_t ready;
-            sulfur_status status = x3d_internal_prepare_route_field(conversion,scope,target,kind,NULL,&ready);
-            for (size_t i = 0; i < count && status == SULFUR_STATUS_SUCCESS; ++i) {
-                if (x3d_internal_route_field_supported(kind,&fields[i]) && fields[i].access != SULFUR_X3D_INITIALIZE_ONLY)
-                    status = x3d_internal_prepare_route_field(conversion,scope,target,kind,&fields[i],&ready);
+            sulfur_status status = prepare_script_node(conversion,scope,target);
+            if (status == SULFUR_STATUS_SUCCESS && direct) {
+                for (const sulfur_x3d_node *nested = sulfur_x3d_get_node(scope->document,target->first_child);
+                    nested != NULL && status == SULFUR_STATUS_SUCCESS;
+                    nested = sulfur_x3d_get_node(scope->document,nested->next_sibling)) {
+                    const sulfur_x3d_node *inner = script_reference(scope->document,source,nested);
+                    if (inner != NULL) status = prepare_script_node(conversion,scope,inner);
+                }
             }
             if (status != SULFUR_STATUS_SUCCESS) return status;
         }
@@ -634,6 +662,14 @@ static sulfur_status script_read_field(sulfur_x3d_runtime *runtime,uint32_t inde
     sulfur_embed_value *value)
 {
     const struct x3d_route_node *node = &runtime->model->route_nodes[index];
+    if (node->kind == ROUTE_COORDINATE || node->kind == ROUTE_NORMAL) {
+        const char *field_name = node->kind == ROUTE_COORDINATE ? "point" : "vector";
+        if (strcmp(name,field_name) != 0) return SULFUR_STATUS_UNSUPPORTED;
+        const sulfur_x3d_field *authored = sulfur_x3d_find_field(node->document,node->document_node,field_name);
+        const unsigned tuple = authored != NULL && authored->tuple_size != 0 ? authored->tuple_size : 3;
+        const size_t count = authored != NULL ? authored->count*tuple : 0;
+        return script_numbers(authored != NULL ? authored->value.numbers : NULL,count,tuple,true,false,false,value);
+    }
     if (node->interpolator == UINT32_MAX) return script_read_transform(runtime,index,name,value);
     const struct x3d_interpolator *source = runtime->model->interpolators[node->interpolator];
     if ((source->info.output_field != NULL && strcmp(name,source->info.output_field) == 0) ||
@@ -953,6 +989,45 @@ static sulfur_status script_math(const sulfur_embed_value *args,size_t count,sul
     return script_numbers((double[]){value.x,value.y,value.z,angle},4,4,false,false,false,result);
 }
 
+static uint32_t script_reference_slot(const struct x3d_script_access *access,uint32_t scope,uint32_t document_node)
+{
+    for (size_t i = 0; i < access->count; ++i) {
+        const struct x3d_route_node *candidate = &access->runtime->model->route_nodes[access->references[i]];
+        if (candidate->scope == scope && candidate->document_node == document_node) return (uint32_t)i;
+    }
+    return UINT32_MAX;
+}
+
+static sulfur_status script_read_nodes(const struct x3d_script_access *access,uint32_t index,const char *name,
+    bool multiple,sulfur_embed_value *value)
+{
+    const struct x3d_route_node *node = &access->runtime->model->route_nodes[index];
+    const sulfur_x3d_node *source = sulfur_x3d_get_node(node->document,node->document_node);
+    sulfur_embed_value tokens[X3D_SCRIPT_REFERENCES];
+    size_t count = 0;
+    bool present = false;
+    for (const sulfur_x3d_node *child = source != NULL ? sulfur_x3d_get_node(node->document,source->first_child) : NULL;
+        child != NULL; child = sulfur_x3d_get_node(node->document,child->next_sibling)) {
+        if (child->container_field == NULL || strcmp(child->container_field,name) != 0) continue;
+        const sulfur_x3d_node *target = script_reference(node->document,source,child);
+        if (target == NULL) continue;
+        present = true;
+        const uint32_t slot = script_reference_slot(access,node->scope,target->id);
+        if (slot == UINT32_MAX) continue;
+        tokens[count++] = access->reference_tokens[slot];
+        if (!multiple) break;
+    }
+    if (count == 0) {
+        if (present) return SULFUR_STATUS_UNSUPPORTED;
+        if (multiple) *value = (sulfur_embed_value){.kind = SULFUR_EMBED_ARRAY};
+        else *value = (sulfur_embed_value){.kind = SULFUR_EMBED_NULL};
+        return SULFUR_STATUS_SUCCESS;
+    }
+    if (!multiple) return sulfur_embed_value_retain(&tokens[0],value);
+    const sulfur_embed_value array = {.kind = SULFUR_EMBED_ARRAY,.as.array = {tokens,count}};
+    return sulfur_embed_value_retain(&array,value);
+}
+
 static sulfur_status script_access_call(sulfur_embed_context *context,void *object,const sulfur_embed_value *arguments,
     size_t count,sulfur_embed_value *result,sulfur_embed_diagnostic *diagnostic,void *user)
 {
@@ -1125,7 +1200,9 @@ static sulfur_status script_access_call(sulfur_embed_context *context,void *obje
         const sulfur_x3d_field_definition *field = sulfur_x3d_find_field_definition(node->node_type,name,node->major);
         if (field == NULL || field->access == SULFUR_X3D_INPUT_ONLY) return SULFUR_STATUS_UNSUPPORTED;
         sulfur_embed_value values[] = {embed_string(x3d_field_type_name(field->type)),{0}};
-        sulfur_status status = script_read_field(runtime,index,name,&values[1]);
+        sulfur_status status = field->type == SULFUR_X3D_SFNODE || field->type == SULFUR_X3D_MFNODE ?
+            script_read_nodes(access,index,name,field->type == SULFUR_X3D_MFNODE,&values[1]) :
+            script_read_field(runtime,index,name,&values[1]);
         if (status == SULFUR_STATUS_SUCCESS)
             status = sulfur_embed_value_retain(&(sulfur_embed_value){
                 .kind = SULFUR_EMBED_ARRAY,.as.array = {values,2}},result);
@@ -1175,6 +1252,14 @@ static sulfur_status start_script(sulfur_x3d_runtime *runtime,uint32_t index,dou
         policy.session.request_wall_ns = local.request_timeout_ns;
         policy.session.startup_wall_ns = local.request_timeout_ns;
     }
+    if (host == NULL) {
+        if (local.value_limits.max_nodes != 0) policy.limits.values.max_nodes = local.value_limits.max_nodes;
+        if (local.value_limits.max_depth != 0) policy.limits.values.max_depth = local.value_limits.max_depth;
+        if (local.value_limits.max_encoded_bytes != 0)
+            policy.limits.values.max_encoded_bytes = local.value_limits.max_encoded_bytes;
+        if (local.value_limits.max_decoded_bytes != 0)
+            policy.limits.values.max_decoded_bytes = local.value_limits.max_decoded_bytes;
+    }
     sulfur_execution_grant grants[1+X3D_SCRIPT_REFERENCES+X3D_SCRIPT_CREATED];
     size_t grant_count = 0;
     const bool allow_broker = host == NULL ||
@@ -1209,6 +1294,43 @@ static sulfur_status start_script(sulfur_x3d_runtime *runtime,uint32_t index,dou
                     break;
                 }
                 if (field->type == SULFUR_X3D_SFNODE) break;
+            }
+        }
+        if (access->direct) {
+            const size_t authored = access->count;
+            for (size_t r = 0; r < authored && access->count < X3D_SCRIPT_REFERENCES; ++r) {
+                const struct x3d_route_node *parent = &runtime->model->route_nodes[access->references[r]];
+                if (parent->document != document) continue;
+                const sulfur_x3d_node *parent_node = sulfur_x3d_get_node(document,parent->document_node);
+                for (const sulfur_x3d_node *child = sulfur_x3d_get_node(document,
+                        parent_node != NULL ? parent_node->first_child : UINT32_MAX);
+                    child != NULL && access->count < X3D_SCRIPT_REFERENCES;
+                    child = sulfur_x3d_get_node(document,child->next_sibling)) {
+                    if (child->container_field == NULL) continue;
+                    const sulfur_x3d_field_definition *container = sulfur_x3d_find_field_definition(
+                        parent->node_type,child->container_field,parent->major);
+                    if (container == NULL || container->access == SULFUR_X3D_INPUT_ONLY ||
+                        (container->type != SULFUR_X3D_SFNODE && container->type != SULFUR_X3D_MFNODE)) continue;
+                    const sulfur_x3d_node *target = script_reference(document,source,child);
+                    if (target == NULL) continue;
+                    for (uint32_t n = 0; n < runtime->model->node_count && access->count < X3D_SCRIPT_REFERENCES; ++n) {
+                        const struct x3d_route_node *candidate = &runtime->model->route_nodes[n];
+                        if (candidate->scope != parent->scope || candidate->document_node != target->id) continue;
+                        if (candidate->kind != ROUTE_COORDINATE && candidate->kind != ROUTE_NORMAL &&
+                            candidate->definition == UINT32_MAX && candidate->interpolator == UINT32_MAX) break;
+                        const uint64_t id = ((uint64_t)(candidate->scope+runtime->scope_base)<<32U) |
+                            (candidate->source+1U);
+                        if (host != NULL && !sulfur_execution_policy_allows(host,SULFUR_EXECUTION_SCENE,NULL,id)) break;
+                        size_t slot = 0;
+                        while (slot < access->count && access->references[slot] != n) ++slot;
+                        if (slot == access->count) {
+                            access->references[access->count++] = n;
+                            grants[grant_count++] = (sulfur_execution_grant){
+                                .access = SULFUR_EXECUTION_SCENE,.identity = slot+1};
+                        }
+                        break;
+                    }
+                }
             }
         }
         if (access->direct && local.allow_hierarchy && (host == NULL ||

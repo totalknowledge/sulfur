@@ -575,6 +575,66 @@ static void note_resolved_resource(const sulfur_asset_resource *resource, sulfur
 
 static sulfur_cache_entry *find_shared_source(sulfur_asset_cache *cache, const asset_record *record);
 
+static bool image_filename(const char *name)
+{
+    const char *end = strpbrk(name, "?#");
+    const size_t length = end != NULL ? (size_t)(end - name) : strlen(name);
+    const char *dot = NULL;
+    for (size_t i = 0; i < length; ++i) {
+        if (name[i] == '.') {
+            dot = name + i;
+        }
+    }
+    if (dot == NULL) {
+        return false;
+    }
+    const size_t extension = length - (size_t)(dot - name);
+    return (extension == 4 && (strncasecmp(dot, ".jpg", 4) == 0 || strncasecmp(dot, ".png", 4) == 0 ||
+            strncasecmp(dot, ".gif", 4) == 0)) ||
+        (extension == 5 && (strncasecmp(dot, ".jpeg", 5) == 0 || strncasecmp(dot, ".webp", 5) == 0));
+}
+
+/* Archive textures often lowercase the first letter and an internal "Fish" boundary. */
+static bool image_case_candidate(const char *url, char *out, size_t capacity)
+{
+    const char *query = strpbrk(url, "?#");
+    const size_t path_length = query != NULL ? (size_t)(query - url) : strlen(url);
+    size_t name_at = 0;
+    for (size_t i = 0; i < path_length; ++i) {
+        if (url[i] == '/') {
+            name_at = i + 1;
+        }
+    }
+    if (name_at >= path_length || !image_filename(url + name_at) || path_length >= capacity) {
+        return false;
+    }
+    memcpy(out, url, path_length);
+    out[path_length] = '\0';
+    char *name = out + name_at;
+    if (islower((unsigned char)name[0])) {
+        name[0] = (char)toupper((unsigned char)name[0]);
+    }
+    static const char fish[] = "Fish";
+    for (char *cursor = name; *cursor != '\0'; ) {
+        if (strncasecmp(cursor, fish, sizeof(fish) - 1) != 0) {
+            ++cursor;
+            continue;
+        }
+        if (memcmp(cursor, fish, sizeof(fish) - 1) != 0) {
+            memcpy(cursor, fish, sizeof(fish) - 1);
+        }
+        cursor += sizeof(fish) - 1;
+    }
+    if (query != NULL) {
+        const size_t rest = strlen(query);
+        if (path_length + rest >= capacity) {
+            return false;
+        }
+        memcpy(out + path_length, query, rest + 1);
+    }
+    return strcmp(out, url) != 0;
+}
+
 static sulfur_status read_http(const char *url, size_t limit, const asset_deadline *deadline,
     const sulfur_http_config *requested, asset_record *record, sulfur_asset_location *failure)
 {
@@ -665,7 +725,30 @@ static sulfur_status read_record(asset_record *record, const char *source, size_
     }
     const char *url = record->resolved;
     if (strncasecmp(url, "http:", 5) == 0 || strncasecmp(url, "https:", 6) == 0) {
-        return read_http(url, limit, deadline, http, record, failure);
+        sulfur_status status = read_http(url, limit, deadline, http, record, failure);
+        if (status == SULFUR_STATUS_TRANSFER_FAILED &&
+            (record->missing_status == 404 || record->missing_status == 410)) {
+            char candidate[2048];
+            if (image_case_candidate(url, candidate, sizeof(candidate))) {
+                asset_record alternate = {0};
+                sulfur_asset_location ignored = {0};
+                const sulfur_status retried = read_http(candidate, limit, deadline, http, &alternate, &ignored);
+                if (retried == SULFUR_STATUS_SUCCESS && alternate.missing_status == 0 &&
+                    alternate.resource.data != NULL) {
+                    free(record->effective);
+                    record->effective = alternate.effective;
+                    record->resource = alternate.resource;
+                    record->prevent_reuse = alternate.prevent_reuse;
+                    record->missing_status = 0;
+                    failure->failure_reason[0] = '\0';
+                    failure->failure_url[0] = '\0';
+                    return SULFUR_STATUS_SUCCESS;
+                }
+                free(alternate.effective);
+                sulfur_asset_resource_release(&alternate.resource);
+            }
+        }
+        return status;
     }
     const size_t length = scheme_length(url);
     pthread_mutex_lock(&provider_mutex);

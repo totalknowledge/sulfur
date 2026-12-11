@@ -43,6 +43,7 @@ uint16_t sulfur_font_advance(const sulfur_font *font, uint16_t glyph);
 uint32_t sulfur_font_next_codepoint(const char **cursor);
 sulfur_status sulfur_font_cached_outline(sulfur_font *font, uint16_t glyph,
     const struct sulfur_cached_glyph **cached);
+sulfur_status sulfur_font_load(const char *location, sulfur_font **out);
 sulfur_status sulfur_font_load_default(sulfur_font **font);
 
 #endif

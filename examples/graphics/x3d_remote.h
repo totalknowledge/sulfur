@@ -4,6 +4,9 @@
 #include <sulfur/format/scene_document.h>
 #include <sulfur/network.h>
 
+#define X3D_EXAMPLES_HTTP2 \
+    "https://sourceforge.net/p/x3d/code/HEAD/tree/www.web3d.org/x3d/content/examples/"
+
 typedef struct x3d_remote_scene {
     sulfur_http_config http;
     bool (*cancelled)(void *user);

@@ -1337,7 +1337,7 @@ static void test_optical_materials(void **state)
         assert_float_equal(optics->iridescence_thickness_max_nm, i ? 200.f : 400.f, 0.f);
         assert_float_equal(optics->dispersion, i ? 2.f : 0.f, 0.f);
         const sulfur_mesh_map *maps = material->pbr.layer_maps;
-        for (size_t j = SULFUR_PBR_TRANSMISSION; j < SULFUR_PBR_LAYER_MAP_COUNT; ++j) {
+        for (size_t j = SULFUR_PBR_TRANSMISSION; j < SULFUR_PBR_DIFFUSE_TRANSMISSION; ++j) {
             assert_int_equal(maps[j].enabled, i != 0);
             assert_true(sulfur_pbr_layer_map_uses_data(j));
         }
@@ -1463,6 +1463,8 @@ static void test_animation_pointers(void **state)
         {"/materials/0/emissiveTexture/extensions/KHR_texture_transform/rotation", "SCALAR", 1, {.4f, 0, 0, 0}, {1.2f, 0, 0, 0}},
         {"/materials/0/extensions/KHR_materials_clearcoat/clearcoatTexture/extensions/KHR_texture_transform/rotation", "SCALAR", 1, {.3f, 0, 0, 0}, {.7f, 0, 0, 0}},
         {"/materials/0/extensions/KHR_materials_iridescence/iridescenceThicknessTexture/extensions/KHR_texture_transform/offset", "VEC2", 2, {.5f, .25f, 0, 0}, {.9f, .75f, 0, 0}},
+        {"/materials/0/extensions/KHR_materials_diffuse_transmission/diffuseTransmissionTexture/extensions/KHR_texture_transform/offset", "VEC2", 2, {.1f, .2f, 0, 0}, {.4f, .6f, 0, 0}},
+        {"/materials/0/extensions/KHR_materials_diffuse_transmission/diffuseTransmissionColorTexture/extensions/KHR_texture_transform/scale", "VEC2", 2, {1.f, 1.f, 0, 0}, {2.f, 3.f, 0, 0}},
     };
     const size_t channel_count = sizeof(channels) / sizeof(channels[0]);
     uint8_t binary[4096] = {0};
@@ -1494,7 +1496,7 @@ static void test_animation_pointers(void **state)
         "\"KHR_materials_emissive_strength\",\"KHR_materials_ior\",\"KHR_materials_specular\","
         "\"KHR_materials_clearcoat\",\"KHR_materials_sheen\",\"KHR_materials_anisotropy\","
         "\"KHR_materials_transmission\",\"KHR_materials_volume\",\"KHR_materials_iridescence\","
-        "\"KHR_materials_dispersion\"],"
+        "\"KHR_materials_dispersion\",\"KHR_materials_diffuse_transmission\"],"
         "\"extensionsRequired\":[\"KHR_animation_pointer\",\"KHR_lights_punctual\",\"KHR_texture_transform\"],"
         "\"buffers\":[{\"uri\":\"data.bin\",\"byteLength\":%zu}],"
         "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":%zu}],"
@@ -1529,7 +1531,9 @@ static void test_animation_pointers(void **state)
         "\"KHR_materials_transmission\":{\"transmissionFactor\":0.1,\"transmissionTexture\":{\"index\":0}},"
         "\"KHR_materials_volume\":{\"thicknessFactor\":0.5,\"attenuationDistance\":2,\"thicknessTexture\":{\"index\":0}},"
         "\"KHR_materials_iridescence\":{\"iridescenceTexture\":{\"index\":0},\"iridescenceThicknessTexture\":{\"index\":0}},"
-        "\"KHR_materials_dispersion\":{\"dispersion\":0.1}}}],"
+        "\"KHR_materials_dispersion\":{\"dispersion\":0.1},"
+        "\"KHR_materials_diffuse_transmission\":{\"diffuseTransmissionFactor\":0.2,"
+        "\"diffuseTransmissionTexture\":{\"index\":0},\"diffuseTransmissionColorTexture\":{\"index\":0}}}}],"
         "\"cameras\":["
         "{\"type\":\"perspective\",\"perspective\":{\"yfov\":0.6,\"znear\":0.1,\"zfar\":1,\"aspectRatio\":1}},"
         "{\"type\":\"orthographic\",\"orthographic\":{\"xmag\":1,\"ymag\":2,\"znear\":0,\"zfar\":5}}],"
@@ -1656,6 +1660,10 @@ static void test_animation_pointers(void **state)
     assert_float_equal(m->pbr.emissive_map.rotation, 1.2f, 1e-6f);
     assert_float_equal(m->pbr.layer_maps[SULFUR_PBR_CLEARCOAT].rotation, .7f, 1e-6f);
     assert_float_equal(m->pbr.layer_maps[SULFUR_PBR_IRIDESCENCE_THICKNESS].offset.x, .9f, 1e-6f);
+    assert_float_equal(m->pbr.layer_maps[SULFUR_PBR_DIFFUSE_TRANSMISSION].offset.x, .4f, 1e-6f);
+    assert_float_equal(m->pbr.layer_maps[SULFUR_PBR_DIFFUSE_TRANSMISSION].offset.y, .6f, 1e-6f);
+    assert_float_equal(m->pbr.layer_maps[SULFUR_PBR_DIFFUSE_TRANSMISSION_COLOR].scale.x, 2.f, 1e-6f);
+    assert_float_equal(m->pbr.layer_maps[SULFUR_PBR_DIFFUSE_TRANSMISSION_COLOR].scale.y, 3.f, 1e-6f);
 
     assert_int_equal(sulfur_scene_instance_get_shared_material(second, 0U, &m), SUCCESS);
     assert_float_equal(m->pbr.metallic, .5f, 1e-6f);
@@ -1770,6 +1778,246 @@ static void test_khr_meshopt_buffer(void **state)
     sulfur_gltf_document_destroy(document);
 }
 
+static void test_node_visibility(void **state)
+{
+    (void)state;
+    const char json[] =
+        "{\"asset\":{\"version\":\"2.0\"},"
+        "\"extensionsUsed\":[\"KHR_node_visibility\",\"KHR_animation_pointer\",\"KHR_lights_punctual\"],"
+        "\"extensionsRequired\":[\"KHR_node_visibility\"],"
+        "\"buffers\":[{\"uri\":\"data:application/octet-stream;base64,AAAAAAAAgD8AAIA/AAAAAA==\",\"byteLength\":16}],"
+        "\"bufferViews\":[{\"buffer\":0,\"byteLength\":16}],"
+        "\"accessors\":["
+        "{\"bufferView\":0,\"componentType\":5126,\"count\":2,\"type\":\"SCALAR\",\"min\":[0],\"max\":[1]},"
+        "{\"bufferView\":0,\"byteOffset\":8,\"componentType\":5126,\"count\":2,\"type\":\"SCALAR\"}],"
+        "\"extensions\":{\"KHR_lights_punctual\":{\"lights\":[{\"type\":\"point\"}]}},"
+        "\"nodes\":[{\"children\":[1],\"extensions\":{\"KHR_node_visibility\":{\"visible\":false}}},"
+        "{\"children\":[2],\"extensions\":{\"KHR_node_visibility\":{\"visible\":true},"
+        "\"KHR_lights_punctual\":{\"light\":0}}},{}],"
+        "\"scenes\":[{\"nodes\":[0]}],"
+        "\"animations\":[{\"samplers\":[{\"input\":0,\"output\":1,\"interpolation\":\"STEP\"}],"
+        "\"channels\":[{\"sampler\":0,\"target\":{\"path\":\"pointer\",\"extensions\":{"
+        "\"KHR_animation_pointer\":{\"pointer\":\"/nodes/1/extensions/KHR_node_visibility/visible\"}}}}]}]}";
+    sulfur_gltf_diagnostic diagnostic;
+    sulfur_gltf_document *document = NULL;
+    assert_int_equal(load(json, NULL, &diagnostic, &document), SUCCESS);
+    assert_int_equal(sulfur_gltf_document_validate(document, &diagnostic), SUCCESS);
+    assert_int_equal(diagnostic.kind, SULFUR_GLTF_DIAGNOSTIC_NONE);
+    sulfur_scene *scene = NULL;
+    assert_int_equal(sulfur_gltf_build_scene(document, 0, &diagnostic, &scene), SUCCESS);
+    sulfur_gltf_document_destroy(document);
+    const sulfur_scene_asset *asset = sulfur_scene_get_asset(scene);
+    assert_int_equal(asset->node_count, 3U);
+    assert_int_equal(asset->clip_count, 1U);
+    assert_int_equal(asset->clips[0].track_count, 1U);
+    assert_int_equal(asset->clips[0].tracks[0].target, SULFUR_ANIMATION_VISIBILITY);
+    assert_int_equal(asset->clips[0].tracks[0].scope, SULFUR_ANIMATION_DEFINITION);
+    uint32_t root = UINT32_MAX, lamp = UINT32_MAX, child = UINT32_MAX;
+    for (uint32_t i = 0; i < asset->node_count; ++i) {
+        if (asset->nodes[i].parent == UINT32_MAX) root = i;
+        if (asset->nodes[i].light != UINT32_MAX) lamp = i;
+    }
+    for (uint32_t i = 0; i < asset->node_count; ++i) {
+        if (asset->nodes[i].parent == lamp) child = i;
+    }
+    assert_int_not_equal(root, UINT32_MAX);
+    assert_int_not_equal(lamp, UINT32_MAX);
+    assert_int_not_equal(child, UINT32_MAX);
+    sulfur_scene_instance *instance = NULL;
+    assert_int_equal(sulfur_scene_instance_create(asset, &instance), SUCCESS);
+    assert_int_equal(sulfur_scene_instance_update(instance), SUCCESS);
+    sulfur_scene_occurrence_state root_state, lamp_state, child_state;
+    assert_int_equal(sulfur_scene_instance_get_occurrence_state(instance, root, &root_state), SUCCESS);
+    assert_int_equal(sulfur_scene_instance_get_occurrence_state(instance, lamp, &lamp_state), SUCCESS);
+    assert_int_equal(sulfur_scene_instance_get_occurrence_state(instance, child, &child_state), SUCCESS);
+    assert_int_equal(asset->clips[0].tracks[0].index, lamp_state.definition);
+    sulfur_scene_definition_state definition;
+    assert_int_equal(sulfur_scene_instance_get_definition_state(instance, root_state.definition, &definition), SUCCESS);
+    assert_false(definition.visible);
+    assert_int_equal(sulfur_scene_instance_get_definition_state(instance, lamp_state.definition, &definition), SUCCESS);
+    assert_true(definition.visible);
+    assert_false(lamp_state.effective_visible);
+    assert_false(child_state.effective_visible);
+    const sulfur_scene_light *light = NULL;
+    assert_int_equal(sulfur_scene_instance_get_occurrence_light(instance, lamp, UINT32_MAX, &light), SUCCESS);
+    assert_null(light);
+    assert_int_equal(sulfur_scene_instance_set_definition_visible(instance, root_state.definition, true), SUCCESS);
+    assert_int_equal(sulfur_scene_instance_update(instance), SUCCESS);
+    assert_int_equal(sulfur_scene_instance_get_occurrence_light(instance, lamp, UINT32_MAX, &light), SUCCESS);
+    assert_non_null(light);
+    const sulfur_animation_sample hidden = {.clip = &asset->clips[0], .time = 1.0};
+    const sulfur_animation_sample shown = {.clip = &asset->clips[0], .time = 0.0};
+    assert_int_equal(sulfur_animation_apply(instance, &hidden, NULL, 0.f), SUCCESS);
+    assert_int_equal(sulfur_scene_instance_get_definition_state(instance, lamp_state.definition, &definition), SUCCESS);
+    assert_false(definition.visible);
+    assert_int_equal(sulfur_scene_instance_get_occurrence_state(instance, child, &child_state), SUCCESS);
+    assert_false(child_state.effective_visible);
+    assert_int_equal(sulfur_scene_instance_get_occurrence_light(instance, lamp, UINT32_MAX, &light), SUCCESS);
+    assert_null(light);
+    assert_int_equal(sulfur_animation_apply(instance, &shown, NULL, 0.f), SUCCESS);
+    assert_int_equal(sulfur_scene_instance_get_definition_state(instance, lamp_state.definition, &definition), SUCCESS);
+    assert_true(definition.visible);
+    assert_int_equal(sulfur_scene_instance_get_occurrence_state(instance, child, &child_state), SUCCESS);
+    assert_true(child_state.effective_visible);
+    assert_int_equal(sulfur_scene_instance_get_occurrence_light(instance, lamp, UINT32_MAX, &light), SUCCESS);
+    assert_non_null(light);
+    sulfur_scene_instance_destroy(instance);
+    sulfur_scene_destroy(scene);
+
+    const char invalid[] = "{\"asset\":{\"version\":\"2.0\"},"
+        "\"nodes\":[{\"extensions\":{\"KHR_node_visibility\":{\"visible\":1}}}],\"scenes\":[{\"nodes\":[0]}]}";
+    assert_int_equal(load(invalid, NULL, &diagnostic, &document), SUCCESS);
+    assert_int_equal(sulfur_gltf_build_scene(document, 0, &diagnostic, &scene), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_string_equal(diagnostic.property, "KHR_node_visibility");
+    assert_null(scene);
+    sulfur_gltf_document_destroy(document);
+}
+
+static void test_specular_glossiness(void **state)
+{
+    (void)state;
+    const char json[] = "{\"asset\":{\"version\":\"2.0\"},"
+        "\"extensionsUsed\":[\"KHR_materials_pbrSpecularGlossiness\"],"
+        "\"materials\":[{\"pbrMetallicRoughness\":{\"baseColorFactor\":[0,0,0,1]},"
+        "\"extensions\":{\"KHR_materials_pbrSpecularGlossiness\":{"
+        "\"diffuseFactor\":[0.2,0.4,0.6,0.8],\"specularFactor\":[0.1,0.3,0.5],\"glossinessFactor\":0.25}}}],"
+        "\"nodes\":[{}],\"scenes\":[{\"nodes\":[0]}]}";
+    sulfur_gltf_diagnostic diagnostic;
+    sulfur_gltf_document *document = NULL;
+    assert_int_equal(load(json, NULL, &diagnostic, &document), SUCCESS);
+    assert_int_equal(sulfur_gltf_document_validate(document, &diagnostic), SUCCESS);
+    assert_int_equal(diagnostic.kind, SULFUR_GLTF_DIAGNOSTIC_NONE);
+    sulfur_scene *scene = NULL;
+    assert_int_equal(sulfur_gltf_build_scene(document, 0, &diagnostic, &scene), SUCCESS);
+    sulfur_gltf_document_destroy(document);
+    const sulfur_mesh_material *material = &sulfur_scene_get_asset(scene)->materials[0];
+    assert_int_equal(material->shading, SULFUR_SHADING_TRADITIONAL);
+    assert_float_equal(material->diffuse.x, 0.2f, 0.f);
+    assert_float_equal(material->diffuse.y, 0.4f, 0.f);
+    assert_float_equal(material->diffuse.z, 0.6f, 0.f);
+    assert_float_equal(material->opacity, 0.8f, 0.f);
+    assert_float_equal(material->specular.x, 0.1f, 0.f);
+    assert_float_equal(material->specular.y, 0.3f, 0.f);
+    assert_float_equal(material->specular.z, 0.5f, 0.f);
+    assert_true(material->normalized_shininess_explicit);
+    assert_float_equal(material->normalized_shininess, 0.25f, 0.f);
+    sulfur_scene_destroy(scene);
+
+    const char unlit[] = "{\"asset\":{\"version\":\"2.0\"},"
+        "\"extensionsUsed\":[\"KHR_materials_unlit\",\"KHR_materials_pbrSpecularGlossiness\"],"
+        "\"materials\":[{\"extensions\":{\"KHR_materials_unlit\":{},\"KHR_materials_pbrSpecularGlossiness\":{}}}]}";
+    assert_int_equal(load(unlit, NULL, &diagnostic, &document), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_null(document);
+    assert_string_equal(diagnostic.property, "KHR_materials_pbrSpecularGlossiness");
+    const char range[] = "{\"asset\":{\"version\":\"2.0\"},"
+        "\"materials\":[{\"extensions\":{\"KHR_materials_pbrSpecularGlossiness\":{\"glossinessFactor\":1.5}}}]}";
+    assert_int_equal(load(range, NULL, &diagnostic, &document), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_null(document);
+}
+
+static void test_visibility_integer_output(void **state)
+{
+    (void)state;
+    const char json[] =
+        "{\"asset\":{\"version\":\"2.0\"},"
+        "\"extensionsUsed\":[\"KHR_node_visibility\",\"KHR_animation_pointer\"],"
+        "\"extensionsRequired\":[\"KHR_node_visibility\"],"
+        "\"buffers\":[{\"uri\":\"data:application/octet-stream;base64,AAAAAAAAgD8BAA==\",\"byteLength\":10}],"
+        "\"bufferViews\":[{\"buffer\":0,\"byteLength\":10}],"
+        "\"accessors\":["
+        "{\"bufferView\":0,\"componentType\":5126,\"count\":2,\"type\":\"SCALAR\"},"
+        "{\"bufferView\":0,\"byteOffset\":8,\"componentType\":5121,\"count\":2,\"type\":\"SCALAR\"}],"
+        "\"nodes\":[{\"extensions\":{\"KHR_node_visibility\":{\"visible\":true}}}],"
+        "\"scenes\":[{\"nodes\":[0]}],"
+        "\"animations\":[{\"samplers\":[{\"input\":0,\"output\":1,\"interpolation\":\"STEP\"}],"
+        "\"channels\":[{\"sampler\":0,\"target\":{\"path\":\"pointer\",\"extensions\":{"
+        "\"KHR_animation_pointer\":{\"pointer\":\"/nodes/0/extensions/KHR_node_visibility/visible\"}}}}]}]}";
+    sulfur_gltf_diagnostic diagnostic;
+    sulfur_gltf_document *document = NULL;
+    assert_int_equal(load(json, NULL, &diagnostic, &document), SUCCESS);
+    sulfur_scene *scene = NULL;
+    assert_int_equal(sulfur_gltf_build_scene(document, 0, &diagnostic, &scene), SUCCESS);
+    sulfur_gltf_document_destroy(document);
+    const sulfur_scene_asset *asset = sulfur_scene_get_asset(scene);
+    assert_int_equal(asset->clip_count, 1U);
+    assert_int_equal(asset->clips[0].track_count, 1U);
+    sulfur_scene_instance *instance = NULL;
+    assert_int_equal(sulfur_scene_instance_create(asset, &instance), SUCCESS);
+    assert_int_equal(sulfur_scene_instance_update(instance), SUCCESS);
+    const sulfur_animation_sample shown = {.clip = &asset->clips[0], .time = 0.0};
+    const sulfur_animation_sample hidden = {.clip = &asset->clips[0], .time = 1.0};
+    sulfur_scene_definition_state definition;
+    const uint32_t definition_index = asset->clips[0].tracks[0].index;
+    assert_int_equal(sulfur_animation_apply(instance, &shown, NULL, 0.f), SUCCESS);
+    assert_int_equal(sulfur_scene_instance_get_definition_state(instance, definition_index, &definition), SUCCESS);
+    assert_true(definition.visible);
+    assert_int_equal(sulfur_animation_apply(instance, &hidden, NULL, 0.f), SUCCESS);
+    assert_int_equal(sulfur_scene_instance_get_definition_state(instance, definition_index, &definition), SUCCESS);
+    assert_false(definition.visible);
+    sulfur_scene_instance_destroy(instance);
+    sulfur_scene_destroy(scene);
+}
+
+static void test_diffuse_scatter_and_xmp(void **state)
+{
+    (void)state;
+    const char json[] = "{\"asset\":{\"version\":\"2.0\"},"
+        "\"extensionsUsed\":[\"KHR_materials_diffuse_transmission\",\"KHR_materials_scatter\","
+        "\"KHR_materials_transmission\",\"KHR_xmp_json_ld\"],"
+        "\"extensions\":{\"KHR_xmp_json_ld\":{\"packets\":[{\"dc:title\":\"Round\"}]}},"
+        "\"images\":[{\"uri\":\"data:image/png;base64,"
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNocPjvAAAFAwIA7risDgAAAABJRU5ErkJggg==\"}],"
+        "\"textures\":[{\"source\":0}],"
+        "\"materials\":[{\"extensions\":{"
+        "\"KHR_xmp_json_ld\":{\"packet\":0},"
+        "\"KHR_materials_transmission\":{\"transmissionFactor\":1},"
+        "\"KHR_materials_diffuse_transmission\":{\"diffuseTransmissionFactor\":0.25,"
+        "\"diffuseTransmissionColorFactor\":[1,0.5,0.25],"
+        "\"diffuseTransmissionTexture\":{\"index\":0},"
+        "\"diffuseTransmissionColorTexture\":{\"index\":0}},"
+        "\"KHR_materials_scatter\":{\"scatterStrengthFactor\":0.5,"
+        "\"multiscatterColorFactor\":[0.2,0.4,0.6],\"scatterAnisotropy\":-0.25}}}],"
+        "\"nodes\":[{}],\"scenes\":[{\"nodes\":[0]}]}";
+    sulfur_gltf_diagnostic diagnostic;
+    sulfur_gltf_document *document = NULL;
+    assert_int_equal(load(json, NULL, &diagnostic, &document), SUCCESS);
+    assert_int_equal(sulfur_gltf_document_validate(document, &diagnostic), SUCCESS);
+    assert_int_equal(diagnostic.kind, SULFUR_GLTF_DIAGNOSTIC_NONE);
+    sulfur_scene *scene = NULL;
+    assert_int_equal(sulfur_gltf_build_scene(document, 0, &diagnostic, &scene), SUCCESS);
+    sulfur_gltf_document_destroy(document);
+    const sulfur_pbr_optics *optics = &sulfur_scene_get_asset(scene)->materials[0].pbr.layers.optics;
+    const sulfur_mesh_map *maps = sulfur_scene_get_asset(scene)->materials[0].pbr.layer_maps;
+    assert_float_equal(optics->diffuse_transmission, 0.25f, 0.f);
+    assert_float_equal(optics->diffuse_transmission_color.y, 0.5f, 0.f);
+    assert_float_equal(optics->scatter_strength, 0.5f, 0.f);
+    assert_float_equal(optics->scatter_color.z, 0.6f, 0.f);
+    assert_float_equal(optics->scatter_anisotropy, -0.25f, 0.f);
+    assert_true(maps[SULFUR_PBR_DIFFUSE_TRANSMISSION].enabled);
+    assert_int_equal(maps[SULFUR_PBR_DIFFUSE_TRANSMISSION].channel, SULFUR_TEXTURE_ALPHA);
+    assert_true(maps[SULFUR_PBR_DIFFUSE_TRANSMISSION_COLOR].enabled);
+    assert_true(sulfur_pbr_layer_map_uses_data(SULFUR_PBR_DIFFUSE_TRANSMISSION));
+    assert_false(sulfur_pbr_layer_map_uses_data(SULFUR_PBR_DIFFUSE_TRANSMISSION_COLOR));
+    sulfur_scene_destroy(scene);
+
+    const char *invalid[] = {
+        "{\"asset\":{\"version\":\"2.0\"},\"materials\":[{\"extensions\":{"
+        "\"KHR_materials_diffuse_transmission\":{\"diffuseTransmissionFactor\":1.5}}}]}",
+        "{\"asset\":{\"version\":\"2.0\"},\"materials\":[{\"extensions\":{"
+        "\"KHR_materials_scatter\":{\"scatterAnisotropy\":2}}}]}",
+        "{\"asset\":{\"version\":\"2.0\"},\"extensionsUsed\":[\"KHR_xmp_json_ld\"],"
+        "\"extensions\":{\"KHR_xmp_json_ld\":{\"packets\":[{}]}},"
+        "\"materials\":[{\"extensions\":{\"KHR_xmp_json_ld\":{\"packet\":1}}}]}",
+        "{\"asset\":{\"version\":\"2.0\"},\"extensionsUsed\":[\"KHR_materials_unlit\","
+        "\"KHR_materials_diffuse_transmission\"],\"materials\":[{\"extensions\":{"
+        "\"KHR_materials_unlit\":{},\"KHR_materials_diffuse_transmission\":{}}}]}",
+    };
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
+        assert_int_equal(load(invalid[i], NULL, &diagnostic, &document), SULFUR_STATUS_INVALID_ARGUMENT);
+        assert_null(document);
+    }
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {cmocka_unit_test(test_asset), cmocka_unit_test(test_asset_transfer_budget), cmocka_unit_test(test_asset_url_alternatives), cmocka_unit_test(test_resolver),
@@ -1785,6 +2033,10 @@ int main(void)
         cmocka_unit_test(test_khr_meshopt_buffer),
         cmocka_unit_test(test_draco_geometry),
         cmocka_unit_test(test_animation_pointers),
-        cmocka_unit_test(test_animation_pointer_validation)};
+        cmocka_unit_test(test_animation_pointer_validation),
+        cmocka_unit_test(test_node_visibility),
+        cmocka_unit_test(test_visibility_integer_output),
+        cmocka_unit_test(test_diffuse_scatter_and_xmp),
+        cmocka_unit_test(test_specular_glossiness)};
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

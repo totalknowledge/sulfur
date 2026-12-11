@@ -123,9 +123,447 @@ static sulfur_status validate_graph(sulfur_gltf_document *document, sulfur_gltf_
     return status;
 }
 
+static void skip_ws(const char **cursor);
+static bool parse_json_string(const char **cursor, char *out, size_t capacity);
+static bool skip_json_value(const char **cursor, unsigned depth);
+
+static const cgltf_extension *unique_extension(const cgltf_extension *extensions, size_t count,
+    const char *name, bool *duplicate)
+{
+    const cgltf_extension *found = NULL;
+    if (duplicate != NULL) {
+        *duplicate = false;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        if (extensions[i].name == NULL || strcmp(extensions[i].name, name) != 0) {
+            continue;
+        }
+        if (found != NULL) {
+            if (duplicate != NULL) {
+                *duplicate = true;
+            }
+            return NULL;
+        }
+        found = &extensions[i];
+    }
+    return found;
+}
+
+static bool parse_json_finite(const char **cursor, double *out)
+{
+    const char *p = *cursor;
+    int sign = 1;
+    if (*p == '-') {
+        sign = -1;
+        ++p;
+    }
+    if (*p < '0' || *p > '9') {
+        return false;
+    }
+    double value = 0.;
+    if (*p == '0') {
+        ++p;
+    } else {
+        while (*p >= '0' && *p <= '9') {
+            value = value * 10. + (double)(*p - '0');
+            ++p;
+        }
+    }
+    if (*p == '.') {
+        double place = 0.1;
+        ++p;
+        if (*p < '0' || *p > '9') {
+            return false;
+        }
+        while (*p >= '0' && *p <= '9') {
+            value += (double)(*p - '0') * place;
+            place *= 0.1;
+            ++p;
+        }
+    }
+    if (*p == 'e' || *p == 'E') {
+        int exponent_sign = 1;
+        int exponent = 0;
+        ++p;
+        if (*p == '+') {
+            ++p;
+        } else if (*p == '-') {
+            exponent_sign = -1;
+            ++p;
+        }
+        if (*p < '0' || *p > '9') {
+            return false;
+        }
+        while (*p >= '0' && *p <= '9') {
+            exponent = exponent * 10 + (*p - '0');
+            if (exponent > 400) {
+                return false;
+            }
+            ++p;
+        }
+        value *= pow(10., (double)(exponent_sign * exponent));
+    }
+    if (!isfinite(value)) {
+        return false;
+    }
+    *out = sign < 0 ? -value : value;
+    *cursor = p;
+    return true;
+}
+
+static bool parse_json_index(const char **cursor, size_t *out)
+{
+    skip_ws(cursor);
+    const char *p = *cursor;
+    if (*p < '0' || *p > '9') {
+        return false;
+    }
+    if (*p == '0' && p[1] >= '0' && p[1] <= '9') {
+        return false;
+    }
+    size_t value = 0;
+    while (*p >= '0' && *p <= '9') {
+        const size_t digit = (size_t)(*p - '0');
+        if (value > (SIZE_MAX - digit) / 10U) {
+            return false;
+        }
+        value = value * 10U + digit;
+        ++p;
+    }
+    if (*p == '.' || *p == 'e' || *p == 'E') {
+        return false;
+    }
+    *cursor = p;
+    *out = value;
+    return true;
+}
+
+static bool count_json_objects(const char **cursor, size_t *count)
+{
+    skip_ws(cursor);
+    if (**cursor != '[') {
+        return false;
+    }
+    ++(*cursor);
+    skip_ws(cursor);
+    size_t objects = 0;
+    if (**cursor == ']') {
+        ++(*cursor);
+        *count = 0;
+        return true;
+    }
+    for (;;) {
+        skip_ws(cursor);
+        if (**cursor != '{' || !skip_json_value(cursor, 0)) {
+            return false;
+        }
+        if (objects == SIZE_MAX) {
+            return false;
+        }
+        ++objects;
+        skip_ws(cursor);
+        if (**cursor == ',') {
+            ++(*cursor);
+            continue;
+        }
+        if (**cursor != ']') {
+            return false;
+        }
+        ++(*cursor);
+        *count = objects;
+        return true;
+    }
+}
+
+static bool extension_object(const cgltf_extension *extension, const char **cursor)
+{
+    if (extension == NULL || extension->data == NULL) {
+        return false;
+    }
+    *cursor = extension->data;
+    skip_ws(cursor);
+    if (**cursor != '{') {
+        return false;
+    }
+    ++(*cursor);
+    skip_ws(cursor);
+    return true;
+}
+
+sulfur_status gltf_material_scatter(const cgltf_material *material, bool *present, float *strength,
+    sulfur_vec3f *color, float *anisotropy)
+{
+    if (material == NULL || present == NULL || strength == NULL || color == NULL || anisotropy == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *present = false;
+    *strength = 0.f;
+    *color = (sulfur_vec3f){1.f, 1.f, 1.f};
+    *anisotropy = 0.f;
+    bool duplicate = false;
+    const cgltf_extension *extension = unique_extension(material->extensions, material->extensions_count,
+        "KHR_materials_scatter", &duplicate);
+    if (duplicate) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (extension == NULL) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    const char *cursor;
+    if (!extension_object(extension, &cursor)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    bool saw_strength = false, saw_color = false, saw_anisotropy = false;
+    if (*cursor != '}') {
+        for (;;) {
+            skip_ws(&cursor);
+            char key[64];
+            if (!parse_json_string(&cursor, key, sizeof(key))) {
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            }
+            skip_ws(&cursor);
+            if (cursor[0] != ':') {
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            }
+            ++cursor;
+            skip_ws(&cursor);
+            if (strcmp(key, "scatterStrengthFactor") == 0) {
+                double value;
+                if (saw_strength || !parse_json_finite(&cursor, &value) || value < 0. || value > 1.) {
+                    return SULFUR_STATUS_INVALID_ARGUMENT;
+                }
+                *strength = (float)value;
+                saw_strength = true;
+            } else if (strcmp(key, "multiscatterColorFactor") == 0) {
+                if (saw_color || cursor[0] != '[') {
+                    return SULFUR_STATUS_INVALID_ARGUMENT;
+                }
+                ++cursor;
+                float parsed[3];
+                for (size_t channel = 0; channel < 3U; ++channel) {
+                    double value;
+                    skip_ws(&cursor);
+                    if (!parse_json_finite(&cursor, &value) || value < 0. || value > 1.) {
+                        return SULFUR_STATUS_INVALID_ARGUMENT;
+                    }
+                    parsed[channel] = (float)value;
+                    skip_ws(&cursor);
+                    if (channel < 2U) {
+                        if (cursor[0] != ',') {
+                            return SULFUR_STATUS_INVALID_ARGUMENT;
+                        }
+                        ++cursor;
+                    }
+                }
+                skip_ws(&cursor);
+                if (cursor[0] != ']') {
+                    return SULFUR_STATUS_INVALID_ARGUMENT;
+                }
+                ++cursor;
+                *color = (sulfur_vec3f){parsed[0], parsed[1], parsed[2]};
+                saw_color = true;
+            } else if (strcmp(key, "scatterAnisotropy") == 0) {
+                double value;
+                if (saw_anisotropy || !parse_json_finite(&cursor, &value) || value < -1. || value > 1.) {
+                    return SULFUR_STATUS_INVALID_ARGUMENT;
+                }
+                *anisotropy = (float)value;
+                saw_anisotropy = true;
+            } else if (!skip_json_value(&cursor, 0)) {
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            }
+            skip_ws(&cursor);
+            if (cursor[0] == ',') {
+                ++cursor;
+                continue;
+            }
+            if (cursor[0] != '}') {
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            }
+            break;
+        }
+    }
+    ++cursor;
+    skip_ws(&cursor);
+    if (cursor[0] != '\0') {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *present = true;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status xmp_packet_count(const cgltf_extension *extension, size_t *packets)
+{
+    const char *cursor;
+    if (!extension_object(extension, &cursor)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    bool saw_packets = false;
+    *packets = 0;
+    if (*cursor != '}') {
+        for (;;) {
+            skip_ws(&cursor);
+            char key[64];
+            if (!parse_json_string(&cursor, key, sizeof(key))) {
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            }
+            skip_ws(&cursor);
+            if (cursor[0] != ':') {
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            }
+            ++cursor;
+            if (strcmp(key, "packets") == 0) {
+                if (saw_packets || !count_json_objects(&cursor, packets)) {
+                    return SULFUR_STATUS_INVALID_ARGUMENT;
+                }
+                saw_packets = true;
+            } else if (!skip_json_value(&cursor, 0)) {
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            }
+            skip_ws(&cursor);
+            if (cursor[0] == ',') {
+                ++cursor;
+                continue;
+            }
+            if (cursor[0] != '}') {
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            }
+            break;
+        }
+    }
+    ++cursor;
+    skip_ws(&cursor);
+    if (!saw_packets || cursor[0] != '\0') {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status xmp_reference(const cgltf_extension *extensions, size_t count, size_t packets,
+    sulfur_gltf_diagnostic *diagnostic, size_t index, const char *property)
+{
+    bool duplicate = false;
+    const cgltf_extension *extension = unique_extension(extensions, count, "KHR_xmp_json_ld", &duplicate);
+    if (duplicate) {
+        return invalid(diagnostic, SULFUR_GLTF_DIAGNOSTIC_EXTENSION, index, property,
+            "KHR_xmp_json_ld is declared more than once");
+    }
+    if (extension == NULL) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    const char *cursor;
+    if (!extension_object(extension, &cursor)) {
+        return invalid(diagnostic, SULFUR_GLTF_DIAGNOSTIC_EXTENSION, index, property,
+            "KHR_xmp_json_ld packet reference is invalid");
+    }
+    bool saw_packet = false;
+    size_t packet = 0;
+    if (*cursor != '}') {
+        for (;;) {
+            skip_ws(&cursor);
+            char key[64];
+            if (!parse_json_string(&cursor, key, sizeof(key))) {
+                return invalid(diagnostic, SULFUR_GLTF_DIAGNOSTIC_EXTENSION, index, property,
+                    "KHR_xmp_json_ld packet reference is invalid");
+            }
+            skip_ws(&cursor);
+            if (cursor[0] != ':') {
+                return invalid(diagnostic, SULFUR_GLTF_DIAGNOSTIC_EXTENSION, index, property,
+                    "KHR_xmp_json_ld packet reference is invalid");
+            }
+            ++cursor;
+            if (strcmp(key, "packet") == 0) {
+                if (saw_packet || !parse_json_index(&cursor, &packet)) {
+                    return invalid(diagnostic, SULFUR_GLTF_DIAGNOSTIC_EXTENSION, index, property,
+                        "KHR_xmp_json_ld packet must be an index");
+                }
+                saw_packet = true;
+            } else if (!skip_json_value(&cursor, 0)) {
+                return invalid(diagnostic, SULFUR_GLTF_DIAGNOSTIC_EXTENSION, index, property,
+                    "KHR_xmp_json_ld packet reference is invalid");
+            }
+            skip_ws(&cursor);
+            if (cursor[0] == ',') {
+                ++cursor;
+                continue;
+            }
+            if (cursor[0] != '}') {
+                return invalid(diagnostic, SULFUR_GLTF_DIAGNOSTIC_EXTENSION, index, property,
+                    "KHR_xmp_json_ld packet reference is invalid");
+            }
+            break;
+        }
+    }
+    ++cursor;
+    skip_ws(&cursor);
+    if (!saw_packet || cursor[0] != '\0' || packet >= packets) {
+        return invalid(diagnostic, SULFUR_GLTF_DIAGNOSTIC_EXTENSION, index, property,
+            packet >= packets ? "KHR_xmp_json_ld packet index is outside the packet array" :
+                "KHR_xmp_json_ld packet reference is invalid");
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status validate_xmp(const sulfur_gltf_document *document, sulfur_gltf_diagnostic *diagnostic)
+{
+    const cgltf_data *data = document->parsed;
+    bool used = false;
+    for (size_t i = 0; i < data->extensions_used_count; ++i) {
+        used |= strcmp(data->extensions_used[i], "KHR_xmp_json_ld") == 0;
+    }
+    bool duplicate = false;
+    const cgltf_extension *root = unique_extension(data->data_extensions, data->data_extensions_count,
+        "KHR_xmp_json_ld", &duplicate);
+    if (duplicate) {
+        return invalid(diagnostic, SULFUR_GLTF_DIAGNOSTIC_EXTENSION, SULFUR_GLTF_NO_INDEX, "KHR_xmp_json_ld",
+            "KHR_xmp_json_ld is declared more than once");
+    }
+    size_t packets = 0;
+    if (root != NULL) {
+        const sulfur_status status = xmp_packet_count(root, &packets);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return invalid(diagnostic, SULFUR_GLTF_DIAGNOSTIC_EXTENSION, SULFUR_GLTF_NO_INDEX, "KHR_xmp_json_ld",
+                "KHR_xmp_json_ld packets must be an array of metadata objects");
+        }
+    } else if (used) {
+        return invalid(diagnostic, SULFUR_GLTF_DIAGNOSTIC_EXTENSION, SULFUR_GLTF_NO_INDEX, "KHR_xmp_json_ld",
+            "KHR_xmp_json_ld requires a packets array");
+    }
+    sulfur_status status = xmp_reference(data->asset.extensions, data->asset.extensions_count, packets,
+        diagnostic, SULFUR_GLTF_NO_INDEX, "asset");
+    for (size_t i = 0; i < data->scenes_count && status == SULFUR_STATUS_SUCCESS; ++i) {
+        status = xmp_reference(data->scenes[i].extensions, data->scenes[i].extensions_count, packets,
+            diagnostic, i, "scenes");
+    }
+    for (size_t i = 0; i < data->nodes_count && status == SULFUR_STATUS_SUCCESS; ++i) {
+        status = xmp_reference(data->nodes[i].extensions, data->nodes[i].extensions_count, packets,
+            diagnostic, i, "nodes");
+    }
+    for (size_t i = 0; i < data->meshes_count && status == SULFUR_STATUS_SUCCESS; ++i) {
+        status = xmp_reference(data->meshes[i].extensions, data->meshes[i].extensions_count, packets,
+            diagnostic, i, "meshes");
+    }
+    for (size_t i = 0; i < data->materials_count && status == SULFUR_STATUS_SUCCESS; ++i) {
+        status = xmp_reference(data->materials[i].extensions, data->materials[i].extensions_count, packets,
+            diagnostic, i, "materials");
+    }
+    for (size_t i = 0; i < data->images_count && status == SULFUR_STATUS_SUCCESS; ++i) {
+        status = xmp_reference(data->images[i].extensions, data->images[i].extensions_count, packets,
+            diagnostic, i, "images");
+    }
+    for (size_t i = 0; i < data->animations_count && status == SULFUR_STATUS_SUCCESS; ++i) {
+        status = xmp_reference(data->animations[i].extensions, data->animations[i].extensions_count, packets,
+            diagnostic, i, "animations");
+    }
+    return status;
+}
+
 sulfur_status gltf_validate_structure(sulfur_gltf_document *document, sulfur_gltf_diagnostic *diagnostic)
 {
     sulfur_status status = validate_extensions(document, diagnostic);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = validate_xmp(document, diagnostic);
+    }
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
@@ -402,6 +840,74 @@ static bool extract_pointer_string(const cgltf_animation_channel *channel, char 
     ++cursor;
     skip_ws(&cursor);
     return found && *cursor == '\0';
+}
+
+static bool parse_json_bool(const char **cursor, bool *value)
+{
+    const char *text = *cursor;
+    if (strncmp(text, "true", 4) == 0) {
+        text += 4;
+        *value = true;
+    } else if (strncmp(text, "false", 5) == 0) {
+        text += 5;
+        *value = false;
+    } else {
+        return false;
+    }
+    const unsigned char next = (unsigned char)*text;
+    if ((next >= '0' && next <= '9') || (next >= 'A' && next <= 'Z') ||
+        (next >= 'a' && next <= 'z') || next == '_') {
+        return false;
+    }
+    *cursor = text;
+    return true;
+}
+
+sulfur_status gltf_node_visibility(const cgltf_node *node, bool *visible)
+{
+    if (node == NULL || visible == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    *visible = true;
+    bool found = false;
+    for (size_t i = 0; i < node->extensions_count; ++i) {
+        const cgltf_extension *extension = &node->extensions[i];
+        if (extension->name == NULL || strcmp(extension->name, "KHR_node_visibility") != 0) continue;
+        if (found || extension->data == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+        found = true;
+        const char *cursor = extension->data;
+        skip_ws(&cursor);
+        if (*cursor != '{') return SULFUR_STATUS_INVALID_ARGUMENT;
+        ++cursor;
+        skip_ws(&cursor);
+        bool saw_visible = false;
+        if (*cursor != '}') {
+            for (;;) {
+                skip_ws(&cursor);
+                char key[64];
+                if (!parse_json_string(&cursor, key, sizeof(key))) return SULFUR_STATUS_INVALID_ARGUMENT;
+                skip_ws(&cursor);
+                if (*cursor != ':') return SULFUR_STATUS_INVALID_ARGUMENT;
+                ++cursor;
+                skip_ws(&cursor);
+                if (strcmp(key, "visible") == 0) {
+                    if (saw_visible || !parse_json_bool(&cursor, visible)) return SULFUR_STATUS_INVALID_ARGUMENT;
+                    saw_visible = true;
+                } else if (!skip_json_value(&cursor, 0)) {
+                    return SULFUR_STATUS_INVALID_ARGUMENT;
+                }
+                skip_ws(&cursor);
+                if (*cursor == ',') {
+                    ++cursor;
+                    continue;
+                }
+                if (*cursor != '}') return SULFUR_STATUS_INVALID_ARGUMENT;
+                break;
+            }
+        }
+        ++cursor;
+        skip_ws(&cursor);
+        if (*cursor != '\0') return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    return SULFUR_STATUS_SUCCESS;
 }
 
 static bool parse_pointer_tokens(const char *pointer, char storage[512], const char *tokens[8], size_t *count)
@@ -776,6 +1282,20 @@ static sulfur_status resolve_material_pointer(const cgltf_data *data, const char
         }
         return SULFUR_STATUS_UNSUPPORTED;
     }
+    if (strcmp(ext, "KHR_materials_diffuse_transmission") == 0) {
+        if (!pbr) return SULFUR_STATUS_INVALID_ARGUMENT;
+        if (strcmp(prop, "diffuseTransmissionTexture") == 0) {
+            return resolve_texture_transform_pointer(&material->diffuse_transmission.diffuse_transmission_texture,
+                SULFUR_ANIMATION_TEXTURE_DIFFUSE_TRANSMISSION, false, SULFUR_ANIMATION_TEXTURE_DIFFUSE_TRANSMISSION,
+                tokens + 5, count - 5U, index, target);
+        }
+        if (strcmp(prop, "diffuseTransmissionColorTexture") == 0) {
+            return resolve_texture_transform_pointer(&material->diffuse_transmission.diffuse_transmission_color_texture,
+                SULFUR_ANIMATION_TEXTURE_DIFFUSE_TRANSMISSION_COLOR, false,
+                SULFUR_ANIMATION_TEXTURE_DIFFUSE_TRANSMISSION_COLOR, tokens + 5, count - 5U, index, target);
+        }
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
     if (strcmp(ext, "KHR_materials_dispersion") == 0) {
         if (count == 5U && strcmp(prop, "dispersion") == 0) {
             if (!pbr) return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -810,10 +1330,19 @@ sulfur_status gltf_resolve_animation_pointer(const cgltf_data *data, const cgltf
     }
     if (strcmp(tokens[0], "nodes") == 0) {
         size_t index;
-        if (count != 3U || !parse_pointer_index(tokens[1], &index) || index >= data->nodes_count) {
+        if ((count != 3U && count != 5U) || !parse_pointer_index(tokens[1], &index) || index >= data->nodes_count) {
             return SULFUR_STATUS_INVALID_ARGUMENT;
         }
         const cgltf_node *node = &data->nodes[index];
+        if (count == 5U) {
+            if (strcmp(tokens[2], "extensions") == 0 && strcmp(tokens[3], "KHR_node_visibility") == 0 &&
+                strcmp(tokens[4], "visible") == 0) {
+                *target = (gltf_pointer_target){.kind = GLTF_POINTER_NODE_VISIBILITY, .index = index,
+                    .expected_type = cgltf_type_scalar};
+                return SULFUR_STATUS_SUCCESS;
+            }
+            return SULFUR_STATUS_UNSUPPORTED;
+        }
         if (strcmp(tokens[2], "translation") == 0) {
             if (node->has_matrix) return SULFUR_STATUS_INVALID_ARGUMENT;
             *target = (gltf_pointer_target){.kind = GLTF_POINTER_NODE_TRANSLATION, .index = index, .expected_type = cgltf_type_vec3};
