@@ -276,6 +276,58 @@ sulfur_status sulfur_ui_indicator_draw_surface(sulfur_ui_rect bounds, double rad
     return status;
 }
 
+enum { FOCUS_ARC_POINTS = 10 };
+
+static uint32_t focus_contour(float *points, sulfur_ui_rect r, double radius, unsigned rounded)
+{
+    const double corner_x[4] = {r.x, r.x + r.width, r.x + r.width, r.x};
+    const double corner_y[4] = {r.y, r.y, r.y + r.height, r.y + r.height};
+    const double sign_x[4] = {1.0, -1.0, -1.0, 1.0};
+    const double sign_y[4] = {1.0, 1.0, -1.0, -1.0};
+    uint32_t count = 0U;
+    for (unsigned corner = 0U; corner < 4U; ++corner) {
+        if ((rounded & (1U << corner)) == 0U || radius <= 0.0) {
+            points[count * 2U] = (float)corner_x[corner];
+            points[count * 2U + 1U] = (float)corner_y[corner];
+            ++count;
+            continue;
+        }
+        double center_x = corner_x[corner] + sign_x[corner] * radius;
+        double center_y = corner_y[corner] + sign_y[corner] * radius;
+        double start = 3.141592653589793 + corner * 1.5707963267948966;
+        for (unsigned i = 0U; i < FOCUS_ARC_POINTS; ++i) {
+            double angle = start + 1.5707963267948966 * i / (FOCUS_ARC_POINTS - 1U);
+            points[count * 2U] = (float)(center_x + radius * cos(angle));
+            points[count * 2U + 1U] = (float)(center_y + radius * sin(angle));
+            ++count;
+        }
+    }
+    return count;
+}
+
+sulfur_status sulfur_ui_draw_focus_ring(sulfur_graphics_target *target, sulfur_ui_rect bounds,
+    double radius, double width, unsigned rounded, sulfur_graphics_color color)
+{
+    if (!(width > 0.0) || color.alpha <= 0.0f || !(bounds.width > 0.0) || !(bounds.height > 0.0)) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    width = fmin(width, fmin(bounds.width, bounds.height) * 0.5);
+    radius = fmax(0.0, fmin(radius, fmin(bounds.width, bounds.height) * 0.5));
+    float points[2][4U * FOCUS_ARC_POINTS * 2U];
+    sulfur_ui_rect inner = {bounds.x + width, bounds.y + width,
+        bounds.width - 2.0 * width, bounds.height - 2.0 * width};
+    sulfur_graphics_path_contour contours[2] = {
+        {points[0], focus_contour(points[0], bounds, radius, rounded)},
+        {points[1], 0U},
+    };
+    size_t count = 1U;
+    if (inner.width > 0.0 && inner.height > 0.0) {
+        contours[1].point_count = focus_contour(points[1], inner, fmax(0.0, radius - width), rounded);
+        count = 2U;
+    }
+    return sulfur_graphics_fill_path(target, contours, count, SULFUR_GRAPHICS_FILL_EVEN_ODD, color);
+}
+
 sulfur_status sulfur_ui_binary_init(sulfur_ui_context *context, sulfur_ui_binary *binary,
     const sulfur_ui_control_ops *ops, sulfur_ui_role role, sulfur_ui_indicator indicator,
     unsigned artwork_layers)
@@ -373,9 +425,10 @@ sulfur_status sulfur_ui_binary_render(sulfur_ui_control *control, sulfur_graphic
             &visual, control->bounds, target, scale, values.opacity, &drawn);
         double width = values.focus_width;
         if (status == SULFUR_STATUS_SUCCESS && !drawn && width > 0.0 && values.focus.alpha > 0.0f) {
-            status = sulfur_graphics_stroke_rect(target, (float)(indicator.x - width),
-                (float)(indicator.y - width), (float)(indicator.width + 2.0 * width),
-                (float)(indicator.height + 2.0 * width), (float)width, values.focus);
+            sulfur_ui_rect ring = {indicator.x - width, indicator.y - width,
+                indicator.width + 2.0 * width, indicator.height + 2.0 * width};
+            status = sulfur_ui_draw_focus_ring(target, ring, fmin(ring.width, ring.height) * 0.5,
+                width, SULFUR_UI_CORNERS_ALL, values.focus);
         }
     }
     return status;

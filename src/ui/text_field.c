@@ -1568,8 +1568,8 @@ static sulfur_status text_field_render(sulfur_ui_control *control, sulfur_graphi
         status = sulfur_ui_artwork_draw(control->binary, SULFUR_UI_ARTWORK_FOCUS,
             &visual, bounds, target, scale, values.opacity, &drawn);
         if (status == SULFUR_STATUS_SUCCESS && !drawn && values.focus_width > 0 && bounds.width > 2 && bounds.height > 2) {
-            status = sulfur_graphics_stroke_rect(target, (float)bounds.x + 1, (float)bounds.y + 1,
-                (float)bounds.width - 2, (float)bounds.height - 2, (float)values.focus_width, values.focus);
+            status = sulfur_ui_draw_focus_ring(target, bounds, values.radius,
+                values.focus_width, SULFUR_UI_CORNERS_ALL, values.focus);
         }
     }
     return status;

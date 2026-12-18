@@ -74,11 +74,13 @@ void sulfur_ui_style_resolve(sulfur_ui_theme theme,
     case SULFUR_UI_STYLE_SUGGESTED:
         values->background = color(0.19f, 0.45f, 0.83f, 1.0f);
         values->border = color(0.12f, 0.35f, 0.72f, 1.0f);
+        values->focus = color(1.0f, 1.0f, 1.0f, 0.9f);
         values->text = color(1.0f, 1.0f, 1.0f, 1.0f);
         break;
     case SULFUR_UI_STYLE_DESTRUCTIVE:
         values->background = color(0.78f, 0.18f, 0.20f, 1.0f);
         values->border = color(0.61f, 0.12f, 0.15f, 1.0f);
+        values->focus = color(1.0f, 1.0f, 1.0f, 0.9f);
         values->text = color(1.0f, 1.0f, 1.0f, 1.0f);
         break;
     case SULFUR_UI_STYLE_FLAT:

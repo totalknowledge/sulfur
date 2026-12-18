@@ -463,12 +463,11 @@ static sulfur_status checkbox_render(sulfur_ui_control *control,
                 status = draw_entry(checkbox, focus, indicator, target, scale, 1.0f);
             } else {
                 double focus_width = values.focus_width;
-                status = sulfur_graphics_stroke_rect(target,
-                    (float)(indicator.x - focus_width),
-                    (float)(indicator.y - focus_width),
-                    (float)(indicator.width + 2.0 * focus_width),
-                    (float)(indicator.height + 2.0 * focus_width),
-                    (float)focus_width, values.focus);
+                sulfur_ui_rect ring = {indicator.x - focus_width, indicator.y - focus_width,
+                    indicator.width + 2.0 * focus_width, indicator.height + 2.0 * focus_width};
+                status = sulfur_ui_draw_focus_ring(target, ring,
+                    checkbox->indicator_radius + focus_width, focus_width,
+                    SULFUR_UI_CORNERS_ALL, values.focus);
             }
         }
     }

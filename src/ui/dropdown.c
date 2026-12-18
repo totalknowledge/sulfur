@@ -1043,9 +1043,8 @@ static sulfur_status render_surface(sulfur_ui_control *control, const dropdown_r
         status = sulfur_ui_artwork_draw(binary, SULFUR_UI_ARTWORK_FOCUS, &visual, bounds, target, scale,
             values.opacity, &drawn);
         if (status == SULFUR_STATUS_SUCCESS && !drawn && values.focus_width > 0.0) {
-            status = sulfur_graphics_stroke_rect(target, (float)bounds.x + 1, (float)bounds.y + 1,
-                (float)fmax(0.0, bounds.width - 2), (float)fmax(0.0, bounds.height - 2),
-                (float)values.focus_width, values.focus);
+            status = sulfur_ui_draw_focus_ring(target, bounds, values.radius,
+                values.focus_width, SULFUR_UI_CORNERS_ALL, values.focus);
         }
     }
     return status;
