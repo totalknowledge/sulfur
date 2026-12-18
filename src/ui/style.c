@@ -95,8 +95,8 @@ void sulfur_ui_style_resolve(sulfur_ui_theme theme,
     }
     apply(values, &style->states[SULFUR_UI_VISUAL_NORMAL]);
     if (state->selected) {
-        values->background = dark ? color(0.24f, 0.42f, 0.65f, 1.0f)
-                                  : color(0.70f, 0.83f, 0.98f, 1.0f);
+        values->background = dark ? color(0.13f, 0.27f, 0.47f, 1.0f)
+                                  : color(0.56f, 0.71f, 0.92f, 1.0f);
         apply(values, &style->states[SULFUR_UI_VISUAL_SELECTED]);
     }
     if (state->pressed) {
