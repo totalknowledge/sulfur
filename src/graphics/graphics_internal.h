@@ -30,6 +30,7 @@ struct sulfur_graphics_aux_vec4 {
 struct sulfur_graphics_font {
     sulfur_graphics_context *context;
     sulfur_font *native;
+    uint64_t revision;
     bool owned;
 };
 

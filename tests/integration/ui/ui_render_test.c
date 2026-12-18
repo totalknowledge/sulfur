@@ -1,5 +1,6 @@
 #include <sulfur/ui.h>
 
+#include "graphics/graphics_internal.h"
 #include "ui/ui_internal.h"
 
 #include <stdio.h>
@@ -167,7 +168,15 @@ int main(void)
         };
         status = sulfur_ui_control_set_style(label, &style);
         double scale = pass == 2 ? 2.0 : 1.0;
+        const uint32_t cached_textures = graphics->cached_texture_count;
         if (status == SULFUR_STATUS_SUCCESS) status = frame(ui, target, scale);
+        if (status == SULFUR_STATUS_SUCCESS && pass != 0) status = frame(ui, target, scale);
+        if (status == SULFUR_STATUS_SUCCESS &&
+            graphics->cached_texture_count != cached_textures + (pass == 0 ? 0U : 1U)) {
+            fprintf(stderr, "text shadow pass %d: cached textures %u -> %u\n", pass, cached_textures,
+                graphics->cached_texture_count);
+            status = SULFUR_STATUS_INITIALIZATION_FAILED;
+        }
         static uint8_t pixels[320 * 200 * 4];
         const size_t width = 160U * (size_t)scale, height = 100U * (size_t)scale;
         if (status == SULFUR_STATUS_SUCCESS) {
