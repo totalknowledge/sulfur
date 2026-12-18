@@ -181,17 +181,112 @@ static sulfur_status from_string(java_state *state, jstring text, sulfur_embed_v
     return status;
 }
 
+typedef struct java_out_frame {
+    const sulfur_embed_value *value;
+    jobject object;
+    size_t index;
+} java_out_frame;
+
+static size_t collection_count(const sulfur_embed_value *value)
+{
+    return value->kind == SULFUR_EMBED_ARRAY ? value->as.array.count :
+        value->kind == SULFUR_EMBED_MAP ? value->as.map.count : 0;
+}
+
+static sulfur_status charge_java(const sulfur_embed_value *value, size_t depth, sulfur_embed_value_budget *budget)
+{
+    const size_t bytes = value->kind == SULFUR_EMBED_STRING ? value->as.string.size :
+        value->kind == SULFUR_EMBED_BYTES ? value->as.bytes.size : 0;
+    return sulfur_embed_value_budget_charge(budget, depth, collection_count(value), bytes);
+}
+
+static sulfur_status to_java_value(java_state *state, const sulfur_embed_value *value, jobject *out);
+
+/* Converts one value tree with an explicit stack, so nesting allowed by the budget does not consume the C stack.
+ * Collections are created empty and filled as the walk reaches their items; each open collection holds one local
+ * reference. */
 static sulfur_status to_java(java_state *state, const sulfur_embed_value *value, size_t depth,
     sulfur_embed_value_budget *budget, jobject *out)
 {
-    const size_t items = value->kind == SULFUR_EMBED_ARRAY ? value->as.array.count :
-        value->kind == SULFUR_EMBED_MAP ? value->as.map.count : 0;
-    const size_t bytes = value->kind == SULFUR_EMBED_STRING ? value->as.string.size :
-        value->kind == SULFUR_EMBED_BYTES ? value->as.bytes.size : 0;
-    const sulfur_status charged = sulfur_embed_value_budget_charge(budget, depth, items, bytes);
-    if (charged != SULFUR_STATUS_SUCCESS) {
-        return charged;
+    sulfur_status status = charge_java(value, depth, budget);
+    jobject root = NULL;
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = to_java_value(state, value, &root);
     }
+    if (status != SULFUR_STATUS_SUCCESS || collection_count(value) == 0) {
+        *out = root;
+        return status;
+    }
+    JNIEnv *jni = state->jni;
+    java_out_frame inline_frames[16];
+    java_out_frame *frames = inline_frames;
+    size_t capacity = sizeof(inline_frames) / sizeof(*inline_frames), count = 1;
+    frames[0] = (java_out_frame){value, root, 0};
+    while (count != 0 && status == SULFUR_STATUS_SUCCESS) {
+        java_out_frame *frame = &frames[count - 1];
+        const bool array = frame->value->kind == SULFUR_EMBED_ARRAY;
+        if (frame->index == collection_count(frame->value)) {
+            if (count > 1) {
+                (*jni)->DeleteLocalRef(jni, frame->object);
+            }
+            --count;
+            continue;
+        }
+        const size_t index = frame->index++;
+        const sulfur_embed_pair *pair = array ? NULL : &frame->value->as.map.items[index];
+        const sulfur_embed_value *child = array ? &frame->value->as.array.items[index] : &pair->value;
+        jobject item = NULL;
+        status = charge_java(child, depth + count, budget);
+        if (status == SULFUR_STATUS_SUCCESS && (*jni)->EnsureLocalCapacity(jni, 4) != JNI_OK) {
+            status = SULFUR_STATUS_ALLOCATION_FAILED;
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = to_java_value(state, child, &item);
+        }
+        if (status == SULFUR_STATUS_SUCCESS && array) {
+            (*jni)->SetObjectArrayElement(jni, frame->object, (jsize)index, item);
+        } else if (status == SULFUR_STATUS_SUCCESS) {
+            jstring key = to_string(state, pair->key, pair->key_size);
+            if (key == NULL) {
+                status = SULFUR_STATUS_INVALID_ARGUMENT;
+            } else {
+                jobject previous = (*jni)->CallObjectMethod(jni, frame->object, state->map_put, key, item);
+                (*jni)->DeleteLocalRef(jni, previous);
+                (*jni)->DeleteLocalRef(jni, key);
+            }
+        }
+        if (status == SULFUR_STATUS_SUCCESS && (*jni)->ExceptionCheck(jni)) {
+            status = SULFUR_STATUS_INVALID_PROGRAM;
+        }
+        if (status != SULFUR_STATUS_SUCCESS || collection_count(child) == 0) {
+            (*jni)->DeleteLocalRef(jni, item);
+            continue;
+        }
+        if (count == capacity && !sulfur_embed_value_frames_grow((void **)&frames, &capacity, sizeof(*frames),
+            inline_frames)) {
+            (*jni)->DeleteLocalRef(jni, item);
+            status = SULFUR_STATUS_ALLOCATION_FAILED;
+            continue;
+        }
+        frames[count++] = (java_out_frame){child, item, 0};
+    }
+    while (count > 1) {
+        (*jni)->DeleteLocalRef(jni, frames[--count].object);
+    }
+    if (frames != inline_frames) {
+        free(frames);
+    }
+    if (status != SULFUR_STATUS_SUCCESS) {
+        (*jni)->DeleteLocalRef(jni, root);
+        root = NULL;
+    }
+    *out = root;
+    return status;
+}
+
+/* Converts a scalar, or creates the empty Java array or map for a collection. */
+static sulfur_status to_java_value(java_state *state, const sulfur_embed_value *value, jobject *out)
+{
     JNIEnv *jni = state->jni;
     jobject object = NULL;
     switch (value->kind) {
@@ -253,25 +348,10 @@ static sulfur_status to_java(java_state *state, const sulfur_embed_value *value,
         if (count > INT32_MAX) {
             return SULFUR_STATUS_INVALID_RANGE;
         }
-        jobjectArray array = (*jni)->NewObjectArray(jni, (jsize)count, state->object_class, NULL);
-        if (array == NULL) {
+        object = (*jni)->NewObjectArray(jni, (jsize)count, state->object_class, NULL);
+        if (object == NULL) {
             return SULFUR_STATUS_ALLOCATION_FAILED;
         }
-        for (size_t i = 0; i < count; ++i) {
-            jobject item;
-            const sulfur_status status = to_java(state, &value->as.array.items[i], depth + 1, budget, &item);
-            if (status != SULFUR_STATUS_SUCCESS) {
-                (*jni)->DeleteLocalRef(jni, array);
-                return status;
-            }
-            (*jni)->SetObjectArrayElement(jni, array, (jsize)i, item);
-            (*jni)->DeleteLocalRef(jni, item);
-            if ((*jni)->ExceptionCheck(jni)) {
-                (*jni)->DeleteLocalRef(jni, array);
-                return SULFUR_STATUS_INVALID_PROGRAM;
-            }
-        }
-        object = array;
         break;
     }
     case SULFUR_EMBED_MAP: {
@@ -281,24 +361,6 @@ static sulfur_status to_java(java_state *state, const sulfur_embed_value *value,
         }
         object = (*jni)->CallStaticObjectMethod(jni, state->bridge, state->create_map);
         if (object == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
-        for (size_t i = 0; i < count; ++i) {
-            const sulfur_embed_pair *pair = &value->as.map.items[i];
-            jstring key = to_string(state, pair->key, pair->key_size);
-            jobject item = NULL;
-            sulfur_status status = key != NULL ? to_java(state, &pair->value, depth + 1, budget, &item) :
-                SULFUR_STATUS_INVALID_ARGUMENT;
-            if (status == SULFUR_STATUS_SUCCESS) {
-                jobject previous = (*jni)->CallObjectMethod(jni, object, state->map_put, key, item);
-                (*jni)->DeleteLocalRef(jni, previous);
-                if ((*jni)->ExceptionCheck(jni)) status = SULFUR_STATUS_INVALID_PROGRAM;
-            }
-            (*jni)->DeleteLocalRef(jni, key);
-            (*jni)->DeleteLocalRef(jni, item);
-            if (status != SULFUR_STATUS_SUCCESS) {
-                (*jni)->DeleteLocalRef(jni, object);
-                return status;
-            }
-        }
         break;
     }
     default:
@@ -347,86 +409,128 @@ static sulfur_status bridge_failure(java_state *state)
     return SULFUR_STATUS_INVALID_RANGE;
 }
 
-static sulfur_status from_array(java_state *state, jobjectArray array, size_t depth, sulfur_embed_value_budget *budget,
-    sulfur_embed_value *value)
+typedef struct java_in_frame {
+    jobjectArray container;
+    sulfur_embed_value *items, *keys, *result;
+    sulfur_embed_pair *pairs;
+    jsize count, index;
+    bool map, open;
+} java_in_frame;
+
+static void close_import(java_state *state, java_in_frame *frame)
+{
+    for (jsize i = 0; i < frame->index; ++i) {
+        if (frame->map) {
+            sulfur_embed_value_release(&frame->keys[i]);
+            sulfur_embed_value_release(&frame->pairs[i].value);
+        } else {
+            sulfur_embed_value_release(&frame->items[i]);
+        }
+    }
+    free(frame->items);
+    free(frame->keys);
+    free(frame->pairs);
+    (*state->jni)->DeleteLocalRef(state->jni, frame->container);
+    frame->open = false;
+}
+
+/* Opens an Object[] of items, or of alternating keys and values for a map, taking its local reference. */
+static sulfur_status open_import(java_state *state, jobjectArray container, bool map, sulfur_embed_value *result,
+    sulfur_embed_value_budget *budget, java_in_frame *frame)
 {
     JNIEnv *jni = state->jni;
-    const jsize count = (*jni)->GetArrayLength(jni, array);
-    if (count < 0) {
-        return SULFUR_STATUS_INVALID_PROGRAM;
+    const jsize length = (*jni)->GetArrayLength(jni, container);
+    const jsize count = map ? length / 2 : length;
+    sulfur_status status = length < 0 ? SULFUR_STATUS_INVALID_PROGRAM : sulfur_embed_value_budget_items(budget,
+        (size_t)count, map ? sizeof(sulfur_embed_pair) : sizeof(sulfur_embed_value));
+    if (status != SULFUR_STATUS_SUCCESS) {
+        (*jni)->DeleteLocalRef(jni, container);
+        return status;
     }
-    const sulfur_status charged = sulfur_embed_value_budget_items(budget, (size_t)count, sizeof(sulfur_embed_value));
-    if (charged != SULFUR_STATUS_SUCCESS) {
-        return charged;
+    *frame = (java_in_frame){.container = container, .result = result, .count = count, .map = map, .open = true};
+    const size_t slots = count != 0 ? (size_t)count : 1;
+    if (map) {
+        frame->pairs = calloc(slots, sizeof(*frame->pairs));
+        frame->keys = calloc(slots, sizeof(*frame->keys));
+    } else {
+        frame->items = calloc(slots, sizeof(*frame->items));
     }
-    sulfur_embed_value *items = calloc(count != 0 ? (size_t)count : 1, sizeof(*items));
-    if (items == NULL) {
+    if (map ? frame->pairs == NULL || frame->keys == NULL : frame->items == NULL) {
+        close_import(state, frame);
         return SULFUR_STATUS_ALLOCATION_FAILED;
     }
-    sulfur_status status = SULFUR_STATUS_SUCCESS;
-    for (jsize i = 0; i < count && status == SULFUR_STATUS_SUCCESS; ++i) {
-        jobject item = (*jni)->GetObjectArrayElement(jni, array, i);
-        status = from_java(state, item, depth + 1, budget, &items[i]);
-        (*jni)->DeleteLocalRef(jni, item);
-    }
-    if (status == SULFUR_STATUS_SUCCESS) {
-        const sulfur_embed_value borrowed = {.kind = SULFUR_EMBED_ARRAY, .as.array = {items, (size_t)count}};
-        status = sulfur_embed_value_retain(&borrowed, value);
-    }
-    for (jsize i = 0; i < count; ++i) {
-        sulfur_embed_value_release(&items[i]);
-    }
-    free(items);
-    return status;
+    return SULFUR_STATUS_SUCCESS;
 }
 
-static sulfur_status from_map(java_state *state, jobject map, size_t depth, sulfur_embed_value_budget *budget,
+static sulfur_status from_java_value(java_state *state, jobject raw, size_t depth, sulfur_embed_value_budget *budget,
+    sulfur_embed_value *value, java_in_frame *frame);
+
+/* Converts a Java object tree with an explicit stack of open collections. Each collection is copied into its owned
+ * value once all of its items are converted. */
+static sulfur_status from_java(java_state *state, jobject raw, size_t depth, sulfur_embed_value_budget *budget,
     sulfur_embed_value *value)
 {
     JNIEnv *jni = state->jni;
-    jobjectArray array = (*jni)->CallStaticObjectMethod(jni, state->bridge, state->map_entries, map,
-        budget_count(budget));
-    if (array == NULL) {
-        const sulfur_status failure = bridge_failure(state);
-        return failure == SULFUR_STATUS_UNSUPPORTED ? SULFUR_STATUS_INVALID_PROGRAM : failure;
-    }
-    const jsize count = (*jni)->GetArrayLength(jni, array) / 2;
-    const sulfur_status charged = sulfur_embed_value_budget_items(budget, (size_t)count, sizeof(sulfur_embed_pair));
-    if (charged != SULFUR_STATUS_SUCCESS) {
-        (*jni)->DeleteLocalRef(jni, array);
-        return charged;
-    }
-    sulfur_embed_pair *pairs = calloc(count != 0 ? (size_t)count : 1, sizeof(*pairs));
-    sulfur_embed_value *keys = calloc(count != 0 ? (size_t)count : 1, sizeof(*keys));
-    sulfur_status status = pairs != NULL && keys != NULL ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_ALLOCATION_FAILED;
-    for (jsize i = 0; i < count && status == SULFUR_STATUS_SUCCESS; ++i) {
-        jstring key = (*jni)->GetObjectArrayElement(jni, array, 2 * i);
-        jobject item = (*jni)->GetObjectArrayElement(jni, array, 2 * i + 1);
-        status = from_string(state, key, budget, &keys[i]);
-        if (status == SULFUR_STATUS_SUCCESS) {
-            pairs[i].key = keys[i].as.string.data;
-            pairs[i].key_size = keys[i].as.string.size;
-            status = from_java(state, item, depth + 1, budget, &pairs[i].value);
+    java_in_frame inline_frames[16];
+    java_in_frame *frames = inline_frames;
+    size_t capacity = sizeof(inline_frames) / sizeof(*inline_frames);
+    frames[0].open = false;
+    sulfur_status status = from_java_value(state, raw, depth, budget, value, &frames[0]);
+    size_t count = status == SULFUR_STATUS_SUCCESS && frames[0].open ? 1 : 0;
+    while (count != 0 && status == SULFUR_STATUS_SUCCESS) {
+        java_in_frame *frame = &frames[count - 1];
+        if (frame->index == frame->count) {
+            const sulfur_embed_value borrowed = frame->map
+                ? (sulfur_embed_value){.kind = SULFUR_EMBED_MAP, .as.map = {frame->pairs, (size_t)frame->count}}
+                : (sulfur_embed_value){.kind = SULFUR_EMBED_ARRAY, .as.array = {frame->items, (size_t)frame->count}};
+            status = sulfur_embed_value_retain(&borrowed, frame->result);
+            close_import(state, frame);
+            --count;
+            continue;
         }
+        const jsize index = frame->index++;
+        if ((*jni)->EnsureLocalCapacity(jni, 4) != JNI_OK) {
+            status = SULFUR_STATUS_ALLOCATION_FAILED;
+            break;
+        }
+        sulfur_embed_value *slot = frame->map ? &frame->pairs[index].value : &frame->items[index];
+        if (frame->map) {
+            jstring key = (*jni)->GetObjectArrayElement(jni, frame->container, 2 * index);
+            status = from_string(state, key, budget, &frame->keys[index]);
+            (*jni)->DeleteLocalRef(jni, key);
+            if (status != SULFUR_STATUS_SUCCESS) {
+                break;
+            }
+            frame->pairs[index].key = frame->keys[index].as.string.data;
+            frame->pairs[index].key_size = frame->keys[index].as.string.size;
+        }
+        if (count == capacity && !sulfur_embed_value_frames_grow((void **)&frames, &capacity, sizeof(*frames),
+            inline_frames)) {
+            status = SULFUR_STATUS_ALLOCATION_FAILED;
+            break;
+        }
+        frame = &frames[count - 1];
+        slot = frame->map ? &frame->pairs[index].value : &frame->items[index];
+        jobject item = (*jni)->GetObjectArrayElement(jni, frame->container, frame->map ? 2 * index + 1 : index);
+        frames[count].open = false;
+        status = from_java_value(state, item, depth + count, budget, slot, &frames[count]);
         (*jni)->DeleteLocalRef(jni, item);
-        (*jni)->DeleteLocalRef(jni, key);
+        if (status == SULFUR_STATUS_SUCCESS && frames[count].open) {
+            ++count;
+        }
     }
-    if (status == SULFUR_STATUS_SUCCESS) {
-        const sulfur_embed_value borrowed = {.kind = SULFUR_EMBED_MAP, .as.map = {pairs, (size_t)count}};
-        status = sulfur_embed_value_retain(&borrowed, value);
+    while (count != 0) {
+        close_import(state, &frames[--count]);
     }
-    for (jsize i = 0; i < count && pairs != NULL && keys != NULL; ++i) {
-        sulfur_embed_value_release(&keys[i]);
-        sulfur_embed_value_release(&pairs[i].value);
+    if (frames != inline_frames) {
+        free(frames);
     }
-    free(keys);
-    free(pairs);
-    (*jni)->DeleteLocalRef(jni, array);
     return status;
 }
 
-static sulfur_status from_java(java_state *state, jobject raw, size_t depth, sulfur_embed_value_budget *budget,
-    sulfur_embed_value *value)
+/* Converts a scalar or opaque object into value, or opens frame for an array or map. */
+static sulfur_status from_java_value(java_state *state, jobject raw, size_t depth, sulfur_embed_value_budget *budget,
+    sulfur_embed_value *value, java_in_frame *frame)
 {
     const sulfur_status charged = sulfur_embed_value_budget_charge(budget, depth, 0, 0);
     if (charged != SULFUR_STATUS_SUCCESS) {
@@ -478,9 +582,17 @@ static sulfur_status from_java(java_state *state, jobject raw, size_t depth, sul
         sulfur_embed_value_release(&encoded);
         (*jni)->DeleteLocalRef(jni, data);
     } else if ((*jni)->IsInstanceOf(jni, object, state->array_class)) {
-        status = from_array(state, object, depth, budget, value);
+        status = open_import(state, object, false, value, budget, frame);
+        object = NULL;
     } else if ((*jni)->IsInstanceOf(jni, object, state->map_class)) {
-        status = from_map(state, object, depth, budget, value);
+        jobjectArray entries = (*jni)->CallStaticObjectMethod(jni, state->bridge, state->map_entries, object,
+            budget_count(budget));
+        if (entries == NULL) {
+            status = bridge_failure(state);
+            status = status == SULFUR_STATUS_UNSUPPORTED ? SULFUR_STATUS_INVALID_PROGRAM : status;
+        } else {
+            status = open_import(state, entries, true, value, budget, frame);
+        }
     } else if ((*jni)->IsInstanceOf(jni, object, state->function_class)) {
         status = retain_callback(state, object, value);
     } else {
@@ -507,9 +619,9 @@ static jobject JNICALL invoke_binding(JNIEnv *jni, jclass bridge, jstring name, 
     jobject returned = NULL;
     if (binding != NULL) {
         sulfur_embed_value_budget budget = argument_budget(state);
-        status = sulfur_embed_value_budget_charge(&budget, 0, 0, 0);
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = from_array(state, args, 0, &budget, &arguments);
+        status = from_java(state, args, 0, &budget, &arguments);
+        if (status == SULFUR_STATUS_SUCCESS && arguments.kind != SULFUR_EMBED_ARRAY) {
+            status = SULFUR_STATUS_INVALID_PROGRAM;
         }
         if (status == SULFUR_STATUS_SUCCESS) {
             sulfur_embed_diagnostic diagnostic = {0};
@@ -757,8 +869,7 @@ static sulfur_status execute_attached(java_state *state, const sulfur_embed_requ
     if (request->operation == SULFUR_EMBED_REGISTER_BINDINGS) {
         return add_bindings(state, request->as.bind.bindings, request->as.bind.count);
     }
-    const size_t depth = state->context->value_limits.max_depth;
-    if ((*jni)->PushLocalFrame(jni, (jint)(depth < INT32_MAX / 4 ? depth * 4 : INT32_MAX)) != JNI_OK) {
+    if ((*jni)->PushLocalFrame(jni, 16) != JNI_OK) {
         return SULFUR_STATUS_ALLOCATION_FAILED;
     }
     sulfur_status status = SULFUR_STATUS_INVALID_ARGUMENT;

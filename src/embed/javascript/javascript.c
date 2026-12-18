@@ -324,17 +324,98 @@ static JSValue export_buffer(javascript_state *state, const sulfur_embed_value *
     return converted;
 }
 
+typedef struct javascript_out_frame {
+    const sulfur_embed_value *value;
+    JSValue object;
+    size_t index;
+} javascript_out_frame;
+
+static size_t collection_count(const sulfur_embed_value *value)
+{
+    return value->kind == SULFUR_EMBED_ARRAY ? value->as.array.count :
+        value->kind == SULFUR_EMBED_MAP ? value->as.map.count : 0U;
+}
+
+static bool charge_javascript(JSContext *js, const sulfur_embed_value *value, size_t depth,
+    sulfur_embed_value_budget *budget)
+{
+    const size_t bytes = value->kind == SULFUR_EMBED_STRING ? value->as.string.size :
+        value->kind == SULFUR_EMBED_BYTES ? value->as.bytes.size : 0U;
+    if (sulfur_embed_value_budget_charge(budget, depth, collection_count(value), bytes) != SULFUR_STATUS_SUCCESS) {
+        JS_ThrowRangeError(js, "Value exceeds the context's value budget");
+        return false;
+    }
+    return true;
+}
+
+static JSValue to_javascript_value(javascript_state *state, const sulfur_embed_value *value);
+
+/* Converts one value tree with an explicit stack, so nesting allowed by the budget does not consume the C stack.
+ * Collections are created empty and filled as the walk reaches their items. */
 static JSValue to_javascript(javascript_state *state, const sulfur_embed_value *value, size_t depth,
     sulfur_embed_value_budget *budget)
 {
     JSContext *js = state->js;
-    const size_t items = value->kind == SULFUR_EMBED_ARRAY ? value->as.array.count :
-        value->kind == SULFUR_EMBED_MAP ? value->as.map.count : 0U;
-    const size_t bytes = value->kind == SULFUR_EMBED_STRING ? value->as.string.size :
-        value->kind == SULFUR_EMBED_BYTES ? value->as.bytes.size : 0U;
-    if (sulfur_embed_value_budget_charge(budget, depth, items, bytes) != SULFUR_STATUS_SUCCESS) {
-        return JS_ThrowRangeError(js, "Value exceeds the context's value budget");
+    if (!charge_javascript(js, value, depth, budget)) {
+        return JS_EXCEPTION;
     }
+    JSValue root = to_javascript_value(state, value);
+    if (JS_IsException(root) || collection_count(value) == 0U) {
+        return root;
+    }
+    javascript_out_frame inline_frames[16];
+    javascript_out_frame *frames = inline_frames;
+    size_t capacity = sizeof(inline_frames) / sizeof(*inline_frames), count = 1U;
+    frames[0] = (javascript_out_frame){value, root, 0U};
+    while (count != 0U) {
+        javascript_out_frame *frame = &frames[count - 1U];
+        const bool array = frame->value->kind == SULFUR_EMBED_ARRAY;
+        if (frame->index == collection_count(frame->value)) {
+            --count;
+            continue;
+        }
+        const size_t index = frame->index++;
+        const sulfur_embed_pair *pair = array ? NULL : &frame->value->as.map.items[index];
+        const sulfur_embed_value *child = array ? &frame->value->as.array.items[index] : &pair->value;
+        JSAtom key = array ? JS_NewAtomUInt32(js, (uint32_t)index) :
+            pair->key == NULL ? JS_ATOM_NULL : JS_NewAtomLen(js, pair->key, pair->key_size);
+        if (key == JS_ATOM_NULL) {
+            if (pair != NULL && pair->key == NULL) {
+                JS_ThrowTypeError(js, "Invalid map key");
+            }
+            break;
+        }
+        JSValue item = charge_javascript(js, child, depth + count, budget) ? to_javascript_value(state, child) :
+            JS_EXCEPTION;
+        const JSValue object = frame->object;
+        const int status = JS_IsException(item) ? -1 : JS_DefinePropertyValue(js, object, key, item, JS_PROP_C_W_E);
+        JS_FreeAtom(js, key);
+        if (status < 0) {
+            break;
+        }
+        if (collection_count(child) != 0U) {
+            if (count == capacity && !sulfur_embed_value_frames_grow((void **)&frames, &capacity, sizeof(*frames),
+                inline_frames)) {
+                JS_ThrowOutOfMemory(js);
+                break;
+            }
+            frames[count++] = (javascript_out_frame){child, item, 0U};
+        }
+    }
+    if (frames != inline_frames) {
+        free(frames);
+    }
+    if (count != 0U) {
+        JS_FreeValue(js, root);
+        return JS_EXCEPTION;
+    }
+    return root;
+}
+
+/* Converts a scalar, or creates the empty JavaScript array or object for a collection. */
+static JSValue to_javascript_value(javascript_state *state, const sulfur_embed_value *value)
+{
+    JSContext *js = state->js;
     switch (value->kind) {
     case SULFUR_EMBED_NULL:
         return JS_NULL;
@@ -368,27 +449,7 @@ static JSValue to_javascript(javascript_state *state, const sulfur_embed_value *
             (array ? value->as.array.items == NULL : value->as.map.items == NULL))) {
             return JS_ThrowRangeError(js, "Invalid collection");
         }
-        JSValue object = array ? JS_NewArray(js) : JS_NewObjectProto(js, JS_NULL);
-        if (JS_IsException(object)) {
-            return object;
-        }
-        for (size_t i = 0U; i < count; ++i) {
-            const sulfur_embed_pair *pair = array ? NULL : &value->as.map.items[i];
-            JSAtom key = array ? JS_NewAtomUInt32(js, (uint32_t)i) :
-                pair->key == NULL ? JS_ATOM_NULL : JS_NewAtomLen(js, pair->key, pair->key_size);
-            if (key == JS_ATOM_NULL) {
-                JS_FreeValue(js, object);
-                return pair != NULL && pair->key == NULL ? JS_ThrowTypeError(js, "Invalid map key") : JS_EXCEPTION;
-            }
-            JSValue item = to_javascript(state, array ? &value->as.array.items[i] : &pair->value, depth + 1U, budget);
-            int status = JS_IsException(item) ? -1 : JS_DefinePropertyValue(js, object, key, item, JS_PROP_C_W_E);
-            JS_FreeAtom(js, key);
-            if (status < 0) {
-                JS_FreeValue(js, object);
-                return JS_EXCEPTION;
-            }
-        }
-        return object;
+        return array ? JS_NewArray(js) : JS_NewObjectProto(js, JS_NULL);
     }
     case SULFUR_EMBED_NATIVE_OBJECT:
         return export_object(js, value);
@@ -401,76 +462,6 @@ static JSValue to_javascript(javascript_state *state, const sulfur_embed_value *
         break;
     }
     return JS_ThrowTypeError(js, "Value cannot be converted into this JavaScript context");
-}
-
-static sulfur_status import_collection(javascript_state *state, JSValue object, bool array,
-                                        sulfur_embed_value *result, size_t depth, sulfur_embed_value_budget *budget)
-{
-    JSContext *js = state->js;
-    JSPropertyEnum *properties = NULL;
-    uint32_t count = 0U;
-    if (array) {
-        JSValue length = JS_GetPropertyStr(js, object, "length");
-        int status = JS_IsException(length) ? -1 : JS_ToUint32(js, &count, length);
-        JS_FreeValue(js, length);
-        if (status < 0) {
-            return SULFUR_STATUS_INVALID_PROGRAM;
-        }
-    } else if (JS_GetOwnPropertyNames(js, &properties, &count, object,
-                                      JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) < 0) {
-        return SULFUR_STATUS_INVALID_PROGRAM;
-    }
-    const sulfur_status charged = sulfur_embed_value_budget_items(budget, count,
-        array ? sizeof(sulfur_embed_value) : sizeof(sulfur_embed_pair));
-    if (charged != SULFUR_STATUS_SUCCESS) {
-        JS_FreePropertyEnum(js, properties, array ? 0U : count);
-        return charged;
-    }
-    sulfur_embed_value *items = array ? calloc(count == 0U ? 1U : count, sizeof(*items)) : NULL;
-    sulfur_embed_pair *pairs = array ? NULL : calloc(count == 0U ? 1U : count, sizeof(*pairs));
-    sulfur_status status = (array ? items != NULL : pairs != NULL)
-        ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_ALLOCATION_FAILED;
-    uint32_t used = 0U;
-    for (uint32_t i = 0; i < count && status == SULFUR_STATUS_SUCCESS; ++i) {
-        used = i + 1U;
-        if (!array) {
-            JSValue key = JS_AtomToString(js, properties[i].atom);
-            pairs[i].key = JS_IsException(key) ? NULL : JS_ToCStringLen(js, &pairs[i].key_size, key);
-            JS_FreeValue(js, key);
-            if (pairs[i].key == NULL) {
-                status = SULFUR_STATUS_INVALID_PROGRAM;
-                break;
-            }
-            status = sulfur_embed_value_budget_bytes(budget, pairs[i].key_size + 1U);
-            if (status != SULFUR_STATUS_SUCCESS) {
-                break;
-            }
-        }
-        JSValue item = array ? JS_GetPropertyUint32(js, object, i) :
-            JS_GetProperty(js, object, properties[i].atom);
-        status = from_javascript(state, item, array ? &items[i] : &pairs[i].value, depth + 1U, budget);
-        JS_FreeValue(js, item);
-    }
-    if (status == SULFUR_STATUS_SUCCESS) {
-        sulfur_embed_value collection = array
-            ? (sulfur_embed_value){.kind = SULFUR_EMBED_ARRAY, .as.array = {items, count}}
-            : (sulfur_embed_value){.kind = SULFUR_EMBED_MAP, .as.map = {pairs, count}};
-        status = sulfur_embed_value_retain(&collection, result);
-    }
-    for (uint32_t i = 0; i < used; ++i) {
-        if (array) {
-            sulfur_embed_value_release(&items[i]);
-        } else {
-            if (pairs[i].key != NULL) {
-                JS_FreeCString(js, pairs[i].key);
-            }
-            sulfur_embed_value_release(&pairs[i].value);
-        }
-    }
-    free(items);
-    free(pairs);
-    JS_FreePropertyEnum(js, properties, array ? 0U : count);
-    return status;
 }
 
 static sulfur_status import_buffer(javascript_state *state, JSValue object, sulfur_embed_element type,
@@ -530,8 +521,141 @@ static sulfur_status import_buffer(javascript_state *state, JSValue object, sulf
     return status;
 }
 
+typedef struct javascript_in_frame {
+    JSValue object;
+    JSPropertyEnum *properties;
+    sulfur_embed_value *items, *result;
+    sulfur_embed_pair *pairs;
+    uint32_t count, index;
+    bool array, open;
+} javascript_in_frame;
+
+static sulfur_status from_javascript_value(javascript_state *state, JSValue value, sulfur_embed_value *result,
+    size_t depth, sulfur_embed_value_budget *budget, javascript_in_frame *frame);
+
+static void close_import(JSContext *js, javascript_in_frame *frame)
+{
+    for (uint32_t i = 0; i < frame->index; ++i) {
+        if (frame->array) {
+            sulfur_embed_value_release(&frame->items[i]);
+        } else {
+            if (frame->pairs[i].key != NULL) {
+                JS_FreeCString(js, frame->pairs[i].key);
+            }
+            sulfur_embed_value_release(&frame->pairs[i].value);
+        }
+    }
+    free(frame->items);
+    free(frame->pairs);
+    JS_FreePropertyEnum(js, frame->properties, frame->array ? 0U : frame->count);
+    JS_FreeValue(js, frame->object);
+    frame->open = false;
+}
+
+/* Opens an array or plain object for import: lists and charges its items and allocates their slots. */
+static sulfur_status open_import(javascript_state *state, JSValue object, bool array, sulfur_embed_value *result,
+    sulfur_embed_value_budget *budget, javascript_in_frame *frame)
+{
+    JSContext *js = state->js;
+    JSPropertyEnum *properties = NULL;
+    uint32_t count = 0U;
+    if (array) {
+        JSValue length = JS_GetPropertyStr(js, object, "length");
+        int status = JS_IsException(length) ? -1 : JS_ToUint32(js, &count, length);
+        JS_FreeValue(js, length);
+        if (status < 0) {
+            return SULFUR_STATUS_INVALID_PROGRAM;
+        }
+    } else if (JS_GetOwnPropertyNames(js, &properties, &count, object,
+                                      JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) < 0) {
+        return SULFUR_STATUS_INVALID_PROGRAM;
+    }
+    const sulfur_status charged = sulfur_embed_value_budget_items(budget, count,
+        array ? sizeof(sulfur_embed_value) : sizeof(sulfur_embed_pair));
+    if (charged != SULFUR_STATUS_SUCCESS) {
+        JS_FreePropertyEnum(js, properties, array ? 0U : count);
+        return charged;
+    }
+    *frame = (javascript_in_frame){.object = JS_DupValue(js, object), .properties = properties, .result = result,
+        .count = count, .array = array, .open = true};
+    if (array) {
+        frame->items = calloc(count == 0U ? 1U : count, sizeof(*frame->items));
+    } else {
+        frame->pairs = calloc(count == 0U ? 1U : count, sizeof(*frame->pairs));
+    }
+    if (array ? frame->items == NULL : frame->pairs == NULL) {
+        close_import(js, frame);
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+/* Converts a JavaScript value tree with an explicit stack of open collections. Each collection is copied into
+ * its owned value once all of its items are converted. */
 static sulfur_status from_javascript(javascript_state *state, JSValue value, sulfur_embed_value *result, size_t depth,
     sulfur_embed_value_budget *budget)
+{
+    JSContext *js = state->js;
+    javascript_in_frame inline_frames[16];
+    javascript_in_frame *frames = inline_frames;
+    size_t capacity = sizeof(inline_frames) / sizeof(*inline_frames);
+    frames[0].open = false;
+    sulfur_status status = from_javascript_value(state, value, result, depth, budget, &frames[0]);
+    size_t count = status == SULFUR_STATUS_SUCCESS && frames[0].open ? 1U : 0U;
+    while (count != 0U && status == SULFUR_STATUS_SUCCESS) {
+        javascript_in_frame *frame = &frames[count - 1U];
+        if (frame->index == frame->count) {
+            const sulfur_embed_value collection = frame->array
+                ? (sulfur_embed_value){.kind = SULFUR_EMBED_ARRAY, .as.array = {frame->items, frame->count}}
+                : (sulfur_embed_value){.kind = SULFUR_EMBED_MAP, .as.map = {frame->pairs, frame->count}};
+            status = sulfur_embed_value_retain(&collection, frame->result);
+            close_import(js, frame);
+            --count;
+            continue;
+        }
+        const uint32_t index = frame->index++;
+        if (!frame->array) {
+            JSValue key = JS_AtomToString(js, frame->properties[index].atom);
+            frame->pairs[index].key = JS_IsException(key) ? NULL :
+                JS_ToCStringLen(js, &frame->pairs[index].key_size, key);
+            JS_FreeValue(js, key);
+            if (frame->pairs[index].key == NULL) {
+                status = SULFUR_STATUS_INVALID_PROGRAM;
+                break;
+            }
+            status = sulfur_embed_value_budget_bytes(budget, frame->pairs[index].key_size + 1U);
+            if (status != SULFUR_STATUS_SUCCESS) {
+                break;
+            }
+        }
+        if (count == capacity && !sulfur_embed_value_frames_grow((void **)&frames, &capacity, sizeof(*frames),
+            inline_frames)) {
+            status = SULFUR_STATUS_ALLOCATION_FAILED;
+            break;
+        }
+        frame = &frames[count - 1U];
+        JSValue item = frame->array ? JS_GetPropertyUint32(js, frame->object, index) :
+            JS_GetProperty(js, frame->object, frame->properties[index].atom);
+        frames[count].open = false;
+        status = from_javascript_value(state, item, frame->array ? &frame->items[index] : &frame->pairs[index].value,
+            depth + count, budget, &frames[count]);
+        JS_FreeValue(js, item);
+        if (status == SULFUR_STATUS_SUCCESS && frames[count].open) {
+            ++count;
+        }
+    }
+    while (count != 0U) {
+        close_import(js, &frames[--count]);
+    }
+    if (frames != inline_frames) {
+        free(frames);
+    }
+    return status;
+}
+
+/* Converts a scalar or opaque value into result, or opens frame for an array or plain object. */
+static sulfur_status from_javascript_value(javascript_state *state, JSValue value, sulfur_embed_value *result,
+    size_t depth, sulfur_embed_value_budget *budget, javascript_in_frame *frame)
 {
     JSContext *js = state->js;
     if (JS_IsException(value)) {
@@ -618,7 +742,7 @@ static sulfur_status from_javascript(javascript_state *state, JSValue value, sul
         }
     }
     if (JS_IsArray(js, value) > 0) {
-        return import_collection(state, value, true, result, depth, budget);
+        return open_import(state, value, true, result, budget, frame);
     }
     bool callable = JS_IsFunction(js, value);
     if (!callable) {
@@ -629,7 +753,7 @@ static sulfur_status from_javascript(javascript_state *state, JSValue value, sul
         bool plain = JS_IsNull(prototype) || JS_StrictEq(js, prototype, state->object_prototype);
         JS_FreeValue(js, prototype);
         if (plain) {
-            return import_collection(state, value, false, result, depth, budget);
+            return open_import(state, value, false, result, budget, frame);
         }
     }
     javascript_reference *reference = malloc(sizeof(*reference));

@@ -150,6 +150,7 @@
     sulfur_embed_value_budget_charge;
     sulfur_embed_value_budget_bytes;
     sulfur_embed_value_budget_items;
+    sulfur_embed_value_frames_grow;
     embed_value_encode;
     embed_value_decode;
     sulfur_font_advance;

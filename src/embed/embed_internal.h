@@ -16,6 +16,9 @@ sulfur_status embed_value_encode(const sulfur_embed_value *value, const sulfur_e
 sulfur_status embed_value_decode(const void *data, size_t size, const sulfur_embed_value_limits *limits,
     sulfur_embed_value *value, embed_decode_callable callable, void *user);
 struct sulfur_sandbox;
+struct sulfur_sandbox_worker;
+/* Defined by the sandbox worker transport; see src/sandbox/transport.h. */
+void *sandbox_worker_reply(struct sulfur_sandbox_worker *worker, size_t size);
 sulfur_status embed_sandbox_submit_packet(struct sulfur_sandbox *sandbox, const sulfur_embed_value *request,
     embed_encode_callable callable, void *user);
 

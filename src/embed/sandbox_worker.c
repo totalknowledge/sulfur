@@ -414,6 +414,18 @@ static sulfur_status handle(sulfur_sandbox_worker *worker, const void *request, 
     const sulfur_embed_value encoded = {.kind = SULFUR_EMBED_ARRAY, .as.array = {fields, 5}};
     worker_callback *previous = state->callbacks;
     sulfur_status written = embed_value_encode(&encoded, &state->context->value_limits, reply, capacity, reply_size, encode_callback, state);
+    if (written == SULFUR_STATUS_INVALID_RANGE && *reply_size > capacity) {
+        /* Larger than a packet: encode again into an exact buffer that the transport sends as a payload. */
+        while (state->callbacks != previous) {
+            callbacks_pop(state, &state->callbacks);
+        }
+        void *large = sandbox_worker_reply(worker, *reply_size);
+        if (large != NULL) {
+            const size_t needed = *reply_size;
+            written = embed_value_encode(&encoded, &state->context->value_limits, large, needed, reply_size,
+                encode_callback, state);
+        }
+    }
     if (written != SULFUR_STATUS_SUCCESS) {
         while (state->callbacks != previous) {
             callbacks_pop(state, &state->callbacks);

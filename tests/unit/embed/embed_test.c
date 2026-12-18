@@ -517,6 +517,17 @@ static void test_value_limits_depth(void **unused)
     assert_int_equal(sulfur_embed_value_retain_with_limits(&chain[0], &limits, &retained), SULFUR_STATUS_INVALID_RANGE);
     assert_null(retained.owner);
     assert_true(sulfur_embed_state_portable(&chain[0]));
+    /* Unlimited retain deep-copies a borrowed chain without recursion and releases it the same way. */
+    sulfur_embed_value unlimited = {0};
+    assert_int_equal(sulfur_embed_value_retain(&chain[0], &unlimited), SULFUR_STATUS_SUCCESS);
+    assert_non_null(unlimited.owner);
+    assert_true(unlimited.as.array.items != chain[0].as.array.items);
+    assert_int_equal(decoded_depth(&unlimited), depth);
+    sulfur_embed_value shared = {0};
+    assert_int_equal(sulfur_embed_value_retain(&unlimited.as.array.items[0], &shared), SULFUR_STATUS_SUCCESS);
+    sulfur_embed_value_release(&unlimited);
+    assert_int_equal(decoded_depth(&shared), depth - 1U);
+    sulfur_embed_value_release(&shared);
     free(bytes);
     free(chain);
 }
@@ -918,6 +929,12 @@ static void test_execution_policy(void **unused)
     grants[0].name = "/assets/../outside";
     assert_int_equal(sulfur_execution_policy_validate(&policy), SULFUR_STATUS_INVALID_ARGUMENT);
     grants[0].name = "/assets";
+    grants[1].identity = 0;
+    assert_int_equal(sulfur_execution_policy_validate(&policy), SULFUR_STATUS_SUCCESS);
+    assert_false(sulfur_execution_policy_allows(&policy, SULFUR_EXECUTION_SCENE, NULL, 3));
+    grants[1].access = SULFUR_EXECUTION_RESOURCE;
+    assert_int_equal(sulfur_execution_policy_validate(&policy), SULFUR_STATUS_INVALID_ARGUMENT);
+    grants[1] = (sulfur_execution_grant){.access = SULFUR_EXECUTION_SCENE, .identity = 3};
     const sulfur_execution_grant namespaces[] = {
         {.access = SULFUR_EXECUTION_BINDING, .name = "engine.math", .descendants = true},
         {.access = SULFUR_EXECUTION_MODULE, .name = "engine", .descendants = true},

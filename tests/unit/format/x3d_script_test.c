@@ -449,11 +449,169 @@ static void test_color_array_interpolation(void **unused)
     sulfur_x3d_document_destroy(document);
 }
 
+enum {EXTRA_FIELDS = 160};
+
+static char *large_scene(void)
+{
+    static const char head[] =
+        "<X3D profile='Immersive' version='4.0'><Scene>"
+        "<Transform DEF='Target' translation='1 0 0'><Shape><Box/></Shape></Transform>"
+        "<Script DEF='Program' directOutput='true'>"
+        "<field name='node' type='SFNode' accessType='initializeOnly'><Transform USE='Target'/></field>"
+        "<field name='samples' type='MFFloat' accessType='outputOnly'/>"
+        "<field name='verify' type='MFFloat' accessType='inputOnly'/>";
+    static const char tail[] =
+        "<![CDATA["
+        "function initialize(){samples=Array.from({length:8000},(_,i)=>i);node.translation=[4,0,0];}"
+        "function verify(v){if(v.length===8000&&v[7999]===7999)node.translation=[8,0,0];}"
+        "]]></Script>"
+        "<ROUTE fromNode='Program' fromField='samples' toNode='Program' toField='verify'/>"
+        "</Scene></X3D>";
+    const size_t capacity = sizeof(head) + sizeof(tail) + EXTRA_FIELDS * 80;
+    char *text = malloc(capacity);
+    assert_non_null(text);
+    size_t used = (size_t)snprintf(text, capacity, "%s", head);
+    for (size_t i = 0; i < EXTRA_FIELDS; ++i) {
+        used += (size_t)snprintf(text + used, capacity - used,
+            "<field name='extra%zu' type='SFFloat' accessType='inputOnly'/>", i);
+    }
+    used += (size_t)snprintf(text + used, capacity - used, "%s", tail);
+    assert_true(used < capacity);
+    return text;
+}
+
+static double run_large_scene(const char *text, const sulfur_execution_policy *policy, const char *name, bool *failed)
+{
+    sulfur_x3d_config config;
+    sulfur_x3d_config_default(&config);
+    config.enable_scripts = true;
+    sulfur_x3d_document *document;
+    sulfur_x3d *model;
+    assert_int_equal(sulfur_x3d_document_load_memory(text, strlen(text), "large.x3d", &config, NULL, &document),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_document_convert(document, NULL, &model), SULFUR_STATUS_SUCCESS);
+    const sulfur_scene_asset *asset = sulfur_x3d_get_scene(model);
+    sulfur_x3d_binding target;
+    assert_int_equal(sulfur_x3d_get_binding(model, sulfur_x3d_find_def(document, name)->id, &target),
+        SULFUR_STATUS_SUCCESS);
+    const uint32_t occurrence = sulfur_scene_next_occurrence(asset, target.definition, UINT32_MAX);
+    sulfur_scene_instance *instance;
+    sulfur_x3d_runtime *runtime;
+    assert_int_equal(sulfur_scene_instance_create(asset, &instance), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_create(model, instance, &runtime), SULFUR_STATUS_SUCCESS);
+    char worker[4096];
+    assert_true(snprintf(worker, sizeof(worker), "%s/%s/sulfur_embed_javascript_worker",
+        getenv("TEST_SRCDIR"), getenv("TEST_WORKSPACE")) < (int)sizeof(worker));
+    const sulfur_x3d_script_config scripts = {.worker_path = worker, .policy = policy};
+    const sulfur_status enabled = sulfur_x3d_runtime_enable_scripts(runtime, &scripts);
+    /* Large values and many references take several requests; allow time for the round trips. */
+    for (size_t i = 0; enabled == SULFUR_STATUS_SUCCESS && i < 4; ++i) {
+        const double time = 1.0 + (double)i / 16;
+        assert_int_equal(sulfur_x3d_runtime_step(runtime, time, 1), SULFUR_STATUS_SUCCESS);
+        for (size_t step = 0; step < 5000 && sulfur_x3d_runtime_scripts_pending(runtime); ++step) {
+            assert_int_equal(sulfur_x3d_runtime_step(runtime, time, 1), SULFUR_STATUS_SUCCESS);
+            nanosleep(&(const struct timespec){.tv_nsec = 1000000}, NULL);
+        }
+        assert_false(sulfur_x3d_runtime_scripts_pending(runtime));
+    }
+    const char *error = sulfur_x3d_runtime_script_error(runtime);
+    *failed = enabled != SULFUR_STATUS_SUCCESS || error != NULL;
+    if (error != NULL) print_message("Script diagnostic: %s\n", error);
+    sulfur_mat4d world;
+    assert_int_equal(sulfur_scene_instance_get_world_f64(instance, occurrence, &world, NULL), SULFUR_STATUS_SUCCESS);
+    sulfur_x3d_runtime_destroy(runtime);
+    sulfur_scene_instance_destroy(instance);
+    sulfur_x3d_destroy(model);
+    sulfur_x3d_document_destroy(document);
+    return world.m[3];
+}
+
+enum {MANY_TARGETS = 80};
+
+static char *many_reference_scene(void)
+{
+    const size_t capacity = 512 + MANY_TARGETS * 160;
+    char *text = malloc(capacity);
+    assert_non_null(text);
+    size_t used = (size_t)snprintf(text, capacity, "<X3D profile='Immersive' version='4.0'><Scene>");
+    for (size_t i = 0; i < MANY_TARGETS; ++i) {
+        used += (size_t)snprintf(text + used, capacity - used,
+            "<Transform DEF='T%zu'><Shape><Box/></Shape></Transform>", i);
+    }
+    used += (size_t)snprintf(text + used, capacity - used, "<Script DEF='Mover' directOutput='true'>"
+        "<field name='targets' type='MFNode' accessType='initializeOnly'>");
+    for (size_t i = 0; i < MANY_TARGETS; ++i) {
+        used += (size_t)snprintf(text + used, capacity - used, "<Transform USE='T%zu'/>", i);
+    }
+    used += (size_t)snprintf(text + used, capacity - used, "</field><![CDATA["
+        "function initialize(){if(targets.length!==%d)throw Error('references');"
+        "for(const t of targets)t.translation=[2,0,0];}]]></Script></Scene></X3D>", MANY_TARGETS);
+    assert_true(used < capacity);
+    return text;
+}
+
+static void test_many_script_references(void **unused)
+{
+    (void)unused;
+    char *text = many_reference_scene();
+    char last[16];
+    snprintf(last, sizeof(last), "T%d", MANY_TARGETS - 1);
+    const sulfur_execution_grant grants[] = {
+        {.access = SULFUR_EXECUTION_BINDING, .name = "__sulfur_sai"},
+        {.access = SULFUR_EXECUTION_SCENE, .identity = 0},
+    };
+    sulfur_execution_policy policy;
+    assert_int_equal(sulfur_execution_policy_default(SULFUR_EXECUTION_X3D, &policy), SULFUR_STATUS_SUCCESS);
+    policy.grants = grants;
+    policy.grant_count = 2;
+    bool failed;
+    /* Each referenced node holds one broker handle, so the default 64-handle budget cannot hold 80. */
+    assert_true(run_large_scene(text, &policy, last, &failed) != 2);
+    assert_true(failed);
+    policy.limits.resources = 2 * MANY_TARGETS;
+    assert_float_equal(run_large_scene(text, &policy, last, &failed), 2, 1e-6);
+    assert_false(failed);
+    free(text);
+}
+
+static void test_host_script_budgets(void **unused)
+{
+    (void)unused;
+    char *text = large_scene();
+    const sulfur_execution_grant grants[] = {
+        {.access = SULFUR_EXECUTION_BINDING, .name = "__sulfur_sai"},
+        {.access = SULFUR_EXECUTION_SCENE, .identity = 0},
+    };
+    sulfur_execution_policy policy;
+    assert_int_equal(sulfur_execution_policy_default(SULFUR_EXECUTION_X3D, &policy), SULFUR_STATUS_SUCCESS);
+    policy.grants = grants;
+    policy.grant_count = 2;
+    bool failed;
+    /* The default X3D node budget rejects the 8,000-sample output. */
+    assert_true(run_large_scene(text, &policy, "Target", &failed) != 8);
+    assert_true(failed);
+
+    /* The host raises the value and output budgets; the reply and the routed input exceed a packet. */
+    policy.limits.values = (sulfur_embed_value_limits){0};
+    policy.session.output_bytes_per_request = 8U << 20;
+    policy.session.output_bytes = (sulfur_execution_rate){64U << 20, 32U << 20};
+    policy.session.request_cpu_ns = UINT64_C(1000000000);
+    assert_float_equal(run_large_scene(text, &policy, "Target", &failed), 8, 1e-6);
+    assert_false(failed);
+
+    /* Without the scene-wide grant the Script cannot reach the node its field references. */
+    policy.grant_count = 1;
+    assert_float_equal(run_large_scene(text, &policy, "Target", &failed), 1, 1e-6);
+    assert_true(failed);
+    free(text);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {cmocka_unit_test(test_time_sensor_script_session),
         cmocka_unit_test(test_script_origins), cmocka_unit_test(test_runtime_state_restore),
         cmocka_unit_test(test_direct_skin_coordinate),
-        cmocka_unit_test(test_color_array_interpolation)};
+        cmocka_unit_test(test_color_array_interpolation),
+        cmocka_unit_test(test_host_script_budgets), cmocka_unit_test(test_many_script_references)};
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

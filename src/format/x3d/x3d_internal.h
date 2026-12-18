@@ -496,7 +496,9 @@ struct x3d_motion_association {
     bool enabled;
 };
 
-enum { MAX_SCRIPT_BYTES = 8U << 20, MAX_SCRIPT_SOURCE = SULFUR_SANDBOX_PACKET_BYTES - 2048U };
+/* Script source is bounded by the document's total script bytes; the worker's policy value budget bounds the
+ * request that carries it. */
+enum { MAX_SCRIPT_BYTES = 8U << 20, MAX_SCRIPT_SOURCE = MAX_SCRIPT_BYTES };
 
 struct x3d_interpolator_state {
     sulfur_animation_interpolator *keys;
@@ -603,7 +605,6 @@ struct x3d_runtime_inline {
     bool load, loaded, pending;
 };
 
-enum { X3D_SCRIPT_REFERENCES = 16, X3D_SCRIPT_CREATED = 8, X3D_SCRIPT_ROUTES = 16 };
 
 enum { X3D_NODE_CONSTANT = 256, X3D_ACCESS_CONSTANT = 260 };
 

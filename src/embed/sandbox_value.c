@@ -9,14 +9,14 @@
 sulfur_status embed_sandbox_encode_packet(const sulfur_embed_value *value, const sulfur_embed_value_limits *limits,
     void *data, size_t capacity, size_t *size)
 {
-    if (data == NULL || capacity > SULFUR_SANDBOX_PACKET_BYTES) return SULFUR_STATUS_INVALID_ARGUMENT;
+    if (data == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
     return embed_value_encode(value, limits, data, capacity, size, NULL, NULL);
 }
 
 sulfur_status embed_sandbox_decode_packet(const void *data, size_t size, const sulfur_embed_value_limits *limits,
     sulfur_embed_value *value)
 {
-    if (value == NULL || size > SULFUR_SANDBOX_PACKET_BYTES) return SULFUR_STATUS_INVALID_ARGUMENT;
+    if (value == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
     sulfur_embed_value decoded = {0};
     const sulfur_status status = embed_value_decode(data, size, limits, &decoded, NULL, NULL);
     if (status == SULFUR_STATUS_SUCCESS) *value = decoded;
@@ -90,12 +90,26 @@ sulfur_status sulfur_embed_sandbox_worker_call(sulfur_sandbox_worker *worker, co
     };
     const sulfur_embed_value request = {.kind = SULFUR_EMBED_ARRAY, .as.array = {fields, 2}};
     unsigned char bytes[SULFUR_SANDBOX_PACKET_BYTES];
+    void *encoded = bytes;
     size_t size;
     sulfur_embed_value_limits limits;
     sandbox_worker_value_limits(worker, &limits);
     sulfur_status status = embed_sandbox_encode_packet(&request, &limits, bytes, sizeof(bytes), &size);
-    if (status == SULFUR_STATUS_SUCCESS || (status == SULFUR_STATUS_INVALID_RANGE && size > sizeof(bytes))) {
-        status = sulfur_sandbox_worker_call(worker, bytes, size, bytes, sizeof(bytes), &size);
+    if (status == SULFUR_STATUS_INVALID_RANGE && size > sizeof(bytes)) {
+        encoded = malloc(size);
+        status = encoded == NULL ? SULFUR_STATUS_ALLOCATION_FAILED :
+            embed_sandbox_encode_packet(&request, &limits, encoded, size, &size);
     }
-    return status == SULFUR_STATUS_SUCCESS ? embed_sandbox_decode_packet(bytes, size, &limits, result) : status;
+    void *reply = NULL;
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sandbox_worker_call_payload(worker, encoded, size, &reply, &size);
+    }
+    if (encoded != bytes) {
+        free(encoded);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = embed_sandbox_decode_packet(reply, size, &limits, result);
+    }
+    free(reply);
+    return status;
 }

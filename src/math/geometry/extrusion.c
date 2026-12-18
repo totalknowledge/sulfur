@@ -403,6 +403,11 @@ sulfur_status sulfur_primitive_extrusion_ex(const sulfur_primitive_extrusion_des
     for (unsigned end = 0; end < 2; ++end) {
         if (!(end != 0 ? desc->end_cap : desc->begin_cap)) continue;
         const uint32_t ring = end != 0 ? (rings - 1) * stride : 0;
+        /* A zero scale collapses the cross-section to a line or a point, so the cap has no area to cover. */
+        const uint32_t cap_spine = end != 0 && rings - 1 < desc->spine_count ? rings - 1 : 0;
+        const sulfur_vec2d cap_scale = desc->scale_count == 0 ? (sulfur_vec2d){1, 1} :
+            desc->scales[desc->scale_count == 1 ? 0 : cap_spine];
+        if (cap_scale.x == 0 || cap_scale.y == 0) continue;
         result->cap_failure[end] = cap_failure;
         if (cap_failure != SULFUR_POLYGON_VALID) {
             status = polygon_status(cap_failure);

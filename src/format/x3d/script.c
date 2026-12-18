@@ -8,8 +8,8 @@
 #include <string.h>
 #include <time.h>
 
+/* The binding opens with "var __sulfur_script = (()=>{const valueNodes=N;", where N is the Script's node budget. */
 static const char prelude_start[] =
-    "var __sulfur_script = (()=>{"
     "const g=globalThis, fields=new Map(), out=new Map();"
     "const own=Object.defineProperty, array=Array.isArray, apply=Reflect.apply;"
     "const nodes=new WeakMap(), handles=new Map(), tuples=new WeakMap();"
@@ -111,7 +111,7 @@ static const char prelude_fields[] =
     "function dimensions(i,v){"
     "if(!Number.isInteger(v)||v<0||v>2147483647||i===2&&v>4)throw new RangeError('Invalid SFImage dimension');"
     "const next=result.slice(0,3);next[i]=v;const size=next[0]*next[1];"
-    "if(size>2045)throw new RangeError('SFImage pixel limit');"
+    "if(size>valueNodes-3)throw new RangeError('SFImage pixel limit');"
     "result[i]=v;[width,height,comp]=next;count=size;result.length=count+3;pixels.length=count;"
     "const mask=2**(8*comp)-1;"
     "for(let p=0;p<count;p++)result[p+3]=pixels[p]=(pixels[p]??0)&mask;changed();}"
@@ -168,7 +168,7 @@ static const char prelude_arrays[] =
     "array(defaults[type])?tuple(type,value,changed):scalar(type,value);"
     "if(!array(value))throw new TypeError('Invalid '+type+' value');"
     "const element='S'+type.slice(1), initial=defaults[element], compound=array(initial);"
-    "const limit=Math.floor(2048/(compound?initial.length:1));"
+    "const limit=Math.floor(valueNodes/(compound?initial.length:1));"
     "const item=(v,notify=changed)=>field(element,v,notify);"
     "const items=[];Object.setPrototypeOf(items,classes.get(type).prototype);"
     "function resize(length){if(!Number.isInteger(length)||length<0||length>limit)"
@@ -306,7 +306,8 @@ struct x3d_script {
     double timestamp, shutdown_at;
     double prepared_time, processed_time, prepare_requested_at;
     uint64_t request_timeout, deadline, running_order;
-    size_t pending_bytes, queued;
+    sulfur_embed_value_limits values;
+    size_t pending_bytes, pending_limit;
     uint32_t node;
     enum phase phase;
     bool processed, waiting, closing, prepared, processed_at_time, prepares, prepare_requested;
@@ -382,6 +383,9 @@ sulfur_status x3d_script_create(const sulfur_x3d_script_config *config, const x3
     script->timestamp = initialization_time;
     script->broker = broker;
     script->node = node;
+    sulfur_execution_policy_value_limits(&policy, &script->values);
+    script->pending_limit = script->values.max_encoded_bytes < policy.limits.memory_bytes / 2 ?
+        script->values.max_encoded_bytes : policy.limits.memory_bytes / 2;
     if (policy.lifetime == SULFUR_EXECUTION_PERSISTENT) {
         const uint64_t timeout = config->request_timeout_ns;
         if (timeout != 0 && timeout < policy.session.request_wall_ns) {
@@ -421,7 +425,6 @@ static void pop(x3d_script *script)
     script->head = input->next;
     if (script->head == NULL) script->tail = NULL;
     script->pending_bytes -= input->bytes;
-    --script->queued;
     sulfur_embed_value_release(&input->value);
     sulfur_event_release_cascade(script->events,input->cascade);
     free(input);
@@ -551,15 +554,17 @@ bool x3d_script_request_prepare(x3d_script *script,double time)
 sulfur_status x3d_script_input(x3d_script *script, const char *name, const sulfur_embed_value *value,double time,uint64_t order)
 {
     if (!x3d_script_available(script)) return SULFUR_STATUS_SUCCESS;
-    unsigned char bytes[SULFUR_SANDBOX_PACKET_BYTES];
+    /* Inputs are measured and copied under the script's value budget. Queued inputs, including their queue
+     * entries, together may not exceed what one request to the worker can carry. */
     size_t size;
-    sulfur_status status = sulfur_embed_sandbox_encode(value, bytes, sizeof(bytes) - 1024, &size);
+    sulfur_status status = sulfur_embed_value_encode_with_limits(value, &script->values, NULL, 0, &size);
     if (status != SULFUR_STATUS_SUCCESS) return status;
-    if (script->queued >= 256 || size > 262144U - script->pending_bytes)
-        return SULFUR_STATUS_RESOURCE_BUSY;
+    if (size > SIZE_MAX - sizeof(pending_input)) return SULFUR_STATUS_INVALID_RANGE;
+    size += sizeof(pending_input);
+    if (size > script->pending_limit - script->pending_bytes) return SULFUR_STATUS_RESOURCE_BUSY;
     pending_input *input = calloc(1, sizeof(*input));
     if (input == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
-    status = sulfur_embed_sandbox_decode(bytes, size, &input->value);
+    status = sulfur_embed_value_retain_with_limits(value, &script->values, &input->value);
     if (status != SULFUR_STATUS_SUCCESS) {
         free(input);
         return status;
@@ -580,7 +585,6 @@ sulfur_status x3d_script_input(x3d_script *script, const char *name, const sulfu
         script->tail = input;
     }
     script->pending_bytes += size;
-    ++script->queued;
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -884,11 +888,13 @@ static void pump(x3d_script *script, double cascade_time, uint64_t input_order, 
     sulfur_status status;
     if (script->phase == START) {
         script->phase = BOOT;
-        char prelude[sizeof(prelude_start)+sizeof(prelude_browser)+sizeof(prelude_fields)+sizeof(prelude_arrays)+
+        char prelude[96+sizeof(prelude_start)+sizeof(prelude_browser)+sizeof(prelude_fields)+sizeof(prelude_arrays)+
             sizeof(prelude_dispatch)+sizeof(prelude_matrix)+sizeof(prelude_color)+sizeof(prelude_events)-7];
         const char *const fragments[] = {prelude_start,prelude_browser,prelude_fields,prelude_arrays,
             prelude_dispatch,prelude_matrix,prelude_color,prelude_events};
-        size_t used = 0;
+        /* Multi-field and SFImage lengths follow the policy's node budget rather than a fixed count. */
+        size_t used = (size_t)snprintf(prelude, 96, "var __sulfur_script = (()=>{const valueNodes=%zu;",
+            script->values.max_nodes);
         for (size_t i = 0; i < sizeof(fragments)/sizeof(*fragments); ++i) {
             const size_t length = strlen(fragments[i]);
             memcpy(prelude+used,fragments[i],length);

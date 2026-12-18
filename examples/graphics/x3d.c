@@ -862,14 +862,31 @@ static bool show_document(gallery *state, sulfur_scene_document *loaded)
     behavior.start_time = now - (double)state->audio_frame / GALLERY_AUDIO_RATE;
     behavior.audio_renderer = state->audio_renderer;
     behavior.audio_sample_rate = GALLERY_AUDIO_RATE;
+    /* X3D Scripts take every budget from this policy. The X3D default allows 4,096 value nodes, 32 levels and
+     * 64 live node handles. The gallery runs worlds the user chose, so it requests Sulfur's common value budgets,
+     * replies up to the encoded-byte budget, and handles for up to 4,096 referenced or created nodes and ROUTEs.
+     * A scene-wide grant authorizes the nodes each Script's own fields reference. */
+    sulfur_execution_policy policy;
+    sulfur_execution_policy_default(SULFUR_EXECUTION_X3D, &policy);
+    policy.limits.values = (sulfur_embed_value_limits){0};
+    policy.limits.resources = 4096;
+    policy.limits.memory_bytes = (size_t)256 << 20;
+    policy.session.request_wall_ns = UINT64_C(5000000000);
+    policy.session.startup_wall_ns = UINT64_C(5000000000);
+    policy.session.output_bytes_per_request = SULFUR_EMBED_PORTABLE_MAX_BYTES;
+    policy.session.output_bytes.burst = SULFUR_EMBED_PORTABLE_MAX_BYTES;
+    const sulfur_execution_grant grants[] = {
+        {.access = SULFUR_EXECUTION_BINDING, .name = "__sulfur_sai"},
+        {.access = SULFUR_EXECUTION_SCENE, .identity = 0},
+    };
+    policy.grants = grants;
+    policy.grant_count = sizeof(grants) / sizeof(*grants);
     if (!state->disable_scripts && state->script_worker[0] != '\0') {
         behavior.script_worker_path = state->script_worker;
+        behavior.script_policy = &policy;
         behavior.event_loop = state->loop;
         behavior.print = print_script_console;
         behavior.print_user = state;
-        behavior.script_request_timeout_ns = UINT64_C(5000000000);
-        behavior.script_value_limits.max_nodes = SULFUR_EMBED_PORTABLE_MAX_NODES;
-        behavior.script_value_limits.max_depth = SULFUR_EMBED_PORTABLE_MAX_DEPTH;
     }
     if (status == SULFUR_STATUS_SUCCESS)
         status = sulfur_scene_document_runtime_create(loaded, instance, &behavior, &document_runtime);

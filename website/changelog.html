@@ -8,12 +8,28 @@
 <a class="skip" href="#content">Skip to content</a>
 <header class="masthead"><div class="wrap top">
 <a class="wordmark" href="index.html"><img src="assets/sulfur.png" alt="" width="35" height="35">Sulfur</a>
-<nav aria-label="Main navigation"><a href="capabilities.html">Capabilities</a><a href="getting-started.html">Get started</a><a href="api/index.html">API</a><a href="examples.html">Examples</a><a href="downloads.html">Downloads</a></nav>
+<nav aria-label="Main navigation"><a href="capabilities.html">Capabilities</a><a href="getting-started.html">Get started</a><a href="api/index.html">API</a><a href="examples.html">Examples</a><a href="downloads.html">Downloads</a><a href="changelog.html" aria-current="page">Changelog</a></nav>
 <a class="source-link" href="https://github.com/totalknowledge/sulfur">GitHub <span aria-hidden="true">↗</span></a>
 </div></header>
 <main id="content" class="layout"><article class="prose"><h1 id="changelog">Changelog</h1>
 <p>Each release lists its changes by capability. Download releases from <a href="https://github.com/totalknowledge/sulfur/releases">GitHub Releases</a>.</p>
 <h2 id="unreleased">Unreleased</h2>
+<h3 id="unreleased-embed">Embed</h3>
+<ul>
+<li>Value conversion, encoding, decoding, deep retain and release work iteratively in the core and in the JavaScript, Python and Java adapters, so deep values stay within the configured node and depth budgets without exhausting the stack. Unlimited budgets apply to deep retain and release.</li>
+<li>Sandboxed replies and broker call payloads larger than one transport message use a sealed shared buffer sized from the policy's encoded, memory and output budgets. Replies are no longer capped at 64 KiB. A broker reply that needs more room reports the required size and the cached result is returned on retry.</li>
+<li>A SCENE grant with identity 0 covers every scene object in the request, so hosts no longer list each node a script may touch.</li>
+</ul>
+<h3 id="unreleased-x3d">X3D</h3>
+<ul>
+<li>X3D Scripts take every bound from the host's execution policy. Multi-field and SFImage lengths follow the value node budget; node references, created nodes and routes follow the resource budget; queued inputs follow the encoded and memory budgets; console output follows the output budget. The fixed X3D Script limits and the separate script value limits setting are removed. Supply limits through the script policy.</li>
+<li>Extrusion caps are skipped where the cross-section scale is zero, which X3D 4 allows, instead of rejecting the shape.</li>
+</ul>
+<h3 id="unreleased-examples">Examples</h3>
+<ul>
+<li>The X3D gallery requests the budgets its scenes need through its script policy: 4,096 resources, 256 MiB of memory, 5 second request and startup times, 16 MiB of output and a scene-wide grant.</li>
+<li>The sandbox workloads example loads artifacts of any size within the encoded budget and returns a large sequence from each language through the large reply path.</li>
+</ul>
 <h2 id="0261211">0.26.1211</h2>
 <p>Released <time datetime="2026-12-11">December 11, 2026</time>. <a href="https://github.com/totalknowledge/sulfur/issues/18">Release issue</a></p>
 <h3 id="texture-readback">Graphics</h3>

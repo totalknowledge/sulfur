@@ -30,6 +30,9 @@ struct sulfur_embed_sandbox_broker {
     size_t binding_count;
     broker_handle *handles;
     size_t handle_count;
+    void *pending_request;
+    size_t pending_size;
+    sulfur_embed_value pending_result;
 };
 
 static broker_binding *find_binding(sulfur_embed_sandbox_broker *broker, const char *name)
@@ -177,6 +180,17 @@ static sulfur_status invoke(sulfur_embed_sandbox_broker *broker, const sulfur_em
     return status == SULFUR_STATUS_SUCCESS && !valid ? SULFUR_STATUS_INVALID_PROGRAM : status;
 }
 
+static void drop_pending(sulfur_embed_sandbox_broker *broker)
+{
+    sulfur_embed_value_release(&broker->pending_result);
+    free(broker->pending_request);
+    broker->pending_request = NULL;
+    broker->pending_size = 0;
+}
+
+/* A result larger than the reply buffer is kept with a copy of its request and reported as INVALID_RANGE with the
+ * size it needs. The sandbox then repeats the same request with a buffer of that size, and the kept result is
+ * encoded without calling the binding again. */
 sulfur_status sulfur_embed_sandbox_broker_handle(const void *request, size_t request_size, void *reply,
     size_t capacity, size_t *reply_size, void *user)
 {
@@ -185,15 +199,36 @@ sulfur_status sulfur_embed_sandbox_broker_handle(const void *request, size_t req
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     *reply_size = 0;
-    sulfur_embed_value input = {0}, result = {0};
     sulfur_embed_value_limits limits;
     sulfur_execution_policy_value_limits(broker->policy, &limits);
+    if (broker->pending_request != NULL) {
+        const bool repeated = request_size == broker->pending_size &&
+            (request_size == 0 || memcmp(request, broker->pending_request, request_size) == 0);
+        sulfur_status status = SULFUR_STATUS_SUCCESS;
+        if (repeated) {
+            status = embed_sandbox_encode_packet(&broker->pending_result, &limits, reply, capacity, reply_size);
+        }
+        drop_pending(broker);
+        if (repeated) {
+            return status;
+        }
+    }
+    sulfur_embed_value input = {0}, result = {0};
     sulfur_status status = embed_sandbox_decode_packet(request, request_size, &limits, &input);
     if (status == SULFUR_STATUS_SUCCESS) {
         status = invoke(broker, &input, &result);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         status = embed_sandbox_encode_packet(&result, &limits, reply, capacity, reply_size);
+        if (status == SULFUR_STATUS_INVALID_RANGE && *reply_size > capacity &&
+            (broker->pending_request = malloc(request_size != 0 ? request_size : 1)) != NULL) {
+            if (request_size != 0) {
+                memcpy(broker->pending_request, request, request_size);
+            }
+            broker->pending_size = request_size;
+            broker->pending_result = result;
+            result = (sulfur_embed_value){0};
+        }
     }
     sulfur_embed_value_release(&result);
     sulfur_embed_value_release(&input);
@@ -220,7 +255,9 @@ sulfur_status sulfur_embed_sandbox_broker_issue(sulfur_embed_sandbox_broker *bro
     if (broker == NULL || handle == NULL || !handle_access(access) || identity == 0) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    if (!sulfur_execution_policy_allows(broker->policy, access, NULL, identity)) {
+    /* A scene-wide grant, SCENE identity 0, lets the host issue a handle for any Scene identity it chooses. */
+    if (!sulfur_execution_policy_allows(broker->policy, access, NULL, identity) &&
+        !(access == SULFUR_EXECUTION_SCENE && sulfur_execution_policy_allows(broker->policy, access, NULL, 0))) {
         return SULFUR_STATUS_UNSUPPORTED;
     }
     if (broker->handle_count >= broker->policy->limits.resources ||
@@ -289,6 +326,7 @@ void sulfur_embed_sandbox_broker_revoke(sulfur_embed_sandbox_broker *broker,
 void sulfur_embed_sandbox_broker_destroy(sulfur_embed_sandbox_broker *broker)
 {
     if (broker != NULL) {
+        drop_pending(broker);
         sulfur_execution_policy_destroy(broker->policy);
         free(broker->handles);
         free(broker->bindings);

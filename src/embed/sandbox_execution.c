@@ -174,7 +174,6 @@ sulfur_status sulfur_embed_sandbox_artifact_policy_name(const void *artifact, si
     char name[SULFUR_EMBED_ARTIFACT_POLICY_NAME_BYTES])
 {
     if (artifact == NULL || size == 0 || name == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
-    if (size > SULFUR_SANDBOX_REQUEST_BYTES) return SULFUR_STATUS_INVALID_RANGE;
     sulfur_sha256_digest digest;
     const sulfur_status status = sulfur_sha256_single(artifact, size, &digest);
     if (status != SULFUR_STATUS_SUCCESS) return status;
