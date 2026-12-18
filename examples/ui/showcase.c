@@ -287,7 +287,7 @@ static void basic_controls(gallery *demo)
         .mode = SULFUR_PANE_LAYOUT_ROW, .gap = 6, .padding = {0, 6, 0, 0}, .overflow = SULFUR_LAYOUT_CLIP,
     }));
     put_pane(demo, grouped, stepper, content, content);
-    demo->stepper[0] = styled_button(demo, stepper, "−", SULFUR_UI_STYLE_CIRCULAR);
+    demo->stepper[0] = styled_button(demo, stepper, "–", SULFUR_UI_STYLE_CIRCULAR);
     demo->stepper_value = caption(demo, stepper, "0", 16);
     keep(demo, sulfur_ui_control_set_alignment(demo->stepper_value, SULFUR_UI_ALIGN_CENTER, SULFUR_UI_ALIGN_CENTER));
     keep(demo, sulfur_ui_control_set_size_limits(demo->stepper_value, 36, 0, 36, 1e6));

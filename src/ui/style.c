@@ -54,7 +54,7 @@ void sulfur_ui_style_resolve(sulfur_ui_theme theme,
     *values = (sulfur_ui_style_values){
         .background = dark ? color(0.22f, 0.23f, 0.25f, 1.0f)
                            : color(0.96f, 0.96f, 0.97f, 1.0f),
-        .border = dark ? color(0.13f, 0.14f, 0.16f, 1.0f)
+        .border = dark ? color(0.32f, 0.33f, 0.36f, 1.0f)
                        : color(0.76f, 0.78f, 0.80f, 1.0f),
         .text = dark ? color(0.96f, 0.96f, 0.97f, 1.0f)
                      : color(0.12f, 0.13f, 0.15f, 1.0f),
