@@ -309,6 +309,8 @@ struct sulfur_ui_text_field {
     sulfur_ui_activation_source source;
     uint64_t timestamp;
     sulfur_ui_text_history *undo, *redo;
+    sulfur_ui_text_range *ranges;
+    size_t range_count;
 };
 
 struct sulfur_ui_modal {

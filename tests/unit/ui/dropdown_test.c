@@ -503,6 +503,65 @@ static void multiline_editing_and_layout(void **state)
     release(&test);
 }
 
+static sulfur_ui_text_range range_at(const sulfur_ui_text_field *field, size_t index)
+{
+    sulfur_ui_text_range range;
+    assert_int_equal(sulfur_ui_text_field_get_range(field, index, &range), SULFUR_STATUS_SUCCESS);
+    return range;
+}
+
+static void colored_text_ranges(void **state)
+{
+    (void)state;
+    fixture test = {0};
+    assert_int_equal(sulfur_event_context_create(NULL, &test.events), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_context_create(&(sulfur_ui_config){
+        .events = test.events, .context_id = 4, .width = 360, .height = 220,
+    }, &test.ui), SULFUR_STATUS_SUCCESS);
+    sulfur_ui_text_field *field = NULL;
+    assert_int_equal(sulfur_ui_text_field_create(test.ui, &field), SULFUR_STATUS_SUCCESS);
+    sulfur_ui_control *control = sulfur_ui_text_field_control(field);
+    assert_int_equal(sulfur_ui_control_set_bounds(control, (sulfur_ui_rect){10, 10, 300, 34}), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_text_field_set_text(field, "let x = 10;"), SULFUR_STATUS_SUCCESS);
+    const sulfur_graphics_color keyword = {0.8f, 0.3f, 0.9f, 1}, number = {0.9f, 0.6f, 0.2f, 1};
+    const sulfur_ui_text_range ranges[] = {{0, 3, keyword}, {8, 2, number}};
+    assert_int_equal(sulfur_ui_text_field_set_ranges(NULL, ranges, 2), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_ui_text_field_set_ranges(field, NULL, 1), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_ui_text_field_set_ranges(field, &(sulfur_ui_text_range){0, 1, {2, 0, 0, 1}}, 1),
+        SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_ui_text_field_set_ranges(field, &(sulfur_ui_text_range){SIZE_MAX, 2, keyword}, 1),
+        SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_ui_text_field_set_ranges(field, ranges, 2), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_text_field_range_count(field), 2);
+    assert_int_equal(sulfur_ui_text_field_get_range(field, 2, &(sulfur_ui_text_range){0}), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_float_equal(range_at(field, 1).color.red, 0.9f, 0.0001);
+
+    assert_int_equal(sulfur_ui_focus_control(test.ui, control, true), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_text_field_set_selection(field, 5, 5), SULFUR_STATUS_SUCCESS);
+    key(&test, KEY_BACKSPACE, 0);
+    assert_string_equal(sulfur_ui_text_field_text(field), "let  = 10;");
+    assert_int_equal(range_at(field, 0).offset, 0);
+    assert_int_equal(range_at(field, 0).length, 3);
+    assert_int_equal(range_at(field, 1).offset, 7);
+    assert_int_equal(range_at(field, 1).length, 2);
+
+    assert_int_equal(sulfur_ui_text_field_set_selection(field, 8, 8), SULFUR_STATUS_SUCCESS);
+    key(&test, KEY_DELETE, 0);
+    assert_string_equal(sulfur_ui_text_field_text(field), "let  = 1;");
+    assert_int_equal(range_at(field, 1).offset, 7);
+    assert_int_equal(range_at(field, 1).length, 1);
+
+    assert_int_equal(sulfur_ui_text_field_set_selection(field, 0, 3), SULFUR_STATUS_SUCCESS);
+    key(&test, KEY_BACKSPACE, 0);
+    assert_string_equal(sulfur_ui_text_field_text(field), "  = 1;");
+    assert_int_equal(sulfur_ui_text_field_range_count(field), 1);
+    assert_int_equal(range_at(field, 0).offset, 4);
+
+    assert_int_equal(sulfur_ui_text_field_set_ranges(field, NULL, 0), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_text_field_range_count(field), 0);
+    release(&test);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -513,6 +572,7 @@ int main(void)
         cmocka_unit_test(input_session_clipboard_and_controller),
         cmocka_unit_test(hide_with_reentrant_invalidation),
         cmocka_unit_test(multiline_editing_and_layout),
+        cmocka_unit_test(colored_text_ranges),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }
