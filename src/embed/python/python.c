@@ -82,8 +82,7 @@ static const char trace_capsule[] = "sulfur.embed.trace";
 
 static PyObject *to_python(python_state *state, const sulfur_embed_value *value, size_t depth,
     sulfur_embed_value_budget *budget);
-static PyObject *to_python_value(python_state *state, const sulfur_embed_value *value, size_t depth,
-    sulfur_embed_value_budget *budget);
+static PyObject *to_python_value(python_state *state, const sulfur_embed_value *value);
 static sulfur_status from_python(python_state *state, PyObject *object, sulfur_embed_value *result, size_t depth,
     sulfur_embed_value_budget *budget);
 
@@ -365,26 +364,100 @@ static PyObject *export_buffer(python_state *state, const sulfur_embed_value *va
     return result;
 }
 
+typedef struct python_out_frame {
+    const sulfur_embed_value *value;
+    PyObject *collection;
+    size_t index;
+} python_out_frame;
+
+static bool collection_kind(const sulfur_embed_value *value)
+{
+    return value->kind == SULFUR_EMBED_ARRAY || value->kind == SULFUR_EMBED_MAP;
+}
+
+static size_t collection_count(const sulfur_embed_value *value)
+{
+    return value->kind == SULFUR_EMBED_ARRAY ? value->as.array.count :
+        value->kind == SULFUR_EMBED_MAP ? value->as.map.count : 0U;
+}
+
+static PyObject *charge_python(const sulfur_embed_value *value, size_t depth, sulfur_embed_value_budget *budget)
+{
+    const size_t bytes = value->kind == SULFUR_EMBED_STRING ? value->as.string.size :
+        value->kind == SULFUR_EMBED_BYTES ? value->as.bytes.size : 0U;
+    if (sulfur_embed_value_budget_charge(budget, depth, collection_count(value), bytes) != SULFUR_STATUS_SUCCESS) {
+        return PyErr_Format(PyExc_OverflowError, "Value exceeds the context's value budget");
+    }
+    return Py_None;
+}
+
+/* Converts one value tree with an explicit stack, so nesting allowed by the budget does not consume the C stack.
+ * Collections are created empty and filled as the walk reaches their items. */
 static PyObject *to_python(python_state *state, const sulfur_embed_value *value, size_t depth,
     sulfur_embed_value_budget *budget)
 {
-    const size_t items = value->kind == SULFUR_EMBED_ARRAY ? value->as.array.count :
-        value->kind == SULFUR_EMBED_MAP ? value->as.map.count : 0U;
-    const size_t bytes = value->kind == SULFUR_EMBED_STRING ? value->as.string.size :
-        value->kind == SULFUR_EMBED_BYTES ? value->as.bytes.size : 0U;
-    if (sulfur_embed_value_budget_charge(budget, depth, items, bytes) != SULFUR_STATUS_SUCCESS) {
-        return PyErr_Format(PyExc_OverflowError, "Value exceeds the context's value budget");
-    }
-    if (Py_EnterRecursiveCall(" while converting a Sulfur value") != 0) {
+    if (charge_python(value, depth, budget) == NULL) {
         return NULL;
     }
-    PyObject *converted = to_python_value(state, value, depth, budget);
-    Py_LeaveRecursiveCall();
-    return converted;
+    PyObject *root = to_python_value(state, value);
+    if (root == NULL || !collection_kind(value) || collection_count(value) == 0U) {
+        return root;
+    }
+    python_out_frame inline_frames[16];
+    python_out_frame *frames = inline_frames;
+    size_t capacity = sizeof(inline_frames) / sizeof(*inline_frames), count = 1U;
+    frames[0] = (python_out_frame){value, root, 0U};
+    while (count != 0U) {
+        python_out_frame *frame = &frames[count - 1U];
+        const bool array = frame->value->kind == SULFUR_EMBED_ARRAY;
+        if (frame->index == collection_count(frame->value)) {
+            --count;
+            continue;
+        }
+        const size_t index = frame->index++;
+        const sulfur_embed_pair *pair = array ? NULL : &frame->value->as.map.items[index];
+        const sulfur_embed_value *child = array ? &frame->value->as.array.items[index] : &pair->value;
+        PyObject *item = charge_python(child, depth + count, budget) == NULL ? NULL : to_python_value(state, child);
+        if (item == NULL) {
+            break;
+        }
+        PyObject *collection = frame->collection;
+        if (array) {
+            PyList_SET_ITEM(collection, (Py_ssize_t)index, item);
+        } else {
+            PyObject *key = pair->key != NULL && pair->key_size <= (size_t)PY_SSIZE_T_MAX
+                ? PyUnicode_DecodeUTF8(pair->key, (Py_ssize_t)pair->key_size, "strict") : NULL;
+            const int status = key != NULL ? PyDict_SetItem(collection, key, item) : -1;
+            Py_XDECREF(key);
+            Py_DECREF(item);
+            if (status < 0) {
+                if (!PyErr_Occurred()) {
+                    PyErr_SetString(PyExc_TypeError, "Invalid map key");
+                }
+                break;
+            }
+        }
+        if (collection_kind(child) && collection_count(child) != 0U) {
+            if (count == capacity && !sulfur_embed_value_frames_grow((void **)&frames, &capacity, sizeof(*frames),
+                inline_frames)) {
+                PyErr_NoMemory();
+                break;
+            }
+            frames[count++] = (python_out_frame){child, item, 0U};
+        }
+    }
+    if (frames != inline_frames) {
+        free(frames);
+    }
+    if (count != 0U) {
+        Py_DECREF(root);
+        return NULL;
+    }
+    return root;
 }
 
-static PyObject *to_python_value(python_state *state, const sulfur_embed_value *value, size_t depth,
-    sulfur_embed_value_budget *budget)
+/* Converts a scalar, or creates the empty Python collection for an array or map. */
+static PyObject *to_python_value(python_state *state, const sulfur_embed_value *value)
 {
     switch (value->kind) {
     case SULFUR_EMBED_NULL:
@@ -418,35 +491,7 @@ static PyObject *to_python_value(python_state *state, const sulfur_embed_value *
             (array ? value->as.array.items == NULL : value->as.map.items == NULL))) {
             break;
         }
-        PyObject *collection = array ? PyList_New((Py_ssize_t)count) : PyDict_New();
-        if (collection == NULL) {
-            return NULL;
-        }
-        for (size_t i = 0; i < count; ++i) {
-            const sulfur_embed_pair *pair = array ? NULL : &value->as.map.items[i];
-            PyObject *item = to_python(state, array ? &value->as.array.items[i] : &pair->value, depth + 1U, budget);
-            if (item == NULL) {
-                Py_DECREF(collection);
-                return NULL;
-            }
-            if (array) {
-                PyList_SET_ITEM(collection, (Py_ssize_t)i, item);
-            } else {
-                PyObject *key = pair->key != NULL && pair->key_size <= (size_t)PY_SSIZE_T_MAX
-                    ? PyUnicode_DecodeUTF8(pair->key, (Py_ssize_t)pair->key_size, "strict") : NULL;
-                int status = key != NULL ? PyDict_SetItem(collection, key, item) : -1;
-                Py_XDECREF(key);
-                Py_DECREF(item);
-                if (status < 0) {
-                    Py_DECREF(collection);
-                    if (!PyErr_Occurred()) {
-                        PyErr_SetString(PyExc_TypeError, "Invalid map key");
-                    }
-                    return NULL;
-                }
-            }
-        }
-        return collection;
+        return array ? PyList_New((Py_ssize_t)count) : PyDict_New();
     }
     case SULFUR_EMBED_BUFFER:
         return export_buffer(state, value);
@@ -578,8 +623,30 @@ failure:
     return status;
 }
 
-static sulfur_status import_collection(python_state *state, PyObject *object, bool map,
-                                        sulfur_embed_value *result, size_t depth, sulfur_embed_value_budget *budget)
+typedef struct python_in_frame {
+    PyObject *collection;
+    sulfur_embed_value *items, *result;
+    sulfur_embed_pair *pairs;
+    Py_ssize_t count, index;
+    bool map;
+} python_in_frame;
+
+static sulfur_status from_python_value(python_state *state, PyObject *object, sulfur_embed_value *result,
+    size_t depth, sulfur_embed_value_budget *budget, python_in_frame *frame);
+
+static void close_import(python_in_frame *frame)
+{
+    for (Py_ssize_t i = 0; i < frame->index; ++i) {
+        sulfur_embed_value_release(frame->map ? &frame->pairs[i].value : &frame->items[i]);
+    }
+    free(frame->pairs);
+    free(frame->items);
+    Py_DECREF(frame->collection);
+}
+
+/* Opens a list, tuple or dict for import: charges and allocates its slots and snapshots its items. */
+static sulfur_status open_import(PyObject *object, bool map, sulfur_embed_value *result,
+    sulfur_embed_value_budget *budget, python_in_frame *frame)
 {
     const Py_ssize_t length = PyObject_Length(object);
     if (length < 0) {
@@ -599,52 +666,88 @@ static sulfur_status import_collection(python_state *state, PyObject *object, bo
         Py_DECREF(collection);
         return SULFUR_STATUS_INVALID_PROGRAM;
     }
-    sulfur_embed_value *items = map ? NULL : calloc(count == 0 ? 1U : (size_t)count, sizeof(*items));
-    sulfur_embed_pair *pairs = map ? calloc(count == 0 ? 1U : (size_t)count, sizeof(*pairs)) : NULL;
-    sulfur_status status = (map ? pairs != NULL : items != NULL)
-        ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_ALLOCATION_FAILED;
-    Py_ssize_t used = 0;
-    for (Py_ssize_t i = 0; i < count && status == SULFUR_STATUS_SUCCESS; ++i) {
-        used = i + 1;
-        PyObject *item = map ? PyList_GET_ITEM(collection, i) : PyTuple_GET_ITEM(collection, i);
-        if (map) {
+    *frame = (python_in_frame){.collection = collection, .result = result, .count = count, .map = map};
+    if (map) {
+        frame->pairs = calloc(count == 0 ? 1U : (size_t)count, sizeof(*frame->pairs));
+    } else {
+        frame->items = calloc(count == 0 ? 1U : (size_t)count, sizeof(*frame->items));
+    }
+    if (map ? frame->pairs == NULL : frame->items == NULL) {
+        Py_DECREF(collection);
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+/* Converts a Python object tree with an explicit stack of open collections. Each collection is copied into its
+ * owned value once all of its items are converted. */
+static sulfur_status from_python(python_state *state, PyObject *object, sulfur_embed_value *result, size_t depth,
+    sulfur_embed_value_budget *budget)
+{
+    python_in_frame inline_frames[16];
+    python_in_frame *frames = inline_frames;
+    size_t capacity = sizeof(inline_frames) / sizeof(*inline_frames), count = 0U;
+    frames[0].collection = NULL;
+    sulfur_status status = from_python_value(state, object, result, depth, budget, &frames[0]);
+    count = status == SULFUR_STATUS_SUCCESS && frames[0].collection != NULL ? 1U : 0U;
+    while (count != 0U && status == SULFUR_STATUS_SUCCESS) {
+        python_in_frame *frame = &frames[count - 1U];
+        if (frame->index == frame->count) {
+            const sulfur_embed_value value = frame->map
+                ? (sulfur_embed_value){.kind = SULFUR_EMBED_MAP, .as.map = {frame->pairs, (size_t)frame->count}}
+                : (sulfur_embed_value){.kind = SULFUR_EMBED_ARRAY, .as.array = {frame->items, (size_t)frame->count}};
+            status = sulfur_embed_value_retain(&value, frame->result);
+            close_import(frame);
+            --count;
+            continue;
+        }
+        const Py_ssize_t index = frame->index++;
+        PyObject *item = frame->map ? PyList_GET_ITEM(frame->collection, index) :
+            PyTuple_GET_ITEM(frame->collection, index);
+        if (frame->map) {
             PyObject *key = PyTuple_GET_ITEM(item, 0);
             if (!PyUnicode_Check(key)) {
                 status = SULFUR_STATUS_UNSUPPORTED;
                 break;
             }
             Py_ssize_t size = 0;
-            pairs[i].key = PyUnicode_AsUTF8AndSize(key, &size);
-            if (pairs[i].key == NULL) {
+            frame->pairs[index].key = PyUnicode_AsUTF8AndSize(key, &size);
+            if (frame->pairs[index].key == NULL) {
                 status = SULFUR_STATUS_INVALID_PROGRAM;
                 break;
             }
-            pairs[i].key_size = (size_t)size;
+            frame->pairs[index].key_size = (size_t)size;
             status = sulfur_embed_value_budget_bytes(budget, (size_t)size + 1U);
             if (status != SULFUR_STATUS_SUCCESS) {
                 break;
             }
             item = PyTuple_GET_ITEM(item, 1);
         }
-        status = from_python(state, item, map ? &pairs[i].value : &items[i], depth + 1U, budget);
+        if (count == capacity && !sulfur_embed_value_frames_grow((void **)&frames, &capacity, sizeof(*frames),
+            inline_frames)) {
+            status = SULFUR_STATUS_ALLOCATION_FAILED;
+            break;
+        }
+        frame = &frames[count - 1U];
+        frames[count].collection = NULL;
+        status = from_python_value(state, item, frame->map ? &frame->pairs[index].value : &frame->items[index],
+            depth + count, budget, &frames[count]);
+        if (status == SULFUR_STATUS_SUCCESS && frames[count].collection != NULL) {
+            ++count;
+        }
     }
-    if (status == SULFUR_STATUS_SUCCESS) {
-        sulfur_embed_value value = map
-            ? (sulfur_embed_value){.kind = SULFUR_EMBED_MAP, .as.map = {pairs, (size_t)count}}
-            : (sulfur_embed_value){.kind = SULFUR_EMBED_ARRAY, .as.array = {items, (size_t)count}};
-        status = sulfur_embed_value_retain(&value, result);
+    while (count != 0U) {
+        close_import(&frames[--count]);
     }
-    for (Py_ssize_t i = 0; i < used; ++i) {
-        sulfur_embed_value_release(map ? &pairs[i].value : &items[i]);
+    if (frames != inline_frames) {
+        free(frames);
     }
-    free(pairs);
-    free(items);
-    Py_DECREF(collection);
     return status;
 }
 
-static sulfur_status from_python(python_state *state, PyObject *object, sulfur_embed_value *result, size_t depth,
-    sulfur_embed_value_budget *budget)
+/* Converts a scalar or opaque object into result, or opens frame for a list, tuple or dict. */
+static sulfur_status from_python_value(python_state *state, PyObject *object, sulfur_embed_value *result,
+    size_t depth, sulfur_embed_value_budget *budget, python_in_frame *frame)
 {
     if (object == NULL) {
         return SULFUR_STATUS_INVALID_PROGRAM;
@@ -701,13 +804,7 @@ static sulfur_status from_python(python_state *state, PyObject *object, sulfur_e
         return status == SULFUR_STATUS_SUCCESS ? sulfur_embed_value_retain(&value, result) : status;
     }
     if (PyList_CheckExact(object) || PyTuple_CheckExact(object) || PyDict_CheckExact(object)) {
-        if (Py_EnterRecursiveCall(" while converting to a Sulfur value") != 0) {
-            PyErr_Clear();
-            return SULFUR_STATUS_INVALID_RANGE;
-        }
-        const sulfur_status status = import_collection(state, object, PyDict_CheckExact(object), result, depth, budget);
-        Py_LeaveRecursiveCall();
-        return status;
+        return open_import(object, PyDict_CheckExact(object), result, budget, frame);
     }
     if (Py_TYPE(object) == (PyTypeObject *)state->object_type) {
         return sulfur_embed_value_retain(&((python_holder *)object)->value, result);

@@ -917,9 +917,20 @@ static void x3d_state_append(unsigned char **data,size_t *size,size_t *capacity,
     *size += count;
 }
 
+/* Saved Script state is encoded and decoded under the same value budget as the Scripts' worker policy. */
+static void script_state_limits(const sulfur_x3d_runtime *runtime,sulfur_embed_value_limits *limits)
+{
+    sulfur_execution_policy defaults;
+    sulfur_execution_policy_default(SULFUR_EXECUTION_X3D,&defaults);
+    const sulfur_execution_policy *policy = runtime->root->script_config.policy;
+    sulfur_execution_policy_value_limits(policy != NULL ? policy : &defaults,limits);
+}
+
 sulfur_status x3d_internal_runtime_capture_state(const sulfur_x3d_runtime *runtime,sulfur_scene_state *state)
 {
     if (runtime == NULL || state == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    sulfur_embed_value_limits script_limits;
+    script_state_limits(runtime,&script_limits);
     unsigned char *data = NULL;
     size_t size = 0, capacity = 0;
     bool failed = false;
@@ -958,9 +969,9 @@ sulfur_status x3d_internal_runtime_capture_state(const sulfur_x3d_runtime *runti
         unsigned char *bytes = NULL;
         if (node->script_state_pending) script = &node->script_state;
         else if (node->script != NULL && x3d_script_get_state(node->script,&script) != SULFUR_STATUS_SUCCESS) script = NULL;
-        if (script != NULL && sulfur_embed_value_encode(script,NULL,0,&encoded) == SULFUR_STATUS_SUCCESS &&
+        if (script != NULL && sulfur_embed_value_encode_with_limits(script,&script_limits,NULL,0,&encoded) == SULFUR_STATUS_SUCCESS &&
             (bytes = malloc(encoded != 0 ? encoded : 1)) != NULL &&
-            sulfur_embed_value_encode(script,bytes,encoded,&encoded) == SULFUR_STATUS_SUCCESS) {
+            sulfur_embed_value_encode_with_limits(script,&script_limits,bytes,encoded,&encoded) == SULFUR_STATUS_SUCCESS) {
         } else {
             if (script != NULL && status == SULFUR_STATUS_SUCCESS)
                 status = sulfur_scene_state_add_unsupported(state,"X3D: script field values that cannot be encoded");
@@ -1008,6 +1019,8 @@ sulfur_status x3d_internal_runtime_restore_state(sulfur_x3d_runtime *runtime,con
     size_t size;
     uint32_t version;
     if (runtime == NULL || state == NULL || runtime->stepping) return SULFUR_STATUS_INVALID_ARGUMENT;
+    sulfur_embed_value_limits script_limits;
+    script_state_limits(runtime,&script_limits);
     if (sulfur_scene_state_get_section(state,SULFUR_SCENE_STATE_TAG('X','3','D','R'),&version,&section,&size) !=
         SULFUR_STATUS_SUCCESS) return SULFUR_STATUS_INVALID_ARGUMENT;
     if (version != X3D_RUNTIME_STATE_VERSION) return SULFUR_STATUS_UNSUPPORTED;
@@ -1027,7 +1040,7 @@ sulfur_status x3d_internal_runtime_restore_state(sulfur_x3d_runtime *runtime,con
         if (length > size-offset) return SULFUR_STATUS_INVALID_ARGUMENT;
         sulfur_embed_value script = {0};
         if (length != 0) {
-            if (sulfur_embed_value_decode(bytes+offset,length,&script) != SULFUR_STATUS_SUCCESS ||
+            if (sulfur_embed_value_decode_with_limits(bytes+offset,length,&script_limits,&script) != SULFUR_STATUS_SUCCESS ||
                 script.kind != SULFUR_EMBED_ARRAY) {
                 sulfur_embed_value_release(&script);
                 return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -1072,7 +1085,7 @@ sulfur_status x3d_internal_runtime_restore_state(sulfur_x3d_runtime *runtime,con
         node->has_motion_loa = value.has_motion_loa;
         if (length != 0 && status == SULFUR_STATUS_SUCCESS) {
             sulfur_embed_value decoded = {0};
-            status = sulfur_embed_value_decode(bytes+offset,length,&decoded);
+            status = sulfur_embed_value_decode_with_limits(bytes+offset,length,&script_limits,&decoded);
             if (status == SULFUR_STATUS_SUCCESS && node->script != NULL) {
                 status = x3d_script_set_state(node->script,&decoded);
                 sulfur_embed_value_release(&decoded);

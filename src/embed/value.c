@@ -225,7 +225,7 @@ sulfur_status sulfur_embed_value_budget_items(sulfur_embed_value_budget *budget,
     return sulfur_embed_value_budget_bytes(budget, count * item_size);
 }
 
-static bool grow_frames(void **frames, size_t *capacity, size_t frame_size, void *inline_frames)
+bool sulfur_embed_value_frames_grow(void **frames, size_t *capacity, size_t frame_size, void *inline_frames)
 {
     if (*capacity > SIZE_MAX / 2U / frame_size) {
         return false;
@@ -241,6 +241,11 @@ static bool grow_frames(void **frames, size_t *capacity, size_t frame_size, void
     *frames = resized;
     *capacity = grown;
     return true;
+}
+
+static bool grow_frames(void **frames, size_t *capacity, size_t frame_size, void *inline_frames)
+{
+    return sulfur_embed_value_frames_grow(frames, capacity, frame_size, inline_frames);
 }
 
 typedef struct owned_collection {

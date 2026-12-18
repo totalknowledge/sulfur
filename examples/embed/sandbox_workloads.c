@@ -11,19 +11,22 @@
 #include <time.h>
 
 typedef struct workload {
-    const char *name, *worker, *source, *artifact, *add, *callback, *spin;
+    const char *name, *worker, *source, *artifact, *add, *callback, *spin, *sequence;
 } workload;
 
 static const workload workloads[] = {
     {"QuickJS", "sulfur_embed_javascript_worker",
         "function add(a,b){return a+b;} function through_host(x){return test.double([x][0]);}"
-        "function spin(){while(true){}}", NULL, "add", "through_host", "spin"},
+        "function spin(){while(true){}} function sequence(n){return Array.from({length:n},(_,i)=>i);}",
+        NULL, "add", "through_host", "spin", "sequence"},
     {"CPython", "sulfur_embed_python_worker",
-        "def add(a,b): return a+b\ndef through_host(x): return test.double([x][0])\ndef spin():\n    while True: pass\n",
-        NULL, "add", "through_host", "spin"},
-    {"WebAssembly", "sulfur_embed_webassembly_worker", NULL, "examples/embed/workload.wasm", "add", "through_host", "spin"},
+        "def add(a,b): return a+b\ndef through_host(x): return test.double([x][0])\ndef spin():\n    while True: pass\n"
+        "def sequence(n): return list(range(n))\n",
+        NULL, "add", "through_host", "spin", "sequence"},
+    {"WebAssembly", "sulfur_embed_webassembly_worker", NULL, "examples/embed/workload.wasm", "add", "through_host", "spin",
+        NULL},
     {"Java", "sulfur_embed_java_worker", NULL, "examples/embed/workload.jar", "Workload#add", "Workload#throughHost",
-        "Workload#spin"},
+        "Workload#spin", NULL},
 };
 
 static const sulfur_event_type sum_event = {.size = sizeof(int64_t)};
@@ -85,7 +88,7 @@ static bool load(const workload *demo, const char *runfiles, sulfur_sandbox *san
     sulfur_sandbox_state *state, sulfur_embed_diagnostic *diagnostic)
 {
     sulfur_embed_request request;
-    unsigned char artifact[SULFUR_SANDBOX_PACKET_BYTES - 64];
+    unsigned char *artifact = NULL;
     if (demo->artifact == NULL) {
         request = (sulfur_embed_request){.operation = SULFUR_EMBED_EVALUATE,
             .as.evaluate = {demo->source, strlen(demo->source), demo->name, false}};
@@ -98,16 +101,22 @@ static bool load(const workload *demo, const char *runfiles, sulfur_sandbox *san
         if (file == NULL) {
             return false;
         }
-        const size_t size = fread(artifact, 1, sizeof(artifact), file);
-        const bool valid = size != 0 && feof(file);
+        /* Artifacts of any size within the policy's encoded-byte budget travel as one request. */
+        const long length = fseek(file, 0, SEEK_END) == 0 ? ftell(file) : -1;
+        artifact = length > 0 && fseek(file, 0, SEEK_SET) == 0 ? malloc((size_t)length) : NULL;
+        const size_t size = artifact != NULL ? fread(artifact, 1, (size_t)length, file) : 0;
         fclose(file);
-        if (!valid) {
+        if (size == 0 || size != (size_t)length) {
+            free(artifact);
             return false;
         }
         request = (sulfur_embed_request){.operation = SULFUR_EMBED_LOAD_ARTIFACT, .as.artifact = {artifact, size}};
     }
     sulfur_status operation;
-    return transfer(sandbox, loop, state, &request, &operation, NULL, diagnostic) && operation == SULFUR_STATUS_SUCCESS;
+    const bool loaded = transfer(sandbox, loop, state, &request, &operation, NULL, diagnostic) &&
+        operation == SULFUR_STATUS_SUCCESS;
+    free(artifact);
+    return loaded;
 }
 
 static bool run(const workload *demo, const char *runfiles, sulfur_event_context *events,
@@ -124,6 +133,9 @@ static bool run(const workload *demo, const char *runfiles, sulfur_event_context
     policy.limits.wall_time_ns = UINT64_C(15000000000);
     policy.limits.output_bytes = 64U << 20;
     policy.limits.events = 4096;
+    /* The game mod defaults cap values at 4,096 nodes and 32 levels. This trusted host raises them to Sulfur's
+     * common budgets; zero selects each default. The worker receives them at launch, so a mod cannot raise them. */
+    policy.limits.values = (sulfur_embed_value_limits){0};
     const sulfur_execution_grant grants[] = {
         {.access = SULFUR_EXECUTION_BINDING, .name = "test.double"},
         {.access = SULFUR_EXECUTION_MODULE, .name = "test"},
@@ -177,6 +189,21 @@ static bool run(const workload *demo, const char *runfiles, sulfur_event_context
             sulfur_embed_value_release(&result);
         }
         call_ns[method] = (double)(now() - time) / (double)iterations;
+    }
+    if (ok && !benchmark && demo->sequence != NULL) {
+        /* A reply far larger than one 64 KiB control packet, within the policy's value and output budgets. */
+        enum { SEQUENCE = 100000 };
+        const sulfur_embed_value count = {.kind = SULFUR_EMBED_I64, .as.i64 = SEQUENCE};
+        const sulfur_embed_request call = {.operation = SULFUR_EMBED_CALL, .as.call = {demo->sequence, NULL, &count, 1}};
+        sulfur_embed_value result = {0};
+        ok = transfer(sandbox, loop, &observed, &call, &operation, &result, &script_error) &&
+            operation == SULFUR_STATUS_SUCCESS && result.kind == SULFUR_EMBED_ARRAY &&
+            result.as.array.count == SEQUENCE && result.as.array.items[SEQUENCE - 1].as.i64 == SEQUENCE - 1;
+        sulfur_embed_value_release(&result);
+        if (ok) {
+            printf("%s sandbox returned a %d-element array under host-configured value budgets\n", demo->name,
+                SEQUENCE);
+        }
     }
     if (ok && benchmark) {
         const uint64_t time = now();

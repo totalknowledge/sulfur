@@ -5,13 +5,46 @@ struct x3d_script_access {
     sulfur_x3d_runtime *runtime;
     sulfur_embed_sandbox_broker *broker;
     uint32_t script;
-    uint32_t references[X3D_SCRIPT_REFERENCES];
-    sulfur_embed_value reference_tokens[X3D_SCRIPT_REFERENCES];
-    uint32_t created[X3D_SCRIPT_CREATED], parent[X3D_SCRIPT_CREATED];
-    sulfur_event_connection routes[X3D_SCRIPT_ROUTES];
-    size_t count, console_bytes;
-    bool direct;
+    /* Tables grow with use. The policy's resource budget bounds the broker handles that references and created
+     * nodes hold and the ROUTEs a Script adds; created node i has identity UINT64_MAX-i. */
+    uint32_t *references;
+    sulfur_embed_value *reference_tokens;
+    size_t count, reference_capacity;
+    uint32_t *created, *parent;
+    size_t created_capacity;
+    sulfur_event_connection *routes;
+    size_t route_count, route_capacity, resources;
+    size_t console_bytes;
+    bool direct, hierarchy;
 };
+
+static bool script_grow(void **items,size_t *capacity,size_t item_size,size_t needed)
+{
+    if (needed <= *capacity) return true;
+    size_t next = *capacity != 0 ? *capacity : 4;
+    while (next < needed) {
+        if (next > SIZE_MAX/2/item_size) return false;
+        next *= 2;
+    }
+    void *grown = realloc(*items,next*item_size);
+    if (grown == NULL) return false;
+    *items = grown;
+    *capacity = next;
+    return true;
+}
+
+static bool script_add_reference(struct x3d_script_access *access,uint32_t node)
+{
+    size_t capacity = access->reference_capacity;
+    if (!script_grow((void **)&access->references,&capacity,sizeof(*access->references),access->count+1)) return false;
+    size_t token_capacity = access->reference_capacity;
+    if (!script_grow((void **)&access->reference_tokens,&token_capacity,sizeof(*access->reference_tokens),
+        access->count+1)) return false;
+    access->reference_capacity = capacity < token_capacity ? capacity : token_capacity;
+    access->reference_tokens[access->count] = (sulfur_embed_value){0};
+    access->references[access->count++] = node;
+    return true;
+}
 
 static uint64_t script_token_id(const struct x3d_script_access *access,const sulfur_embed_value *value);
 
@@ -256,30 +289,41 @@ static void report_script_result(void *user,uint32_t index,sulfur_x3d_diagnostic
             source != NULL ? source : "",reason);
 }
 
+/* Field conversions allocate for the field's actual size. The script's value budget applies when the value is
+ * sent to the worker. */
 static sulfur_status script_numbers(const double *numbers,size_t count,unsigned tuple,bool multiple,bool integral,
     bool boolean,sulfur_embed_value *value)
 {
-    if (count > 2048 || tuple == 0 || count%tuple != 0 || (!multiple && count != tuple))
+    if (tuple == 0 || count%tuple != 0 || (!multiple && count != tuple))
         return SULFUR_STATUS_INVALID_RANGE;
-    sulfur_embed_value elements[2048], rows[1024];
-    for (size_t i = 0; i < count; ++i) {
+    const bool rows_needed = multiple && tuple > 1;
+    sulfur_embed_value *elements = calloc(count != 0 ? count : 1,sizeof(*elements));
+    sulfur_embed_value *rows = rows_needed ? calloc(count/tuple != 0 ? count/tuple : 1,sizeof(*rows)) : NULL;
+    sulfur_status status = elements == NULL || (rows_needed && rows == NULL) ?
+        SULFUR_STATUS_ALLOCATION_FAILED : SULFUR_STATUS_SUCCESS;
+    for (size_t i = 0; status == SULFUR_STATUS_SUCCESS && i < count; ++i) {
         if (integral && !boolean && !(numbers[i] >= INT32_MIN && numbers[i] <= INT32_MAX))
-            return SULFUR_STATUS_INVALID_ARGUMENT;
-        elements[i] = boolean ? (sulfur_embed_value){.kind = SULFUR_EMBED_BOOL,.as.boolean = numbers[i] != 0} :
+            status = SULFUR_STATUS_INVALID_ARGUMENT;
+        else elements[i] = boolean ? (sulfur_embed_value){.kind = SULFUR_EMBED_BOOL,.as.boolean = numbers[i] != 0} :
             integral ? (sulfur_embed_value){.kind = SULFUR_EMBED_I64,.as.i64 = (int32_t)numbers[i]} :
             (sulfur_embed_value){.kind = SULFUR_EMBED_F64,.as.f64 = numbers[i]};
     }
-    const sulfur_embed_value *items = elements;
-    size_t length = count;
-    if (multiple && tuple > 1) {
-        length = count/tuple;
-        for (size_t i = 0; i < length; ++i)
-            rows[i] = (sulfur_embed_value){.kind = SULFUR_EMBED_ARRAY,.as.array = {elements+i*tuple,tuple}};
-        items = rows;
+    if (status == SULFUR_STATUS_SUCCESS) {
+        const sulfur_embed_value *items = elements;
+        size_t length = count;
+        if (rows_needed) {
+            length = count/tuple;
+            for (size_t i = 0; i < length; ++i)
+                rows[i] = (sulfur_embed_value){.kind = SULFUR_EMBED_ARRAY,.as.array = {elements+i*tuple,tuple}};
+            items = rows;
+        }
+        const sulfur_embed_value converted = !multiple && tuple == 1 ? elements[0] :
+            (sulfur_embed_value){.kind = SULFUR_EMBED_ARRAY,.as.array = {items,length}};
+        status = sulfur_embed_value_retain(&converted,value);
     }
-    const sulfur_embed_value converted = !multiple && tuple == 1 ? elements[0] :
-        (sulfur_embed_value){.kind = SULFUR_EMBED_ARRAY,.as.array = {items,length}};
-    return sulfur_embed_value_retain(&converted,value);
+    free(rows);
+    free(elements);
+    return status;
 }
 
 static sulfur_embed_value embed_string(const char *text)
@@ -308,21 +352,30 @@ static size_t script_image_size(const double *values,size_t available)
 
 static sulfur_status script_images(const double *values,size_t count,bool multiple,sulfur_embed_value *out)
 {
-    sulfur_embed_value samples[2048], images[2048/3];
-    if (count > sizeof(samples)/sizeof(*samples)) return SULFUR_STATUS_INVALID_RANGE;
+    sulfur_embed_value *samples = calloc(count != 0 ? count : 1,sizeof(*samples));
+    sulfur_embed_value *images = calloc(count/3 != 0 ? count/3 : 1,sizeof(*images));
+    sulfur_status status = samples == NULL || images == NULL ? SULFUR_STATUS_ALLOCATION_FAILED : SULFUR_STATUS_SUCCESS;
     size_t at = 0, used = 0;
-    while (at < count) {
+    while (status == SULFUR_STATUS_SUCCESS && at < count) {
         const size_t size = script_image_size(values+at,count-at);
-        if (size == 0 || (!multiple && size != count)) return SULFUR_STATUS_INVALID_ARGUMENT;
+        if (size == 0 || (!multiple && size != count)) {
+            status = SULFUR_STATUS_INVALID_ARGUMENT;
+            break;
+        }
         for (size_t i = 0; i < size; ++i)
             samples[at+i] = (sulfur_embed_value){.kind = SULFUR_EMBED_I64,.as.i64 = (int64_t)values[at+i]};
         images[used++] = (sulfur_embed_value){.kind = SULFUR_EMBED_ARRAY,.as.array = {samples+at,size}};
         at += size;
     }
-    if (!multiple && used == 0) return SULFUR_STATUS_INVALID_ARGUMENT;
-    const sulfur_embed_value result = multiple ? (sulfur_embed_value){.kind = SULFUR_EMBED_ARRAY,
-        .as.array = {images,used}} : images[0];
-    return sulfur_embed_value_retain(&result,out);
+    if (status == SULFUR_STATUS_SUCCESS && !multiple && used == 0) status = SULFUR_STATUS_INVALID_ARGUMENT;
+    if (status == SULFUR_STATUS_SUCCESS) {
+        const sulfur_embed_value result = multiple ? (sulfur_embed_value){.kind = SULFUR_EMBED_ARRAY,
+            .as.array = {images,used}} : images[0];
+        status = sulfur_embed_value_retain(&result,out);
+    }
+    free(images);
+    free(samples);
+    return status;
 }
 
 sulfur_status x3d_internal_script_input_value(sulfur_x3d_field_type type,const struct x3d_event_value *payload,
@@ -333,33 +386,40 @@ sulfur_status x3d_internal_script_input_value(sulfur_x3d_field_type type,const s
         return sulfur_embed_value_retain(&text,value);
     }
     if (type == SULFUR_X3D_MFSTRING) {
-        sulfur_embed_value strings[512];
-        if (payload->count > sizeof(strings)/sizeof(*strings)) return SULFUR_STATUS_INVALID_RANGE;
+        sulfur_embed_value *strings = calloc(payload->count != 0 ? payload->count : 1,sizeof(*strings));
+        if (strings == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
         const char *at = payload->strings;
         for (size_t i = 0; i < payload->count; ++i) {
             strings[i] = embed_string(at);
             at += strings[i].as.string.size+1;
         }
         const sulfur_embed_value array = {.kind = SULFUR_EMBED_ARRAY,.as.array = {strings,payload->count}};
-        return sulfur_embed_value_retain(&array,value);
+        const sulfur_status status = sulfur_embed_value_retain(&array,value);
+        free(strings);
+        return status;
     }
     if (type == SULFUR_X3D_SFIMAGE || type == SULFUR_X3D_MFIMAGE)
         return script_images(payload->values != NULL ? payload->values : payload->scalar,payload->count,
             type == SULFUR_X3D_MFIMAGE,value);
     if (type == SULFUR_X3D_SFNODE || type == SULFUR_X3D_MFNODE) {
-        sulfur_embed_value tokens[X3D_SCRIPT_REFERENCES] = {0};
-        if (payload->count > X3D_SCRIPT_REFERENCES || (payload->count != 0 && payload->nodes == NULL) ||
-            (type == SULFUR_X3D_SFNODE && payload->count > 1)) return SULFUR_STATUS_INVALID_RANGE;
-        for (size_t i = 0; i < payload->count; ++i) {
+        if ((payload->count != 0 && payload->nodes == NULL) || (type == SULFUR_X3D_SFNODE && payload->count > 1) ||
+            payload->count > SIZE_MAX/sizeof(sulfur_embed_value)) return SULFUR_STATUS_INVALID_RANGE;
+        sulfur_embed_value *tokens = calloc(payload->count != 0 ? payload->count : 1,sizeof(*tokens));
+        if (tokens == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+        sulfur_status status = SULFUR_STATUS_SUCCESS;
+        for (size_t i = 0; status == SULFUR_STATUS_SUCCESS && i < payload->count; ++i) {
             if (payload->nodes[i] == UINT32_MAX) continue;
             size_t reference = 0;
             while (reference < access->count &&
                 access->runtime->model->route_nodes[access->references[reference]].definition != payload->nodes[i]) ++reference;
-            if (reference == access->count) return SULFUR_STATUS_UNSUPPORTED;
-            tokens[i] = access->reference_tokens[reference];
+            if (reference == access->count) status = SULFUR_STATUS_UNSUPPORTED;
+            else tokens[i] = access->reference_tokens[reference];
         }
         const sulfur_embed_value list = {.kind = SULFUR_EMBED_ARRAY,.as.array = {tokens,payload->count}};
-        return sulfur_embed_value_retain(type == SULFUR_X3D_SFNODE ? &tokens[0] : &list,value);
+        if (status == SULFUR_STATUS_SUCCESS)
+            status = sulfur_embed_value_retain(type == SULFUR_X3D_SFNODE ? &tokens[0] : &list,value);
+        free(tokens);
+        return status;
     }
     bool multiple,integral,color;
     const bool boolean = type == SULFUR_X3D_SFBOOL || type == SULFUR_X3D_MFBOOL;
@@ -403,63 +463,82 @@ static sulfur_status script_send_value(sulfur_x3d_runtime *runtime,uint32_t fiel
     }
     const sulfur_x3d_field_type type = runtime->model->route_fields[field].definition->type;
     struct x3d_event_value payload = {0};
-    double samples[2048];
-    char strings[8192];
-    uint32_t nodes[X3D_SCRIPT_REFERENCES];
+    double *samples = NULL;
+    char *strings = NULL;
+    uint32_t *nodes = NULL;
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
     if (type == SULFUR_X3D_SFSTRING) {
         if (!script_text(value)) return SULFUR_STATUS_INVALID_ARGUMENT;
         payload.text = value->as.string.data;
     } else if (type == SULFUR_X3D_MFSTRING) {
         if (value->kind != SULFUR_EMBED_ARRAY) return SULFUR_STATUS_INVALID_ARGUMENT;
+        size_t bytes = 0;
+        for (size_t i = 0; i < value->as.array.count; ++i) {
+            const sulfur_embed_value *item = &value->as.array.items[i];
+            if (!script_text(item) || item->as.string.size >= SIZE_MAX-bytes) return SULFUR_STATUS_INVALID_ARGUMENT;
+            bytes += item->as.string.size+1;
+        }
+        strings = malloc(bytes != 0 ? bytes : 1);
+        if (strings == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
         payload.strings = strings;
         payload.count = value->as.array.count;
         for (size_t i = 0; i < payload.count; ++i) {
             const sulfur_embed_value *item = &value->as.array.items[i];
-            if (!script_text(item) || item->as.string.size >= sizeof(strings)-payload.bytes)
-                return SULFUR_STATUS_INVALID_ARGUMENT;
-            memcpy(strings+payload.bytes,item->as.string.data,item->as.string.size+1);
+            memcpy(strings+payload.bytes,item->as.string.data,item->as.string.size);
+            strings[payload.bytes+item->as.string.size] = '\0';
             payload.bytes += item->as.string.size+1;
         }
     } else if (type == SULFUR_X3D_SFNODE || type == SULFUR_X3D_MFNODE) {
         const bool multiple = type == SULFUR_X3D_MFNODE;
         if (multiple && value->kind != SULFUR_EMBED_ARRAY) return SULFUR_STATUS_INVALID_ARGUMENT;
         payload.count = multiple ? value->as.array.count : 1;
-        if (payload.count > X3D_SCRIPT_REFERENCES || access == NULL) return SULFUR_STATUS_INVALID_RANGE;
-        for (size_t i = 0; i < payload.count; ++i) {
+        if (access == NULL || payload.count > SIZE_MAX/sizeof(*nodes)) return SULFUR_STATUS_INVALID_RANGE;
+        nodes = malloc(payload.count != 0 ? payload.count*sizeof(*nodes) : 1);
+        if (nodes == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+        for (size_t i = 0; status == SULFUR_STATUS_SUCCESS && i < payload.count; ++i) {
             const sulfur_embed_value *handle = multiple ? &value->as.array.items[i] : value;
             if (handle->kind == SULFUR_EMBED_NULL) {
                 nodes[i] = UINT32_MAX;
                 continue;
             }
             const uint64_t reference = script_token_id(access,handle);
-            if (reference == 0) return SULFUR_STATUS_UNSUPPORTED;
-            nodes[i] = reference > UINT64_MAX-X3D_SCRIPT_CREATED ? access->created[UINT64_MAX-reference] :
+            if (reference == 0) {
+                status = SULFUR_STATUS_UNSUPPORTED;
+                break;
+            }
+            nodes[i] = reference > UINT64_MAX-access->created_capacity ? access->created[UINT64_MAX-reference] :
                 reference <= access->count ? runtime->model->route_nodes[access->references[reference-1]].definition : UINT32_MAX;
-            if (nodes[i] == UINT32_MAX) return SULFUR_STATUS_UNSUPPORTED;
+            if (nodes[i] == UINT32_MAX) status = SULFUR_STATUS_UNSUPPORTED;
         }
         payload.nodes = nodes;
     } else if (type == SULFUR_X3D_SFIMAGE || type == SULFUR_X3D_MFIMAGE) {
         if (value->kind != SULFUR_EMBED_ARRAY) return SULFUR_STATUS_INVALID_ARGUMENT;
         const bool multiple = type == SULFUR_X3D_MFIMAGE;
         const size_t rows = multiple ? value->as.array.count : 1;
+        size_t total = 0;
         for (size_t i = 0; i < rows; ++i) {
             const sulfur_embed_value *image = multiple ? &value->as.array.items[i] : value;
             if (image->kind != SULFUR_EMBED_ARRAY || image->as.array.count < 3 ||
-                image->as.array.count > sizeof(samples)/sizeof(*samples)-payload.count)
+                image->as.array.count > SIZE_MAX/sizeof(*samples)-total)
                 return SULFUR_STATUS_INVALID_RANGE;
+            total += image->as.array.count;
+        }
+        samples = malloc(total*sizeof(*samples));
+        if (samples == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+        for (size_t i = 0; status == SULFUR_STATUS_SUCCESS && i < rows; ++i) {
+            const sulfur_embed_value *image = multiple ? &value->as.array.items[i] : value;
             double *pixels = samples+payload.count;
-            for (size_t j = 0; j < image->as.array.count; ++j) {
+            for (size_t j = 0; status == SULFUR_STATUS_SUCCESS && j < image->as.array.count; ++j) {
                 int64_t pixel;
                 if (sulfur_embed_value_to_i64(&image->as.array.items[j],&pixel) != SULFUR_STATUS_SUCCESS ||
-                    pixel < INT32_MIN || pixel > UINT32_MAX) return SULFUR_STATUS_INVALID_ARGUMENT;
-                pixels[j] = (double)pixel;
+                    pixel < INT32_MIN || pixel > UINT32_MAX) status = SULFUR_STATUS_INVALID_ARGUMENT;
+                else pixels[j] = (double)pixel;
             }
-            if (script_image_size(pixels,image->as.array.count) != image->as.array.count)
-                return SULFUR_STATUS_INVALID_ARGUMENT;
+            if (status == SULFUR_STATUS_SUCCESS &&
+                script_image_size(pixels,image->as.array.count) != image->as.array.count)
+                status = SULFUR_STATUS_INVALID_ARGUMENT;
             payload.count += image->as.array.count;
         }
-        if (payload.count > sizeof(payload.scalar)/sizeof(*payload.scalar)) payload.values = samples;
-        else memcpy(payload.scalar,samples,payload.count*sizeof(*samples));
     } else {
         bool multiple,integer,color;
         unsigned tuple = x3d_numeric_field_shape(type,&multiple,&integer,&color);
@@ -471,23 +550,35 @@ static sulfur_status script_send_value(sulfur_x3d_runtime *runtime,uint32_t fiel
         if (tuple == 0 || ((multiple || tuple > 1) && value->kind != SULFUR_EMBED_ARRAY))
             return SULFUR_STATUS_INVALID_ARGUMENT;
         const size_t rows = multiple ? value->as.array.count : 1;
-        if (rows > sizeof(samples)/sizeof(*samples)/tuple)
+        if (rows > SIZE_MAX/sizeof(*samples)/tuple)
             return SULFUR_STATUS_INVALID_RANGE;
-        for (size_t i = 0; i < rows; ++i) {
+        samples = malloc(rows*tuple != 0 ? rows*tuple*sizeof(*samples) : 1);
+        if (samples == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+        for (size_t i = 0; status == SULFUR_STATUS_SUCCESS && i < rows; ++i) {
             const sulfur_embed_value *item = multiple ? &value->as.array.items[i] : value;
-            if (tuple > 1 && (item->kind != SULFUR_EMBED_ARRAY || item->as.array.count != tuple))
-                return SULFUR_STATUS_INVALID_ARGUMENT;
-            for (unsigned j = 0; j < tuple; ++j) {
+            if (tuple > 1 && (item->kind != SULFUR_EMBED_ARRAY || item->as.array.count != tuple)) {
+                status = SULFUR_STATUS_INVALID_ARGUMENT;
+                break;
+            }
+            for (unsigned j = 0; status == SULFUR_STATUS_SUCCESS && j < tuple; ++j) {
                 if (!script_number(tuple == 1 ? item : &item->as.array.items[j],integer,color,boolean,&samples[i*tuple+j]))
-                    return SULFUR_STATUS_INVALID_ARGUMENT;
+                    status = SULFUR_STATUS_INVALID_ARGUMENT;
             }
         }
         payload.count = rows*tuple;
+    }
+    if (samples != NULL && status == SULFUR_STATUS_SUCCESS) {
         if (payload.count > sizeof(payload.scalar)/sizeof(*payload.scalar)) payload.values = samples;
         else memcpy(payload.scalar,samples,payload.count*sizeof(*samples));
     }
-    return output ? sulfur_event_publish(runtime->events,endpoint,time,&payload) :
-        sulfur_event_send(runtime->events,endpoint,time,&payload);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = output ? sulfur_event_publish(runtime->events,endpoint,time,&payload) :
+            sulfur_event_send(runtime->events,endpoint,time,&payload);
+    }
+    free(samples);
+    free(strings);
+    free(nodes);
+    return status;
 }
 
 static sulfur_status script_output(void *user,uint32_t node,const char *name,const sulfur_embed_value *value,double time)
@@ -514,10 +605,22 @@ static sulfur_status script_default(const sulfur_x3d_field_definition *definitio
     if (type == SULFUR_X3D_SFIMAGE || type == SULFUR_X3D_MFIMAGE) {
         const bool multi = type == SULFUR_X3D_MFIMAGE;
         sulfur_x3d_field *parsed;
-        sulfur_status status = sulfur_x3d_field_parse(type,raw != NULL ? raw : multi ? "" : "0 0 0",2048,&parsed);
+        sulfur_status status = sulfur_x3d_field_parse(type,raw != NULL ? raw : multi ? "" : "0 0 0",SIZE_MAX,&parsed);
         if (status != SULFUR_STATUS_SUCCESS) return status;
         const size_t images = multi ? parsed->count : 1;
-        double packed[2048];
+        size_t total = 0;
+        for (size_t i = 0; i < images && status == SULFUR_STATUS_SUCCESS; ++i) {
+            const sulfur_x3d_image_field *image = multi ? &parsed->value.images[i] : &parsed->value.image;
+            const size_t pixels = (size_t)image->width*image->height;
+            if (pixels > SIZE_MAX/sizeof(double)-3-total) status = SULFUR_STATUS_INVALID_RANGE;
+            else total += 3+pixels;
+        }
+        double *packed = status == SULFUR_STATUS_SUCCESS ? malloc((total != 0 ? total : 1)*sizeof(*packed)) : NULL;
+        if (status == SULFUR_STATUS_SUCCESS && packed == NULL) status = SULFUR_STATUS_ALLOCATION_FAILED;
+        if (status != SULFUR_STATUS_SUCCESS) {
+            sulfur_x3d_field_destroy(parsed);
+            return status;
+        }
         size_t used = 0;
         for (size_t i = 0; i < images; ++i) {
             const sulfur_x3d_image_field *image = multi ? &parsed->value.images[i] : &parsed->value.image;
@@ -528,6 +631,7 @@ static sulfur_status script_default(const sulfur_x3d_field_definition *definitio
                 packed[used++] = image->pixels[j];
         }
         status = script_images(packed,used,multi,result);
+        free(packed);
         sulfur_x3d_field_destroy(parsed);
         return status;
     }
@@ -550,20 +654,23 @@ static sulfur_status script_default(const sulfur_x3d_field_definition *definitio
         return script_numbers(zero,tuple,tuple,false,integer,boolean,result);
     }
     sulfur_x3d_field *parsed = NULL;
-    sulfur_status status = sulfur_x3d_field_parse(type,raw,2048,&parsed);
+    sulfur_status status = sulfur_x3d_field_parse(type,raw,SIZE_MAX,&parsed);
     if (status != SULFUR_STATUS_SUCCESS) return status;
     if (type == SULFUR_X3D_SFSTRING) {
         const sulfur_embed_value value = embed_string(parsed->value.strings[0]);
         status = sulfur_embed_value_retain(&value,result);
     } else if (type == SULFUR_X3D_MFSTRING) {
-        sulfur_embed_value items[2048];
-        for (size_t i = 0; i < parsed->count; ++i) items[i] = embed_string(parsed->value.strings[i]);
+        sulfur_embed_value *items = calloc(parsed->count != 0 ? parsed->count : 1,sizeof(*items));
+        if (items == NULL) status = SULFUR_STATUS_ALLOCATION_FAILED;
+        for (size_t i = 0; items != NULL && i < parsed->count; ++i) items[i] = embed_string(parsed->value.strings[i]);
         const sulfur_embed_value array = {.kind = SULFUR_EMBED_ARRAY,.as.array = {items,parsed->count}};
-        status = sulfur_embed_value_retain(&array,result);
+        if (items != NULL) status = sulfur_embed_value_retain(&array,result);
+        free(items);
     } else {
-        double numeric[2048];
         const size_t count = parsed->count*parsed->tuple_size;
-        if (count > sizeof(numeric)/sizeof(*numeric)) status = SULFUR_STATUS_INVALID_RANGE;
+        double *numeric = NULL;
+        if ((boolean || integer) && (numeric = malloc((count != 0 ? count : 1)*sizeof(*numeric))) == NULL)
+            status = SULFUR_STATUS_ALLOCATION_FAILED;
         else {
             const double *numbers = parsed->value.numbers;
             if (boolean || integer) {
@@ -576,6 +683,7 @@ static sulfur_status script_default(const sulfur_x3d_field_definition *definitio
             status = script_numbers(numbers,count,parsed->tuple_size,multiple || type == SULFUR_X3D_MFBOOL,
                 integer,boolean,result);
         }
+        free(numeric);
     }
     sulfur_x3d_field_destroy(parsed);
     return status;
@@ -685,13 +793,15 @@ static sulfur_status script_read_field(sulfur_x3d_runtime *runtime,uint32_t inde
         if (status != SULFUR_STATUS_SUCCESS) return status;
         if (source->info.normal_field != NULL && strcmp(name,source->info.normal_field) == 0)
             return script_numbers((double[]){latest.normal.x,latest.normal.y,latest.normal.z},3,3,false,false,false,value);
-        double numbers[2048];
         const size_t count = (size_t)latest.count*latest.components;
-        if (count > sizeof(numbers)/sizeof(*numbers)) return SULFUR_STATUS_INVALID_RANGE;
+        double *numbers = malloc((count != 0 ? count : 1)*sizeof(*numbers));
+        if (numbers == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
         for (size_t i = 0; i < count; ++i) numbers[i] = latest.values[i];
         bool multiple, integer, color;
         const unsigned tuple = x3d_numeric_field_shape(latest.type,&multiple,&integer,&color);
-        return script_numbers(numbers,count,tuple,multiple,integer,false,value);
+        status = script_numbers(numbers,count,tuple,multiple,integer,false,value);
+        free(numbers);
+        return status;
     }
     const bool keys = strcmp(name,"key") == 0;
     if (!keys && strcmp(name,"keyValue") != 0) return SULFUR_STATUS_UNSUPPORTED;
@@ -721,16 +831,16 @@ static sulfur_status script_connect(struct x3d_script_access *access,const sulfu
         runtime->model->route_fields[output].definition->type != runtime->model->route_fields[input].definition->type)
         return SULFUR_STATUS_INVALID_ARGUMENT;
     sulfur_event_endpoint source,target;
-    size_t slot = 0;
-    while (slot < X3D_SCRIPT_ROUTES && access->routes[slot] != 0) ++slot;
-    if (slot == X3D_SCRIPT_ROUTES) return SULFUR_STATUS_RESOURCE_BUSY;
+    if (access->route_count >= access->resources) return SULFUR_STATUS_RESOURCE_BUSY;
+    if (!script_grow((void **)&access->routes,&access->route_capacity,sizeof(*access->routes),access->route_count+1))
+        return SULFUR_STATUS_ALLOCATION_FAILED;
     sulfur_status status = x3d_internal_route_endpoint(runtime,output,true,&source);
     if (status == SULFUR_STATUS_SUCCESS) status = x3d_internal_route_endpoint(runtime,input,false,&target);
     if (status != SULFUR_STATUS_SUCCESS) return status;
     sulfur_event_connection connection;
     status = sulfur_event_connect_new(runtime->events,source,target,&connection);
     if (status == SULFUR_STATUS_SUCCESS) {
-        access->routes[slot] = connection;
+        access->routes[access->route_count++] = connection;
         *result = (sulfur_embed_value){.kind = SULFUR_EMBED_U64,.as.u64 = connection};
     }
     return status;
@@ -745,8 +855,17 @@ static sulfur_status script_create_node(struct x3d_script_access *access,const s
     if (sulfur_scene_definition_slots(asset) >= runtime->root->model->composition_limits.max_definitions)
         return SULFUR_STATUS_RESOURCE_BUSY;
     size_t slot = 0;
-    while (slot < X3D_SCRIPT_CREATED && access->created[slot] != UINT32_MAX) ++slot;
-    if (slot == X3D_SCRIPT_CREATED) return SULFUR_STATUS_RESOURCE_BUSY;
+    while (slot < access->created_capacity && access->created[slot] != UINT32_MAX) ++slot;
+    if (slot == access->created_capacity) {
+        /* The broker's resource budget bounds live created nodes through their handles. */
+        size_t capacity = access->created_capacity, parents = access->created_capacity;
+        if (!script_grow((void **)&access->created,&capacity,sizeof(*access->created),slot+1) ||
+            !script_grow((void **)&access->parent,&parents,sizeof(*access->parent),slot+1))
+            return SULFUR_STATUS_ALLOCATION_FAILED;
+        const size_t grown = capacity < parents ? capacity : parents;
+        for (size_t i = slot; i < grown; ++i) access->created[i] = UINT32_MAX;
+        access->created_capacity = grown;
+    }
     const sulfur_scene_node node = sulfur_scene_node_default();
     uint32_t created;
     sulfur_status status = sulfur_scene_instance_add_definition(runtime->instance,&node,&created);
@@ -792,14 +911,17 @@ void x3d_internal_destroy_script_state(struct x3d_runtime_node *node)
     node->script = NULL;
     node->script_access = NULL;
     --runtime->root->scripts;
-    for (size_t i = 0; i < X3D_SCRIPT_ROUTES; ++i) {
-        if (access->routes[i] != 0) (void)sulfur_event_disconnect(runtime->events,access->routes[i]);
-    }
-    for (size_t i = 0; i < X3D_SCRIPT_CREATED; ++i) {
+    for (size_t i = 0; i < access->route_count; ++i) (void)sulfur_event_disconnect(runtime->events,access->routes[i]);
+    for (size_t i = 0; i < access->created_capacity; ++i) {
         if (access->created[i] != UINT32_MAX) (void)script_remove_node(access,i);
     }
     for (size_t i = 0; i < access->count; ++i) sulfur_embed_value_release(&access->reference_tokens[i]);
     sulfur_embed_sandbox_broker_destroy(access->broker);
+    free(access->references);
+    free(access->reference_tokens);
+    free(access->created);
+    free(access->parent);
+    free(access->routes);
     free(access);
 }
 
@@ -1003,8 +1125,8 @@ static sulfur_status script_read_nodes(const struct x3d_script_access *access,ui
 {
     const struct x3d_route_node *node = &access->runtime->model->route_nodes[index];
     const sulfur_x3d_node *source = sulfur_x3d_get_node(node->document,node->document_node);
-    sulfur_embed_value tokens[X3D_SCRIPT_REFERENCES];
-    size_t count = 0;
+    sulfur_embed_value *tokens = NULL;
+    size_t count = 0, capacity = 0;
     bool present = false;
     for (const sulfur_x3d_node *child = source != NULL ? sulfur_x3d_get_node(node->document,source->first_child) : NULL;
         child != NULL; child = sulfur_x3d_get_node(node->document,child->next_sibling)) {
@@ -1014,6 +1136,10 @@ static sulfur_status script_read_nodes(const struct x3d_script_access *access,ui
         present = true;
         const uint32_t slot = script_reference_slot(access,node->scope,target->id);
         if (slot == UINT32_MAX) continue;
+        if (!script_grow((void **)&tokens,&capacity,sizeof(*tokens),count+1)) {
+            free(tokens);
+            return SULFUR_STATUS_ALLOCATION_FAILED;
+        }
         tokens[count++] = access->reference_tokens[slot];
         if (!multiple) break;
     }
@@ -1023,9 +1149,10 @@ static sulfur_status script_read_nodes(const struct x3d_script_access *access,ui
         else *value = (sulfur_embed_value){.kind = SULFUR_EMBED_NULL};
         return SULFUR_STATUS_SUCCESS;
     }
-    if (!multiple) return sulfur_embed_value_retain(&tokens[0],value);
     const sulfur_embed_value array = {.kind = SULFUR_EMBED_ARRAY,.as.array = {tokens,count}};
-    return sulfur_embed_value_retain(&array,value);
+    const sulfur_status status = sulfur_embed_value_retain(multiple ? &array : &tokens[0],value);
+    free(tokens);
+    return status;
 }
 
 static sulfur_status script_access_call(sulfur_embed_context *context,void *object,const sulfur_embed_value *arguments,
@@ -1101,9 +1228,10 @@ static sulfur_status script_access_call(sulfur_embed_context *context,void *obje
     }
     const sulfur_x3d_script_config *config = &runtime->root->script_config;
     if (length == 1 && strcmp(operation,"print") == 0 && script_text(args)) {
-        if (config->policy != NULL && config->policy->lifetime == SULFUR_EXECUTION_FINITE) {
-            const size_t limit = config->policy->limits.output_bytes < (64U << 10) ?
-                config->policy->limits.output_bytes : 64U << 10;
+        /* A finite policy's output budget also bounds console text; zero leaves it unbounded. */
+        if (config->policy != NULL && config->policy->lifetime == SULFUR_EXECUTION_FINITE &&
+            config->policy->limits.output_bytes != 0) {
+            const size_t limit = config->policy->limits.output_bytes;
             if (access->console_bytes > limit) return SULFUR_STATUS_SUCCESS;
             if (args[0].as.string.size >= limit-access->console_bytes) {
                 access->console_bytes = limit+1;
@@ -1148,20 +1276,20 @@ static sulfur_status script_access_call(sulfur_embed_context *context,void *obje
         uint64_t connection;
         if (sulfur_embed_value_to_u64(args,&connection) != SULFUR_STATUS_SUCCESS || connection == 0)
             return SULFUR_STATUS_INVALID_ARGUMENT;
-        for (size_t i = 0; i < X3D_SCRIPT_ROUTES; ++i) {
+        for (size_t i = 0; i < access->route_count; ++i) {
             if (access->routes[i] == connection) {
-                access->routes[i] = 0;
+                access->routes[i] = access->routes[--access->route_count];
                 return sulfur_event_disconnect(runtime->events,connection);
             }
         }
         return SULFUR_STATUS_UNSUPPORTED;
     }
-    const bool create = length == 2 && config->allow_hierarchy && strcmp(operation,"create") == 0;
+    const bool create = length == 2 && access->hierarchy && strcmp(operation,"create") == 0;
     const uint64_t id = script_token_id(access,&args[create ? 1 : 0]);
     if (id == 0) return SULFUR_STATUS_UNSUPPORTED;
-    if (id > UINT64_MAX-X3D_SCRIPT_CREATED) {
+    if (id > UINT64_MAX-access->created_capacity) {
         const size_t slot = (size_t)(UINT64_MAX-id);
-        if (length != 1 || !config->allow_hierarchy || strcmp(operation,"remove") != 0 ||
+        if (length != 1 || !access->hierarchy || strcmp(operation,"remove") != 0 ||
             access->created[slot] == UINT32_MAX) return SULFUR_STATUS_UNSUPPORTED;
         return script_remove_node(access,slot);
     }
@@ -1177,8 +1305,13 @@ static sulfur_status script_access_call(sulfur_embed_context *context,void *obje
     if (length == 1 && strcmp(operation,"nodeFields") == 0) {
         size_t count;
         const sulfur_x3d_field_definition *fields = sulfur_x3d_get_field_definitions(node->node_type,&count);
-        sulfur_embed_value entries[128][3], rows[128];
-        if (count > sizeof(rows)/sizeof(*rows)) return SULFUR_STATUS_INVALID_RANGE;
+        sulfur_embed_value (*entries)[3] = calloc(count+1,sizeof(*entries));
+        sulfur_embed_value *rows = calloc(count+1,sizeof(*rows));
+        if (entries == NULL || rows == NULL) {
+            free(entries);
+            free(rows);
+            return SULFUR_STATUS_ALLOCATION_FAILED;
+        }
         size_t used = 0;
         for (size_t i = 0; i < count; ++i) {
             const sulfur_x3d_field_definition *field = &fields[i];
@@ -1189,7 +1322,11 @@ static sulfur_status script_access_call(sulfur_embed_context *context,void *obje
             rows[used] = (sulfur_embed_value){.kind = SULFUR_EMBED_ARRAY,.as.array = {entries[used],3}};
             ++used;
         }
-        return sulfur_embed_value_retain(&(sulfur_embed_value){.kind = SULFUR_EMBED_ARRAY,.as.array = {rows,used}},result);
+        const sulfur_status status =
+            sulfur_embed_value_retain(&(sulfur_embed_value){.kind = SULFUR_EMBED_ARRAY,.as.array = {rows,used}},result);
+        free(rows);
+        free(entries);
+        return status;
     }
     if (create && x3d_internal_grouping_node(node->node_type)) return script_create_node(access,&args[0],node->definition,result);
     if (length == 4 && routes && strcmp(operation,"route") == 0)
@@ -1229,19 +1366,30 @@ static sulfur_status start_script(sulfur_x3d_runtime *runtime,uint32_t index,dou
     const sulfur_x3d_node *source = sulfur_x3d_get_node(document,node->document_node);
     size_t count;
     const sulfur_x3d_field_definition *fields = sulfur_x3d_get_script_fields(document,node->document_node,&count);
-    enum { MAX_SCRIPT_FIELDS = 128 };
-    if (count > MAX_SCRIPT_FIELDS) return SULFUR_STATUS_INVALID_RANGE;
-    sulfur_embed_value values[MAX_SCRIPT_FIELDS+2][4] = {0};
-    sulfur_embed_value rows[MAX_SCRIPT_FIELDS+2];
+    if (count > SIZE_MAX/sizeof(sulfur_embed_value[4])-2) return SULFUR_STATUS_INVALID_RANGE;
+    /* Interface tables are sized by the Script's declared fields. */
+    sulfur_embed_value (*values)[4] = calloc(count+2,sizeof(*values));
+    sulfur_embed_value *rows = calloc(count+2,sizeof(*rows));
+    /* Each node field's references are a run of field_references: field_start[i], field_count[i] entries. */
+    size_t *field_start = calloc(count+1,sizeof(*field_start));
+    size_t *field_count = calloc(count+1,sizeof(*field_count));
+    uint32_t *field_references = NULL;
+    size_t field_reference_count = 0, field_reference_capacity = 0;
+    sulfur_embed_value *node_values = NULL;
+    size_t node_value_capacity = 0;
     struct x3d_script_access *access = calloc(1,sizeof(*access));
-    if (access == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    if (values == NULL || rows == NULL || field_start == NULL || field_count == NULL || access == NULL) {
+        free(values);
+        free(rows);
+        free(field_start);
+        free(field_count);
+        free(access);
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
     access->runtime = runtime;
     access->script = index;
     const sulfur_x3d_field *direct = sulfur_x3d_find_field(document,node->document_node,"directOutput");
     access->direct = direct != NULL && direct->value.boolean;
-    for (size_t i = 0; i < X3D_SCRIPT_CREATED; ++i) access->created[i] = UINT32_MAX;
-    uint32_t references[MAX_SCRIPT_FIELDS][X3D_SCRIPT_REFERENCES];
-    uint8_t reference_count[MAX_SCRIPT_FIELDS] = {0};
     sulfur_x3d_script_config local = runtime->root->script_config;
     sulfur_execution_policy policy;
     sulfur_execution_policy_default(SULFUR_EXECUTION_X3D,&policy);
@@ -1252,16 +1400,14 @@ static sulfur_status start_script(sulfur_x3d_runtime *runtime,uint32_t index,dou
         policy.session.request_wall_ns = local.request_timeout_ns;
         policy.session.startup_wall_ns = local.request_timeout_ns;
     }
-    if (host == NULL) {
-        if (local.value_limits.max_nodes != 0) policy.limits.values.max_nodes = local.value_limits.max_nodes;
-        if (local.value_limits.max_depth != 0) policy.limits.values.max_depth = local.value_limits.max_depth;
-        if (local.value_limits.max_encoded_bytes != 0)
-            policy.limits.values.max_encoded_bytes = local.value_limits.max_encoded_bytes;
-        if (local.value_limits.max_decoded_bytes != 0)
-            policy.limits.values.max_decoded_bytes = local.value_limits.max_decoded_bytes;
-    }
-    sulfur_execution_grant grants[1+X3D_SCRIPT_REFERENCES+X3D_SCRIPT_CREATED];
+    /* The worker's broker issues handles only for references and created nodes the host chose below, so one
+     * scene-wide grant covers them; their number is bounded by the policy's resource budget. */
+    sulfur_execution_grant grants[2];
     size_t grant_count = 0;
+    access->resources = policy.limits.resources;
+    bool allocated = true;
+    /* A host SCENE grant with identity 0 authorizes every node the Script's own fields reference. */
+    const bool scene_wide = host != NULL && sulfur_execution_policy_allows(host,SULFUR_EXECUTION_SCENE,NULL,0);
     const bool allow_broker = host == NULL ||
         sulfur_execution_policy_allows(host,SULFUR_EXECUTION_BINDING,"__sulfur_sai",0);
     if (allow_broker) grants[grant_count++] = (sulfur_execution_grant){
@@ -1272,8 +1418,9 @@ static sulfur_status start_script(sulfur_x3d_runtime *runtime,uint32_t index,dou
             if ((field->type != SULFUR_X3D_SFNODE && field->type != SULFUR_X3D_MFNODE) ||
                 (field->access != SULFUR_X3D_INITIALIZE_ONLY && field->access != SULFUR_X3D_INPUT_OUTPUT)) continue;
             const sulfur_x3d_node *decl = script_field_declaration(document,source,field->name);
+            field_start[i] = field_reference_count;
             for (const sulfur_x3d_node *child = sulfur_x3d_get_node(document,decl != NULL ? decl->first_child : UINT32_MAX);
-                child != NULL && reference_count[i] < X3D_SCRIPT_REFERENCES;
+                child != NULL && allocated;
                 child = sulfur_x3d_get_node(document,child->next_sibling)) {
                 const sulfur_x3d_node *target = script_reference(document,source,child);
                 if (target == NULL) continue;
@@ -1282,15 +1429,16 @@ static sulfur_status start_script(sulfur_x3d_runtime *runtime,uint32_t index,dou
                     if (candidate->scope != node->scope || candidate->document_node != target->id ||
                         (candidate->definition == UINT32_MAX && candidate->interpolator == UINT32_MAX)) continue;
                     const uint64_t id = ((uint64_t)(candidate->scope+runtime->scope_base)<<32U) | (candidate->source+1U);
-                    if (host != NULL && !sulfur_execution_policy_allows(host,SULFUR_EXECUTION_SCENE,NULL,id)) break;
+                    if (host != NULL && !scene_wide &&
+                        !sulfur_execution_policy_allows(host,SULFUR_EXECUTION_SCENE,NULL,id)) break;
                     size_t slot = 0;
                     while (slot < access->count && access->references[slot] != n) ++slot;
-                    if (slot == X3D_SCRIPT_REFERENCES) break;
-                    if (slot == access->count) {
-                        access->references[access->count++] = n;
-                        grants[grant_count++] = (sulfur_execution_grant){.access = SULFUR_EXECUTION_SCENE,.identity = slot+1};
-                    }
-                    references[i][reference_count[i]++] = (uint32_t)slot+1;
+                    allocated = (slot < access->count || script_add_reference(access,n)) &&
+                        script_grow((void **)&field_references,&field_reference_capacity,sizeof(*field_references),
+                            field_reference_count+1);
+                    if (!allocated) break;
+                    field_references[field_reference_count++] = (uint32_t)slot+1;
+                    ++field_count[i];
                     break;
                 }
                 if (field->type == SULFUR_X3D_SFNODE) break;
@@ -1298,13 +1446,13 @@ static sulfur_status start_script(sulfur_x3d_runtime *runtime,uint32_t index,dou
         }
         if (access->direct) {
             const size_t authored = access->count;
-            for (size_t r = 0; r < authored && access->count < X3D_SCRIPT_REFERENCES; ++r) {
+            for (size_t r = 0; r < authored && allocated; ++r) {
                 const struct x3d_route_node *parent = &runtime->model->route_nodes[access->references[r]];
                 if (parent->document != document) continue;
                 const sulfur_x3d_node *parent_node = sulfur_x3d_get_node(document,parent->document_node);
                 for (const sulfur_x3d_node *child = sulfur_x3d_get_node(document,
                         parent_node != NULL ? parent_node->first_child : UINT32_MAX);
-                    child != NULL && access->count < X3D_SCRIPT_REFERENCES;
+                    child != NULL && allocated;
                     child = sulfur_x3d_get_node(document,child->next_sibling)) {
                     if (child->container_field == NULL) continue;
                     const sulfur_x3d_field_definition *container = sulfur_x3d_find_field_definition(
@@ -1313,47 +1461,41 @@ static sulfur_status start_script(sulfur_x3d_runtime *runtime,uint32_t index,dou
                         (container->type != SULFUR_X3D_SFNODE && container->type != SULFUR_X3D_MFNODE)) continue;
                     const sulfur_x3d_node *target = script_reference(document,source,child);
                     if (target == NULL) continue;
-                    for (uint32_t n = 0; n < runtime->model->node_count && access->count < X3D_SCRIPT_REFERENCES; ++n) {
+                    for (uint32_t n = 0; n < runtime->model->node_count; ++n) {
                         const struct x3d_route_node *candidate = &runtime->model->route_nodes[n];
                         if (candidate->scope != parent->scope || candidate->document_node != target->id) continue;
                         if (candidate->kind != ROUTE_COORDINATE && candidate->kind != ROUTE_NORMAL &&
                             candidate->definition == UINT32_MAX && candidate->interpolator == UINT32_MAX) break;
                         const uint64_t id = ((uint64_t)(candidate->scope+runtime->scope_base)<<32U) |
                             (candidate->source+1U);
-                        if (host != NULL && !sulfur_execution_policy_allows(host,SULFUR_EXECUTION_SCENE,NULL,id)) break;
+                        if (host != NULL && !scene_wide && !sulfur_execution_policy_allows(host,SULFUR_EXECUTION_SCENE,NULL,id)) break;
                         size_t slot = 0;
                         while (slot < access->count && access->references[slot] != n) ++slot;
-                        if (slot == access->count) {
-                            access->references[access->count++] = n;
-                            grants[grant_count++] = (sulfur_execution_grant){
-                                .access = SULFUR_EXECUTION_SCENE,.identity = slot+1};
-                        }
+                        if (slot == access->count) allocated = script_add_reference(access,n);
                         break;
                     }
                 }
             }
         }
-        if (access->direct && local.allow_hierarchy && (host == NULL ||
-            sulfur_execution_policy_allows(host,SULFUR_EXECUTION_SUBSYSTEM,"x3d.hierarchy",0))) {
-            for (size_t i = 0; i < X3D_SCRIPT_CREATED; ++i)
-                grants[grant_count++] = (sulfur_execution_grant){.access = SULFUR_EXECUTION_SCENE,.identity = UINT64_MAX-i};
-        }
+        access->hierarchy = access->direct && local.allow_hierarchy && (host == NULL ||
+            sulfur_execution_policy_allows(host,SULFUR_EXECUTION_SUBSYSTEM,"x3d.hierarchy",0));
+        if (access->count != 0 || access->hierarchy)
+            grants[grant_count++] = (sulfur_execution_grant){.access = SULFUR_EXECUTION_SCENE,.identity = 0};
     }
     policy.grants = grants;
     policy.grant_count = grant_count;
     local.policy = &policy;
-    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    sulfur_status status = allocated ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_ALLOCATION_FAILED;
     const sulfur_embed_binding binding = {.name = "__sulfur_sai",.kind = SULFUR_EMBED_BIND_FUNCTION,
         .as.function = {script_access_call,access}};
     if (allow_broker) {
         const sulfur_embed_value_kind args[] = {SULFUR_EMBED_STRING,SULFUR_EMBED_ARRAY};
-        status = sulfur_embed_sandbox_broker_create(&policy,&access->broker);
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_embed_sandbox_broker_create(&policy,&access->broker);
         if (status == SULFUR_STATUS_SUCCESS)
             status = sulfur_embed_sandbox_broker_add(access->broker,&binding,args,2,SULFUR_EMBED_SANDBOX_ANY_VALUE);
     }
     for (size_t i = 0; i < access->count && status == SULFUR_STATUS_SUCCESS; ++i)
         status = script_token(access,i+1,&access->reference_tokens[i]);
-    sulfur_embed_value node_values[MAX_SCRIPT_FIELDS][X3D_SCRIPT_REFERENCES];
     size_t used = 0;
     for (; used < count && status == SULFUR_STATUS_SUCCESS; ++used) {
         const sulfur_x3d_field_definition *field = &fields[used];
@@ -1364,11 +1506,16 @@ static sulfur_status start_script(sulfur_x3d_runtime *runtime,uint32_t index,dou
         const bool multi_node = field->type == SULFUR_X3D_MFNODE;
         values[used][3] = embed_string(x3d_field_type_name(field->type));
         if (single_node || multi_node) {
-            for (size_t n = 0; n < reference_count[used]; ++n)
-                node_values[used][n] = access->reference_tokens[references[used][n]-1];
-            if (multi_node || reference_count[used] != 0) {
-                const sulfur_embed_value base = single_node ? node_values[used][0] :
-                    (sulfur_embed_value){.kind = SULFUR_EMBED_ARRAY,.as.array = {node_values[used],reference_count[used]}};
+            const size_t references = field_count[used];
+            if (!script_grow((void **)&node_values,&node_value_capacity,sizeof(*node_values),references)) {
+                status = SULFUR_STATUS_ALLOCATION_FAILED;
+                continue;
+            }
+            for (size_t n = 0; n < references; ++n)
+                node_values[n] = access->reference_tokens[field_references[field_start[used]+n]-1];
+            if (multi_node || references != 0) {
+                const sulfur_embed_value base = single_node ? node_values[0] :
+                    (sulfur_embed_value){.kind = SULFUR_EMBED_ARRAY,.as.array = {node_values,references}};
                 status = sulfur_embed_value_retain(&base,&values[used][2]);
             }
             continue;
@@ -1383,10 +1530,10 @@ static sulfur_status start_script(sulfur_x3d_runtime *runtime,uint32_t index,dou
     if (status == SULFUR_STATUS_SUCCESS) {
         const struct x3d_runtime_node *state = &runtime->nodes[index];
         const sulfur_x3d_field *authored_urls = sulfur_x3d_find_field(document,node->document_node,"url");
-        sulfur_embed_value urls[128];
         const size_t url_count = state->script_replaced ? state->script_url_count :
             authored_urls != NULL ? authored_urls->count : 0;
-        if (url_count > sizeof(urls)/sizeof(*urls)) status = SULFUR_STATUS_INVALID_RANGE;
+        sulfur_embed_value *urls = calloc(url_count != 0 ? url_count : 1,sizeof(*urls));
+        if (urls == NULL) status = SULFUR_STATUS_ALLOCATION_FAILED;
         const char *cursor = state->script_urls;
         for (size_t i = 0; status == SULFUR_STATUS_SUCCESS && i < url_count; ++i) {
             urls[i] = embed_string(state->script_replaced ? cursor : authored_urls->value.strings[i]);
@@ -1424,12 +1571,21 @@ static sulfur_status start_script(sulfur_x3d_runtime *runtime,uint32_t index,dou
             status = x3d_script_create(&local,x3d_internal_runtime_script_source(runtime,index),
                 x3d_document_node_source(document,node->document_node),runtime->root->allow_script,runtime->root->script_permission_user,
                 &data,allow_broker ? &binding : NULL,access->broker,runtime->events,index,time,&runtime->nodes[index].script);
+        free(urls);
     }
     for (size_t i = 0; i < used; ++i) sulfur_embed_value_release(&values[i][2]);
+    free(values);
+    free(rows);
+    free(field_start);
+    free(field_count);
+    free(field_references);
+    free(node_values);
     if (status == SULFUR_STATUS_SUCCESS) runtime->nodes[index].script_access = access;
     else {
         for (size_t i = 0; i < access->count; ++i) sulfur_embed_value_release(&access->reference_tokens[i]);
         sulfur_embed_sandbox_broker_destroy(access->broker);
+        free(access->references);
+        free(access->reference_tokens);
         free(access);
     }
     if (status == SULFUR_STATUS_SUCCESS && runtime->nodes[index].script_state_pending) {

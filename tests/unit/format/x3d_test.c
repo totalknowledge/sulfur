@@ -3006,7 +3006,7 @@ static void test_invalid_extrusion_fields(void **state)
     const struct { const char *fields, *name; } invalid[] = {
         {"spine='0 0 0 0 1 0 0 2 0' scale='1 1 1 1'", "scale"},
         {"spine='0 0 0 0 1 0 0 2 0' orientation='0 1 0 0 0 1 0 1'", "orientation"},
-        {"scale='0 1'", "scale"}, {"scale='-1 1'", "scale"},
+        {"scale='-1 1'", "scale"}, {"scale='-.5 1'", "scale"},
         {"orientation='0 0 0 .5'", "orientation"}, {"creaseAngle='-.5'", "creaseAngle"},
         {"crossSection='0 0 2 2 0 2 2 0 0 0'", "crossSection"},
     };
@@ -3020,6 +3020,18 @@ static void test_invalid_extrusion_fields(void **state)
         assert_int_equal(sulfur_x3d_document_convert(document, &diagnostic, &model), SULFUR_STATUS_INVALID_ARGUMENT);
         assert_null(model);
         assert_string_equal(diagnostic.field, invalid[i].name);
+        sulfur_x3d_document_destroy(document);
+    }
+    /* X3D 4 allows zero scale: the begin cross-section collapses to a point and its cap is omitted. */
+    {
+        sulfur_x3d_document *document;
+        sulfur_x3d *model;
+        assert_int_equal(load(START "<Shape><Extrusion scale='0 0 1 1'/></Shape>" END, NULL, NULL, &document),
+            SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_x3d_document_convert(document, NULL, &model), SULFUR_STATUS_SUCCESS);
+        const sulfur_scene_asset *asset = sulfur_x3d_get_scene(model);
+        assert_int_equal(asset->mesh_count, 1);
+        sulfur_x3d_destroy(model);
         sulfur_x3d_document_destroy(document);
     }
     sulfur_x3d_field *field;

@@ -27,6 +27,9 @@ sulfur_status sulfur_embed_value_budget_charge(sulfur_embed_value_budget *budget
     size_t bytes);
 sulfur_status sulfur_embed_value_budget_bytes(sulfur_embed_value_budget *budget, size_t bytes);
 sulfur_status sulfur_embed_value_budget_items(sulfur_embed_value_budget *budget, size_t count, size_t item_size);
+/* Doubles an explicit traversal stack. frames starts as inline_frames, which is copied out on the first growth;
+ * free *frames afterwards when it no longer equals inline_frames. */
+bool sulfur_embed_value_frames_grow(void **frames, size_t *capacity, size_t frame_size, void *inline_frames);
 void *sulfur_embed_value_owner_data(const sulfur_embed_value *value, sulfur_embed_context *context,
                                      sulfur_embed_release_fn release);
 

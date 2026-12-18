@@ -141,7 +141,10 @@ sulfur_status sulfur_execution_policy_validate(const sulfur_execution_policy *po
         }
         const bool identity = grant->access == SULFUR_EXECUTION_RESOURCE || grant->access == SULFUR_EXECUTION_SCENE;
         const bool unnamed = identity || grant->access == SULFUR_EXECUTION_PROCESS || grant->access == SULFUR_EXECUTION_THREAD;
-        if (identity != (grant->identity != 0) || unnamed != (grant->name == NULL) ||
+        /* A SCENE grant with identity 0 is scene-wide: X3D Scripts may reach every node their own fields
+         * reference. Broker handles never carry identity 0, so it authorizes no single resource. */
+        const bool scene_wide = grant->access == SULFUR_EXECUTION_SCENE && grant->identity == 0;
+        if ((identity != (grant->identity != 0) && !scene_wide) || unnamed != (grant->name == NULL) ||
             (grant->name != NULL && *grant->name == '\0') ||
             (grant->descendants && !file_access(grant->access) &&
              (!namespace_access(grant->access) ||

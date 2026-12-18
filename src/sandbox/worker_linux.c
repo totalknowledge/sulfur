@@ -27,6 +27,9 @@
 struct sulfur_sandbox_worker {
     uint64_t output;
     sulfur_embed_value_limits values;
+    size_t payload_capacity, large_size;
+    void *large;
+    int reply_fd, payload_fd;
     uint32_t sequence;
     bool persistent;
 };
@@ -128,14 +131,17 @@ static int budget_timer(clockid_t clock, int signal, uint64_t ns)
     return 0;
 }
 
-static int limits(rlim_t memory, uint64_t cpu, uint64_t wall, bool runtime_threads, bool persistent)
+static int limits(rlim_t memory, uint64_t cpu, uint64_t wall, rlim_t file, bool runtime_threads, bool persistent)
 {
     const rlim_t seconds = cpu == 0 ? RLIM_INFINITY : (rlim_t)(cpu / 1000000000U + 1U);
     const struct rlimit cpu_limit = {seconds, seconds};
     const struct rlimit memory_limit = {memory, memory};
     const struct rlimit disabled = {0, 0};
+    /* Runtime setup may not write files. After Landlock denies every file write and seccomp allows pwrite only on
+     * the reply memfd, the soft limit is raised to that memfd's sealed size. */
+    const struct rlimit file_limit = {0, file};
     if (setrlimit(RLIMIT_CORE, &disabled) != 0 || setrlimit(RLIMIT_AS, &memory_limit) != 0 ||
-        (cpu != 0 && setrlimit(RLIMIT_CPU, &cpu_limit) != 0) || setrlimit(RLIMIT_FSIZE, &disabled) != 0) {
+        (cpu != 0 && setrlimit(RLIMIT_CPU, &cpu_limit) != 0) || setrlimit(RLIMIT_FSIZE, &file_limit) != 0) {
         return errno;
     }
     if (persistent) {
@@ -178,7 +184,7 @@ static int landlock(bool runtime_threads)
     return error;
 }
 
-static int syscall_filter(bool runtime_threads, int read_fd, int payload_fd)
+static int syscall_filter(bool runtime_threads, int read_fd, int payload_fd, int reply_fd)
 {
     scmp_filter_ctx filter = seccomp_init(SCMP_ACT_ERRNO(EPERM));
     if (filter == NULL) {
@@ -214,6 +220,10 @@ static int syscall_filter(bool runtime_threads, int read_fd, int payload_fd)
     if (error == 0) {
         error = seccomp_rule_add(filter, SCMP_ACT_ALLOW, SCMP_SYS(close), 1,
             SCMP_A0(SCMP_CMP_EQ, (uint64_t)payload_fd, 0));
+    }
+    if (error == 0 && reply_fd >= 0) {
+        error = seccomp_rule_add(filter, SCMP_ACT_ALLOW, SCMP_SYS(pwrite64), 1,
+            SCMP_A0(SCMP_CMP_EQ, (uint64_t)reply_fd, 0));
     }
     if (error == 0) {
         error = seccomp_rule_add(filter, SCMP_ACT_ALLOW, SCMP_SYS(sendmsg), 1,
@@ -261,26 +271,43 @@ static int output_failed(sandbox_packet *packet, size_t size)
     return EXIT_FAILURE;
 }
 
-sulfur_status sulfur_sandbox_worker_call(sulfur_sandbox_worker *worker, const void *request, size_t request_size,
-    void *reply, size_t reply_capacity, size_t *reply_size)
+static bool write_payload(int fd, const void *data, size_t size)
 {
-    if (worker == NULL || reply_size == NULL || (request == NULL && request_size != 0) ||
-        (reply == NULL && reply_capacity != 0)) {
+    const unsigned char *bytes = data;
+    for (size_t done = 0; done < size;) {
+        const ssize_t written = pwrite(fd, bytes + done, size - done, (off_t)done);
+        if (written < 0 && errno == EINTR) continue;
+        if (written <= 0) return false;
+        done += (size_t)written;
+    }
+    return true;
+}
+
+sulfur_status sandbox_worker_call_payload(sulfur_sandbox_worker *worker, const void *request, size_t request_size,
+    void **reply, size_t *reply_size)
+{
+    if (worker == NULL || reply == NULL || reply_size == NULL || (request == NULL && request_size != 0)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
+    *reply = NULL;
     *reply_size = 0;
-    if (request_size > SULFUR_SANDBOX_PACKET_BYTES) {
+    const bool external = request_size > SULFUR_SANDBOX_PACKET_BYTES;
+    if (external && (worker->reply_fd < 0 || request_size > worker->payload_capacity)) {
         if (worker->persistent) {
             sandbox_packet packet = {.sequence = worker->sequence};
             _Exit(output_failed(&packet, request_size));
         }
-        return SULFUR_STATUS_INVALID_ARGUMENT;
+        return SULFUR_STATUS_INVALID_RANGE;
     }
     if (!worker->persistent && request_size > worker->output) {
         return SULFUR_STATUS_INVALID_RANGE;
     }
-    sandbox_packet packet = {.type = SANDBOX_PACKET_CALL, .sequence = worker->sequence, .size = request_size};
-    if (request_size != 0) {
+    sandbox_packet packet = {.type = external ? SANDBOX_PACKET_CALL_PAYLOAD : SANDBOX_PACKET_CALL,
+        .sequence = worker->sequence, .size = request_size};
+    if (external ? !write_payload(worker->reply_fd, request, request_size) : false) {
+        return SULFUR_STATUS_TRANSFER_FAILED;
+    }
+    if (!external && request_size != 0) {
         memcpy(packet.data, request, request_size);
     }
     if (sandbox_packet_send(SANDBOX_WORKER_FD, &packet, 0) != 0) {
@@ -289,25 +316,69 @@ sulfur_status sulfur_sandbox_worker_call(sulfur_sandbox_worker *worker, const vo
     if (!worker->persistent) {
         worker->output -= request_size;
     }
-    if (sandbox_packet_receive(SANDBOX_WORKER_FD, &packet, 0) != 0 ||
-        packet.type != SANDBOX_PACKET_RETURN || packet.sequence != worker->sequence ||
+    void *payload;
+    if (sandbox_request_receive(SANDBOX_WORKER_FD, &packet, worker->payload_capacity, worker->payload_fd,
+        &payload) != 0 || packet.type != SANDBOX_PACKET_RETURN || packet.sequence != worker->sequence ||
         packet.status > SULFUR_STATUS_COMPUTE_FAILED) {
+        free(payload);
         return SULFUR_STATUS_TRANSFER_FAILED;
     }
     if (worker->persistent) {
         if (request_size > worker->output || packet.size > worker->output - request_size) {
+            free(payload);
             return SULFUR_STATUS_TRANSFER_FAILED;
         }
         worker->output -= request_size + packet.size;
     }
-    if (packet.size > reply_capacity) {
-        return SULFUR_STATUS_INVALID_RANGE;
+    if (payload == NULL) {
+        payload = malloc(packet.size != 0 ? packet.size : 1);
+        if (payload == NULL) {
+            return SULFUR_STATUS_ALLOCATION_FAILED;
+        }
+        if (packet.size != 0) {
+            memcpy(payload, packet.data, packet.size);
+        }
     }
-    if (packet.size != 0) {
-        memcpy(reply, packet.data, packet.size);
-    }
+    *reply = payload;
     *reply_size = packet.size;
     return packet.status;
+}
+
+sulfur_status sulfur_sandbox_worker_call(sulfur_sandbox_worker *worker, const void *request, size_t request_size,
+    void *reply, size_t reply_capacity, size_t *reply_size)
+{
+    if (worker == NULL || reply_size == NULL || (request == NULL && request_size != 0) ||
+        (reply == NULL && reply_capacity != 0)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *reply_size = 0;
+    void *payload;
+    size_t size;
+    sulfur_status status = sandbox_worker_call_payload(worker, request, request_size, &payload, &size);
+    if (payload != NULL && size > reply_capacity) {
+        status = SULFUR_STATUS_INVALID_RANGE;
+    } else if (payload != NULL) {
+        if (size != 0) {
+            memcpy(reply, payload, size);
+        }
+        *reply_size = size;
+    }
+    free(payload);
+    return status;
+}
+
+void *sandbox_worker_reply(sulfur_sandbox_worker *worker, size_t size)
+{
+    free(worker->large);
+    worker->large = NULL;
+    worker->large_size = 0;
+    if (worker->reply_fd < 0 || size <= SULFUR_SANDBOX_PACKET_BYTES || size > worker->payload_capacity ||
+        size > worker->output) {
+        return NULL;
+    }
+    worker->large = malloc(size);
+    worker->large_size = worker->large != NULL ? size : 0;
+    return worker->large;
 }
 
 void sandbox_worker_value_limits(const sulfur_sandbox_worker *worker, sulfur_embed_value_limits *limits)
@@ -336,6 +407,8 @@ static int run_worker(int argc, char **argv, sulfur_sandbox_setup_fn setup,
         (size_t)values[3]};
     const size_t request_limit = value_limits.max_encoded_bytes < (size_t)memory / 2 ?
         value_limits.max_encoded_bytes : (size_t)memory / 2;
+    const size_t payload_capacity = sandbox_payload_capacity((size_t)memory, output, &value_limits);
+    const bool large_replies = payload_capacity > SULFUR_SANDBOX_PACKET_BYTES;
     sandbox_packet reply = {0};
     int error = descriptors(-1);
     if (error != 0) {
@@ -348,7 +421,8 @@ static int run_worker(int argc, char **argv, sulfur_sandbox_setup_fn setup,
     if (runtime_threads && syscall(SYS_landlock_create_ruleset, NULL, 0, LANDLOCK_CREATE_RULESET_VERSION) < 8) {
         return fail(&reply, SULFUR_SANDBOX_LANDLOCK, ENOTSUP);
     }
-    error = limits((rlim_t)memory, cpu, wall, runtime_threads, persistent);
+    error = limits((rlim_t)memory, cpu, wall, large_replies ? (rlim_t)payload_capacity : 0, runtime_threads,
+        persistent);
     if (error != 0) {
         return fail(&reply, SULFUR_SANDBOX_LIMITS, error);
     }
@@ -374,16 +448,28 @@ static int run_worker(int argc, char **argv, sulfur_sandbox_setup_fn setup,
             return fail(&reply, SULFUR_SANDBOX_DESCRIPTORS, error);
         }
     }
+    int reply_fd = -1;
+    if (large_replies) {
+        error = sandbox_reply_buffer_receive(SANDBOX_WORKER_FD, payload_capacity, &reply_fd);
+        if (error != 0) {
+            return fail(&reply, SULFUR_SANDBOX_DESCRIPTORS, error);
+        }
+    }
     error = landlock(runtime_threads);
     if (error != 0) {
         return fail(&reply, SULFUR_SANDBOX_LANDLOCK, error);
     }
     const struct rlimit file_limit = {SANDBOX_WORKER_FD + 1, SANDBOX_WORKER_FD + 1};
-    if (setrlimit(RLIMIT_NOFILE, &file_limit) != 0) {
+    const struct rlimit reply_limit = {large_replies ? (rlim_t)payload_capacity : 0,
+        large_replies ? (rlim_t)payload_capacity : 0};
+    if (setrlimit(RLIMIT_NOFILE, &file_limit) != 0 || setrlimit(RLIMIT_FSIZE, &reply_limit) != 0) {
         return fail(&reply, SULFUR_SANDBOX_LIMITS, errno);
     }
-    const int payload_fd = retained == 0 ? 1 : 0;
-    error = syscall_filter(runtime_threads, retained, payload_fd);
+    int payload_fd = 0;
+    while (payload_fd == retained || payload_fd == reply_fd) {
+        ++payload_fd;
+    }
+    error = syscall_filter(runtime_threads, retained, payload_fd, reply_fd);
     if (error != 0) {
         return fail(&reply, SULFUR_SANDBOX_SECCOMP, error);
     }
@@ -392,7 +478,8 @@ static int run_worker(int argc, char **argv, sulfur_sandbox_setup_fn setup,
         return EXIT_FAILURE;
     }
     sandbox_packet request;
-    sulfur_sandbox_worker worker = {.output = output, .values = value_limits, .persistent = persistent};
+    sulfur_sandbox_worker worker = {.output = output, .values = value_limits, .payload_capacity = payload_capacity,
+        .reply_fd = reply_fd, .payload_fd = payload_fd, .persistent = persistent};
     while (persistent || reply.sequence < UINT32_MAX) {
         void *payload;
         error = sandbox_request_receive(SANDBOX_WORKER_FD, &request, request_limit, payload_fd, &payload);
@@ -416,7 +503,20 @@ static int run_worker(int argc, char **argv, sulfur_sandbox_setup_fn setup,
         reply.status = handle(&worker, payload != NULL ? payload : request.data, request.size,
             reply.data, capacity, &reply.size, user);
         free(payload);
-        if (reply.size > capacity || reply.size > worker.output) {
+        const bool external = worker.large != NULL && reply.size == worker.large_size;
+        if (external) {
+            const bool written = write_payload(reply_fd, worker.large, reply.size);
+            free(worker.large);
+            worker.large = NULL;
+            if (!written) {
+                return fail(&reply, SULFUR_SANDBOX_PROTOCOL, EIO);
+            }
+            reply.type = SANDBOX_PACKET_REPLY_PAYLOAD;
+        } else {
+            free(worker.large);
+            worker.large = NULL;
+        }
+        if ((!external && reply.size > capacity) || reply.size > worker.output) {
             if (persistent) {
                 return output_failed(&reply, reply.size);
             }

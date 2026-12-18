@@ -301,19 +301,6 @@ static void test_application_output_limit(void **unused)
     }
 }
 
-static void test_persistent_serialized_packet_limit(void **unused)
-{
-    (void)unused;
-    sulfur_execution_policy policy;
-    assert_int_equal(sulfur_execution_policy_default(SULFUR_EXECUTION_X3D, &policy), SULFUR_STATUS_SUCCESS);
-    sulfur_sandbox *worker = start_worker(javascript_path, &policy);
-    const char expression[] = "'size'.repeat(20000)";
-    const sulfur_embed_request request = {.operation = SULFUR_EMBED_EVALUATE,
-        .as.evaluate = {.source = expression, .size = sizeof(expression) - 1, .expression = true}};
-    assert_int_equal(sulfur_embed_sandbox_submit_request(worker, &request), SULFUR_STATUS_SUCCESS);
-    expect_limit(worker, SULFUR_SANDBOX_PENDING, SULFUR_SANDBOX_OUTPUT_LIMIT, SULFUR_SANDBOX_SCOPE_PACKET);
-}
-
 static void test_enforcement(void **unused)
 {
     (void)unused;
@@ -521,8 +508,10 @@ static sulfur_status script_request(sulfur_sandbox *sandbox, const sulfur_embed_
     const sulfur_sandbox_state state = await(sandbox, SULFUR_SANDBOX_PENDING);
     if (state == SULFUR_SANDBOX_STOPPED) {
         const sulfur_sandbox_diagnostic failure = sulfur_sandbox_last_diagnostic(sandbox);
-        print_error("Worker operation %d stopped: %d (errno %d, code %d, signal %d)\n", request->operation,
-            failure.failure, failure.system_error, failure.exit_code, failure.signal);
+        char reason[192];
+        sulfur_sandbox_format_diagnostic(&failure, reason, sizeof(reason));
+        print_error("Worker operation %d stopped: %d (errno %d, code %d, signal %d): %s\n", request->operation,
+            failure.failure, failure.system_error, failure.exit_code, failure.signal, reason);
     }
     assert_int_equal(state, SULFUR_SANDBOX_REPLY);
     sulfur_status operation;
@@ -955,6 +944,144 @@ static void test_portable_worker_values(void **unused)
     }
 }
 
+static sulfur_embed_value *nested_value(size_t depth)
+{
+    sulfur_embed_value *levels = calloc(depth + 1, sizeof(*levels));
+    assert_non_null(levels);
+    for (size_t i = 0; i < depth; ++i) {
+        levels[i] = (sulfur_embed_value){.kind = SULFUR_EMBED_ARRAY, .as.array = {&levels[i + 1], 1}};
+    }
+    levels[depth] = (sulfur_embed_value){.kind = SULFUR_EMBED_I64, .as.i64 = 7};
+    return levels;
+}
+
+static size_t nested_depth(const sulfur_embed_value *value)
+{
+    size_t depth = 0;
+    for (; value->kind == SULFUR_EMBED_ARRAY && value->as.array.count == 1; value = value->as.array.items) {
+        ++depth;
+    }
+    return depth;
+}
+
+static sulfur_status call_script(sulfur_sandbox *sandbox, const char *name, const sulfur_embed_value *argument,
+    sulfur_embed_value *result)
+{
+    sulfur_embed_diagnostic diagnostic;
+    return script_request(sandbox, &(sulfur_embed_request){.operation = SULFUR_EMBED_CALL,
+        .as.call = {.name = name, .arguments = argument, .count = 1}}, result, &diagnostic);
+}
+
+static void test_large_sandbox_values(void **unused)
+{
+    (void)unused;
+    enum {DEPTH = 10000, ITEMS = 20000};
+    const char *paths[] = {javascript_path, python_path};
+    const char *programs[] = {
+        "function text(n) { return 'size'.repeat(n); }\n"
+        "function deep(n) { let v = 7; for (let i = 0; i < n; ++i) v = [v]; return v; }\n"
+        "function depth(v) { let d = 0; while (Array.isArray(v)) { v = v[0]; ++d; } return v === 7 ? d : -1; }\n"
+        "function relay(n) {\n"
+        "  const items = test.echo({items: Array.from({length: n}, (_, i) => i)}).items;\n"
+        "  return items[n - 1] === n - 1 ? items.length : -1;\n"
+        "}\n",
+        "def text(n):\n    return 'size' * n\n"
+        "def deep(n):\n    v = 7\n    for _ in range(n):\n        v = [v]\n    return v\n"
+        "def depth(v):\n    d = 0\n    while isinstance(v, list):\n        v = v[0]\n        d += 1\n"
+        "    return d if v == 7 else -1\n"
+        "def relay(n):\n    items = test.echo({'items': list(range(n))})['items']\n"
+        "    return len(items) if items[n - 1] == n - 1 else -1\n",
+    };
+    sulfur_embed_value *nested = nested_value(DEPTH);
+    for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); ++i) {
+        for (size_t round = 0; round < 2; ++round) {
+            sulfur_execution_policy policy;
+            assert_int_equal(sulfur_execution_policy_default(SULFUR_EXECUTION_X3D, &policy), SULFUR_STATUS_SUCCESS);
+            if (i == 1) {
+                policy.limits.memory_bytes = (size_t)1 << 30;
+            }
+            if (round == 1) {
+                /* The host, not the script, raises the X3D value and output budgets. */
+                policy.limits.values = (sulfur_embed_value_limits){.max_depth = 2 * DEPTH};
+                policy.session.output_bytes_per_request = 8U << 20;
+                policy.session.output_bytes = (sulfur_execution_rate){64U << 20, 32U << 20};
+                policy.session.request_cpu_ns = UINT64_C(1000000000);
+            }
+            const sulfur_execution_grant grants[] = {{.access = SULFUR_EXECUTION_BINDING, .name = "test.echo"},
+                {.access = SULFUR_EXECUTION_MODULE, .name = "test"}};
+            policy.grants = grants;
+            policy.grant_count = sizeof(grants) / sizeof(grants[0]);
+            sulfur_embed_sandbox_broker *broker;
+            assert_int_equal(sulfur_embed_sandbox_broker_create(&policy, &broker), SULFUR_STATUS_SUCCESS);
+            const sulfur_embed_value_kind kinds[] = {SULFUR_EMBED_MAP};
+            const sulfur_embed_signature signature = {.parameters = kinds, .count = 1, .result = SULFUR_EMBED_MAP};
+            const sulfur_embed_binding binding = {.space = "test", .name = "echo",
+                .kind = SULFUR_EMBED_BIND_FUNCTION, .as.function.call = portable_binding};
+            assert_int_equal(sulfur_embed_sandbox_broker_add_typed(broker, &binding, &signature), SULFUR_STATUS_SUCCESS);
+            sulfur_sandbox *sandbox = start_worker(paths[i], &policy);
+            assert_int_equal(sulfur_sandbox_set_broker(sandbox, sulfur_embed_sandbox_broker_handle, broker),
+                SULFUR_STATUS_SUCCESS);
+            assert_int_equal(script_request(sandbox, &(sulfur_embed_request){
+                .operation = SULFUR_EMBED_REGISTER_TYPED_BINDING, .as.typed_binding = {&binding, &signature}},
+                NULL, NULL), SULFUR_STATUS_SUCCESS);
+            sulfur_embed_diagnostic diagnostic;
+            assert_int_equal(script_request(sandbox, &(sulfur_embed_request){.operation = SULFUR_EMBED_EVALUATE,
+                .as.evaluate = {.source = programs[i], .size = strlen(programs[i])}}, NULL, &diagnostic),
+                SULFUR_STATUS_SUCCESS);
+
+            /* A reply larger than a control packet travels through the reply payload buffer. */
+            sulfur_embed_value count = {.kind = SULFUR_EMBED_I64, .as.i64 = 20000};
+            sulfur_embed_value result = {0};
+            assert_int_equal(call_script(sandbox, "text", &count, &result), SULFUR_STATUS_SUCCESS);
+            assert_int_equal(result.kind, SULFUR_EMBED_STRING);
+            assert_int_equal(result.as.string.size, 80000);
+            assert_true(result.as.string.size > SULFUR_SANDBOX_PACKET_BYTES);
+            sulfur_embed_value_release(&result);
+
+            if (round == 0) {
+                count.as.i64 = SULFUR_EXECUTION_SANDBOX_VALUE_DEPTH + 8;
+                assert_int_equal(call_script(sandbox, "deep", &count, &result), SULFUR_STATUS_INVALID_RANGE);
+                sulfur_embed_value_release(&result);
+                assert_int_equal(sulfur_embed_sandbox_submit_request(sandbox, &(sulfur_embed_request){
+                    .operation = SULFUR_EMBED_CALL, .as.call = {.name = "depth", .arguments = nested, .count = 1}}),
+                    SULFUR_STATUS_INVALID_RANGE);
+                /* The default per-request output budget still bounds the reply size. */
+                count.as.i64 = 80000;
+                const sulfur_embed_value arguments = count;
+                assert_int_equal(sulfur_embed_sandbox_submit_request(sandbox, &(sulfur_embed_request){
+                    .operation = SULFUR_EMBED_CALL, .as.call = {.name = "text", .arguments = &arguments, .count = 1}}),
+                    SULFUR_STATUS_SUCCESS);
+                /* expect_limit destroys the stopped worker. */
+                expect_limit(sandbox, SULFUR_SANDBOX_PENDING, SULFUR_SANDBOX_OUTPUT_LIMIT, SULFUR_SANDBOX_SCOPE_PACKET);
+                sandbox = NULL;
+            } else {
+                count.as.i64 = DEPTH;
+                assert_int_equal(call_script(sandbox, "deep", &count, &result), SULFUR_STATUS_SUCCESS);
+                assert_int_equal(nested_depth(&result), DEPTH);
+                sulfur_embed_value_release(&result);
+                assert_int_equal(call_script(sandbox, "depth", nested, &result), SULFUR_STATUS_SUCCESS);
+                assert_int_equal(result.kind, SULFUR_EMBED_I64);
+                assert_int_equal(result.as.i64, DEPTH);
+                sulfur_embed_value_release(&result);
+                /* Broker arguments and results larger than a packet use the payload transport too. */
+                count.as.i64 = ITEMS;
+                assert_int_equal(call_script(sandbox, "relay", &count, &result), SULFUR_STATUS_SUCCESS);
+                assert_int_equal(result.kind, SULFUR_EMBED_I64);
+                assert_int_equal(result.as.i64, ITEMS);
+                count.as.i64 = 1000000;
+                assert_int_equal(call_script(sandbox, "text", &count, &result), SULFUR_STATUS_SUCCESS);
+                assert_int_equal(result.kind, SULFUR_EMBED_STRING);
+                assert_int_equal(result.as.string.size, 4000000);
+                sulfur_embed_value_release(&result);
+                assert_true(sulfur_sandbox_get_usage(sandbox).broker_response_bytes > SULFUR_SANDBOX_PACKET_BYTES);
+            }
+            sulfur_sandbox_destroy(sandbox);
+            sulfur_embed_sandbox_broker_destroy(broker);
+        }
+    }
+    free(nested);
+}
+
 static sulfur_status wasm_double(sulfur_embed_context *context, void *object, const sulfur_embed_value *args,
     size_t count, sulfur_embed_value *result, sulfur_embed_diagnostic *diagnostic, void *user)
 {
@@ -1369,6 +1496,29 @@ static void test_value_budgets(void **unused)
         sulfur_embed_value_release(&result);
         assert_int_equal(sulfur_embed_context_destroy(context), SULFUR_STATUS_SUCCESS);
     }
+    /* Java conversions walk deep values iteratively once the host raises the depth budget. */
+    enum {DEPTH = 10000};
+    sulfur_embed_value *nested = nested_value(DEPTH);
+    for (size_t round = 0; round < 2; ++round) {
+        assert_int_equal(sulfur_embed_value_limits_default(&limits), SULFUR_STATUS_SUCCESS);
+        if (round == 1) {
+            limits.max_depth = 2 * DEPTH;
+        }
+        sulfur_embed_context *context = NULL;
+        assert_int_equal(sulfur_embed_load(java_class_path, &config, &context, NULL), SULFUR_STATUS_SUCCESS);
+        sulfur_embed_value result = {0};
+        const sulfur_status status = sulfur_embed_execute(context, &(sulfur_embed_request){
+            .operation = SULFUR_EMBED_CALL, .as.call = {"echo", NULL, nested, 1}}, &result);
+        if (round == 0) {
+            assert_int_equal(status, SULFUR_STATUS_INVALID_RANGE);
+        } else {
+            assert_int_equal(status, SULFUR_STATUS_SUCCESS);
+            assert_int_equal(nested_depth(&result), DEPTH);
+        }
+        sulfur_embed_value_release(&result);
+        assert_int_equal(sulfur_embed_context_destroy(context), SULFUR_STATUS_SUCCESS);
+    }
+    free(nested);
 
     const char *paths[] = {javascript_path, python_path};
     const char *programs[] = {"Array.from({length: 5000}, (_, i) => i)", "list(range(5000))"};
@@ -1546,11 +1696,11 @@ int main(void)
         cmocka_unit_test(test_bucket), cmocka_unit_test(test_persistent_requests),
         cmocka_unit_test(test_persistent_rate_and_output), cmocka_unit_test(test_persistent_timeouts),
         cmocka_unit_test(test_application_output_limit),
-        cmocka_unit_test(test_persistent_serialized_packet_limit),
         cmocka_unit_test(test_typed_broker), cmocka_unit_test(test_script_workers), cmocka_unit_test(test_portable_worker_values),
         cmocka_unit_test(test_webassembly),
         cmocka_unit_test(test_typed_wasm_contexts), cmocka_unit_test(test_typed_dynamic_contexts),
         cmocka_unit_test(test_java_contexts), cmocka_unit_test(test_java),
-        cmocka_unit_test(test_structured_interoperability), cmocka_unit_test(test_value_budgets)};
+        cmocka_unit_test(test_structured_interoperability), cmocka_unit_test(test_value_budgets),
+        cmocka_unit_test(test_large_sandbox_values)};
     return cmocka_run_group_tests(tests, NULL, NULL);
 }
