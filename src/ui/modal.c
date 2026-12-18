@@ -22,6 +22,7 @@ typedef struct modal_action {
 
 typedef struct sulfur_ui_modal_variation {
     sulfur_ui_modal_variant_config config;
+    bool themed_background;
     sulfur_pane *header, *body, *footer, *anchor_pane, *slot;
     sulfur_pane_lifetime anchor_watch;
     sulfur_ui_control *title, *label, *grip;
@@ -709,6 +710,7 @@ sulfur_status sulfur_ui_modal_set_appearance(sulfur_ui_modal *modal,
 {
     if (modal == NULL || appearance == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
     modal->appearance = *appearance;
+    if (modal->variation != NULL) modal->variation->themed_background = false;
     sulfur_ui_mark_dirty(modal->context);
     sulfur_ui_notify_dirty(modal->context);
     return SULFUR_STATUS_SUCCESS;
@@ -1067,6 +1069,10 @@ sulfur_status sulfur_ui_modal_context_render(sulfur_ui_context *context,
                 (float)modal->bounds.y + 4, (float)modal->bounds.width, (float)modal->bounds.height,
                 (float)fmin(modal->appearance.corner_radius, fmin(modal->bounds.width, modal->bounds.height) * 0.5),
                 (sulfur_graphics_color){0, 0, 0, 0.24f});
+        }
+        if (v != NULL && v->themed_background) {
+            modal->appearance.background = context->theme == SULFUR_UI_THEME_DARK
+                ? (sulfur_graphics_color){0.12f, 0.16f, 0.22f, 1} : (sulfur_graphics_color){0.98f, 0.98f, 0.98f, 1};
         }
         if (status == SULFUR_STATUS_SUCCESS && modal->appearance.background.alpha > 0.0f) {
             status = sulfur_graphics_fill_rounded_rect(target,
@@ -1627,9 +1633,8 @@ sulfur_status sulfur_ui_modal_configure(sulfur_ui_modal *modal, const sulfur_ui_
     modal->appearance.padding = (sulfur_ui_insets){10, 8, 10, 8};
     modal->appearance.shadow = true;
     modal->appearance.dim_background = config->dim_background;
-    if (context->theme == SULFUR_UI_THEME_DARK) {
-        modal->appearance.background = (sulfur_graphics_color){0.12f, 0.16f, 0.22f, 1};
-    }
+    /* The background follows the context's theme until the application sets an appearance. */
+    v->themed_background = true;
     const sulfur_graphics_color tones[] = {
         {0.32f, 0.58f, 0.86f, 1}, {0.26f, 0.69f, 0.39f, 1}, {0.87f, 0.59f, 0.20f, 1},
         {0.87f, 0.30f, 0.35f, 1}, {0.42f, 0.56f, 0.92f, 1},
