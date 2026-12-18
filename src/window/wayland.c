@@ -136,6 +136,7 @@ struct sulfur_wayland_context {
     struct xkb_state *key_state;
     uint32_t modifiers;
     uint32_t repeat_key;
+    bool repeat_held;
     int32_t repeat_rate;
     int32_t repeat_delay;
     sulfur_event_timer repeat_timer;
@@ -492,6 +493,7 @@ static sulfur_window *window_for_surface(struct sulfur_wayland_context *native,
 
 static void cancel_repeat(struct sulfur_wayland_context *native)
 {
+    native->repeat_held = false;
     if (native->repeat_timer != 0U) {
         (void)sulfur_event_loop_cancel_timer(native->owner->event_loop, native->repeat_timer);
         native->repeat_timer = 0U;
@@ -1469,12 +1471,21 @@ static void repeat_keyboard_key(void *data)
 {
     struct sulfur_wayland_context *native = data;
     native->repeat_timer = 0U;
-    if (native->keyboard_window == NULL || native->owner->input == NULL || native->repeat_rate <= 0) {
+    if (!native->repeat_held || native->keyboard_window == NULL ||
+        native->owner->input == NULL || native->repeat_rate <= 0) {
         return;
     }
+    uint32_t key = native->repeat_key;
     publish_input(native, native->keyboard_window, native->keyboard_id, (sulfur_input_event){
-        .kind = SULFUR_INPUT_KEY_REPEATED, .control_index = native->repeat_key, .value = 1.0,
+        .kind = SULFUR_INPUT_KEY_REPEATED, .control_index = key, .value = 1.0,
     });
+    /* A subscriber may dispatch the release, a leave, a keymap change or a new
+       press while the repeat is published. Re-arm only if this key is still held
+       and nothing else armed a timer in the meantime. */
+    if (!native->repeat_held || native->repeat_key != key || native->repeat_timer != 0U ||
+        native->keyboard_window == NULL || native->repeat_rate <= 0) {
+        return;
+    }
     uint64_t interval = (1000000000ULL + (uint32_t)native->repeat_rate - 1U) /
                         (uint32_t)native->repeat_rate;
     sulfur_status status = sulfur_event_loop_after(native->owner->event_loop, interval,
@@ -1505,6 +1516,7 @@ static void keyboard_key(void *data, struct wl_keyboard *keyboard, uint32_t seri
         xkb_keymap_key_repeats(xkb_state_get_keymap(native->key_state), key + 8U)) {
         cancel_repeat(native);
         native->repeat_key = key;
+        native->repeat_held = true;
         sulfur_status status = sulfur_event_loop_after(native->owner->event_loop,
             (uint64_t)native->repeat_delay * 1000000U, repeat_keyboard_key, native,
             &native->repeat_timer);
