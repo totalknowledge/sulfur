@@ -174,6 +174,8 @@ def stage(output, bazel, temporary):
         link, runtime = [], []
         for result in results[name]:
             for entry in result["inputs"]:
+                # System link flags (user32.lib, ws2_32.lib, ...) apply wherever they are declared.
+                link.extend(entry["flags"])
                 if entry["owner"] in owned:
                     continue
                 for library in entry["libraries"]:
@@ -187,7 +189,6 @@ def stage(output, bazel, temporary):
                         link.append(library["static"])
                     elif library["dynamic"]:
                         raise ValueError(f"{name} links a DLL without an import library: {library['dynamic']}")
-                link.extend(entry["flags"])
         return list(dict.fromkeys(link)), list(dict.fromkeys(runtime))
 
     def place(path, directory):
