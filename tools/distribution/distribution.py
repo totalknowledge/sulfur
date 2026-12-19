@@ -18,9 +18,11 @@ LIBRARIES = ast.literal_eval(ast.parse((ROOT / "src/distribution/libraries.bzl")
 FORMAT_GROUPS = ("format-image", "format-svg", "format-model", "format-opus", "format-audio",
                  "format-video", "format-scene", "format-x3d")
 ADAPTERS = tuple(name for name in LIBRARIES if name.startswith("embed-"))
-COMPANIONS = ("audio-pipewire", *ADAPTERS)
-OPTIONAL = tuple(name for name, spec in LIBRARIES.items() if spec.get("optional"))
-STANDARD = tuple(name for name in LIBRARIES if name not in OPTIONAL)
+# Every library is built and shipped. Network companions such as WebTransport link an external runtime
+# (OpenSSL), so like the adapters they ship as separate libraries next to libsulfur in the monolithic layout.
+NETWORK_COMPANIONS = tuple(name for name, spec in LIBRARIES.items() if spec.get("companion"))
+COMPANIONS = ("audio-pipewire", *ADAPTERS, *NETWORK_COMPANIONS)
+STANDARD = tuple(LIBRARIES)
 PRIMARY = tuple(name for name in STANDARD if name not in COMPANIONS)
 PYTHON_LINK = {"regular": "libpython3.15.so.1.0", "free_threaded": "libpython3.15t.so.1.0"}
 LICENSES = {
@@ -140,7 +142,7 @@ class Library:
 
     @property
     def shared_target(self):
-        if self.model == "monolithic" and self.subsystem in (*COMPANIONS, *OPTIONAL):
+        if self.model == "monolithic" and self.subsystem in COMPANIONS:
             return f"monolithic/{self.shared.name}"
         return self.shared.name
 
@@ -156,7 +158,7 @@ class Library:
         if self.subsystem == "monolithic":
             return []
         if self.model == "monolithic":
-            return ["monolithic", *(name for name in LIBRARIES[self.subsystem]["requires"] if name in OPTIONAL)]
+            return ["monolithic", *(name for name in LIBRARIES[self.subsystem]["requires"] if name in COMPANIONS)]
         return LIBRARIES[self.subsystem]["requires"]
 
     @property
@@ -167,7 +169,7 @@ class Library:
 
     @property
     def pkg_name(self):
-        if self.model == "monolithic" and self.subsystem in (*COMPANIONS, *OPTIONAL):
+        if self.model == "monolithic" and self.subsystem in COMPANIONS:
             return f"sulfur-monolithic-{self.subsystem}"
         return f"sulfur-{self.subsystem}"
 
@@ -175,12 +177,11 @@ class Library:
 def configuration_arguments(parser: argparse.ArgumentParser):
     parser.add_argument("--output", type=Path, default=DIST)
     parser.add_argument("--monolithic", action="store_true", help="include the monolithic SDK and its separate adapters")
-    parser.add_argument("--complete", action="store_true",
-                        help="include every subsystem, optional companions such as WebTransport included (the official release)")
     linkage = parser.add_mutually_exclusive_group()
     linkage.add_argument("--shared-only", action="store_true")
     linkage.add_argument("--static-only", action="store_true")
-    parser.add_argument("--subsystem", choices=(*LIBRARIES, "format"), action="append", help="include this subsystem and its dependencies")
+    parser.add_argument("--subsystem", choices=(*LIBRARIES, "format"), action="append",
+                        help="stage only this subsystem and its dependencies (local development; the default is every library)")
     parser.add_argument("--python-abi", choices=PYTHON_LINK, default="regular")
 
 
@@ -189,14 +190,10 @@ def configuration(parser, args, *, monolithic=False):
     if "format" in selected:
         selected.remove("format")
         selected.update(FORMAT_GROUPS)
-    if (args.monolithic or monolithic) and set(args.subsystem or ()) - set(OPTIONAL):
+    if (args.monolithic or monolithic) and args.subsystem:
         parser.error("--monolithic requires the full subsystem inventory")
     if args.monolithic or monolithic:
         selected.update(STANDARD)
-    if getattr(args, "complete", False):
-        if args.subsystem:
-            parser.error("--complete already includes every subsystem")
-        selected.update(LIBRARIES)
     while True:
         dependencies = {dep for name in selected for dep in LIBRARIES[name]["requires"]}
         if dependencies <= selected:
@@ -208,15 +205,15 @@ def configuration(parser, args, *, monolithic=False):
     )
 
 
-def complete_configuration(python_abi="regular"):
-    """The configuration of the official release SDK: every library, both layouts, both linkages."""
+def release_configuration(python_abi="regular"):
+    """The configuration of the release SDK: every library, both layouts, both linkages."""
     return Configuration(tuple(LIBRARIES), True, True, True, python_abi)
 
 
 def inventory(config):
     entries = [Library(name, "modular") for name in config.libraries]
     if config.monolithic:
-        companions = [name for name in (*COMPANIONS, *OPTIONAL) if name in config.libraries]
+        companions = [name for name in COMPANIONS if name in config.libraries]
         entries += [Library("monolithic", "monolithic"), *(Library(name, "monolithic") for name in companions)]
     return entries
 
@@ -322,7 +319,7 @@ def pkgconfig(config):
         mono = library is not None and library.model == "monolithic"
         directory = "monolithic/lib" if mono else "lib"
         requirements = [
-            f"sulfur-{'monolithic-' if mono and dep in OPTIONAL else ''}{dep} = {VERSION}"
+            f"sulfur-{'monolithic-' if mono and dep in COMPANIONS else ''}{dep} = {VERSION}"
             for dep in dependencies
         ]
         values = {

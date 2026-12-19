@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Verify that a packaged Sulfur release archive holds the complete SDK.
 
-The official release must carry every library in src/distribution/libraries.bzl, optional
-companions such as WebTransport included, in both the modular and monolithic layouts, with
+The release must carry every library in src/distribution/libraries.bzl, network companions
+such as WebTransport included, in both the modular and monolithic layouts, with
 their headers, pkg-config metadata, workers, notices and manifest. This check reads the
 compressed archive itself, so it catches anything lost between staging and upload.
 """
@@ -18,9 +18,9 @@ import tarfile
 import zipfile
 
 from distribution import (
-    ADAPTERS, LIBRARIES, OPTIONAL, REDISTRIBUTION_MANIFEST, UFBX_MIT, VERSION, WINDOWS_LIBRARIES, WINDOWS_NAME,
-    WINDOWS_VULKAN_LOADER, complete_configuration, external_runtime, inventory, license_paths, pkgconfig,
-    public_headers, runtime_files, windows_library, windows_license_paths,
+    ADAPTERS, LIBRARIES, REDISTRIBUTION_MANIFEST, UFBX_MIT, VERSION, WINDOWS_LIBRARIES, WINDOWS_NAME,
+    WINDOWS_VULKAN_LOADER, external_runtime, inventory, license_paths, pkgconfig, public_headers,
+    release_configuration, runtime_files, windows_library, windows_license_paths,
 )
 
 VULKAN_HEADERS = ("include/vulkan/vulkan.h", "include/vulkan/vulkan_core.h",
@@ -77,7 +77,7 @@ def expected_inventory(config):
 
 
 def verify(entries, manifest):
-    config = complete_configuration()
+    config = release_configuration()
     problems = []
     files, links = expected_inventory(config)
 
@@ -125,7 +125,7 @@ def verify(entries, manifest):
     if problems:
         raise Incomplete("release archive is not the complete Sulfur SDK:\n" + "\n".join(problems))
     count = sum(1 for library in inventory(config))
-    return f"{count} libraries ({', '.join(OPTIONAL)} included), {len(entries)} archive members"
+    return f"{count} libraries, {len(entries)} archive members"
 
 
 def read_windows_archive(path):
@@ -151,7 +151,7 @@ def read_windows_archive(path):
 def verify_windows(entries, manifest):
     problems = []
     files = {windows_library(name).as_posix() for name in (*WINDOWS_LIBRARIES, "monolithic")}
-    files |= {path.as_posix() for path in public_headers(complete_configuration())}
+    files |= {path.as_posix() for path in public_headers(release_configuration())}
     files |= {"include/vulkan/vulkan.h", "include/vulkan/vulkan_core.h", WINDOWS_VULKAN_LOADER.as_posix()}
     files |= {path.as_posix() for path in windows_license_paths()} | {"VERSION", "manifest.json"}
     if manifest is not None:
@@ -189,7 +189,7 @@ def main():
     parser.add_argument("archive", type=Path)
     parser.add_argument("--windows", action="store_true", help="check a Windows SDK .zip instead of the Linux .tar.gz")
     parser.add_argument("--negative-check", action="store_true",
-                        help="also require the check to reject the archive without each optional companion")
+                        help="also require the check to reject the archive without each library")
     args = parser.parse_args()
     try:
         if args.windows:
@@ -210,7 +210,7 @@ def main():
         entries, manifest = read_archive(args.archive)
         print(f"PASS: {args.archive.name} holds the complete SDK: {verify(entries, manifest)}")
         if args.negative_check:
-            for name in OPTIONAL:
+            for name in LIBRARIES:
                 fragment = f"libsulfur-{name}."
                 pruned = {path: entry for path, entry in entries.items() if fragment not in path}
                 try:

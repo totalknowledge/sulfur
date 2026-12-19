@@ -25,7 +25,9 @@ _RUNTIME = {
         "//conditions:default": ["@cpython_embed//:lib/libpython3.15.so.1.0"],
     }),
 }
-_COMPANIONS = ["audio-pipewire"]
+# Libraries that ship as separate monolithic companions instead of inside libsulfur. Every one is still
+# built and shipped in both layouts.
+_COMPANIONS = ["audio-pipewire"] + [key for key, spec in SDK_LIBRARIES.items() if spec.get("companion", False)]
 _WORKERS = {
     "embed-javascript": [],
     "embed-python": ["SULFUR_SANDBOX_PYTHON"],
@@ -87,26 +89,21 @@ def _shared(stem, archive, shared_deps, system_deps, runtime = [], tags = []):
 def _shared_label(key):
     return ":libsulfur-%s.so.%s" % (key, SULFUR_RELEASE_VERSION)
 
+def _runtime(key):
+    if key == "network-webtransport":
+        return ["@sulfur_webtransport_openssl//:libcrypto.so.3"]
+    return [":sdk_" + key + "_runtime_link"] if key in _RUNTIME else []
+
 def sdk_libraries():
     monolithic_owners = []
     monolithic_linkopts = []
     for key, spec in SDK_LIBRARIES.items():
         stem = "sulfur-" + key
-        optional = spec.get("optional", False)
-        tags = ["manual"] if optional else []
-        _archive(stem, spec["owners"], tags, linux_only = key in WINDOWS_UNSUPPORTED)
-        runtime = [":sdk_" + key + "_runtime_link"] if key in _RUNTIME else []
-        if key == "network-webtransport":
-            runtime = ["@sulfur_webtransport_openssl//:libcrypto.so.3"]
+        _archive(stem, spec["owners"], linux_only = key in WINDOWS_UNSUPPORTED)
         shared = _shared(stem, ":" + stem, [_shared_label(dep) for dep in spec["requires"]],
-                         spec["linkopts"], runtime, tags)
-        native.alias(name = "libsulfur_" + key.replace("-", "_") + "_shared", actual = shared, tags = tags)
-        if optional:
-            companions = [":monolithic/libsulfur-" + dep + ".so." + SULFUR_RELEASE_VERSION
-                          for dep in spec["requires"] if SDK_LIBRARIES[dep].get("optional", False)]
-            _shared("monolithic/" + stem, ":" + stem, [":libsulfur.so." + SULFUR_RELEASE_VERSION] + companions,
-                    spec["linkopts"], runtime, tags)
-        elif key not in _WORKERS and key not in _COMPANIONS:
+                         spec["linkopts"], _runtime(key))
+        native.alias(name = "libsulfur_" + key.replace("-", "_") + "_shared", actual = shared)
+        if key not in _WORKERS and key not in _COMPANIONS:
             monolithic_owners.extend(spec["owners"])
             monolithic_linkopts.extend(spec["linkopts"])
 
@@ -114,8 +111,10 @@ def sdk_libraries():
     _shared("sulfur", ":sulfur-sdk-monolithic", [], depset(monolithic_linkopts).to_list())
     for key in _COMPANIONS:
         stem = "sulfur-" + key
-        _shared("monolithic/" + stem, ":" + stem, [":libsulfur.so." + SULFUR_RELEASE_VERSION],
-                SDK_LIBRARIES[key]["linkopts"])
+        companions = [":monolithic/libsulfur-" + dep + ".so." + SULFUR_RELEASE_VERSION
+                      for dep in SDK_LIBRARIES[key]["requires"] if dep in _COMPANIONS]
+        _shared("monolithic/" + stem, ":" + stem, [":libsulfur.so." + SULFUR_RELEASE_VERSION] + companions,
+                SDK_LIBRARIES[key]["linkopts"], _runtime(key))
     for key, local_defines in _WORKERS.items():
         stem = "sulfur-" + key
         runtime = [":sdk_" + key + "_runtime_link"] if key in _RUNTIME else []

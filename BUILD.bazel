@@ -1935,8 +1935,8 @@ filegroup(
         ["@sulfur_release//:include/sulfur/version_values.h"],
 )
 
-filegroup(name = "sdk_webtransport_headers", srcs = ["include/sulfur/webtransport.h"], tags = ["manual"])
-filegroup(name = "sdk_webtransport_audio_headers", srcs = ["include/sulfur/format/audio/opus_webtransport.h"], tags = ["manual"])
+filegroup(name = "sdk_webtransport_headers", srcs = ["include/sulfur/webtransport.h"])
+filegroup(name = "sdk_webtransport_audio_headers", srcs = ["include/sulfur/format/audio/opus_webtransport.h"])
 
 cc_library(
     name = "sdk_worker_headers",
@@ -1958,7 +1958,7 @@ genrule(
 )
 
 [
-    filegroup(name = "sdk_license_" + name, srcs = [notice], tags = ["manual"])
+    filegroup(name = "sdk_license_" + name, srcs = [notice])
     for name, notice in {
         "picoquic": "@sulfur_webtransport_picoquic//:LICENSE",
         "openssl_webtransport": "@sulfur_webtransport_openssl//:LICENSE.txt",
@@ -1972,7 +1972,6 @@ genrule(
         tools = ["//tools/dependencies:webtransport_source_notices"],
         outs = [component + "-source-notices.txt"],
         cmd = "$(execpath //tools/dependencies:webtransport_source_notices) $@ $(SRCS)",
-        tags = ["manual"],
     )
     for component in ["picoquic", "picotls"]
 ]
@@ -2053,7 +2052,6 @@ genrule(
     cmd = "work=$$(mktemp -d); trap 'rm -rf \"$$work\"' EXIT; " +
           "bash $(location //tests/integration:distribution/webtransport_credentials.sh) \"$$work\" && " +
           "for file in $(OUTS); do cp \"$$work/$$(basename \"$$file\")\" \"$$file\" || exit 1; done",
-    tags = ["manual"],
 )
 
 cc_test(
@@ -2063,7 +2061,6 @@ cc_test(
     args = ["$(location :%s)" % file for file in _WEBTRANSPORT_TEST_CREDENTIALS],
     deps = [":sulfur_network_webtransport"],
     copts = ["-Wextra", "-Wpedantic", "-Werror"],
-    tags = ["manual"],
 )
 
 cc_test(
@@ -2074,7 +2071,6 @@ cc_test(
     local_defines = ["SULFUR_WEBTRANSPORT_TEST_AUDIO"],
     deps = [":sulfur_audio_opus_webtransport"],
     copts = ["-Wextra", "-Wpedantic", "-Werror"],
-    tags = ["manual"],
 )
 
 py_test(
