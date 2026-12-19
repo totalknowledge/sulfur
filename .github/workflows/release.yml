@@ -61,6 +61,11 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - name: Install current LLVM
+        # The runner's LLVM is older than the Visual Studio STL accepts (it requires Clang 22 or newer).
+        run: |
+          choco upgrade llvm -y --no-progress
+          "/c/Program Files/LLVM/bin/clang-cl.exe" --version
       - name: Set up pinned Bazel
         uses: bazel-contrib/setup-bazel@0.19.1
         with:
