@@ -12,7 +12,7 @@
 <a class="source-link" href="https://github.com/totalknowledge/sulfur">GitHub <span aria-hidden="true">↗</span></a>
 </div></header>
 <main id="content" class="layout"><article class="prose"><h1 id="downloads-and-releases">Downloads and releases</h1>
-<p>The Sulfur SDK targets Linux x86-64. The current source version is <strong>0.26.1219</strong>.</p>
+<p>The Sulfur SDK archive targets Linux x86-64. The source also builds natively on x64 Windows (see <a href="#build-on-windows">Build on Windows</a>). The current source version is <strong>0.26.1219</strong>.</p>
 <p class="actions"><a class="button primary" href="https://github.com/totalknowledge/sulfur/releases/download/v0.26.1219/sulfur-linux-x86_64.tar.gz">Download the 0.26.1219 SDK</a><a class="button" href="https://github.com/totalknowledge/sulfur/releases/download/v0.26.1219/sulfur-linux-x86_64.tar.gz.sha256">SHA-256</a><a href="https://github.com/totalknowledge/sulfur/releases/tag/v0.26.1219">Release notes</a></p>
 <h2 id="release-downloads">Release downloads</h2>
 <ul>
@@ -79,6 +79,13 @@ tar<span class="w"> </span>-xzf<span class="w"> </span><span class="s2">&quot;</
 <div class="codehilite"><pre><span></span><code>./scripts/distribute<span class="w"> </span>--bazel-option<span class="o">=</span>--config<span class="o">=</span>release<span class="w"> </span>--subsystem<span class="w"> </span>format-scene
 </code></pre></div>
 
+<h2 id="build-on-windows">Build on Windows</h2>
+<p>Install Git for Windows, LLVM with clang-cl, and Visual Studio Build Tools with the C++ workload and Windows SDK. Bazel discovers them and downloads pinned x64 Vulkan headers, the import library and shader tools. Set <code>VULKAN_SDK</code> to use an existing LunarG SDK instead.</p>
+<div class="codehilite"><pre><span></span><code>bazelisk<span class="w"> </span>build<span class="w"> </span>--config<span class="o">=</span>release<span class="w"> </span>//...
+bazelisk<span class="w"> </span>run<span class="w"> </span>--config<span class="o">=</span>release<span class="w"> </span>//examples/window:native
+</code></pre></div>
+
+<p>Isolated language workers, X3D script execution and PipeWire audio output require Linux. There is no Windows SDK archive yet.</p>
 <p>See <a href="technical-reference.html#building">build requirements</a> and the <a href="https://github.com/totalknowledge/sulfur/blob/main/.github/workflows/release.yml">release workflow</a>.</p></article></main>
 <footer><div class="wrap footer-grid"><div><a class="wordmark" href="index.html">Sulfur</a>
 <p>C23 · Open source under the MIT license</p></div>

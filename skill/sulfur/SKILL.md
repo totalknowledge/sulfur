@@ -1,6 +1,6 @@
 ---
 name: sulfur
-description: Build native C23 applications, engines, and extensions with the modular Sulfur SDK. Use for Sulfur C23, Vulkan 2D/3D rendering, scenes, animation, compute, scientific math, physics simulation, Wayland windowing, desktop UI, input, event loops, audio, video, or media tasks.
+description: Build native C23 applications, engines, and extensions with the modular Sulfur SDK. Use for Sulfur C23, Vulkan 2D/3D rendering, scenes, animation, compute, scientific math, physics simulation, Wayland and Win32 windowing, desktop UI, input, event loops, audio, video, or media tasks.
 ---
 
 # Sulfur C23 SDK
