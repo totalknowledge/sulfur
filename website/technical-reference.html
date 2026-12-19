@@ -425,7 +425,7 @@ target platform.</p>
 <tbody>
 <tr><td>Vulkan SDK</td><td>Linux uses the pinned LunarG archive and the system Vulkan loader. Windows uses <code>VULKAN_SDK</code> when set. Otherwise Bazel extracts checksum-pinned conda-forge win-64 packages for shader tools, headers and the loader import library. The graphics driver supplies the Windows runtime.</td></tr>
 <tr><td>Wayland protocols, libdecor, PipeWire, DejaVu test fonts</td><td>Linux-compatible rules use system paths and pkg-config.</td></tr>
-<tr><td>CPython, Temurin, libcurl, OpenSSL and WebTransport</td><td>Windows uses pinned x64 CPython, curl and OpenSSL packages. WebTransport uses Winsock. Temurin and isolated language workers require Linux.</td></tr>
+<tr><td>CPython, Temurin, WAMR, libcurl, OpenSSL and WebTransport</td><td>Windows uses pinned x64 CPython, curl and OpenSSL packages. WebTransport uses Winsock. WAMR builds with its Windows platform sources. Temurin and isolated language workers require Linux.</td></tr>
 <tr><td>libaom, FLAC, Ogg, minimp3 and other media dependencies</td><td>Both platforms compile the codec sources with platform-specific configuration and link options.</td></tr>
 <tr><td>Monocypher</td><td>Both platforms compile the same sources as C17.</td></tr>
 </tbody>
@@ -436,7 +436,8 @@ the C++ workload and Windows SDK, then open a new terminal. Run
 <code>bazelisk build --config=release //...</code> to build every library and example, and
 <code>bazelisk run --config=release //examples/window:native</code> for the Win32 and
 Vulkan window demo. Pass <code>-- --smoke</code> to present one frame and close. The Windows
-language example runs Python and JavaScript in process. Isolated language workers,
+language example runs Python and JavaScript in process. WebAssembly scripting builds
+in process on Windows. Isolated language workers,
 X3D script execution and PipeWire audio output require Linux. Windows audio
 (WASAPI) is tracked separately. Each release also publishes a Windows x64 SDK, <code>sulfur-windows-x86_64.zip</code>, built and checked by <code>tools/distribution/stage_windows.py</code> and <code>test_windows_distribution.py</code>.</p>
 <h2 id="linux-sdk-distribution">Linux SDK distribution</h2>

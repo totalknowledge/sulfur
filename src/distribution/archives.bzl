@@ -9,8 +9,8 @@ _LINUX_X86_64 = ["@platforms//os:linux", "@platforms//cpu:x86_64"]
 _X86_64 = ["@platforms//cpu:x86_64"]
 
 # Static archives build for Linux and Windows. These libraries and owners need Linux services
-# (PipeWire, isolated workers, WAMR and Java), so the Windows SDK leaves them out.
-WINDOWS_UNSUPPORTED = ["audio-pipewire", "embed-webassembly", "embed-java"]
+# (PipeWire, isolated workers and Java), so the Windows SDK leaves them out.
+WINDOWS_UNSUPPORTED = ["audio-pipewire", "embed-java"]
 _LINUX_ONLY_OWNERS = [":sulfur_sandbox"]
 
 def _platform_owners(owners):
