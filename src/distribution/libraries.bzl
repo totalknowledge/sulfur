@@ -208,14 +208,14 @@ SDK_LIBRARIES = {
         "requires": ["core"],
         "linkopts": ["-pthread", "-lm"],
         "symbol": "sulfur_webtransport_endpoint_create",
-        "optional": True,
+        "companion": True,
     },
     "network-webtransport-audio": {
         "owners": [":sulfur_audio_opus_webtransport"],
         "requires": ["network-webtransport", "format-opus", "audio", "core"],
         "linkopts": ["-lm"],
         "symbol": "sulfur_audio_opus_webtransport_create",
-        "optional": True,
+        "companion": True,
     },
     "embed": {
         "owners": [":sulfur_embed", ":sulfur_embed_sandbox", ":sulfur_embed_runtime", ":sulfur_sandbox"],

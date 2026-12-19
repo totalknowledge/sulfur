@@ -31,6 +31,10 @@
 </ul>
 <h3 id="distribution-1219">Distribution</h3>
 <ul>
+<li>Every SDK build is complete. No library is optional: <code>./scripts/distribute</code> and <code>./scripts/package-release</code> build and stage every library, WebTransport included, with no extra flag, and <code>bazel build //...</code> and <code>bazel test //...</code> cover the WebTransport libraries, tests and examples. Libraries stay modular: WebTransport ships as its own libraries in the modular layout and as companions next to <code>libsulfur</code> in the monolithic layout, so applications that do not use it never load OpenSSL. The <code>--complete</code> flag is gone.</li>
+</ul>
+<h3 id="distribution-unreleased">Distribution</h3>
+<ul>
 <li>The release SDK includes the <code>network-webtransport</code> and <code>network-webtransport-audio</code> libraries, headers, pkg-config files and notices in the modular and monolithic layouts. <code>0.26.1218</code> and earlier releases left them out. <a href="https://github.com/totalknowledge/sulfur/issues/37">Issue 37</a></li>
 <li>The release build fails when the packaged archive is missing any library, header, pkg-config file, worker or notice of the complete SDK, before anything is uploaded.</li>
 </ul>

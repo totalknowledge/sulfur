@@ -10,7 +10,7 @@ Sulfur Audio is an independent, platform-neutral subsystem depending only on `//
 | Linux PipeWire Audio Backend (`libpipewire-0.3.so.0`) | `//:sulfur_audio_pipewire` | `sulfur-audio-pipewire` | `<sulfur/audio/pipewire.h>` |
 | Automatic Audio File Loading (WAV, MIDI, Vorbis, Opus, FLAC, MP3, AAC/MP4, IAMF) | `//:sulfur_format_audio` (or individual `//:sulfur_format_audio_*`) | `sulfur-format-audio` (`sulfur-format-opus`) | `<sulfur/format/audio.h>`, `<sulfur/format/audio/{codec,opus,iamf,midi,wav,flac,vorbis,mp3,aac,webm}.h>` |
 | Scene-to-Audio Spatial & Acoustic Bridge | `//:sulfur_scene_audio` | `sulfur-scene-audio` | `<sulfur/scene_audio.h>`, `<sulfur/scene_acoustics.h>` |
-| Opus over WebTransport (optional) | `//:sulfur_audio_opus_webtransport` | `sulfur-network-webtransport-audio` | `<sulfur/format/audio/opus_webtransport.h>` |
+| Opus over WebTransport | `//:sulfur_audio_opus_webtransport` | `sulfur-network-webtransport-audio` | `<sulfur/format/audio/opus_webtransport.h>` |
 
 ## 1. High-Level API: Loading, Sounds, Playback, and Scene Audio
 

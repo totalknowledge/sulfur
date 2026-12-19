@@ -154,7 +154,7 @@
 <li><a href="#x3d-gallery-conformance-batch-1">X3D gallery conformance batch 1</a></li>
 <li><a href="#indexed-geometry-benchmark">Indexed geometry benchmark</a></li>
 <li><a href="#http-and-https-client">HTTP and HTTPS client</a></li>
-<li><a href="#optional-webtransport">Optional WebTransport</a></li>
+<li><a href="#webtransport">WebTransport</a></li>
 </ul>
 </li>
 <li><a href="#area-and-environmental-lighting">Area and environmental lighting</a></li>
@@ -4304,7 +4304,7 @@ its owner thread. Destroying a client with active transfers returns
 The callback runs once on that thread and can poll or destroy the request.
 Detach or destroy attached requests on that thread before destroying the
 loop. The same request can be polled directly.</p>
-<h3 id="optional-webtransport">Optional WebTransport</h3>
+<h3 id="webtransport">WebTransport</h3>
 <p>Link <code>//:sulfur_network_webtransport</code> on Linux x86-64 and include
 <code>&lt;sulfur/webtransport.h&gt;</code>. The native client and server establish verified
 WebTransport sessions with HTTP/3 Extended CONNECT over QUIC. Create a
@@ -4382,14 +4382,13 @@ action. It needs a C toolchain, Perl, and GNU Make. Its shared libraries
 and generated headers stay in Bazel's output tree. The adapter uses the
 OpenSSL provider for QUIC TLS 1.3. <a href="https://github.com/private-octopus/picoquic/blob/master/doc/pico_webtransport.md">Picoquic WebTransport documentation</a>
 · <a href="https://github.com/openssl/openssl/releases/tag/openssl-3.5.9">OpenSSL 3.5.9</a></p>
-<p>Run <code>scripts/distribute --subsystem network-webtransport</code> to stage
-<code>libsulfur-network-webtransport</code> with Core. Add <code>--monolithic</code> to include
-the full SDK and the separate WebTransport companion in each layout.
+<p>Every SDK build includes <code>libsulfur-network-webtransport</code> and
+<code>libsulfur-network-webtransport-audio</code>, in the modular layout and as separate
+companions next to <code>libsulfur</code> in the monolithic layout.
 Applications link <code>sulfur-network-webtransport</code> or
-<code>sulfur-monolithic-network-webtransport</code> through pkg-config. Standard
-distributions and the core and monolithic libraries exclude the adapter.
-The official release archive is staged with <code>--monolithic --complete</code>,
-so it includes both WebTransport companions in each layout.
+<code>sulfur-monolithic-network-webtransport</code> through pkg-config. The core and
+monolithic libraries do not link the adapter, so applications that do not use
+WebTransport do not load OpenSSL.
 The existing HTTP client continues to use the system libcurl runtime,
 whose own TLS dependencies are determined by the system.</p>
 <p>Supply the maintained OpenSSL 3.5 LTS runtime through the deployment

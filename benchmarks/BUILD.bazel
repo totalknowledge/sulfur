@@ -6,7 +6,6 @@ load("@rules_cc//cc:cc_test.bzl", "cc_test")
 alias(
     name = "webtransport_audio_benchmark",
     actual = "//examples:webtransport_audio",
-    tags = ["manual"],
 )
 
 cc_binary(

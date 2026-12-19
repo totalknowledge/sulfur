@@ -22,7 +22,7 @@ import zipfile
 
 from distribution import (
     LIBRARIES, LICENSE_ROOT, LICENSES, ROOT, UFBX_MIT, VERSION, WINDOWS_LIBRARIES, WINDOWS_LICENSES,
-    WINDOWS_NAME, WINDOWS_PRIMARY, WINDOWS_VULKAN_LOADER, public_headers, complete_configuration, sha256,
+    WINDOWS_NAME, WINDOWS_PRIMARY, WINDOWS_VULKAN_LOADER, public_headers, release_configuration, sha256,
     ufbx_mit_text, windows_library, windows_license_paths, windows_notices,
 )
 
@@ -246,7 +246,7 @@ def stage(output, bazel, temporary):
 def validate(sdk):
     manifest = json.loads((sdk / "manifest.json").read_text())
     expected = {windows_library(name).as_posix() for name in (*WINDOWS_LIBRARIES, "monolithic")}
-    expected |= {path.as_posix() for path in public_headers(complete_configuration())}
+    expected |= {path.as_posix() for path in public_headers(release_configuration())}
     expected |= {"include/vulkan/vulkan.h", "include/vulkan/vulkan_core.h", WINDOWS_VULKAN_LOADER.as_posix()}
     expected |= set(manifest["licenses"]) | {"VERSION", "manifest.json"}
     for entry in manifest["libraries"]:
