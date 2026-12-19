@@ -23,7 +23,7 @@ cc_library(
     srcs = _SERVER_SOURCES,
     hdrs = _HEADERS,
     includes = ["picoquic", "picohttp", "loglib"],
-    copts = ["-std=gnu11", "-fPIC"],
+    copts = ["-std=gnu11", "-fPIC", "-Wno-error", "-Wno-pedantic"],
     deps = ["@sulfur_webtransport_picotls//:picotls"],
     linkopts = ["-pthread", "-lm"],
     visibility = ["//visibility:public"],
