@@ -6,21 +6,21 @@ exports_files(["jpeg_fixtures/rgb_scans.jpg"], visibility = ["//tests/integratio
 cc_test(
     name = "svg_test",
     srcs = ["svg_test.c"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur_format_svg", "@cmocka//:cmocka"],
 )
 
 cc_test(
     name = "obj_test",
     srcs = ["obj_test.c"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur_format_obj", "@cmocka//:cmocka"],
 )
 
 cc_test(
     name = "audio_test",
     srcs = ["audio_test.c"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur_format_audio", "@cmocka//:cmocka"],
     linkstatic = True,
 )
@@ -28,7 +28,7 @@ cc_test(
 cc_test(
     name = "image_test",
     srcs = ["image_test.c"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur_format_image", "@cmocka//:cmocka", "@sulfur_lcms//:lcms"],
     linkstatic = True,
     linkopts = select({
@@ -41,14 +41,14 @@ cc_test(
     name = "jpeg_test",
     srcs = ["jpeg_test.c"],
     data = glob(["jpeg_fixtures/*.jpg", "jpeg_fixtures/*.rgb"]),
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur_format_image", "@cmocka//:cmocka"],
 )
 
 cc_binary(
     name = "jpeg_fuzz",
     srcs = ["jpeg_fuzz.c"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror", "-fsanitize=fuzzer-no-link"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror", "-fsanitize=fuzzer-no-link"],
     linkopts = ["-fsanitize=fuzzer"],
     tags = ["manual"],
     deps = ["//:sulfur_format_image"],
@@ -58,14 +58,14 @@ cc_test(
     name = "fbx_test",
     srcs = ["fbx_test.c"],
     data = ["//examples/graphics:fbx_assets"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur_format_model", "//:sulfur_animation", "@cmocka//:cmocka", "@ufbx//:ufbx"],
 )
 
 cc_test(
     name = "mesh_test",
     srcs = ["mesh_test.c"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur_mesh", "@cmocka//:cmocka"],
     linkstatic = True,
     linkopts = select({
@@ -79,20 +79,21 @@ cc_test(
     env = {"SULFUR_TEST_DEJAVU_SERIF": "$(rootpath @dejavu_test_fonts//:DejaVuSerif.ttf)"},
     srcs = ["x3d_test.c"],
     data = ["@dejavu_test_fonts//:DejaVuSerif.ttf", "jpeg_fixtures/rgb_scans.jpg", "//:sulfur_embed_javascript_worker"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur_animation", "//:sulfur_audio", "//:sulfur_format_x3d_static_scene", "//:sulfur_math_native", "@cmocka//:cmocka"],
     linkstatic = True,
     linkopts = select({
         "@platforms//os:linux": ["-Wl,--wrap=malloc", "-Wl,--wrap=calloc", "-Wl,--wrap=realloc"],
         "//conditions:default": [],
     }),
+    target_compatible_with = ["@platforms//os:linux"],
 )
 
 cc_test(
     name = "x3d_script_test",
     srcs = ["x3d_script_test.c"],
     data = ["//:sulfur_embed_javascript_worker"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur_execution_policy", "//:sulfur_format_scene_document", "//:sulfur_format_x3d_static_scene", "@cmocka//:cmocka"],
     target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
 )
@@ -100,14 +101,14 @@ cc_test(
 cc_test(
     name = "x3d_static_scene_test",
     srcs = ["x3d_static_scene_test.c"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur_format_x3d_static_scene", "@cmocka//:cmocka"],
 )
 
 cc_test(
     name = "gltf_test",
     srcs = ["gltf_test.c"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur_animation", "//:sulfur_format_asset", "//:sulfur_format_gltf", "//:sulfur_format_model", "@cmocka//:cmocka"],
 )
 
@@ -115,6 +116,6 @@ cc_test(
     name = "scene_document_test",
     srcs = ["scene_document_test.c"],
     data = ["//examples/graphics:fbx_assets"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur_format_asset", "//:sulfur_format_image", "//:sulfur_format_scene_document", "//:sulfur_format_x3d_static_scene", "@cmocka//:cmocka"],
 )

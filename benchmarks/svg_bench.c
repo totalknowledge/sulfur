@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 
+#include "platform/platform_internal.h"
 #include <sulfur/graphics_svg.h>
 #include <sulfur/ui.h>
 
@@ -14,7 +15,7 @@
 static uint64_t now_ns(void)
 {
     struct timespec value = {0};
-    if (clock_gettime(CLOCK_MONOTONIC, &value) != 0) {
+    if (sulfur_monotonic_time(&value) != 0) {
         return 0U;
     }
     return (uint64_t)value.tv_sec * 1000000000U + (uint64_t)value.tv_nsec;

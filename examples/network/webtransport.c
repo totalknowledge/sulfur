@@ -1,4 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
+#include "platform/platform_internal.h"
 #include <stdio.h>
 #include <string.h>
 #ifdef SULFUR_WEBTRANSPORT_EXAMPLE_AUDIO
@@ -107,7 +108,7 @@ enum { AUDIO_FRAMES = 480 };
 static uint64_t monotonic_ns(void)
 {
     struct timespec stamp;
-    if (clock_gettime(CLOCK_MONOTONIC, &stamp) != 0) {
+    if (sulfur_monotonic_time(&stamp) != 0) {
         return 0;
     }
     return (uint64_t)stamp.tv_sec * 1000000000 + (uint64_t)stamp.tv_nsec;

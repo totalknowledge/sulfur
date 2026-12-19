@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 
+#include "platform/platform_internal.h"
 #include <sulfur/graphics_video.h>
 #include <sulfur/video_playback.h>
 #include <sulfur/window.h>
@@ -22,7 +23,7 @@
 static uint64_t monotonic_ns(void)
 {
     struct timespec time;
-    if (clock_gettime(CLOCK_MONOTONIC, &time)) {
+    if (sulfur_monotonic_time(&time)) {
         return 0;
     }
     return (uint64_t)time.tv_sec * 1000000000ULL + time.tv_nsec;

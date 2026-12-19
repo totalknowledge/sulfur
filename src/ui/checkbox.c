@@ -437,7 +437,7 @@ static sulfur_status checkbox_render(sulfur_ui_control *control,
             status = draw_entry(checkbox, mark, indicator, target, scale,
                 (float)values.opacity);
         } else if (indicator_skin == NULL ||
-            indicator_skin->value != checkbox->value) {
+            indicator_skin->value != (unsigned)checkbox->value) {
             status = draw_default_mark(checkbox, indicator, &values, target);
         }
     }

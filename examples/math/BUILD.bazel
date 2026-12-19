@@ -14,9 +14,12 @@ _EXAMPLES = [
     cc_binary(
         name = name,
         srcs = [name + ".c"],
-        copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-        linkopts = ["-lm"],
-        deps = ["//:sulfur"],
+        copts = ["-Wextra", "-Wpedantic", "-Werror"],
+        linkopts = select({
+            "@platforms//os:windows": [],
+            "//conditions:default": ["-lm"],
+        }),
+        deps = ["//:sulfur"] + (["//:sulfur_platform"] if name == "pi" else []),
         visibility = ["//examples:__pkg__", "//tests/integration/math:__pkg__"],
     )
     for name in _EXAMPLES
@@ -25,7 +28,7 @@ _EXAMPLES = [
 cc_binary(
     name = "primitives",
     srcs = ["primitives.c"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur_math_native"],
     visibility = ["//examples:__pkg__", "//tests/integration/math:__pkg__"],
 )
@@ -33,7 +36,7 @@ cc_binary(
 cc_binary(
     name = "coordinates",
     srcs = ["coordinates.c"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur_math_native"],
     visibility = ["//examples:__pkg__", "//tests/integration/math:__pkg__"],
 )

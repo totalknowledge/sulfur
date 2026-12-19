@@ -1,9 +1,12 @@
+#include "platform/platform_internal.h"
+#ifndef _WIN32
+#include <strings.h>
+#endif
 #include "../asset_io_internal.h"
 
 #include <ctype.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
 
 int asset_hex_digit(unsigned char digit)
 {

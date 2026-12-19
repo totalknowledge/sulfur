@@ -1,3 +1,7 @@
+#include "platform/platform_internal.h"
+#ifndef _WIN32
+#include <strings.h>
+#endif
 #include <sulfur/math/arithmetic.h>
 #include <sulfur/graphics_svg.h>
 #include <sulfur/math/convolution.h>
@@ -11,7 +15,6 @@
 
 #include <ctype.h>
 #include <float.h>
-#include <strings.h>
 #include <limits.h>
 #include <math.h>
 #include <stdlib.h>

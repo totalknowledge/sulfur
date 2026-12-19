@@ -1,4 +1,9 @@
 #define _XOPEN_SOURCE 700
+#include "platform/platform_internal.h"
+#ifndef _WIN32
+#include <strings.h>
+#include <unistd.h>
+#endif
 #include "../asset_io_internal.h"
 
 #include <errno.h>
@@ -7,10 +12,18 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
-#include <strings.h>
 #include <sys/stat.h>
-#include <unistd.h>
+
+bool asset_same_version(const struct stat *a, const struct stat *b)
+{
+    if (a->st_dev != b->st_dev || a->st_ino != b->st_ino || a->st_size != b->st_size) return false;
+#ifdef _WIN32
+    return a->st_mtime == b->st_mtime && a->st_ctime == b->st_ctime;
+#else
+    return a->st_mtim.tv_sec == b->st_mtim.tv_sec && a->st_mtim.tv_nsec == b->st_mtim.tv_nsec &&
+        a->st_ctim.tv_sec == b->st_ctim.tv_sec && a->st_ctim.tv_nsec == b->st_ctim.tv_nsec;
+#endif
+}
 
 const char *asset_relative_path(const char *root, const char *canonical)
 {
@@ -104,9 +117,7 @@ static asset_read_error read_until(int fd, size_t limit, bool allow_empty,
         } while (tail < 0 && errno == EINTR);
         struct stat after;
         if (read_bytes == wanted && tail == 0 && fstat(fd, &after) == 0 &&
-            info.st_size == after.st_size && info.st_mtim.tv_sec == after.st_mtim.tv_sec &&
-            info.st_mtim.tv_nsec == after.st_mtim.tv_nsec && info.st_ctim.tv_sec == after.st_ctim.tv_sec &&
-            info.st_ctim.tv_nsec == after.st_ctim.tv_nsec) {
+            asset_same_version(&info, &after)) {
             *out = buffer;
             *size = wanted;
         } else {
@@ -117,6 +128,101 @@ static asset_read_error read_until(int fd, size_t limit, bool allow_empty,
     close(fd);
     return error;
 }
+
+#ifdef _WIN32
+#include <winternl.h>
+
+static int asset_descriptor(HANDLE handle, bool directory, bool nofollow)
+{
+    BY_HANDLE_FILE_INFORMATION info;
+    if (handle == INVALID_HANDLE_VALUE) {
+        DWORD error = GetLastError();
+        errno = error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? ENOENT : EACCES;
+        return -1;
+    }
+    if (!GetFileInformationByHandle(handle, &info) ||
+        directory != ((info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) ||
+        (nofollow && (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))) {
+        CloseHandle(handle);
+        errno = EACCES;
+        return -1;
+    }
+    int fd = _open_osfhandle((intptr_t)handle, _O_RDONLY | _O_BINARY | _O_NOINHERIT);
+    if (fd < 0) CloseHandle(handle);
+    return fd;
+}
+
+int asset_open_windows(const char *path, int flags)
+{
+    wchar_t wide[4096];
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, 4096)) {
+        errno = EINVAL;
+        return -1;
+    }
+    bool directory = (flags & O_DIRECTORY) != 0;
+    bool nofollow = (flags & O_NOFOLLOW) != 0;
+    HANDLE handle = CreateFileW(wide, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        NULL, OPEN_EXISTING, (directory ? FILE_FLAG_BACKUP_SEMANTICS : 0) |
+        (nofollow ? FILE_FLAG_OPEN_REPARSE_POINT : 0), NULL);
+    return asset_descriptor(handle, directory, nofollow);
+}
+
+char *asset_canonical_windows(const char *path, char *buffer)
+{
+    wchar_t wide[4096];
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, 4096)) return NULL;
+    HANDLE handle = CreateFileW(wide, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (handle == INVALID_HANDLE_VALUE) return NULL;
+    DWORD size = GetFinalPathNameByHandleW(handle, wide, 4096, FILE_NAME_NORMALIZED);
+    CloseHandle(handle);
+    if (size == 0 || size >= 4096) return NULL;
+    const wchar_t *start = wide;
+    if (wcsncmp(wide, L"\\\\?\\UNC\\", 8) == 0) {
+        wide[6] = L'\\';
+        start += 6;
+    } else if (wcsncmp(wide, L"\\\\?\\", 4) == 0) {
+        start += 4;
+    }
+    char utf8[4096];
+    int bytes = WideCharToMultiByte(CP_UTF8, 0, start, -1, utf8, sizeof(utf8), NULL, NULL);
+    if (bytes == 0) return NULL;
+    for (char *cursor = utf8; *cursor; ++cursor) {
+        if (*cursor == '\\') *cursor = '/';
+    }
+    return buffer == NULL ? strdup(utf8) : memcpy(buffer, utf8, (size_t)bytes);
+}
+
+static int openat(int root, const char *name, int flags)
+{
+    wchar_t wide[256];
+    int count = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, name, -1, wide, 256);
+    if (count < 2 || strpbrk(name, "\\/:") != NULL) {
+        errno = EINVAL;
+        return -1;
+    }
+    UNICODE_STRING component = {
+        .Length = (USHORT)((count - 1) * sizeof(wchar_t)),
+        .MaximumLength = (USHORT)(count * sizeof(wchar_t)),
+        .Buffer = wide,
+    };
+    OBJECT_ATTRIBUTES attributes;
+    InitializeObjectAttributes(&attributes, &component, OBJ_CASE_INSENSITIVE,
+        (HANDLE)_get_osfhandle(root), NULL);
+    HANDLE handle;
+    IO_STATUS_BLOCK status;
+    bool directory = (flags & O_DIRECTORY) != 0;
+    NTSTATUS result = NtCreateFile(&handle, GENERIC_READ | SYNCHRONIZE, &attributes, &status,
+        NULL, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, FILE_OPEN,
+        FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT |
+        (directory ? FILE_DIRECTORY_FILE : FILE_NON_DIRECTORY_FILE), NULL, 0);
+    if (result < 0) {
+        SetLastError(RtlNtStatusToDosError(result));
+        handle = INVALID_HANDLE_VALUE;
+    }
+    return asset_descriptor(handle, directory, true);
+}
+#endif
 
 int open_asset(int root, char *path)
 {

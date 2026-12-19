@@ -3,8 +3,11 @@ load("@rules_cc//cc:cc_test.bzl", "cc_test")
 cc_test(
     name = "math_test",
     srcs = ["math_test.c"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    linkopts = ["-lm"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
+    linkopts = select({
+        "@platforms//os:windows": [],
+        "//conditions:default": ["-lm"],
+    }),
     deps = [
         "//:sulfur",
         "@cmocka//:cmocka",
@@ -14,7 +17,7 @@ cc_test(
 cc_test(
     name = "primitive_test",
     srcs = ["primitive_test.c"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur_math_native", "@cmocka//:cmocka"],
     linkstatic = True,
     linkopts = select({
@@ -26,7 +29,7 @@ cc_test(
 cc_test(
     name = "coordinate_test",
     srcs = ["coordinate_test.c"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur_math_native", "@cmocka//:cmocka"],
 )
 
@@ -34,7 +37,7 @@ cc_test(
     cc_test(
         name = name,
         srcs = ["native_contract_test.c"],
-        copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+        copts = ["-Wextra", "-Wpedantic", "-Werror"],
         deps = [math, "@cmocka//:cmocka"],
     )
     for name, math in [

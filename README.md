@@ -60,7 +60,7 @@ See the [quick start](https://totalknowledge.github.io/sulfur/getting-started.ht
 
 ## Build from source
 
-Sulfur is under active development. Linux x86-64 is the current SDK platform. A full build uses a C23 compiler, Bazel, Linux development packages and the pinned dependencies in [MODULE.bazel](MODULE.bazel).
+Sulfur is under active development. Linux x86-64 is the current SDK platform. Both platforms use C23 and the pinned dependencies in [MODULE.bazel](MODULE.bazel).
 
 ```bash
 bazel build --config=release //...
@@ -72,18 +72,21 @@ bazel test //...
 
 ## Run on Windows
 
-The native window and graphics build supports x64 Windows 10 (version 1703 or later) and Windows 11 with a Vulkan-capable graphics driver. It builds the `sulfur_window` library and a demo using the Win32 window backend and the existing Vulkan renderer. The build includes panes, keyboard and mouse input, and local TrueType fonts.
-
-Open an MSYS2 CLANG64 shell in the checkout. Install the build tools once, then build and run the demo.
+Install Git for Windows, LLVM with clang-cl, and Visual Studio Build Tools with
+the C++ workload and Windows SDK. Open a new terminal after installation. Bazel discovers these
+tools and downloads pinned x64 Vulkan headers, the import library, and shader
+tools. Set `VULKAN_SDK` to use an existing LunarG SDK instead.
 
 ```sh
-pacman -S --needed mingw-w64-clang-x86_64-{clang,cmake,ninja,shaderc,spirv-tools,vulkan-headers,vulkan-loader}
-cmake -S . -B build/windows -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_BUILD_TYPE=Release
-cmake --build build/windows
-./build/windows/sulfur_window_demo.exe
+bazelisk build --config=release //...
+bazelisk run --config=release //examples/window:native
 ```
 
-You can launch the built executable from Explorer or PowerShell. It uses the Vulkan runtime installed by your graphics driver. Run it with `--smoke` to present a frame and close automatically. The full SDK release, existing showcase, and Linux services use the Linux build above.
+The wildcard build includes every example. The native demo uses the Vulkan
+runtime supplied by the graphics driver. Pass `-- --smoke` to present one frame
+and close. The Windows language example runs Python and JavaScript in process.
+The isolated worker examples, X3D script execution and PipeWire audio output
+require Linux.
 
 ## Explore the graphics showcase
 

@@ -2,7 +2,7 @@
 
 #include "native_internal.h"
 
-#include <pthread.h>
+#include "platform/platform_internal.h"
 #include <stdatomic.h>
 #include <stdlib.h>
 #ifdef _WIN32

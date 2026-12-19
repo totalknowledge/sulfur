@@ -10,7 +10,7 @@ cc_test(
         "//examples/window:vulkan_interop_frag_embed",
     ],
     data = ["//examples/graphics:geometry"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     timeout = "long",
     deps = [
         "//:sulfur_format_x3d_static_scene",
@@ -29,7 +29,7 @@ cc_test(
         "//examples/graphics:images",
         "//examples/graphics:images_assets",
     ],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     timeout = "long",
     deps = ["//examples/graphics:images_lib", "@cmocka//:cmocka"],
 )
@@ -38,8 +38,9 @@ cc_test(
     name = "graphics_demo_test",
     srcs = ["graphics_demo_test.c"],
     args = ["$(rootpath //examples/graphics:showcase)"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     data = ["//examples/graphics:showcase"],
+    target_compatible_with = ["@platforms//os:linux"],
 )
 
 _READBACK_EXAMPLES = [
@@ -61,7 +62,7 @@ cc_test(
            ["--native"] +
            ["$(rootpath " + target + ")" for target in _VISUAL_EXAMPLES],
     data = _VISUAL_EXAMPLES,
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     timeout = "long",
     target_compatible_with = ["@platforms//os:linux"],
 )
@@ -69,9 +70,10 @@ cc_test(
 cc_binary(
     name = "visual_review",
     srcs = ["visual_review.c"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     data = _VISUAL_EXAMPLES + ["//examples/graphics:x3d", "//examples/graphics:gltf"],
     testonly = True,
+    target_compatible_with = ["@platforms//os:linux"],
 )
 
 cc_test(
@@ -79,7 +81,7 @@ cc_test(
     srcs = ["graphics_demo_test.c"],
     args = ["--x3d-network", "$(rootpath //examples/graphics:x3d)"],
     data = ["//examples/graphics:x3d"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     tags = ["manual", "requires-network"],
     timeout = "long",
     target_compatible_with = ["@platforms//os:linux"],
@@ -90,7 +92,7 @@ cc_test(
     srcs = ["graphics_demo_test.c"],
     args = ["--gltf-network", "$(rootpath //examples/graphics:gltf)"],
     data = ["//examples/graphics:gltf"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     tags = ["manual", "requires-network"],
     timeout = "long",
     target_compatible_with = ["@platforms//os:linux"],

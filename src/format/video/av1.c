@@ -12,8 +12,10 @@
 #include "device/device_internal.h"
 
 #include <limits.h>
+#ifndef _WIN32
 #include <dlfcn.h>
 #include <link.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
 
@@ -30,6 +32,9 @@ static const sulfur_vulkan_av1_operations *available_vulkan(void)
     if (sulfur_vulkan_av1_backend != NULL) {
         return sulfur_vulkan_av1_backend();
     }
+#ifdef _WIN32
+    return NULL;
+#else
     Dl_info info;
     struct link_map *library = NULL;
     if (!dladdr1((const void *)(uintptr_t)available_vulkan, &info, (void **)&library, RTLD_DL_LINKMAP) ||
@@ -48,6 +53,7 @@ static const sulfur_vulkan_av1_operations *available_vulkan(void)
     const sulfur_vulkan_av1_operations *operations = symbol ? factory() : NULL;
     dlclose(module);
     return operations;
+#endif
 }
 
 typedef struct av1_state {

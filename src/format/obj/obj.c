@@ -1,4 +1,9 @@
 #define _GNU_SOURCE
+#include "platform/platform_internal.h"
+#ifndef _WIN32
+#include <strings.h>
+#include <unistd.h>
+#endif
 #include "../asset_io_internal.h"
 #include "../image/image_internal.h"
 
@@ -11,10 +16,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
 #include <sys/stat.h>
 #include <time.h>
-#include <unistd.h>
 
 #define OBJ_NONE UINT32_MAX
 #define OBJ_MAX_FACE_VERTICES 4096U
@@ -121,7 +124,7 @@ typedef struct obj_reader {
 static uint64_t obj_time(void)
 {
     struct timespec time;
-    if (clock_gettime(CLOCK_MONOTONIC, &time) != 0) {
+    if (sulfur_monotonic_time(&time) != 0) {
         return 0;
     }
     return (uint64_t)time.tv_sec * UINT64_C(1000000000) + (uint64_t)time.tv_nsec;
@@ -1034,9 +1037,12 @@ static sulfur_status resolve(obj_parser *parser, const char *path, sulfur_obj_re
         if (shared_path && parser->local_root != NULL && parser->config.resolve_relative == NULL &&
             !asset_location_is_uri(parser->file)) {
             const char *separator = strcmp(parser->local_root, "/") == 0 ? "" : "/";
-            if (asprintf(&local_source, "%s%s%s", parser->local_root, separator, parser->file) < 0) {
+            size_t capacity = strlen(parser->local_root) + strlen(parser->file) + 2;
+            local_source = malloc(capacity);
+            if (local_source == NULL) {
                 return fail(parser, SULFUR_STATUS_ALLOCATION_FAILED, "cannot retain the containing asset location");
             }
+            snprintf(local_source, capacity, "%s%s%s", parser->local_root, separator, parser->file);
         }
         status = asset_resolve(local_source != NULL ? local_source : parser->file, path, limit, true,
             parser->config.resolve_relative, shared_path ? NULL : resolve_callback,

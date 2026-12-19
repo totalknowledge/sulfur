@@ -2,7 +2,7 @@
 
 #include <sulfur/runtime.h>
 
-#include <pthread.h>
+#include "platform/platform_internal.h"
 #include <stdlib.h>
 #include <time.h>
 
@@ -51,7 +51,7 @@ static uint64_t runtime_now(void *user)
 {
     (void)user;
     struct timespec now = {0};
-    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) {
+    if (sulfur_monotonic_time(&now) != 0) {
         return 0U;
     }
     return (uint64_t)now.tv_sec * 1000000000U + (uint64_t)now.tv_nsec;

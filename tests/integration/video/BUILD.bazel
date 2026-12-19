@@ -4,7 +4,7 @@ cc_test(
     name = "round_trip_test",
     srcs = ["round_trip_test.c"],
     local_defines = ["SULFUR_TEST_VULKAN_VIDEO"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror", "-UNDEBUG"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror", "-UNDEBUG"],
     deps = ["//:sulfur_format_video_av1", "//:sulfur_format_webm", "//:sulfur_format_webm_video",
             "//:sulfur_video_load", "//:sulfur_video_recording", "//:sulfur_video_vulkan", "//:sulfur_graphics_video"],
 )
@@ -12,7 +12,7 @@ cc_test(
 cc_test(
     name = "recording_test",
     srcs = ["recording_test.c"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror", "-UNDEBUG"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror", "-UNDEBUG"],
     deps = [
         "//:audio_internal_headers",
         "//:sulfur_format_video_av1",

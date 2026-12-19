@@ -1,16 +1,20 @@
 #define _GNU_SOURCE
 
+#include "platform/platform_internal.h"
+#ifndef _WIN32
+#include <strings.h>
+#endif
 #include "adapter_internal.h"
 #include "../format/asset_io_internal.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
 #include <time.h>
 
 #ifdef __linux__
 #include <dlfcn.h>
+#endif
 
 #define EMBED_STRINGIFY_VALUE(value) #value
 #define EMBED_STRINGIFY(value) EMBED_STRINGIFY_VALUE(value)
@@ -19,11 +23,9 @@ extern const sulfur_embed_adapter *sulfur_embed_javascript_adapter(void) __attri
 extern const sulfur_embed_adapter *sulfur_embed_python_adapter(void) __attribute__((weak));
 extern const sulfur_embed_adapter *sulfur_embed_webassembly_adapter(void) __attribute__((weak));
 extern const sulfur_embed_adapter *sulfur_embed_java_adapter(void) __attribute__((weak));
-#endif
 
 const sulfur_embed_adapter *sulfur_embed_available_adapter(const char *language, sulfur_embed_diagnostic *diagnostic)
 {
-#ifdef __linux__
     static const struct {
         const char *language;
         const sulfur_embed_adapter *(*adapter)(void);
@@ -41,6 +43,7 @@ const sulfur_embed_adapter *sulfur_embed_available_adapter(const char *language,
             return languages[i].adapter();
         }
 
+#ifdef __linux__
         char library[64], symbol_name[64];
         snprintf(library, sizeof(library), "libsulfur-embed-%s.so." EMBED_STRINGIFY(SULFUR_EMBED_SDK_ABI), language);
         snprintf(symbol_name, sizeof(symbol_name), "sulfur_embed_%s_adapter", language);
@@ -67,9 +70,9 @@ const sulfur_embed_adapter *sulfur_embed_available_adapter(const char *language,
         if (adapter != NULL) {
             return adapter;
         }
+#endif
         break;
     }
-#endif
     diagnostic->kind = SULFUR_EMBED_ERROR_RUNTIME;
     snprintf(diagnostic->message, sizeof(diagnostic->message), "No available adapter for language '%s'", language);
     return NULL;
@@ -123,7 +126,7 @@ char *sulfur_embed_copy_source(const char *source, size_t size)
 uint64_t sulfur_embed_monotonic_ns(void)
 {
     struct timespec now;
-    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) {
+    if (sulfur_monotonic_time(&now) != 0) {
         return 0U;
     }
     return (uint64_t)now.tv_sec * UINT64_C(1000000000) + (uint64_t)now.tv_nsec;

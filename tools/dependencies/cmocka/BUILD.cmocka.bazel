@@ -19,5 +19,6 @@ cc_library(
         "-D_POSIX_C_SOURCE=200809L",
     ],
     linkopts = ["-pthread"],
+    target_compatible_with = ["@platforms//os:linux"],
     visibility = ["//visibility:public"],
 )

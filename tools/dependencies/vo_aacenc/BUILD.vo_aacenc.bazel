@@ -44,7 +44,7 @@ cc_library(
         "aacenc/src/transform.c",
         "common/cmnMemory.c",
     ],
-    copts = ["-w"],
+    copts = ["-w"] + select({"@platforms//os:windows": ["/FIstdint.h"], "//conditions:default": []}),
     deps = [":headers"],
     visibility = ["//visibility:public"],
 )

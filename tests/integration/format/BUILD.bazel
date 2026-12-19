@@ -11,14 +11,14 @@ repository_hygiene_test(
 cc_test(
     name = "svg_graphics_test",
     srcs = ["svg_graphics_test.c"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror", "-UNDEBUG"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror", "-UNDEBUG"],
     deps = ["//:sulfur_graphics_svg"],
 )
 
 cc_test(
     name = "obj_graphics_test",
     srcs = ["obj_graphics_test.c"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur_graphics_obj", "@cmocka//:cmocka"],
 )
 
@@ -26,7 +26,7 @@ cc_test(
     name = "image_graphics_test",
     srcs = ["image_graphics_test.c"],
     data = ["//tests/unit/format:jpeg_fixtures/rgb_scans.jpg"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur_format_image", "//:sulfur_graphics", "//:sulfur_window", "@cmocka//:cmocka"],
 )
 
@@ -34,7 +34,7 @@ cc_test(
     name = "fbx_graphics_test",
     srcs = ["fbx_graphics_test.c"],
     data = ["//examples/graphics:fbx_assets"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur", "//:sulfur_format_fbx", "//:sulfur_graphics_scene", "@cmocka//:cmocka"],
     visibility = ["//tests/integration/math:__pkg__"],
 )
@@ -42,7 +42,7 @@ cc_test(
 cc_test(
     name = "gltf_distribution_test",
     srcs = ["gltf_distribution_test.c"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur_format_mesh", "//:sulfur_format_model", "//:sulfur_graphics_scene"],
 )
 
@@ -50,6 +50,6 @@ cc_test(
     name = "lighting_test",
     srcs = ["lighting_test.c"],
     data = ["//:sulfur_embed_javascript_worker"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur_format_x3d_static_scene", "//:sulfur_graphics", "//:sulfur_graphics_scene", "//:sulfur_math_native", "//:sulfur_scene", "@cmocka//:cmocka"],
 )

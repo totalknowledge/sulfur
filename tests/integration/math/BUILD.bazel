@@ -4,15 +4,21 @@ load(":architecture.bzl", "math_architecture_test")
 cc_test(
     name = "math_test",
     srcs = ["math_test.c"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    linkopts = ["-lm"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
+    linkopts = select({
+        "@platforms//os:windows": [],
+        "//conditions:default": ["-lm"],
+    }),
     deps = ["//:sulfur", "//:sulfur_execution_runtime"],
 )
 
 cc_test(
     name = "native_header_smoke",
     srcs = ["native_header_smoke.cc"],
-    copts = ["-std=c++17", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"] + select({
+        "@platforms//os:windows": ["/std:c++17"],
+        "//conditions:default": ["-std=c++17"],
+    }),
     deps = ["//:sulfur_math_native"],
 )
 
@@ -41,6 +47,7 @@ math_architecture_test(
     scene = "//:sulfur_scene",
     scene_example = "//examples/scene:shared_hierarchy",
     scheduler_native = "//:sulfur_scheduler_native",
+    platform = "//:sulfur_platform",
     sources = "//:math_architecture_sources",
     status = "//:sulfur_status",
     target_compatible_with = ["@platforms//os:linux"],

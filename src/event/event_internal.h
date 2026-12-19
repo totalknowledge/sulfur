@@ -3,7 +3,7 @@
 
 #include <sulfur/event.h>
 
-#include <pthread.h>
+#include "platform/platform_internal.h"
 
 typedef struct sulfur_event_registration {
     const sulfur_event_type *type;

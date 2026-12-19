@@ -1,4 +1,8 @@
 #define _POSIX_C_SOURCE 200809L
+#include "platform/platform_internal.h"
+#ifndef _WIN32
+#include <strings.h>
+#endif
 #include "gltf_internal.h"
 #include "dispatch.h"
 
@@ -9,8 +13,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
 
+#ifdef _WIN32
+static thread_local locale_t parser_locale;
+#define CGLTF_ATOF(text) _atof_l(text, parser_locale)
+#endif
 #define CGLTF_VALIDATE_SKIP_PARENT_CYCLES
 #define CGLTF_IMPLEMENTATION
 #include <cgltf.h>
@@ -215,12 +222,21 @@ static cgltf_result parse_json(sulfur_gltf_document *document, const void *bytes
     if (locale == (locale_t)0) {
         return cgltf_result_out_of_memory;
     }
+#ifdef _WIN32
+    locale_t previous = parser_locale;
+    parser_locale = locale;
+#else
     locale_t previous = uselocale(locale);
+#endif
     document->parsing = true;
     const cgltf_result result = cgltf_parse(&options, bytes, size, &document->parsed);
     document->parsing = false;
     document->budget.temporary = 0;
+#ifdef _WIN32
+    parser_locale = previous;
+#else
     uselocale(previous);
+#endif
     freelocale(locale);
     return result;
 }

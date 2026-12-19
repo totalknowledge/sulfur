@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 
+#include "platform/platform_internal.h"
 #include "math_internal.h"
 #include "scheduler/scheduler_internal.h"
 
@@ -12,7 +13,7 @@
 double sulfur_math_now(void)
 {
     struct timespec now;
-    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) {
+    if (sulfur_monotonic_time(&now) != 0) {
         return 0.0;
     }
     return (double)now.tv_sec + (double)now.tv_nsec / 1.0e9;

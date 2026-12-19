@@ -457,7 +457,7 @@ int main(int argc, char **argv)
     sulfur_event_loop_destroy(loop);
     sulfur_event_context_destroy(events);
     if (status != SULFUR_STATUS_SUCCESS) {
-        fprintf(stderr, "Sulfur UI Panes failed: %s. Window mode requires Wayland and Vulkan.\n",
+        fprintf(stderr, "Sulfur UI Panes failed: %s. Window mode requires a native display and Vulkan.\n",
             sulfur_status_string(status));
         return 1;
     }

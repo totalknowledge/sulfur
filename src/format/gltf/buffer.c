@@ -1,3 +1,7 @@
+#include "platform/platform_internal.h"
+#ifndef _WIN32
+#include <strings.h>
+#endif
 #include "gltf_internal.h"
 #include "dispatch.h"
 #include <meshoptimizer.h>
@@ -5,7 +9,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
 
 static sulfur_status embedded_buffer(sulfur_gltf_document *document, const cgltf_buffer *buffer,
     gltf_buffer *destination, sulfur_asset_diagnostic *diagnostic)

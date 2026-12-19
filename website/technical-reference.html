@@ -393,10 +393,11 @@ tools/dependencies/ Bazel dependency build metadata
 The Bazel toolchain selects Clang through <code>.bazelrc</code>. To build with GCC instead, pass <code>--repo_env=CC=gcc</code> to Bazel.</p>
 <h2 id="building">Building</h2>
 <p>Bazel retrieves the pinned Vulkan SDK, parsers and scripting runtimes. A
-full Linux x86-64 build uses a C23 compiler, binutils, Python 3, <code>xxd</code>,
+full Linux x86-64 build uses a C23 compiler, binutils, Make, Perl, Python 3, <code>xxd</code>,
 <code>wayland-scanner</code>, Wayland protocols with stable tablet, cursor shape, and
 XDG toplevel icon support, and Wayland, xkbcommon, libdecor, and seccomp
-development packages.
+development packages. The WebAssembly examples require Clang and LLVM’s
+<code>wasm-ld</code> linker (<code>lld</code> on Debian and Ubuntu).
 Install a Vulkan loader and driver and the libcurl runtime for execution.
 The X3D unit tests use DejaVu Serif from the system fonts package
 (<code>fonts-dejavu-core</code> on Debian and Ubuntu). Build native Math independently
@@ -409,6 +410,22 @@ bazel<span class="w"> </span>build<span class="w"> </span>--config<span class="o
 bazel<span class="w"> </span>clean
 </code></pre></div>
 
+<h3 id="platform-dependencies">Platform dependencies</h3>
+<p>Bazel uses the host platform by default. It discovers Clang on Linux and
+clang-cl through the standard Visual C++ toolchain on Windows. Debug and release
+use the same C23 setting. Vulkan shader rules select the compiler and validator
+for the execution platform. The Vulkan headers and loader are selected for the
+target platform.</p>
+<table>
+<thead><tr><th>Dependency</th><th>Platform handling</th></tr></thead>
+<tbody>
+<tr><td>Vulkan SDK</td><td>Linux uses the pinned LunarG archive and the system Vulkan loader. Windows uses <code>VULKAN_SDK</code> when set. Otherwise Bazel extracts checksum-pinned conda-forge win-64 packages for shader tools, headers and the loader import library. The graphics driver supplies the Windows runtime.</td></tr>
+<tr><td>Wayland protocols, libdecor, PipeWire, DejaVu test fonts</td><td>Linux-compatible rules use system paths and pkg-config.</td></tr>
+<tr><td>CPython, Temurin, libcurl, OpenSSL and WebTransport</td><td>Windows uses pinned x64 CPython, curl and OpenSSL packages. WebTransport uses Winsock. Temurin and isolated language workers require Linux.</td></tr>
+<tr><td>libaom, FLAC, Ogg, minimp3 and other media dependencies</td><td>Both platforms compile the codec sources with platform-specific configuration and link options.</td></tr>
+<tr><td>Monocypher</td><td>Both platforms compile the same sources as C17.</td></tr>
+</tbody>
+</table>
 <h2 id="linux-sdk-distribution">Linux SDK distribution</h2>
 <div class="codehilite"><pre><span></span><code>./scripts/distribute
 ./scripts/distribute<span class="w"> </span>--monolithic

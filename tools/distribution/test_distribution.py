@@ -18,9 +18,10 @@ from validate_distribution import loader_environment, require
 
 def negative_checks(temporary):
     validator = ROOT / "tools/distribution/validate_distribution.py"
+    environment = {**os.environ, "PYTHONPATH": str(validator.parent)}
     incomplete = temporary / "incomplete"
     for expected in ("missing distribution directory", "missing library directory", "public Sulfur header inventory"):
-        check = subprocess.run([sys.executable, "-B", validator, "--output", incomplete], text=True, capture_output=True)
+        check = subprocess.run([sys.executable, "-B", validator, "--output", incomplete], text=True, capture_output=True, env=environment)
         require(check.returncode != 0 and expected in check.stderr, f"invalid SDK was accepted: {check.stdout}{check.stderr}")
         print(f"PASS: rejected {expected}")
         if expected == "missing distribution directory":
@@ -31,7 +32,7 @@ def negative_checks(temporary):
             (incomplete / "manifest.json").write_text("{}\n")
     copied_openssl = incomplete / "lib" / "libcrypto.so.3"
     copied_openssl.write_text("unwanted runtime")
-    check = subprocess.run([sys.executable, "-B", validator, "--output", incomplete], text=True, capture_output=True)
+    check = subprocess.run([sys.executable, "-B", validator, "--output", incomplete], text=True, capture_output=True, env=environment)
     require(check.returncode != 0 and "unexpected source or OpenSSL artifact" in check.stderr,
             f"invalid SDK accepted a bundled OpenSSL runtime: {check.stdout}{check.stderr}")
     print("PASS: rejected bundled OpenSSL runtime")

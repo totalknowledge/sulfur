@@ -1,1 +1,46 @@
 exports_files(["BUILD.sdk.bazel", "Apache-2.0"])
+
+alias(
+    name = "glslc",
+    actual = select({
+        "@platforms//os:windows": "@sulfur_windows_vulkan_tools//:bin/glslc.exe",
+        "//conditions:default": "@vulkan_sdk_tools//:bin/glslc",
+    }),
+    visibility = ["//visibility:public"],
+)
+
+alias(
+    name = "spirv_val",
+    actual = select({
+        "@platforms//os:windows": "@sulfur_windows_vulkan_tools//:bin/spirv-val.exe",
+        "//conditions:default": "@vulkan_sdk_tools//:bin/spirv-val",
+    }),
+    visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "shader_runtime",
+    srcs = select({
+        "@platforms//os:windows": ["@sulfur_windows_vulkan_tools//:runtime"],
+        "//conditions:default": [],
+    }),
+    visibility = ["//visibility:public"],
+)
+
+alias(
+    name = "headers",
+    actual = select({
+        "@platforms//os:windows": "@sulfur_windows_vulkan//:headers",
+        "//conditions:default": "@vulkan_sdk_tools//:vulkan_headers",
+    }),
+    visibility = ["//visibility:public"],
+)
+
+alias(
+    name = "loader",
+    actual = select({
+        "@platforms//os:windows": "@sulfur_windows_vulkan//:loader",
+        "//conditions:default": "@vulkan_sdk_tools//:vulkan_loader",
+    }),
+    visibility = ["//visibility:public"],
+)

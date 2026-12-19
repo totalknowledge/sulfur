@@ -1,4 +1,8 @@
 #define _POSIX_C_SOURCE 200809L
+#include "platform/platform_internal.h"
+#ifndef _WIN32
+#include <strings.h>
+#endif
 #include "fbx_internal.h"
 #include "../asset_io_internal.h"
 #include "../image/image_internal.h"
@@ -6,7 +10,6 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
 
 static bool fbx_relative_path(char *path)
 {

@@ -176,6 +176,7 @@ struct sulfur_window_context {
     uint64_t next_window_id;
 };
 
+#ifdef _WIN32
 sulfur_status sulfur_window_backend_context_init(sulfur_window_context *context);
 sulfur_status sulfur_window_backend_context_destroy(sulfur_window_context *context);
 sulfur_status sulfur_window_backend_create(sulfur_window *window,
@@ -201,6 +202,33 @@ sulfur_status sulfur_window_backend_set_resizable(sulfur_window *window);
 sulfur_status sulfur_window_backend_set_fullscreen(sulfur_window *window);
 sulfur_status sulfur_window_backend_set_maximized(sulfur_window *window);
 sulfur_status sulfur_window_backend_minimize(sulfur_window *window);
+#else
+sulfur_status sulfur_window_wayland_context_init(sulfur_window_context *context);
+sulfur_status sulfur_window_wayland_context_destroy(sulfur_window_context *context);
+sulfur_status sulfur_window_wayland_create(sulfur_window *window,
+                                           const sulfur_window_config *config);
+sulfur_status sulfur_window_wayland_destroy(sulfur_window *window);
+void sulfur_window_wayland_stop(sulfur_window *window);
+sulfur_status sulfur_window_wayland_close_event(sulfur_window *window);
+sulfur_status sulfur_window_wayland_poll(sulfur_window_context *context);
+sulfur_status sulfur_window_wayland_wait(sulfur_window_context *context);
+sulfur_status sulfur_window_wayland_attach_event_loop(sulfur_window_context *context,
+                                                       sulfur_event_loop *loop,
+                                                       sulfur_event_source *source);
+sulfur_status sulfur_window_wayland_detach_event_loop(sulfur_window_context *context);
+sulfur_status sulfur_window_wayland_attach_input(sulfur_window_context *context);
+void sulfur_window_wayland_detach_input(sulfur_window_context *context);
+sulfur_status sulfur_window_wayland_present_solid(sulfur_window *window,
+                                                   uint32_t red,
+                                                   uint32_t green,
+                                                   uint32_t blue);
+sulfur_status sulfur_window_wayland_set_title(sulfur_window *window);
+sulfur_status sulfur_window_wayland_set_resizable(sulfur_window *window);
+sulfur_status sulfur_window_wayland_set_fullscreen(sulfur_window *window);
+sulfur_status sulfur_window_wayland_set_maximized(sulfur_window *window);
+sulfur_status sulfur_window_wayland_minimize(sulfur_window *window);
+#endif
+
 void sulfur_window_configure(sulfur_window *window, uint32_t width,
                              uint32_t height, bool fullscreen, bool maximized);
 sulfur_status sulfur_window_config_resolve(const sulfur_window_config *config,

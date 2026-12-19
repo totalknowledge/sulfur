@@ -10,10 +10,12 @@
 
 #include <sulfur/math.h>
 
+#include "platform/platform_internal.h"
+
 static double now_seconds(void)
 {
     struct timespec ts;
-    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+    if (sulfur_monotonic_time(&ts) != 0) {
         return 0.0;
     }
     return (double)ts.tv_sec + (double)ts.tv_nsec / 1.0e9;

@@ -1,4 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
+#include "platform/platform_internal.h"
 #include <sulfur/graphics_mesh.h>
 #include <sulfur/memory.h>
 #include <sulfur/scene.h>
@@ -14,7 +15,7 @@ enum { SIDE = 192, REPEATS = 7 };
 static uint64_t now(void)
 {
     struct timespec t;
-    if (clock_gettime(CLOCK_MONOTONIC, &t) != 0) return 0U;
+    if (sulfur_monotonic_time(&t) != 0) return 0U;
     return UINT64_C(1000000000) * (uint64_t)t.tv_sec + (uint64_t)t.tv_nsec;
 }
 

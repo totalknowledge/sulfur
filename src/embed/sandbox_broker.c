@@ -6,7 +6,12 @@
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <windows.h>
+#include <bcrypt.h>
+#else
 #include <sys/random.h>
+#endif
 
 enum {MAX_BROKER_NAME = 255, MAX_BROKER_ARGS = 32};
 
@@ -265,11 +270,15 @@ sulfur_status sulfur_embed_sandbox_broker_issue(sulfur_embed_sandbox_broker *bro
         return SULFUR_STATUS_RESOURCE_BUSY;
     }
     broker_handle entry = {.identity = identity, .access = access};
+#ifdef _WIN32
+    if (BCryptGenRandom(NULL, entry.token.bytes, sizeof(entry.token.bytes), BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) {
+#else
     ssize_t length;
     do {
         length = getrandom(entry.token.bytes, sizeof(entry.token.bytes), GRND_NONBLOCK);
     } while (length < 0 && errno == EINTR);
     if (length != sizeof(entry.token.bytes)) {
+#endif
         return SULFUR_STATUS_INITIALIZATION_FAILED;
     }
     for (size_t i = 0; i < broker->handle_count; ++i) {

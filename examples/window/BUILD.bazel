@@ -1,19 +1,28 @@
+load("//tools/dependencies/vulkan:sdk.bzl", "spirv_compile", "spirv_embed")
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+cc_binary(
+    name = "native",
+    srcs = ["native.c"],
+    target_compatible_with = ["@platforms//os:windows"],
+    deps = ["//:sulfur_window", "//:sulfur_graphics"],
+    visibility = ["//examples:__pkg__"],
+)
 
 [
     [
-        genrule(
+        spirv_compile(
             name = "vulkan_interop_%s_spv" % stage,
             srcs = ["vulkan_interop.%s" % stage],
-            outs = ["vulkan_interop.%s.spv" % stage],
-            tools = ["@vulkan_sdk_tools//:bin/glslc", "@vulkan_sdk_tools//:bin/spirv-val"],
-            cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 $(location vulkan_interop.%s) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@" % stage,
+            out = "vulkan_interop.%s.spv" % stage,
         ),
-        genrule(
+        spirv_embed(
             name = "vulkan_interop_%s_embed" % stage,
-            srcs = [":vulkan_interop_%s_spv" % stage],
-            outs = ["vulkan_interop_%s_spirv.h" % stage],
-            cmd = "xxd -i -n vulkan_interop_%s_spirv $(location :vulkan_interop_%s_spv) | sed -e 's/^unsigned char/alignas(4) static const unsigned char/' -e '/^unsigned int /d' > $@" % (stage, stage),
+            src = ":vulkan_interop_%s_spv" % stage,
+            out = "vulkan_interop_%s_spirv.h" % stage,
+            symbol = "vulkan_interop_%s_spirv" % stage,
+            aligned = True,
             visibility = ["//tests/integration/graphics:__pkg__"],
         ),
     ]
@@ -22,18 +31,18 @@ load("@rules_cc//cc:cc_library.bzl", "cc_library")
 
 [
     [
-        genrule(
+        spirv_compile(
             name = "managed_%s_spv" % stage,
             srcs = ["vulkan_interop.%s" % stage],
-            outs = ["managed.%s.spv" % stage],
-            tools = ["@vulkan_sdk_tools//:bin/glslc", "@vulkan_sdk_tools//:bin/spirv-val"],
-            cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 -D%s $(location vulkan_interop.%s) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@" % (define, stage),
+            out = "managed.%s.spv" % stage,
+            flags = "-D%s" % define,
         ),
-        genrule(
+        spirv_embed(
             name = "managed_%s_embed" % stage,
-            srcs = [":managed_%s_spv" % stage],
-            outs = ["managed_%s_spirv.h" % stage],
-            cmd = "xxd -i -n managed_%s_spirv $(location :managed_%s_spv) | sed -e 's/^unsigned char/alignas(4) static const unsigned char/' -e '/^unsigned int /d' > $@" % (stage, stage),
+            src = ":managed_%s_spv" % stage,
+            out = "managed_%s_spirv.h" % stage,
+            symbol = "managed_%s_spirv" % stage,
+            aligned = True,
             visibility = ["//tests/integration/graphics:__pkg__"],
         ),
     ]
@@ -48,10 +57,10 @@ cc_library(
         "sprite_geometry.c", "textures.c", "vulkan_interop.c", "window.c",
         ":vulkan_interop_vert_embed", ":vulkan_interop_frag_embed",
     ],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     deps = [
         "//examples/graphics:showcase_headers", "//:sulfur_graphics", "//:sulfur_input",
-        "//:sulfur_math_native", "//:sulfur_physics", "//:sulfur_window",
+        "//:sulfur_math_native", "//:sulfur_physics", "//:sulfur_platform", "//:sulfur_window",
     ],
     visibility = ["//examples/graphics:__pkg__"],
 )
@@ -59,25 +68,24 @@ cc_library(
 cc_library(
     name = "shader_resources_demo",
     srcs = ["shader_resources.c", ":shader_resources_comp_embed", ":shader_resources_vert_embed", ":vulkan_interop_frag_embed"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//examples/graphics:showcase_headers", "//:sulfur_graphics", "//:sulfur_math_native"],
     visibility = ["//examples/graphics:__pkg__", "//tests/integration/graphics:__pkg__"],
 )
 
 [
     [
-        genrule(
+        spirv_compile(
             name = "shader_resources_%s_spv" % stage,
             srcs = ["shader_resources.%s" % stage],
-            outs = ["shader_resources.%s.spv" % stage],
-            tools = ["@vulkan_sdk_tools//:bin/glslc", "@vulkan_sdk_tools//:bin/spirv-val"],
-            cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 $(location shader_resources.%s) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@" % stage,
+            out = "shader_resources.%s.spv" % stage,
         ),
-        genrule(
+        spirv_embed(
             name = "shader_resources_%s_embed" % stage,
-            srcs = [":shader_resources_%s_spv" % stage],
-            outs = ["shader_resources_%s_spirv.h" % stage],
-            cmd = "xxd -i -n shader_resources_%s_spirv $(location :shader_resources_%s_spv) | sed -e 's/^unsigned char/alignas(4) static const unsigned char/' -e '/^unsigned int /d' > $@" % (stage, stage),
+            src = ":shader_resources_%s_spv" % stage,
+            out = "shader_resources_%s_spirv.h" % stage,
+            symbol = "shader_resources_%s_spirv" % stage,
+            aligned = True,
         ),
     ]
     for stage in ["comp", "vert"]

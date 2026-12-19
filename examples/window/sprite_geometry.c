@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "examples/graphics/showcase.h"
+#include "platform/platform_internal.h"
 
 #include <stdlib.h>
 
@@ -166,12 +167,12 @@ static sulfur_status open_demo(const showcase_frame *frame, unsigned mode, void 
             };
             struct timespec start = {0};
             struct timespec end = {0};
-            (void)clock_gettime(CLOCK_MONOTONIC, &start);
+            (void)sulfur_monotonic_time(&start);
             uint32_t required = 0U;
             status = sulfur_graphics_sprite_geometry_create(graphics,
                 sizes[row], sizes[row], images[row], &settings, &required,
                 &demo->sprites[row][level]);
-            (void)clock_gettime(CLOCK_MONOTONIC, &end);
+            (void)sulfur_monotonic_time(&end);
             if (status == SULFUR_STATUS_SUCCESS) {
                 sulfur_graphics_sprite_mesh_view view = {0};
                 status = sulfur_graphics_sprite_geometry_get_mesh(

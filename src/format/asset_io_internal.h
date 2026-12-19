@@ -5,6 +5,26 @@
 #include <sulfur/cache.h>
 #include <sulfur/network.h>
 #include <time.h>
+#include <sys/stat.h>
+
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#include <stdint.h>
+
+typedef intptr_t ssize_t;
+#define S_ISREG(mode) (((mode) & _S_IFMT) == _S_IFREG)
+#define O_DIRECTORY 0x100000
+#define O_NOFOLLOW 0x200000
+#define O_CLOEXEC _O_NOINHERIT
+#define O_NONBLOCK 0
+int asset_open_windows(const char *path, int flags);
+char *asset_canonical_windows(const char *path, char *buffer);
+#define realpath asset_canonical_windows
+#define open asset_open_windows
+#endif
+
+bool asset_same_version(const struct stat *a, const struct stat *b);
 
 typedef struct asset_deadline {
     struct timespec start;

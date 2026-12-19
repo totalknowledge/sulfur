@@ -1,5 +1,9 @@
 #define _POSIX_C_SOURCE 200809L
 
+#include "platform/platform_internal.h"
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 #include "tests/integration/visual_example.h"
 
 #include <sulfur/ui.h>
@@ -9,7 +13,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 
 typedef struct gallery {
     sulfur_window *window;
@@ -45,7 +48,11 @@ static sulfur_event_flow change_theme(const void *payload, void *user)
 sulfur_status sulfur_ui_example_asset(const char *file, char *path, size_t capacity)
 {
     char executable[4096];
+#ifdef _WIN32
+    DWORD executable_length = GetModuleFileNameA(NULL, executable, sizeof(executable));
+#else
     ssize_t executable_length = readlink("/proc/self/exe", executable, sizeof(executable) - 1U);
+#endif
     const char *runfiles = getenv("RUNFILES_DIR");
     const char *workspace = getenv("BUILD_WORKSPACE_DIRECTORY");
     if (executable_length > 0 && (size_t)executable_length < sizeof(executable) - 1U) {
@@ -156,7 +163,7 @@ int sulfur_ui_example_run(int argc, char **argv, const char *title, uint32_t wid
             status = sulfur_graphics_offscreen_target_create(graphics, width, height, &offscreen);
         }
     } else if (status == SULFUR_STATUS_SUCCESS) {
-        stage = "opening the Wayland window";
+        stage = "opening the window";
         status = sulfur_ui_example_open(title, width, height, loop, &windows,
                                         &demo.window, &input, &graphics);
         if (status == SULFUR_STATUS_SUCCESS) {
@@ -264,11 +271,11 @@ int sulfur_ui_example_run(int argc, char **argv, const char *title, uint32_t wid
             }
         }
         if (status == SULFUR_STATUS_SUCCESS) {
-            stage = "waiting for Wayland events";
+            stage = "waiting for window events";
             status = limit != 0U && !info.minimized ? sulfur_event_loop_poll(loop) : sulfur_event_loop_wait(loop);
         }
         if (status == SULFUR_STATUS_SUCCESS) {
-            stage = "dispatching Wayland events";
+            stage = "dispatching window events";
             status = sulfur_ui_example_dispatch(loop, events);
         }
         if (status == SULFUR_STATUS_SUCCESS) {

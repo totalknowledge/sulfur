@@ -10,6 +10,7 @@
 
 #include <sulfur/compute.h>
 #include "compute/compute_internal.h"
+#include "platform/platform_internal.h"
 
 #include "examples/compute/rotation_fp32.inc"
 #include "examples/compute/rotation_fp64.inc"
@@ -72,7 +73,7 @@ typedef struct rotation_push_f64 {
 static double rotation_now(void)
 {
     struct timespec now;
-    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) {
+    if (sulfur_monotonic_time(&now) != 0) {
         return NAN;
     }
     return (double)now.tv_sec + (double)now.tv_nsec / 1.0e9;

@@ -1,18 +1,26 @@
 #define _POSIX_C_SOURCE 200809L
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#endif
+#ifndef _WIN32
+#include <pthread.h>
+#include <unistd.h>
+#endif
 #include <sulfur/webtransport.h>
 
 #include <errno.h>
 #include <limits.h>
+#ifndef _WIN32
 #include <netdb.h>
 #include <stddef.h>
 #include <poll.h>
-#include <pthread.h>
+#endif
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#include <unistd.h>
 
 #include <openssl/pem.h>
 #include <openssl/x509.h>
@@ -20,6 +28,10 @@
 #include "picoquic_internal.h"
 #include "picosocks.h"
 #include "tls_api.h"
+#include "platform/platform_internal.h"
+#ifdef _WIN32
+#undef interface
+#endif
 
 typedef struct byte_queue {
     size_t capacity, head, size;
@@ -41,7 +53,7 @@ typedef struct datagram_queue {
 
 struct sulfur_webtransport_endpoint {
     picoquic_quic_t *quic;
-    int socket;
+    SOCKET_TYPE socket;
     struct sockaddr_storage address;
     uint16_t port;
     uint32_t max_sessions, session_count;
@@ -175,7 +187,7 @@ static sulfur_status enqueue_datagram(sulfur_webtransport_session *session, data
     *entry = (datagram){.size = size, .deadline = deadline};
     if (queue == &session->incoming) {
         struct timespec now;
-        if (clock_gettime(CLOCK_MONOTONIC, &now) == 0) {
+        if (sulfur_monotonic_time(&now) == 0) {
             entry->arrival_ns = (uint64_t)now.tv_sec * 1000000000U + (uint64_t)now.tv_nsec;
         }
     }
@@ -715,26 +727,35 @@ static int incoming_session(picoquic_cnx_t *connection, uint8_t *path, size_t le
     return 0;
 }
 
-static int bind_socket(sulfur_webtransport_endpoint *endpoint, const char *address, uint16_t port)
+static SOCKET_TYPE bind_socket(sulfur_webtransport_endpoint *endpoint, const char *address, uint16_t port)
 {
     char service[6];
     snprintf(service, sizeof(service), "%u", (unsigned)port);
     const struct addrinfo hints = {.ai_flags = AI_NUMERICHOST | AI_NUMERICSERV, .ai_socktype = SOCK_DGRAM};
     struct addrinfo *resolved;
     if (getaddrinfo(address, service, &hints, &resolved) != 0) {
-        return -1;
+        return INVALID_SOCKET;
     }
+#ifdef _WIN32
+    SOCKET_TYPE fd = picoquic_socket_open(resolved->ai_family, SOCK_DGRAM, IPPROTO_UDP);
+    u_long nonblocking = 1;
+    if (fd != INVALID_SOCKET && ioctlsocket(fd, FIONBIO, &nonblocking) != 0) {
+        SOCKET_CLOSE(fd);
+        fd = INVALID_SOCKET;
+    }
+#else
     const int fd = socket(resolved->ai_family, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, IPPROTO_UDP);
+#endif
     socklen_t size = sizeof(endpoint->address);
-    const bool bound = fd >= 0 && picoquic_socket_set_pkt_info(fd, resolved->ai_family) == 0 &&
+    const bool bound = fd != INVALID_SOCKET && picoquic_socket_set_pkt_info(fd, resolved->ai_family) == 0 &&
         bind(fd, resolved->ai_addr, resolved->ai_addrlen) == 0 &&
         getsockname(fd, (struct sockaddr *)&endpoint->address, &size) == 0;
     freeaddrinfo(resolved);
     if (!bound) {
-        if (fd >= 0) {
-            close(fd);
+        if (fd != INVALID_SOCKET) {
+            SOCKET_CLOSE(fd);
         }
-        return -1;
+        return INVALID_SOCKET;
     }
     endpoint->port = endpoint->address.ss_family == AF_INET6
         ? ntohs(((const struct sockaddr_in6 *)&endpoint->address)->sin6_port)
@@ -830,13 +851,20 @@ sulfur_status sulfur_webtransport_endpoint_create_with_options(const sulfur_webt
     if (endpoint == NULL) {
         return report(diagnostic, SULFUR_STATUS_ALLOCATION_FAILED, "Could not allocate the WebTransport endpoint");
     }
+#ifdef _WIN32
+    WSADATA wsa;
+    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
+        free(endpoint);
+        return report(diagnostic, SULFUR_STATUS_INITIALIZATION_FAILED, "Could not initialize Winsock");
+    }
+#endif
     endpoint->socket = bind_socket(endpoint, config->bind_address == NULL ? "127.0.0.1" : config->bind_address,
         config->port);
     endpoint->max_sessions = config->max_sessions;
     endpoint->options = settings;
     endpoint->allocated = sizeof(*endpoint);
     endpoint->id = atomic_fetch_add_explicit(&endpoint_ids, 1, memory_order_relaxed);
-    if (endpoint->socket < 0) {
+    if (endpoint->socket == INVALID_SOCKET) {
         sulfur_webtransport_endpoint_destroy(endpoint);
         return report(diagnostic, SULFUR_STATUS_INITIALIZATION_FAILED, "Could not bind the WebTransport UDP socket");
     }
@@ -924,9 +952,12 @@ void sulfur_webtransport_endpoint_destroy(sulfur_webtransport_endpoint *endpoint
         endpoint->sessions->connection = NULL;
         sulfur_webtransport_session_destroy(endpoint->sessions);
     }
-    if (endpoint->socket >= 0) {
-        close(endpoint->socket);
+    if (endpoint->socket != INVALID_SOCKET) {
+        SOCKET_CLOSE(endpoint->socket);
     }
+#ifdef _WIN32
+    WSACleanup();
+#endif
     free(endpoint->routes);
     free(endpoint->origin);
     free(endpoint);
@@ -1008,7 +1039,12 @@ sulfur_status sulfur_webtransport_endpoint_poll(sulfur_webtransport_endpoint *en
     service_sessions(endpoint, now);
     const int64_t delay = endpoint_delay(endpoint, now, (int64_t)timeout_ms * 1000);
     struct pollfd fd = {.fd = endpoint->socket, .events = POLLIN};
-    if (poll(&fd, 1, delay > 0 ? (int)((delay + 999) / 1000) : 0) < 0 && errno != EINTR) {
+    const int wait_ms = delay > 0 ? (int)((delay + 999) / 1000) : 0;
+#ifdef _WIN32
+    if (WSAPoll(&fd, 1, wait_ms) == SOCKET_ERROR && WSAGetLastError() != WSAEINTR) {
+#else
+    if (poll(&fd, 1, wait_ms) < 0 && errno != EINTR) {
+#endif
         return report(diagnostic, SULFUR_STATUS_TRANSFER_FAILED, "WebTransport UDP polling failed");
     }
     uint8_t packet[65536];
@@ -1018,7 +1054,12 @@ sulfur_status sulfur_webtransport_endpoint_poll(sulfur_webtransport_endpoint *en
         unsigned char ecn = 0;
         const int bytes = picoquic_recvmsg(endpoint->socket, &peer, &local, &interface, &ecn, packet, sizeof(packet));
         if (bytes < 0) {
+#ifdef _WIN32
+            const int error = WSAGetLastError();
+            if (error == WSAEWOULDBLOCK || error == WSAEINTR) {
+#else
             if (errno == EAGAIN || errno == EINTR) {
+#endif
                 break;
             }
             return report(diagnostic, SULFUR_STATUS_TRANSFER_FAILED, "WebTransport UDP receive failed");
@@ -1048,7 +1089,11 @@ sulfur_status sulfur_webtransport_endpoint_poll(sulfur_webtransport_endpoint *en
         int socket_error = 0;
         if (picoquic_send_through_socket(endpoint->socket, (struct sockaddr *)&peer, (struct sockaddr *)&local,
                 interface, (const char *)packet, (int)bytes, &socket_error) < 0 &&
+#ifdef _WIN32
+            socket_error != WSAEWOULDBLOCK && socket_error != WSAEINTR && socket_error != WSAENOBUFS) {
+#else
             socket_error != EAGAIN && socket_error != EINTR && socket_error != ENOBUFS) {
+#endif
             return report(diagnostic, SULFUR_STATUS_TRANSFER_FAILED, "WebTransport UDP send failed");
         }
     }
@@ -1595,6 +1640,9 @@ static sulfur_status service_event_loop(sulfur_webtransport_endpoint *endpoint)
     }
     const int64_t maximum = INT64_C(86400000000);
     int64_t delay = endpoint_delay(endpoint, picoquic_current_time(), maximum);
+#ifdef _WIN32
+    if (delay > 2000) delay = 2000;
+#endif
     if (pending && delay > 1000) {
         delay = 1000;
     }
@@ -1618,6 +1666,7 @@ static void endpoint_timer(void *user)
     }
 }
 
+#ifndef _WIN32
 static sulfur_status endpoint_ready(void *user, uint32_t readiness)
 {
     sulfur_webtransport_endpoint *endpoint = user;
@@ -1627,6 +1676,7 @@ static sulfur_status endpoint_ready(void *user, uint32_t readiness)
     return service_event_loop(endpoint);
 }
 
+#endif
 sulfur_status sulfur_webtransport_endpoint_attach(sulfur_webtransport_endpoint *endpoint, sulfur_event_loop *loop)
 {
     if (endpoint == NULL || !sulfur_event_loop_is_owner_thread(loop)) {
@@ -1640,11 +1690,13 @@ sulfur_status sulfur_webtransport_endpoint_attach(sulfur_webtransport_endpoint *
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
+#ifndef _WIN32
     status = sulfur_event_loop_add_source(loop, endpoint->socket, SULFUR_EVENT_READABLE, NULL, endpoint_ready,
         NULL, endpoint, &endpoint->source);
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
+#endif
     endpoint->loop = loop;
     endpoint->events = events;
     status = arm_endpoint_timer(endpoint, 1);
@@ -1666,7 +1718,11 @@ sulfur_status sulfur_webtransport_endpoint_detach(sulfur_webtransport_endpoint *
         (void)sulfur_event_loop_cancel_timer(endpoint->loop, endpoint->timer);
         endpoint->timer = 0;
     }
+#ifdef _WIN32
+    const sulfur_status status = SULFUR_STATUS_SUCCESS;
+#else
     const sulfur_status status = sulfur_event_loop_remove_source(endpoint->loop, endpoint->source);
+#endif
     endpoint->loop = NULL;
     endpoint->events = NULL;
     return status;

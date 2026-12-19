@@ -2,7 +2,7 @@
 #include <sulfur/cache.h>
 #include <sulfur/math/hash.h>
 
-#include <pthread.h>
+#include "platform/platform_internal.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

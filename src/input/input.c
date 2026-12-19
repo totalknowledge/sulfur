@@ -2,7 +2,7 @@
 
 #include <sulfur/input.h>
 
-#include <pthread.h>
+#include "platform/platform_internal.h"
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -280,7 +280,7 @@ static sulfur_status copy_string(const char *source, const char **destination)
 static uint64_t monotonic_now(void)
 {
     struct timespec now = {0};
-    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) {
+    if (sulfur_monotonic_time(&now) != 0) {
         return 0U;
     }
     return (uint64_t)now.tv_sec * 1000000000U + (uint64_t)now.tv_nsec;

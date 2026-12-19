@@ -5,7 +5,7 @@
 #include <sulfur/input.h>
 #include <sulfur/scene.h>
 
-#include <linux/input-event-codes.h>
+#include "input/input_codes.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>

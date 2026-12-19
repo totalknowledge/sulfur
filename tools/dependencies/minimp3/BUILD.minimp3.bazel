@@ -17,6 +17,6 @@ cc_library(
     copts = ["-w"],
     defines = ["MINIMP3_FLOAT_OUTPUT", "MINIMP3_NO_STDIO"],
     includes = ["."],
-    linkopts = ["-lm"],
+    linkopts = select({"@platforms//os:windows": [], "//conditions:default": ["-lm"]}),
     visibility = ["//visibility:public"],
 )

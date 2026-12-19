@@ -7,8 +7,11 @@ cc_binary(
         "//examples/compute:rotation_fp32_embed",
         "//examples/compute:rotation_fp64_embed",
     ],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    linkopts = ["-lm"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
+    linkopts = select({
+        "@platforms//os:windows": [],
+        "//conditions:default": ["-lm"],
+    }),
     deps = ["//:sulfur"],
     visibility = ["//examples:__pkg__"],
 )

@@ -7,7 +7,7 @@
 #include <sulfur/input.h>
 #include <sulfur/window.h>
 
-#include <linux/input-event-codes.h>
+#include "input/input_codes.h"
 #include <stdio.h>
 #include <time.h>
 

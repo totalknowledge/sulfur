@@ -25,7 +25,7 @@ jobs:
             binutils build-essential ca-certificates clang curl fonts-dejavu-core git \
             libcurl4t64 libdecor-0-dev libegl1 libfontconfig1 libgl1 libpipewire-0.3-dev \
             libseccomp-dev libvulkan-dev libwayland-bin libwayland-dev libxkbcommon-dev \
-            libssl3t64 libxi6 libxrender1 libxtst6 mesa-vulkan-drivers openssl pkgconf python3 unzip \
+            libssl3t64 libxi6 libxrender1 libxtst6 lld mesa-vulkan-drivers openssl pkgconf python3 unzip \
             wayland-protocols xxd xz-utils
       - uses: actions/checkout@v6
         with:

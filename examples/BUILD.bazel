@@ -3,19 +3,15 @@ load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 cc_binary(
     name = "webtransport",
     srcs = ["network/webtransport.c"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    tags = ["manual"],
-    target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur_network_webtransport"],
 )
 
 cc_binary(
     name = "webtransport_audio",
     srcs = ["network/webtransport.c"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     local_defines = ["SULFUR_WEBTRANSPORT_EXAMPLE_AUDIO"],
-    tags = ["manual"],
-    target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
     visibility = ["//benchmarks:__pkg__"],
     deps = ["//:sulfur_audio_opus_webtransport"],
 )
@@ -104,9 +100,18 @@ alias(
 filegroup(
     name = "all_examples",
     srcs = [
+        ":webtransport",
+        ":webtransport_audio",
+        "//examples/embed:languages",
+        "//examples/video:cinematic",
+        "//examples/video:inspect",
+        "//examples/video:play",
         "//examples/compute:rotation",
         "//examples/device:discovery",
         "//examples/math:arithmetic",
+        "//examples/math:coordinates",
+        "//examples/math:primitives",
+        "//examples/physics:headless",
         "//examples/math:matrix",
         "//examples/math:pi",
         "//examples/math:quaternion",
@@ -132,7 +137,7 @@ filegroup(
     ] + [
         "//examples/ui:" + name
         for name in ["buttons", "runtime", "panes", "checkboxes", "sliders", "controls", "modals", "layout", "selection_controls", "dropdowns", "pane_decorations", "modal_variations", "collections", "progress", "showcase", "tables", "collapsible"]
-    ],
+    ] + select({"@platforms//os:windows": ["//examples/window:native"], "//conditions:default": []}),
     visibility = ["//visibility:public"],
 )
 

@@ -1,8 +1,9 @@
 #define _POSIX_C_SOURCE 200809L
 
+#include "platform/platform_internal.h"
 #include "ui/ui_internal.h"
 
-#include <linux/input-event-codes.h>
+#include "input/input_codes.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,7 +14,7 @@ const sulfur_event_type sulfur_ui_event_type = {.size = sizeof(sulfur_ui_event)}
 uint64_t sulfur_ui_monotonic_ns(void)
 {
     struct timespec now;
-    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) {
+    if (sulfur_monotonic_time(&now) != 0) {
         return 0U;
     }
     return (uint64_t)now.tv_sec * 1000000000U + (uint64_t)now.tv_nsec;
