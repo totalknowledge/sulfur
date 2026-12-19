@@ -60,7 +60,7 @@ See the [quick start](https://totalknowledge.github.io/sulfur/getting-started.ht
 
 ## Build from source
 
-Sulfur is under active development. Linux x86-64 is the current SDK platform. Both platforms use C23 and the pinned dependencies in [MODULE.bazel](MODULE.bazel).
+Sulfur is under active development. The release SDK archive targets Linux x86-64, and the source builds natively on Linux x86-64 and x64 Windows. Both platforms use C23 and the pinned dependencies in [MODULE.bazel](MODULE.bazel).
 
 ```bash
 bazel build --config=release //...

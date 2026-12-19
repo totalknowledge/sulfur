@@ -37,7 +37,11 @@
 <li><a href="#hybrid-rendering-example">Hybrid rendering example</a></li>
 <li><a href="#text-example">Text example</a></li>
 <li><a href="#technology">Technology</a></li>
-<li><a href="#building">Building</a></li>
+<li><a href="#building">Building</a><ul>
+<li><a href="#platform-dependencies">Platform dependencies</a></li>
+<li><a href="#building-on-windows">Building on Windows</a></li>
+</ul>
+</li>
 <li><a href="#linux-sdk-distribution">Linux SDK distribution</a></li>
 <li><a href="#testing">Testing</a></li>
 <li><a href="#examples">Examples</a><ul>
@@ -426,6 +430,15 @@ target platform.</p>
 <tr><td>Monocypher</td><td>Both platforms compile the same sources as C17.</td></tr>
 </tbody>
 </table>
+<h3 id="building-on-windows">Building on Windows</h3>
+<p>Install Git for Windows, LLVM with clang-cl, and Visual Studio Build Tools with
+the C++ workload and Windows SDK, then open a new terminal. Run
+<code>bazelisk build --config=release //...</code> to build every library and example, and
+<code>bazelisk run --config=release //examples/window:native</code> for the Win32 and
+Vulkan window demo. Pass <code>-- --smoke</code> to present one frame and close. The Windows
+language example runs Python and JavaScript in process. Isolated language workers,
+X3D script execution and PipeWire audio output require Linux. Windows audio
+(WASAPI) and a Windows SDK archive are tracked separately.</p>
 <h2 id="linux-sdk-distribution">Linux SDK distribution</h2>
 <div class="codehilite"><pre><span></span><code>./scripts/distribute
 ./scripts/distribute<span class="w"> </span>--monolithic
@@ -6620,7 +6633,7 @@ configuration edits with rendering.</p>
 </code></pre></div>
 
 <h3 id="planned-platform-support">Planned platform support</h3>
-<p>Linux uses libpipewire directly. Windows will use WASAPI and MMDevice.
+<p>Linux uses libpipewire directly. Sulfur builds natively on Windows, and its audio output will use WASAPI and MMDevice.
 Sulfur will not implement macOS, PulseAudio, JACK or direct ALSA backends.
 Each platform backend is a separate Bazel target that provides a backend
 descriptor and keeps its system dependencies to itself. The private
