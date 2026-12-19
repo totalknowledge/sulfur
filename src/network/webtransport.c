@@ -605,6 +605,19 @@ static int session_event(picoquic_cnx_t *connection, uint8_t *bytes, size_t leng
     return 0;
 }
 
+/* The diagnostic for a session whose establishment or graceful shutdown deadline has passed. A late poll
+   can process the QUIC idle close before it services that deadline, so the deadline is reported first. */
+static const char *expired_deadline(const sulfur_webtransport_session *session, uint64_t now)
+{
+    if (session->deadline == 0 || now < session->deadline) {
+        return NULL;
+    }
+    if (session->state == SULFUR_WEBTRANSPORT_CONNECTING) {
+        return "WebTransport establishment deadline expired";
+    }
+    return session->state == SULFUR_WEBTRANSPORT_CLOSING ? "WebTransport graceful shutdown deadline expired" : NULL;
+}
+
 static sulfur_webtransport_endpoint *connection_endpoint(picoquic_cnx_t *connection)
 {
     picohttp_server_parameters_t *config = picoquic_get_default_callback_context(picoquic_get_quic_ctx(connection));
@@ -629,7 +642,9 @@ static int connection_event(picoquic_cnx_t *connection, uint64_t stream_id, uint
         for (sulfur_webtransport_session *session = endpoint->sessions; session != NULL; session = session->next) {
             if (session->connection == connection) {
                 session->connection = NULL;
-                session_end(session, true, "QUIC connection ended before WebTransport session closure");
+                const char *expired = expired_deadline(session, picoquic_current_time());
+                session_end(session, true, expired != NULL ? expired :
+                    "QUIC connection ended before WebTransport session closure");
                 break;
             }
         }
@@ -992,9 +1007,7 @@ static void service_sessions(sulfur_webtransport_endpoint *endpoint, uint64_t no
         }
         if (session->deadline != 0 && now >= session->deadline && session->connection != NULL) {
             if (session->state == SULFUR_WEBTRANSPORT_CONNECTING || session->state == SULFUR_WEBTRANSPORT_CLOSING) {
-                const bool connecting = session->state == SULFUR_WEBTRANSPORT_CONNECTING;
-                session_end(session, true, connecting ? "WebTransport establishment deadline expired" :
-                    "WebTransport graceful shutdown deadline expired");
+                session_end(session, true, expired_deadline(session, now));
                 (void)picoquic_close(session->connection, 0);
             } else {
                 picoquic_delete_cnx(session->connection);
