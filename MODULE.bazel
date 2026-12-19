@@ -518,7 +518,7 @@ cc_library(
         "core/iwasm/interpreter/wasm_runtime.c",
     ] + select({
         "@platforms//os:windows": [
-            "core/iwasm/common/arch/invokeNative_em64.asm",
+            "core/iwasm/common/arch/invokeNative_mingw_x64.s",
             "core/shared/platform/common/memory/mremap.c",
             "core/shared/platform/windows/platform_init.c",
             "core/shared/platform/windows/win_clock.c",
