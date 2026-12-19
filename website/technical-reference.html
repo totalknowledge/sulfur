@@ -1922,6 +1922,16 @@ mode, Enter inserts a newline and CR and CRLF normalize to LF. In single-line
 mode, Enter emits <code>SULFUR_UI_ACTIVATED</code>. Tab navigates by default, and multiline
 fields can opt into tab insertion. Text and selection changes use
 <code>sulfur_ui_event_type</code>. See the editors in <code>bazel run //examples/ui:dropdowns</code>.</p>
+<p>Color parts of the text, for example for syntax highlighting, with
+<code>sulfur_ui_text_field_set_ranges</code>. Each <code>sulfur_ui_text_range</code> gives a byte offset,
+a byte length and a text color. A call replaces the field's ranges as a whole, and a
+count of 0 clears them. Where ranges overlap, the later one wins. Text outside every
+range keeps the style's text color. The ranges scroll and clip with the viewport, and
+the selection and caret draw over them. Edits shift and trim the ranges, so an
+application that tokenizes the text sets them again after <code>SULFUR_UI_TEXT_CHANGED</code>.
+Read them back with <code>sulfur_ui_text_field_range_count</code> and
+<code>sulfur_ui_text_field_get_range</code>. The Inputs and menus tab of
+<code>bazel run //examples/ui:showcase</code> recolors a line of its notes this way.</p>
 <h3 id="modal-variations">Modal variations</h3>
 <p>Use <code>sulfur_ui_modal_configure</code> on a new modal to set up a tooltip, dialog,
 floating card, popover or notification. The original positioning, sizing,

@@ -589,18 +589,21 @@ static sulfur_status button_render(sulfur_ui_control *control,
             status = sulfur_ui_skin_draw(button->control.context, focus,
                 bounds, target, scale,
                 (sulfur_graphics_color){1.0f, 1.0f, 1.0f, 1.0f});
-        } else if (connected) {
-            double inset = fmin(values.focus_width + 1.0, fmin(bounds.width, bounds.height) * 0.5);
-            status = sulfur_graphics_stroke_rect(target, (float)(bounds.x + inset), (float)(bounds.y + inset),
-                (float)(bounds.width - 2.0 * inset), (float)(bounds.height - 2.0 * inset),
-                (float)fmin(values.focus_width, inset), values.focus);
         } else {
-            status = sulfur_graphics_stroke_rect(target,
-                (float)(bounds.x - values.focus_width),
-                (float)(bounds.y - values.focus_width),
-                (float)(bounds.width + 2.0 * values.focus_width),
-                (float)(bounds.height + 2.0 * values.focus_width),
-                (float)values.focus_width, values.focus);
+            /* The ring sits inside the button so neighbours and clipping panes
+               never cover it, and follows the button's corners. */
+            unsigned rounded = SULFUR_UI_CORNERS_ALL;
+            if (before) {
+                rounded &= row ? ~(unsigned)(SULFUR_UI_CORNER_TOP_LEFT | SULFUR_UI_CORNER_BOTTOM_LEFT)
+                               : ~(unsigned)(SULFUR_UI_CORNER_TOP_LEFT | SULFUR_UI_CORNER_TOP_RIGHT);
+            }
+            if (after) {
+                rounded &= row ? ~(unsigned)(SULFUR_UI_CORNER_TOP_RIGHT | SULFUR_UI_CORNER_BOTTOM_RIGHT)
+                               : ~(unsigned)(SULFUR_UI_CORNER_BOTTOM_LEFT | SULFUR_UI_CORNER_BOTTOM_RIGHT);
+            }
+            double radius = fmin(values.radius, fmin(bounds.width, bounds.height) * 0.5);
+            status = sulfur_ui_draw_focus_ring(target, bounds, radius, values.focus_width,
+                rounded, values.focus);
         }
     }
     return status;

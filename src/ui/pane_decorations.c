@@ -316,8 +316,8 @@ static sulfur_status draw_focus(sulfur_ui_binary *binary, const sulfur_ui_visual
             visual, bounds, target, scale, values->opacity, &drawn);
         if (status == SULFUR_STATUS_SUCCESS && !drawn && values->focus_width > 0.0 &&
             bounds.width > 2.0 && bounds.height > 2.0) {
-            status = sulfur_graphics_stroke_rect(target, (float)bounds.x + 1.0f, (float)bounds.y + 1.0f,
-                (float)bounds.width - 2.0f, (float)bounds.height - 2.0f, (float)values->focus_width, values->focus);
+            status = sulfur_ui_draw_focus_ring(target, bounds, values->radius,
+                values->focus_width, SULFUR_UI_CORNERS_ALL, values->focus);
         }
     }
     return status;

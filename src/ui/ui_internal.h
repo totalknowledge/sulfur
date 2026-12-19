@@ -309,6 +309,8 @@ struct sulfur_ui_text_field {
     sulfur_ui_activation_source source;
     uint64_t timestamp;
     sulfur_ui_text_history *undo, *redo;
+    sulfur_ui_text_range *ranges;
+    size_t range_count;
 };
 
 struct sulfur_ui_modal {
@@ -477,6 +479,17 @@ sulfur_status sulfur_ui_indicator_draw_label(sulfur_ui_control *control, sulfur_
     sulfur_ui_rect label, const sulfur_ui_style_values *values, sulfur_graphics_target *target, double scale);
 sulfur_status sulfur_ui_indicator_draw_surface(sulfur_ui_rect bounds, double radius, double border_width,
     const sulfur_ui_style_values *values, sulfur_graphics_target *target);
+enum {
+    SULFUR_UI_CORNER_TOP_LEFT = 1U,
+    SULFUR_UI_CORNER_TOP_RIGHT = 2U,
+    SULFUR_UI_CORNER_BOTTOM_RIGHT = 4U,
+    SULFUR_UI_CORNER_BOTTOM_LEFT = 8U,
+    SULFUR_UI_CORNERS_ALL = 15U,
+};
+/* Fills a ring of the given width just inside bounds, rounded with radius on the
+   corners named in rounded and square on the rest. */
+sulfur_status sulfur_ui_draw_focus_ring(sulfur_graphics_target *target, sulfur_ui_rect bounds,
+    double radius, double width, unsigned rounded, sulfur_graphics_color color);
 sulfur_status sulfur_ui_binary_init(sulfur_ui_context *context, sulfur_ui_binary *binary,
     const sulfur_ui_control_ops *ops, sulfur_ui_role role, sulfur_ui_indicator indicator,
     unsigned artwork_layers);

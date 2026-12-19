@@ -178,6 +178,13 @@ typedef struct sulfur_ui_text_field_config {
     void *validate_user;
 } sulfur_ui_text_field_config;
 
+/* A colored range of a text field's text: length bytes starting at byte offset. */
+typedef struct sulfur_ui_text_range {
+    size_t offset;
+    size_t length;
+    sulfur_graphics_color color;
+} sulfur_ui_text_range;
+
 sulfur_status sulfur_ui_text_field_create(sulfur_ui_context *context, sulfur_ui_text_field **field);
 void sulfur_ui_text_field_destroy(sulfur_ui_text_field *field);
 sulfur_ui_control *sulfur_ui_text_field_control(sulfur_ui_text_field *field);
@@ -187,6 +194,14 @@ const char *sulfur_ui_text_field_text(const sulfur_ui_text_field *field);
 sulfur_status sulfur_ui_text_field_set_selection(sulfur_ui_text_field *field, size_t anchor, size_t caret);
 sulfur_status sulfur_ui_text_field_get_selection(const sulfur_ui_text_field *field, size_t *anchor, size_t *caret);
 const sulfur_pane *sulfur_ui_text_field_viewport(const sulfur_ui_text_field *field);
+/* Replaces the field's colored ranges as a whole; count 0 clears them. Where ranges overlap, the later
+ * one wins. Text outside every range keeps the style's text color. Edits shift and trim the ranges, and
+ * an application that tokenizes the text sets them again after SULFUR_UI_TEXT_CHANGED. */
+sulfur_status sulfur_ui_text_field_set_ranges(sulfur_ui_text_field *field,
+    const sulfur_ui_text_range *ranges, size_t count);
+size_t sulfur_ui_text_field_range_count(const sulfur_ui_text_field *field);
+sulfur_status sulfur_ui_text_field_get_range(const sulfur_ui_text_field *field, size_t index,
+    sulfur_ui_text_range *range);
 
 sulfur_status sulfur_ui_label_create(sulfur_ui_context *context, sulfur_ui_control **label);
 void sulfur_ui_label_destroy(sulfur_ui_control *label);

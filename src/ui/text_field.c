@@ -363,6 +363,7 @@ void sulfur_ui_text_field_release(sulfur_ui_text_field *field)
     clear_history(field->undo);
     clear_history(field->redo);
     free(field->undo);
+    free(field->ranges);
     free(field->placeholder);
     free(field->stops);
     free(field->lines);
@@ -713,6 +714,10 @@ static sulfur_status arrange_viewport(sulfur_ui_text_field *field, sulfur_ui_rec
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
+    if (saved_width != bounds.width || saved_height != bounds.height) {
+        /* A scroll position revealed at the old size can hide the caret at the new one. */
+        field->reveal = true;
+    }
     double scroll_x = pane->scroll.x, scroll_y = pane->scroll.y;
     double width = field->extent_width + 2.0;
     double height = field->line_height * field->line_count;
@@ -777,7 +782,7 @@ static sulfur_ui_rect caret_rect(sulfur_ui_text_field *field, sulfur_ui_rect bou
         return (sulfur_ui_rect){fmin(x, bounds.x + fmax(0.0, bounds.width - 2.0)), y, 1, field->line_height};
     }
     double sx = pane->scroll.x, sy = pane->scroll.y;
-    if (reveal) {
+    if (reveal && bounds.width > 0.0 && bounds.height > 0.0) {
         sx = fmin(sx, x - bounds.x);
         sx = fmax(sx, x - bounds.x + 2.0 - bounds.width);
         sy = fmin(sy, y - bounds.y);
@@ -798,8 +803,10 @@ static void update_session(sulfur_ui_text_field *field)
         if (status != SULFUR_STATUS_SUCCESS) {
             control->context->last_error = status;
         } else {
-            bounds = caret_rect(field, view_bounds(field, content), field->reveal);
-            field->reveal = false;
+            sulfur_ui_rect view = view_bounds(field, content);
+            bounds = caret_rect(field, view, field->reveal);
+            /* Before the first layout there is no viewport to reveal the caret in; keep the request. */
+            field->reveal = field->reveal && (view.width <= 0.0 || view.height <= 0.0);
         }
     }
     if (field->session != 0U) {
@@ -920,6 +927,30 @@ static sulfur_status committed(sulfur_ui_text_field *field, sulfur_ui_text_snaps
     return status == SULFUR_STATUS_SUCCESS ? change : status;
 }
 
+/* Keeps colored ranges on the text they covered after begin..end is replaced by inserted bytes. */
+static void shift_ranges(sulfur_ui_text_field *field, size_t begin, size_t end, size_t inserted)
+{
+    size_t kept = 0U;
+    for (size_t i = 0U; i < field->range_count; ++i) {
+        sulfur_ui_text_range range = field->ranges[i];
+        size_t first = range.offset, last = range.offset + range.length;
+        if (last > begin) {
+            if (first >= end) {
+                first = first - (end - begin) + inserted;
+                last = last - (end - begin) + inserted;
+            } else {
+                size_t start = first < begin ? first : begin + inserted;
+                last = last >= end ? last - (end - begin) + inserted : first < begin ? begin : begin + inserted;
+                first = start;
+            }
+        }
+        if (last > first) {
+            field->ranges[kept++] = (sulfur_ui_text_range){first, last - first, range.color};
+        }
+    }
+    field->range_count = kept;
+}
+
 static sulfur_status replace_range(sulfur_ui_text_field *field, size_t begin, size_t end, const char *insert)
 {
     if (field->config.read_only || (begin == end && (insert == NULL || *insert == '\0'))) {
@@ -961,6 +992,7 @@ static sulfur_status replace_range(sulfur_ui_text_field *field, size_t begin, si
     sulfur_ui_text_snapshot previous = snapshot(field);
     push_history(field->undo, previous);
     clear_history(field->redo);
+    shift_ranges(field, begin, end, caret - begin);
     size_t floor = grapheme_floor(text, caret);
     if (floor < caret) {
         caret = next_boundary(text, floor);
@@ -1217,6 +1249,53 @@ static sulfur_status draw_span(const sulfur_ui_text_field *field, sulfur_graphic
     return status;
 }
 
+static bool range_color(const sulfur_ui_text_field *field, size_t offset, sulfur_graphics_color *color)
+{
+    for (size_t i = field->range_count; i > 0U; --i) {
+        const sulfur_ui_text_range *range = &field->ranges[i - 1U];
+        if (offset >= range->offset && offset - range->offset < range->length) {
+            *color = range->color;
+            return true;
+        }
+    }
+    return false;
+}
+
+static size_t next_range_edge(const sulfur_ui_text_field *field, size_t offset, size_t limit)
+{
+    for (size_t i = 0U; i < field->range_count; ++i) {
+        size_t edges[2] = {field->ranges[i].offset, field->ranges[i].offset + field->ranges[i].length};
+        for (size_t j = 0U; j < 2U; ++j) {
+            if (edges[j] > offset && edges[j] < limit) limit = edges[j];
+        }
+    }
+    return limit;
+}
+
+/* Draws stops first..last of one line, origin_x being where stop 0 would sit, splitting at range edges. */
+static sulfur_status draw_colored(const sulfur_ui_text_field *field, sulfur_graphics_target *target,
+    size_t first, size_t last, double origin_x, double baseline, sulfur_graphics_color color, float opacity,
+    const sulfur_graphics_text_shadow *shadow)
+{
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    while (status == SULFUR_STATUS_SUCCESS && first < last) {
+        size_t offset = field->stops[first].offset;
+        size_t next = last;
+        if (field->range_count != 0U) {
+            size_t edge = next_range_edge(field, offset, field->stops[last].offset);
+            next = find_stop(field, edge);
+            if (field->stops[next].offset < edge && next < last) ++next;
+            if (next <= first) next = first + 1U;
+        }
+        sulfur_graphics_color span = color;
+        if (range_color(field, offset, &span)) span.alpha *= opacity;
+        status = draw_span(field, target, field->text + offset, field->stops[next].offset - offset,
+            origin_x + field->stops[first].x, baseline, span, shadow);
+        first = next;
+    }
+    return status;
+}
+
 sulfur_status sulfur_ui_text_field_draw(sulfur_ui_text_field *field, sulfur_graphics_target *target,
     sulfur_ui_rect bounds, const sulfur_ui_style_values *values)
 {
@@ -1238,7 +1317,7 @@ sulfur_status sulfur_ui_text_field_draw(sulfur_ui_text_field *field, sulfur_grap
     }
     status = sulfur_graphics_set_clip_mapped(target, (float)left, (float)top, (float)(right - left), (float)(bottom - top));
     sulfur_ui_rect caret = caret_rect(field, bounds, field->reveal);
-    field->reveal = false;
+    field->reveal = field->reveal && (bounds.width <= 0.0 || bounds.height <= 0.0);
     size_t cursor = find_stop(field, field->caret), anchor = find_stop(field, field->anchor);
     size_t first_selected = cursor < anchor ? cursor : anchor;
     size_t last_selected = cursor > anchor ? cursor : anchor;
@@ -1281,9 +1360,8 @@ sulfur_status sulfur_ui_text_field_draw(sulfur_ui_text_field *field, sulfur_grap
             if (visible_last < range.last) {
                 ++visible_last;
             }
-            size_t offset = field->stops[visible_first].offset;
-            status = draw_span(field, target, field->text + offset, field->stops[visible_last].offset - offset,
-                x + span_width(field, range.first, visible_first), line_y + field->baseline, color, &shadow);
+            status = draw_colored(field, target, visible_first, visible_last,
+                x - field->stops[range.first].x, line_y + field->baseline, color, (float)values->opacity, &shadow);
         } else if (field->text[0] == '\0' && field->placeholder != NULL && field->preedit == NULL) {
             double width = 0;
             size_t length = strlen(field->placeholder);
@@ -1490,8 +1568,8 @@ static sulfur_status text_field_render(sulfur_ui_control *control, sulfur_graphi
         status = sulfur_ui_artwork_draw(control->binary, SULFUR_UI_ARTWORK_FOCUS,
             &visual, bounds, target, scale, values.opacity, &drawn);
         if (status == SULFUR_STATUS_SUCCESS && !drawn && values.focus_width > 0 && bounds.width > 2 && bounds.height > 2) {
-            status = sulfur_graphics_stroke_rect(target, (float)bounds.x + 1, (float)bounds.y + 1,
-                (float)bounds.width - 2, (float)bounds.height - 2, (float)values.focus_width, values.focus);
+            status = sulfur_ui_draw_focus_ring(target, bounds, values.radius,
+                values.focus_width, SULFUR_UI_CORNERS_ALL, values.focus);
         }
     }
     return status;
@@ -1506,6 +1584,46 @@ static void destroy_text_field(sulfur_ui_control *control)
 static sulfur_status text_field_set_content(sulfur_ui_control *control, const char *text)
 {
     return sulfur_ui_text_field_set_text(get_field(control), text);
+}
+
+sulfur_status sulfur_ui_text_field_set_ranges(sulfur_ui_text_field *field,
+    const sulfur_ui_text_range *ranges, size_t count)
+{
+    if (field == NULL || (ranges == NULL && count != 0U) || count > SIZE_MAX / sizeof *ranges) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    for (size_t i = 0U; i < count; ++i) {
+        sulfur_graphics_color c = ranges[i].color;
+        if (ranges[i].length > SIZE_MAX - ranges[i].offset ||
+            !(c.red >= 0.0f && c.red <= 1.0f) || !(c.green >= 0.0f && c.green <= 1.0f) ||
+            !(c.blue >= 0.0f && c.blue <= 1.0f) || !(c.alpha >= 0.0f && c.alpha <= 1.0f)) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+    }
+    sulfur_ui_text_range *copy = NULL;
+    if (count != 0U) {
+        copy = malloc(count * sizeof *copy);
+        if (copy == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+        memcpy(copy, ranges, count * sizeof *copy);
+    }
+    free(field->ranges);
+    field->ranges = copy;
+    field->range_count = count;
+    sulfur_ui_control_redraw(field->control);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+size_t sulfur_ui_text_field_range_count(const sulfur_ui_text_field *field)
+{
+    return field == NULL ? 0U : field->range_count;
+}
+
+sulfur_status sulfur_ui_text_field_get_range(const sulfur_ui_text_field *field, size_t index,
+    sulfur_ui_text_range *range)
+{
+    if (field == NULL || range == NULL || index >= field->range_count) return SULFUR_STATUS_INVALID_ARGUMENT;
+    *range = field->ranges[index];
+    return SULFUR_STATUS_SUCCESS;
 }
 
 static const sulfur_ui_control_ops text_field_ops = {
