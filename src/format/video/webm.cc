@@ -13,7 +13,18 @@
 #include <memory>
 #include <new>
 #include <sys/stat.h>
+#ifdef _WIN32
+#include <io.h>
+#define fseeko _fseeki64
+#define ftello _ftelli64
+#define O_CLOEXEC (_O_NOINHERIT | _O_BINARY)
+#define O_NONBLOCK 0
+#define S_ISREG(mode) (((mode) & _S_IFMT) == _S_IFREG)
+#define stat _stat64
+#define fstat _fstat64
+#else
 #include <unistd.h>
+#endif
 #include <vector>
 
 namespace {
@@ -87,7 +98,7 @@ struct output final : mkvmuxer::IMkvWriter {
 
     mkvmuxer::int64 Position() const override
     {
-        const off_t position = failure ? -1 : ftello(file);
+        const int64_t position = failure ? -1 : ftello(file);
         failure = position < 0;
         return position;
     }

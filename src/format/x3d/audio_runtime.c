@@ -1419,7 +1419,7 @@ static sulfur_status step_audio_input(sulfur_x3d_runtime *runtime,struct x3d_run
         if (voice->decoder != NULL) {
             const uint32_t rate = voice->decoded_format.sample_rate;
             const long double duration = (long double)clip->duration * rate;
-            const uint64_t length = duration > 0 && duration < UINT64_MAX ? (uint64_t)duration : 0;
+            const uint64_t length = duration > 0 && duration < 0x1p64L ? (uint64_t)duration : 0;
             const uint64_t offset = resume ? resumed_clip_frame(clip,playback,rate,length,state.elapsed) : 0;
             status = restart_streamed_voice(voice,offset);
         } else if (resume && clip->resource != NULL) {

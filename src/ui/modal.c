@@ -3,7 +3,7 @@
 #include "ui/ui_internal.h"
 
 #include <float.h>
-#include <linux/input-event-codes.h>
+#include "input/input_codes.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>

@@ -1146,7 +1146,7 @@ const char *x3d_internal_extrusion_diagnostic(const sulfur_extrusion_result *res
         used += (size_t)snprintf(reason + used, size - used, ", cross-section corner %u", result->profile_corner + 1U);
     if (result->polygon_failure != SULFUR_POLYGON_VALID && used < size)
         snprintf(reason + used, size - used, " (%s)", sulfur_polygon_failure_string(result->polygon_failure));
-    return result->failure < sizeof(fields) / sizeof(*fields) ? fields[result->failure] : NULL;
+    return (size_t)result->failure < sizeof(fields) / sizeof(*fields) ? fields[result->failure] : NULL;
 }
 
 const char *x3d_internal_extrusion_split_message(unsigned mask)

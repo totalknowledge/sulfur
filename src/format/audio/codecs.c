@@ -1,9 +1,12 @@
+#include "platform/platform_internal.h"
+#ifndef _WIN32
+#include <pthread.h>
+#endif
 #include <sulfur/format/audio.h>
 #include <sulfur/format/asset.h>
 #include "../asset_io_internal.h"
 #include "codec_internal.h"
 
-#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 

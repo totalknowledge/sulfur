@@ -9,7 +9,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 
 #define CHECK(operation) do { \
     const sulfur_status status = (operation); \
@@ -369,14 +368,14 @@ int main(int argc, char **argv)
     const char *temp = getenv("TEST_TMPDIR");
     assert(temp);
     char path[4096];
-    const int length = snprintf(path, sizeof(path), "%s/sulfur-recording-XXXXXX", temp);
+    const int length = snprintf(path, sizeof(path), "%s/sulfur-recording.webm", temp);
     assert(length > 0 && (size_t)length < sizeof(path));
-    int file = mkstemp(path);
-    assert(file >= 0 && !close(file));
+    FILE *temporary = fopen(path, "wbx");
+    assert(temporary && !fclose(temporary));
     record(path, 1);
     record(path, 2);
     record(path, 6);
     record_sources(path);
-    assert(!unlink(path));
+    assert(!remove(path));
     return EXIT_SUCCESS;
 }

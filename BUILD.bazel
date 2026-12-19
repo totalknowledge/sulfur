@@ -1,17 +1,48 @@
+load("//tools/dependencies/vulkan:sdk.bzl", "spirv_compile", "spirv_embed")
 load("//:src/distribution/archives.bzl", "sdk_libraries")
-load("//tests/integration/format:hygiene.bzl", "repository_hygiene_test")
+load("@rules_python//python:defs.bzl", "py_test")
 load("@sulfur_release//:release.bzl", "SULFUR_RELEASE_MAJOR")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
 
-exports_files(["MODULE.bazel"])
+platform(
+    name = "windows_clang_cl",
+    constraint_values = [
+        "@platforms//cpu:x86_64",
+        "@platforms//os:windows",
+        "@rules_cc//cc/private/toolchain:clang-cl",
+    ],
+)
+
+_LINUX = ["@platforms//os:linux"]
+
+_MATH_LINKOPTS = select({
+    "@platforms//os:windows": [],
+    "//conditions:default": ["-lm"],
+})
+
+_PTHREAD_LINKOPTS = select({
+    "@platforms//os:windows": [],
+    "//conditions:default": ["-lpthread"],
+})
+
+cc_library(
+    name = "sulfur_platform",
+    hdrs = ["src/platform/platform_internal.h"],
+    includes = ["src"],
+    linkopts = _PTHREAD_LINKOPTS,
+    visibility = [
+        "//examples:__subpackages__",
+        "//tests/integration/math:__pkg__",
+    ],
+)
 
 cc_library(
     name = "sulfur_execution_policy",
     srcs = ["src/sandbox/policy.c"],
     hdrs = ["include/sulfur/execution_policy.h"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
     deps = [":sulfur_status"],
     visibility = ["//visibility:public"],
@@ -21,7 +52,7 @@ cc_library(
     name = "sulfur_sandbox",
     srcs = ["src/sandbox/budget_linux.c", "src/sandbox/sandbox_linux.c", "src/sandbox/transport_linux.c", "src/sandbox/worker_linux.c"],
     hdrs = ["include/sulfur/sandbox.h", "src/sandbox/budget.h", "src/sandbox/transport.h"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
     linkopts = ["-lseccomp", "-pthread"],
     deps = [":sulfur_event", ":sulfur_execution_policy"],
@@ -40,9 +71,9 @@ cc_library(
         "src/embed/embed_internal.h",
         "src/embed/adapter_internal.h",
     ],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
-    linkopts = ["-ldl", "-lpthread"],
+    linkopts = select({"@platforms//os:windows": [], "//conditions:default": ["-ldl", "-lpthread"]}),
     local_defines = ["SULFUR_EMBED_SDK_ABI=%s" % SULFUR_RELEASE_MAJOR],
     deps = [":sulfur_execution_policy", ":sulfur_format_asset", ":sulfur_status"],
     visibility = ["//visibility:public"],
@@ -50,12 +81,15 @@ cc_library(
 
 cc_library(
     name = "sulfur_embed_sandbox",
-    srcs = ["src/embed/sandbox_value.c", "src/embed/sandbox_broker.c", "src/embed/sandbox_execution.c"],
-    hdrs = ["include/sulfur/embed/sandbox.h"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    srcs = ["src/embed/sandbox_value.c", "src/embed/sandbox_broker.c"] + select({
+        "@platforms//os:windows": [],
+        "//conditions:default": ["src/embed/sandbox_execution.c"],
+    }),
+    hdrs = ["include/sulfur/embed/sandbox.h"] + select({"@platforms//os:windows": ["include/sulfur/sandbox.h"], "//conditions:default": []}),
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
-    deps = [":sulfur_embed", ":sulfur_math_core", ":sulfur_sandbox"],
-    target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
+    deps = [":sulfur_embed", ":sulfur_math_core"] + select({"@platforms//os:windows": [":sulfur_event"], "//conditions:default": [":sulfur_sandbox"]}),
+    linkopts = select({"@platforms//os:windows": ["bcrypt.lib"], "//conditions:default": []}),
     visibility = ["//visibility:public"],
 )
 
@@ -64,7 +98,7 @@ cc_library(
     alwayslink = True,
     srcs = ["src/embed/java.c", ":java_bridge_header"],
     hdrs = ["include/sulfur/embed/java.h"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
     deps = [":sulfur_embed", "@temurin_embed//:jni"],
     target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
@@ -91,7 +125,7 @@ cc_library(
     alwayslink = True,
     srcs = ["src/embed/webassembly.c"],
     hdrs = ["include/sulfur/embed/webassembly.h"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
     deps = [":sulfur_embed", "@wamr//:wamr"],
     target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
@@ -103,7 +137,7 @@ cc_library(
     alwayslink = True,
     srcs = ["src/embed/javascript/javascript.c"],
     hdrs = ["include/sulfur/embed/javascript.h"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
     deps = [":sulfur_embed", "@quickjs//:quickjs"],
     visibility = ["//visibility:public"],
@@ -119,14 +153,14 @@ cc_library(
     alwayslink = True,
     srcs = ["src/embed/python/python.c"],
     hdrs = ["include/sulfur/embed/python.h"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"] + select({"@platforms//os:windows": ["-Wno-language-extension-token"], "//conditions:default": []}),
     includes = ["include"],
-    linkopts = ["-ldl"],
+    linkopts = select({"@platforms//os:windows": [], "//conditions:default": ["-ldl"]}),
     deps = [":sulfur_embed"] + select({
+        "@platforms//os:windows": ["@windows_cpython//:python"],
         ":sulfur_python_free_threaded": ["@cpython_embed_free_threaded//:python"],
         "//conditions:default": ["@cpython_embed//:python"],
     }),
-    target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
     visibility = ["//visibility:public"],
 )
 
@@ -134,7 +168,7 @@ cc_library(
     name = "sulfur_embed_runtime",
     srcs = ["src/embed/runtime.c"],
     hdrs = ["include/sulfur/embed/runtime.h"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
     deps = [":sulfur_embed", ":sulfur_runtime"],
     visibility = ["//visibility:public"],
@@ -143,7 +177,7 @@ cc_library(
 cc_binary(
     name = "sulfur_embed_javascript_worker",
     srcs = ["src/embed/sandbox_worker.c"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     deps = [":sulfur_embed_javascript", ":sulfur_embed_sandbox"],
     target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
     visibility = ["//visibility:public"],
@@ -152,7 +186,7 @@ cc_binary(
 cc_binary(
     name = "sulfur_embed_python_worker",
     srcs = ["src/embed/sandbox_worker.c"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     local_defines = ["SULFUR_SANDBOX_PYTHON"],
     deps = [":sulfur_embed_python", ":sulfur_embed_sandbox"],
     target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
@@ -162,7 +196,7 @@ cc_binary(
 cc_binary(
     name = "sulfur_embed_webassembly_worker",
     srcs = ["src/embed/sandbox_worker.c"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     local_defines = ["SULFUR_SANDBOX_WEBASSEMBLY"],
     deps = [":sulfur_embed_webassembly", ":sulfur_embed_sandbox"],
     target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
@@ -172,7 +206,7 @@ cc_binary(
 cc_binary(
     name = "sulfur_embed_java_worker",
     srcs = ["src/embed/sandbox_worker.c"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     local_defines = ["SULFUR_SANDBOX_JAVA"],
     deps = [":sulfur_embed_java", ":sulfur_embed_sandbox"],
     target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
@@ -181,12 +215,15 @@ cc_binary(
 
 cc_library(
     name = "sulfur_event",
-    srcs = ["src/event/event.c", "src/event/loop_linux.c"],
+    srcs = ["src/event/event.c", "src/event/loop.c"],
     hdrs = ["include/sulfur/event.h", "include/sulfur/device.h", "src/event/event_internal.h"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include", "src"],
-    linkopts = ["-lpthread"],
-    deps = [":sulfur_status"],
+    linkopts = select({
+        "@platforms//os:windows": ["user32.lib"],
+        "//conditions:default": ["-lpthread"],
+    }),
+    deps = [":sulfur_platform", ":sulfur_status"],
     visibility = ["//visibility:public"],
 )
 
@@ -194,19 +231,19 @@ cc_library(
     name = "sulfur_runtime",
     srcs = ["src/runtime/runtime.c"],
     hdrs = ["include/sulfur/runtime.h"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
-    deps = [":sulfur_event"],
+    deps = [":sulfur_platform", ":sulfur_event"],
     visibility = ["//visibility:public"],
 )
 
 cc_library(
     name = "sulfur_input",
     srcs = ["src/input/input.c"],
-    hdrs = ["include/sulfur/input.h", "include/sulfur/clipboard.h"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    includes = ["include"],
-    deps = [":sulfur_event"],
+    hdrs = ["src/input/input_codes.h", "include/sulfur/input.h", "include/sulfur/clipboard.h"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
+    includes = ["include", "src"],
+    deps = [":sulfur_platform", ":sulfur_event"],
     visibility = ["//visibility:public"],
 )
 
@@ -274,9 +311,9 @@ cc_library(
         "include/sulfur/audio/reverb.h",
         "src/audio/audio_internal.h",
     ],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
-    linkopts = ["-lm"] + select({
+    linkopts = _MATH_LINKOPTS + select({
         "@platforms//os:linux": ["-ldl"],
         "//conditions:default": [],
     }),
@@ -293,7 +330,7 @@ cc_library(
     name = "sulfur_audio_pipewire",
     srcs = ["src/audio/pipewire.c"],
     hdrs = ["include/sulfur/audio/pipewire.h"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
     alwayslink = True,
     deps = [":sulfur_audio"],
@@ -306,7 +343,7 @@ cc_library(
     name = "sulfur_format_audio_codec",
     srcs = ["src/format/audio/codec.c"],
     hdrs = ["include/sulfur/format/audio/codec.h", "src/format/audio/codec_internal.h"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
     deps = [":sulfur_audio", ":sulfur_status"],
     visibility = ["//visibility:public"],
@@ -316,7 +353,7 @@ cc_library(
     name = "sulfur_format_audio_wav",
     srcs = ["src/format/audio/wav.c"],
     hdrs = ["include/sulfur/format/audio/wav.h"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
     deps = [":sulfur_format_audio_codec"],
     visibility = ["//visibility:public"],
@@ -326,7 +363,7 @@ cc_library(
     name = "sulfur_format_audio_midi",
     srcs = ["src/format/audio/midi.c"],
     hdrs = ["include/sulfur/format/audio/midi.h"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
     deps = [":sulfur_format_audio_codec"],
     visibility = ["//visibility:public"],
@@ -336,7 +373,7 @@ cc_library(
     name = "sulfur_format_audio_vorbis",
     srcs = ["src/format/audio/vorbis.c"],
     hdrs = ["include/sulfur/format/audio/vorbis.h"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
     deps = [":sulfur_format_audio_codec"],
     implementation_deps = ["@ogg", "@vorbis"],
@@ -347,7 +384,7 @@ cc_library(
     name = "sulfur_format_audio_opus",
     srcs = ["src/format/audio/opus.c"],
     hdrs = ["include/sulfur/format/audio/opus.h"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"] + select({"@platforms//os:windows": ["-Wno-language-extension-token"], "//conditions:default": []}),
     includes = ["include"],
     deps = [":sulfur_format_audio_codec"],
     implementation_deps = ["@opus", "@opusenc", "@opusfile"],
@@ -358,7 +395,7 @@ cc_library(
     name = "sulfur_format_audio_flac",
     srcs = ["src/format/audio/flac.c"],
     hdrs = ["include/sulfur/format/audio/flac.h"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
     deps = [":sulfur_format_audio_codec"],
     implementation_deps = ["@flac"],
@@ -369,7 +406,7 @@ cc_library(
     name = "sulfur_format_audio_mp3",
     srcs = ["src/format/audio/mp3.c"],
     hdrs = ["include/sulfur/format/audio/mp3.h"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
     deps = [":sulfur_format_audio_codec"],
     implementation_deps = ["@minimp3"],
@@ -380,7 +417,7 @@ cc_library(
     name = "sulfur_format_audio_mp4",
     srcs = ["src/format/audio/mp4.c"],
     hdrs = ["src/format/audio/mp4_internal.h"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
     deps = [":sulfur_status"],
 )
@@ -389,7 +426,7 @@ cc_library(
     name = "sulfur_format_audio_aac_core",
     srcs = ["src/format/audio/aac_decoder.c"],
     hdrs = ["src/format/audio/aac_internal.h"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
     deps = [":sulfur_audio"],
     implementation_deps = [":sulfur_math_core", "@vo_aacenc"],
@@ -399,7 +436,7 @@ cc_library(
     name = "sulfur_format_audio_aac",
     srcs = ["src/format/audio/aac.c"],
     hdrs = ["include/sulfur/format/audio/aac.h"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"] + select({"@platforms//os:windows": ["-Wno-language-extension-token"], "//conditions:default": []}),
     includes = ["include"],
     deps = [":sulfur_format_audio_codec"],
     implementation_deps = [
@@ -422,7 +459,7 @@ cc_library(
         "src/format/audio/iamf_render.c",
     ],
     hdrs = ["include/sulfur/format/audio/iamf.h"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"] + select({"@platforms//os:windows": ["-Wno-language-extension-token"], "//conditions:default": []}),
     includes = ["include"],
     deps = [":sulfur_audio", ":sulfur_format_audio_codec"],
     implementation_deps = [
@@ -440,9 +477,9 @@ cc_library(
     name = "sulfur_format_audio",
     srcs = ["src/format/asset_io_internal.h", "src/format/audio/codecs.c"],
     hdrs = ["include/sulfur/format/audio.h"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
-    linkopts = ["-pthread"],
+    linkopts = _PTHREAD_LINKOPTS,
     deps = [
         ":sulfur_format_asset",
         ":sulfur_format_audio_aac",
@@ -463,26 +500,20 @@ cc_library(
     srcs = ["src/format/image/image.c"],
     hdrs = ["include/sulfur/format/image.h"],
     textual_hdrs = ["src/format/image/image_internal.h"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include", "src"],
-    linkopts = ["-lm"],
+    linkopts = _MATH_LINKOPTS,
     deps = [":sulfur_status"],
     visibility = ["//visibility:public"],
 )
 
-genrule(
-    name = "image_decoders_source",
-    outs = ["image_decoders.c"],
-    cmd = "printf '%s\n' '#define SULFUR_IMAGE_DECODERS' '#include \"src/format/image/image.c\"' > $@",
-)
-
 cc_library(
     name = "sulfur_format_image",
-    srcs = [":image_decoders_source", "src/format/image/jpeg.c"],
-    textual_hdrs = ["src/format/image/image.c"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    srcs = ["src/format/image/image.c", "src/format/image/jpeg.c"],
+    local_defines = ["SULFUR_IMAGE_DECODERS"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include", "src"],
-    linkopts = ["-lm"],
+    linkopts = _MATH_LINKOPTS,
     visibility = ["//visibility:public"],
     deps = [":sulfur_format_asset", ":sulfur_image", "@sulfur_lcms//:lcms", "@sulfur_libwebp//:webp", "@sulfur_zstd//:decompress"],
 )
@@ -492,7 +523,7 @@ cc_library(
     srcs = ["src/status.c"],
     hdrs = ["include/sulfur/status.h"],
     includes = ["include"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     linkstatic = True,
     visibility = ["//tests/integration/math:__pkg__"],
 )
@@ -513,9 +544,9 @@ cc_library(
         "src/math/spherical_harmonics/spherical_harmonics.c",
     ],
     hdrs = ["include/sulfur/math.h", "src/math/native_internal.h"] + glob(["include/sulfur/math/*.h"]),
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
-    linkopts = ["-lm"],
+    linkopts = _MATH_LINKOPTS,
     linkstatic = True,
     deps = [":sulfur_status"],
     implementation_deps = ["@sulfur_monocypher//:ed25519"],
@@ -542,7 +573,7 @@ cc_library(
         "src/math/geometry/intersection_internal.h",
         "src/math/geometry/mesh_internal.h",
     ],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
     linkstatic = True,
     deps = [":sulfur_math_core"],
@@ -566,7 +597,7 @@ cc_library(
     srcs = ["src/appearance.c"],
     hdrs = ["include/sulfur/appearance.h"],
     includes = ["include"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     deps = [":sulfur_math_core"],
     linkstatic = True,
     visibility = ["//visibility:public"],
@@ -588,7 +619,7 @@ cc_library(
     ],
     hdrs = ["include/sulfur/mesh.h", "src/mesh/mesh_internal.h"],
     includes = ["include"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     deps = [":sulfur_appearance", ":sulfur_math_native"],
     linkstatic = True,
     visibility = ["//visibility:public"],
@@ -615,7 +646,7 @@ cc_library(
         "src/math/physics/shape_collision.c",
     ],
     includes = ["include"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     deps = [":sulfur", ":sulfur_physics_headers", ":sulfur_scheduler_native"],
     linkstatic = True,
     visibility = ["//visibility:public"],
@@ -626,7 +657,7 @@ cc_library(
     srcs = ["src/scene/scene.c", "src/scene/scene_internal.h"],
     hdrs = ["include/sulfur/scene.h"],
     includes = ["include"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     deps = [":sulfur_appearance", ":sulfur_mesh", ":sulfur_math_native", ":sulfur_scheduler_native"],
     visibility = ["//visibility:public"],
 )
@@ -636,7 +667,7 @@ cc_library(
     srcs = ["src/scene/physics.c"],
     hdrs = ["include/sulfur/scene_physics.h"],
     includes = ["include"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     deps = [":sulfur_physics", ":sulfur_scene"],
     linkstatic = True,
     visibility = ["//visibility:public"],
@@ -647,7 +678,7 @@ cc_library(
     srcs = ["src/scene/acoustic_geometry.c", "src/scene/acoustic_zones.c", "src/scene/audio.c"],
     hdrs = ["include/sulfur/scene_acoustics.h", "include/sulfur/scene_audio.h"],
     includes = ["include"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     deps = [
         ":sulfur_audio",
         ":sulfur_scene",
@@ -673,7 +704,7 @@ cc_library(
 cc_library(
     name = "sulfur_format_obj",
     srcs = ["src/format/obj/obj.c", "src/format/asset_io_internal.h"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
     deps = [":sulfur_format_obj_headers", ":sulfur_format_asset", ":sulfur_format_image", ":sulfur_mesh", ":sulfur_math_native"],
     visibility = ["//visibility:public"],
@@ -683,7 +714,7 @@ cc_library(
     name = "sulfur_animation",
     srcs = ["src/animation/animation.c"],
     hdrs = ["include/sulfur/animation.h"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
     deps = [":sulfur_scene", ":sulfur_math_native", ":sulfur_scheduler_native"],
     visibility = ["//visibility:public"],
@@ -701,7 +732,7 @@ cc_library(
         "src/format/fbx/mesh.c",
     ],
     hdrs = ["include/sulfur/format/fbx.h", "include/sulfur/format/scene.h"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"] + select({"@platforms//os:windows": ["-Wno-language-extension-token"], "//conditions:default": []}),
     includes = ["include"],
     deps = [":sulfur_format_asset", ":sulfur_animation", ":sulfur_format_image", ":sulfur_mesh", ":sulfur_scene"],
     implementation_deps = ["@ufbx//:ufbx"],
@@ -712,7 +743,7 @@ cc_library(
     name = "sulfur_format_model",
     srcs = ["src/format/model.c"],
     hdrs = ["include/sulfur/format/model.h"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
     deps = [":sulfur_format_asset", ":sulfur_format_fbx", ":sulfur_format_gltf", ":sulfur_format_obj", ":sulfur_math_native"],
     visibility = ["//visibility:public"],
@@ -722,10 +753,11 @@ cc_library(
     name = "sulfur_format_asset",
     srcs = ["src/format/asset/data_uri.c", "src/format/asset/filesystem.c", "src/format/asset/resource.c"],
     textual_hdrs = ["src/format/asset_io_internal.h"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     hdrs = ["include/sulfur/format/asset.h"],
     includes = ["include"],
-    deps = [":sulfur_cache", ":sulfur_http_transport", ":sulfur_status"],
+    deps = [":sulfur_platform", ":sulfur_cache", ":sulfur_http_transport", ":sulfur_status"],
+    linkopts = select({"@platforms//os:windows": ["ntdll.lib"], "//conditions:default": []}),
     visibility = ["//visibility:public"],
 )
 
@@ -758,11 +790,11 @@ cc_library(
     ],
     hdrs = ["include/sulfur/format/gltf.h"],
     textual_hdrs = ["src/format/gltf/dispatch.h"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"] + select({"@platforms//os:windows": ["-Wno-language-extension-token"], "//conditions:default": []}),
     includes = ["include"],
     deps = [":sulfur_animation", ":sulfur_format_asset", ":sulfur_format_image", ":sulfur_mesh", ":sulfur_scene"],
     implementation_deps = [":sulfur_draco_adapter", "@cgltf//:cgltf", "@meshoptimizer//:meshoptimizer"],
-    linkopts = ["-lm"],
+    linkopts = _MATH_LINKOPTS,
     visibility = ["//visibility:public"],
 )
 
@@ -772,7 +804,7 @@ cc_library(
             "src/format/asset_io_internal.h"],
     hdrs = ["include/sulfur/format/x3d.h"],
     includes = ["include"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     deps = [":sulfur_format_asset", ":sulfur_format_image"],
     implementation_deps = ["@expat//:expat"],
     visibility = ["//visibility:public"],
@@ -784,8 +816,11 @@ cc_library(
     hdrs = ["include/sulfur/text.h"],
     textual_hdrs = ["src/text/font_internal.h"],
     includes = ["include", "src"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    deps = [":sulfur_format_asset", ":sulfur_mesh"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
+    deps = [":sulfur_mesh"] + select({
+        "@platforms//os:windows": [],
+        "//conditions:default": [":sulfur_format_asset"],
+    }),
     visibility = ["//visibility:public"],
 )
 
@@ -802,11 +837,11 @@ cc_library(
     srcs = ["src/format/scene_document.c", "src/format/x3d/fields_internal.h"],
     hdrs = ["include/sulfur/format/scene_document.h"],
     includes = ["include"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     local_defines = ["SULFUR_SCENE_DOCUMENT_SDK_ABI=%s" % SULFUR_RELEASE_MAJOR],
     deps = [":sulfur_animation", ":sulfur_format_asset", ":sulfur_format_image", ":sulfur_format_model",
             ":sulfur_format_x3d_scene_headers", ":sulfur_physics_headers", ":sulfur_scene", ":sulfur_scheduler_native"],
-    linkopts = ["-ldl", "-lm"],
+    linkopts = select({"@platforms//os:windows": [], "//conditions:default": ["-ldl", "-lm"]}),
     visibility = ["//visibility:public"],
 )
 
@@ -841,10 +876,10 @@ cc_library(
     ],
     alwayslink = True,
     includes = ["include"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     deps = [":libsulfur_core", ":sulfur_animation", ":sulfur_embed_sandbox", ":sulfur_event", ":sulfur_input", ":sulfur_format_image", ":sulfur_format_asset", ":sulfur_format_model", ":sulfur_format_scene_document", ":sulfur_format_x3d_scene_headers", ":sulfur_mesh", ":sulfur_format_x3d", ":sulfur_scene", ":sulfur_text", ":sulfur_audio", ":sulfur_format_audio", ":sulfur_scene_audio"],
     implementation_deps = ["@expat//:expat"],
-    linkopts = ["-lm"],
+    linkopts = _MATH_LINKOPTS,
     visibility = ["//visibility:public"],
 )
 
@@ -857,10 +892,10 @@ cc_library(
         "src/format/svg/svg_internal.h",
     ],
     copts = [
-        "-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror",
+        "-Wextra", "-Wpedantic", "-Werror",
     ],
     includes = ["include", "src"],
-    linkopts = ["-lm"],
+    linkopts = _MATH_LINKOPTS,
     deps = [":sulfur_format_asset", ":sulfur_format_image", ":sulfur_format_obj_headers", ":sulfur_math_native"],
     implementation_deps = ["@expat//:expat"],
     visibility = ["//visibility:public"],
@@ -882,7 +917,7 @@ cc_library(
     name = "sulfur_graphics_svg",
     srcs = ["src/format/svg/graphics_svg.c"],
     hdrs = ["include/sulfur/graphics_svg.h"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include", "src"],
     deps = [":sulfur_format_asset", ":sulfur_format_image", ":sulfur_format_svg", ":sulfur_graphics"],
     visibility = ["//visibility:public"],
@@ -926,10 +961,11 @@ cc_library(
         "include/sulfur/ui/progress.h",
         "src/ui/ui_internal.h",
     ],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include", "src"],
-    linkopts = ["-lm"],
+    linkopts = _MATH_LINKOPTS,
     deps = [
+        ":sulfur_platform",
         ":sulfur_event",
         ":sulfur_input",
         ":sulfur_format_svg",
@@ -1007,22 +1043,18 @@ _MATH_SHADER_EMBEDS = []
 
 [
     [
-        genrule(
+        spirv_compile(
             name = "math_%s_%s_spv" % (name, suffix),
             srcs = [path + ".comp"],
-            outs = ["%s_%s.spv" % (path, suffix)],
-            tools = [
-                "@vulkan_sdk_tools//:bin/glslc",
-                "@vulkan_sdk_tools//:bin/spirv-val",
-            ],
+            out = "%s_%s.spv" % (path, suffix),
+            flags = "-fshader-stage=compute -DFP64=%s -DFUSED=0" % fp64,
             visibility = ["//benchmarks:__pkg__"] if name in _BENCH_VISIBLE_SHADERS else ["//visibility:private"],
-            cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 -fshader-stage=compute -DFP64=%s -DFUSED=0 $(location %s.comp) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@" % (fp64, path),
         ),
-        genrule(
+        spirv_embed(
             name = "math_%s_%s_embed" % (name, suffix),
-            srcs = [":math_%s_%s_spv" % (name, suffix)],
-            outs = ["%s_%s.inc" % (path, suffix)],
-            cmd = "xxd -i -n sulfur_math_%s_%s_spirv $(location :math_%s_%s_spv) | sed -e 's/^unsigned char/static const unsigned char/' -e '/^unsigned int /d' > $@" % (name, suffix, name, suffix),
+            src = ":math_%s_%s_spv" % (name, suffix),
+            out = "%s_%s.inc" % (path, suffix),
+            symbol = "sulfur_math_%s_%s_spirv" % (name, suffix),
         ),
         _MATH_SHADER_EMBEDS.append(":math_%s_%s_embed" % (name, suffix)),
     ]
@@ -1032,64 +1064,52 @@ _MATH_SHADER_EMBEDS = []
 
 [
     [
-        genrule(
+        spirv_compile(
             name = "math_gaussian_fused_%s_spv" % suffix,
             srcs = ["src/math/convolution/gaussian_h.comp"],
-            outs = ["src/math/convolution/gaussian_fused_%s.spv" % suffix],
-            tools = [
-                "@vulkan_sdk_tools//:bin/glslc",
-                "@vulkan_sdk_tools//:bin/spirv-val",
-            ],
-            cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 -fshader-stage=compute -DFP64=%s -DFUSED=1 $(location src/math/convolution/gaussian_h.comp) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@" % fp64,
+            out = "src/math/convolution/gaussian_fused_%s.spv" % suffix,
+            flags = "-fshader-stage=compute -DFP64=%s -DFUSED=1" % fp64,
         ),
-        genrule(
+        spirv_embed(
             name = "math_gaussian_fused_%s_embed" % suffix,
-            srcs = [":math_gaussian_fused_%s_spv" % suffix],
-            outs = ["src/math/convolution/gaussian_fused_%s.inc" % suffix],
-            cmd = "xxd -i -n sulfur_math_gaussian_fused_%s_spirv $(location :math_gaussian_fused_%s_spv) | sed -e 's/^unsigned char/static const unsigned char/' -e '/^unsigned int /d' > $@" % (suffix, suffix),
+            src = ":math_gaussian_fused_%s_spv" % suffix,
+            out = "src/math/convolution/gaussian_fused_%s.inc" % suffix,
+            symbol = "sulfur_math_gaussian_fused_%s_spirv" % suffix,
         ),
         _MATH_SHADER_EMBEDS.append(":math_gaussian_fused_%s_embed" % suffix),
     ]
     for suffix, fp64 in [("fp32", "0"), ("fp64", "1")]
 ]
 
-genrule(
+spirv_compile(
     name = "math_bitonic_block_u32_spv",
     srcs = ["src/math/sort/bitonic_block.comp"],
-    outs = ["src/math/sort/bitonic_block_u32.spv"],
-    tools = [
-        "@vulkan_sdk_tools//:bin/glslc",
-        "@vulkan_sdk_tools//:bin/spirv-val",
-    ],
-    cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 -fshader-stage=compute $(location src/math/sort/bitonic_block.comp) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@",
+    out = "src/math/sort/bitonic_block_u32.spv",
+    flags = "-fshader-stage=compute",
 )
 
-genrule(
+spirv_embed(
     name = "math_bitonic_block_u32_embed",
-    srcs = [":math_bitonic_block_u32_spv"],
-    outs = ["src/math/sort/bitonic_block_u32.inc"],
-    cmd = "xxd -i -n sulfur_math_bitonic_block_u32_spirv $(location :math_bitonic_block_u32_spv) | sed -e 's/^unsigned char/static const unsigned char/' -e '/^unsigned int /d' > $@",
+    src = ":math_bitonic_block_u32_spv",
+    out = "src/math/sort/bitonic_block_u32.inc",
+    symbol = "sulfur_math_bitonic_block_u32_spirv",
 )
 
 _MATH_SHADER_EMBEDS.append(":math_bitonic_block_u32_embed")
 
 [
     [
-        genrule(
+        spirv_compile(
             name = "math_%s_%s_spv" % (name, suffix),
             srcs = ["src/math/sort/bitonic_block.comp"],
-            outs = ["src/math/sort/%s_%s.spv" % (name, suffix)],
-            tools = [
-                "@vulkan_sdk_tools//:bin/glslc",
-                "@vulkan_sdk_tools//:bin/spirv-val",
-            ],
-            cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 -fshader-stage=compute -DRADIX=1 -DRADIX_BITS=%s -DKEY64=%s $(location src/math/sort/bitonic_block.comp) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@" % (bits, key64),
+            out = "src/math/sort/%s_%s.spv" % (name, suffix),
+            flags = "-fshader-stage=compute -DRADIX=1 -DRADIX_BITS=%s -DKEY64=%s" % (bits, key64),
         ),
-        genrule(
+        spirv_embed(
             name = "math_%s_%s_embed" % (name, suffix),
-            srcs = [":math_%s_%s_spv" % (name, suffix)],
-            outs = ["src/math/sort/%s_%s.inc" % (name, suffix)],
-            cmd = "xxd -i -n sulfur_math_%s_%s_spirv $(location :math_%s_%s_spv) | sed -e 's/^unsigned char/static const unsigned char/' -e '/^unsigned int /d' > $@" % (name, suffix, name, suffix),
+            src = ":math_%s_%s_spv" % (name, suffix),
+            out = "src/math/sort/%s_%s.inc" % (name, suffix),
+            symbol = "sulfur_math_%s_%s_spirv" % (name, suffix),
         ),
         _MATH_SHADER_EMBEDS.append(":math_%s_%s_embed" % (name, suffix)),
     ]
@@ -1105,21 +1125,18 @@ _SUBGROUP_SHADERS = [
 
 [
     [
-        genrule(
+        spirv_compile(
             name = "math_%s_sg_%s_spv" % (name, suffix),
             srcs = [path + ".comp"],
-            outs = ["%s_sg_%s.spv" % (path, suffix)],
-            tools = [
-                "@vulkan_sdk_tools//:bin/glslc",
-                "@vulkan_sdk_tools//:bin/spirv-val",
-            ],
-            cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.1 -fshader-stage=compute -DSUBGROUP=1 -DFP64=%s $(location %s.comp) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.1 $@" % (fp64, path),
+            out = "%s_sg_%s.spv" % (path, suffix),
+            target_env = "vulkan1.1",
+            flags = "-fshader-stage=compute -DSUBGROUP=1 -DFP64=%s" % fp64,
         ),
-        genrule(
+        spirv_embed(
             name = "math_%s_sg_%s_embed" % (name, suffix),
-            srcs = [":math_%s_sg_%s_spv" % (name, suffix)],
-            outs = ["%s_sg_%s.inc" % (path, suffix)],
-            cmd = "xxd -i -n sulfur_math_%s_sg_%s_spirv $(location :math_%s_sg_%s_spv) | sed -e 's/^unsigned char/static const unsigned char/' -e '/^unsigned int /d' > $@" % (name, suffix, name, suffix),
+            src = ":math_%s_sg_%s_spv" % (name, suffix),
+            out = "%s_sg_%s.inc" % (path, suffix),
+            symbol = "sulfur_math_%s_sg_%s_spirv" % (name, suffix),
         ),
         _MATH_SHADER_EMBEDS.append(":math_%s_sg_%s_embed" % (name, suffix)),
     ]
@@ -1129,21 +1146,18 @@ _SUBGROUP_SHADERS = [
 
 [
     [
-        genrule(
+        spirv_compile(
             name = "math_%s_sg_%s_spv" % (name, suffix),
             srcs = ["src/math/sort/bitonic_block.comp"],
-            outs = ["src/math/sort/%s_sg_%s.spv" % (name, suffix)],
-            tools = [
-                "@vulkan_sdk_tools//:bin/glslc",
-                "@vulkan_sdk_tools//:bin/spirv-val",
-            ],
-            cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.1 -fshader-stage=compute -DRADIX=1 -DSUBGROUP=1 -DRADIX_BITS=%s -DKEY64=%s $(location src/math/sort/bitonic_block.comp) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.1 $@" % (bits, key64),
+            out = "src/math/sort/%s_sg_%s.spv" % (name, suffix),
+            target_env = "vulkan1.1",
+            flags = "-fshader-stage=compute -DRADIX=1 -DSUBGROUP=1 -DRADIX_BITS=%s -DKEY64=%s" % (bits, key64),
         ),
-        genrule(
+        spirv_embed(
             name = "math_%s_sg_%s_embed" % (name, suffix),
-            srcs = [":math_%s_sg_%s_spv" % (name, suffix)],
-            outs = ["src/math/sort/%s_sg_%s.inc" % (name, suffix)],
-            cmd = "xxd -i -n sulfur_math_%s_sg_%s_spirv $(location :math_%s_sg_%s_spv) | sed -e 's/^unsigned char/static const unsigned char/' -e '/^unsigned int /d' > $@" % (name, suffix, name, suffix),
+            src = ":math_%s_sg_%s_spv" % (name, suffix),
+            out = "src/math/sort/%s_sg_%s.inc" % (name, suffix),
+            symbol = "sulfur_math_%s_sg_%s_spirv" % (name, suffix),
         ),
         _MATH_SHADER_EMBEDS.append(":math_%s_sg_%s_embed" % (name, suffix)),
     ]
@@ -1151,22 +1165,20 @@ _SUBGROUP_SHADERS = [
     for suffix, key64 in [("u32", "0"), ("u64", "1")]
 ]
 
-genrule(
+spirv_compile(
     name = "math_ray_query_fp32_spv",
     srcs = ["src/math/geometry/ray_triangle.comp"],
-    outs = ["src/math/geometry/ray_query_fp32.spv"],
-    tools = [
-        "@vulkan_sdk_tools//:bin/glslc",
-        "@vulkan_sdk_tools//:bin/spirv-val",
-    ],
-    cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.2 -fshader-stage=compute -DRAY_QUERY=1 $(location src/math/geometry/ray_triangle.comp) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.2 $@",
+    out = "src/math/geometry/ray_query_fp32.spv",
+    target_env = "vulkan1.2",
+    flags = "-fshader-stage=compute -DRAY_QUERY=1",
 )
 
-genrule(
+spirv_embed(
     name = "math_ray_query_fp32_embed",
-    srcs = [":math_ray_query_fp32_spv"],
-    outs = ["src/math/geometry/ray_query_fp32.inc"],
-    cmd = "xxd -i -n sulfur_math_ray_query_fp32_spirv $(location :math_ray_query_fp32_spv) | sed -e 's/^unsigned char/static const unsigned char/' -e '/^unsigned int /d' > $@",
+    src = ":math_ray_query_fp32_spv",
+    out = "src/math/geometry/ray_query_fp32.inc",
+    symbol = "sulfur_math_ray_query_fp32_spirv",
+    aligned = True,
 )
 
 _MATH_SHADER_EMBEDS.append(":math_ray_query_fp32_embed")
@@ -1178,22 +1190,18 @@ _TYPED_SHADERS = [
 
 [
     [
-        genrule(
+        spirv_compile(
             name = "math_%s_%s_spv" % (name, suffix),
             srcs = [path + ".comp"],
-            outs = ["%s_%s.spv" % (path, suffix)],
-            tools = [
-                "@vulkan_sdk_tools//:bin/glslc",
-                "@vulkan_sdk_tools//:bin/spirv-val",
-            ],
+            out = "%s_%s.spv" % (path, suffix),
+            flags = "-fshader-stage=compute -DTYPE_ID=%s" % type_id,
             visibility = ["//benchmarks:__pkg__"],
-            cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 -fshader-stage=compute -DTYPE_ID=%s $(location %s.comp) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@" % (type_id, path),
         ),
-        genrule(
+        spirv_embed(
             name = "math_%s_%s_embed" % (name, suffix),
-            srcs = [":math_%s_%s_spv" % (name, suffix)],
-            outs = ["%s_%s.inc" % (path, suffix)],
-            cmd = "xxd -i -n sulfur_math_%s_%s_spirv $(location :math_%s_%s_spv) | sed -e 's/^unsigned char/static const unsigned char/' -e '/^unsigned int /d' > $@" % (name, suffix, name, suffix),
+            src = ":math_%s_%s_spv" % (name, suffix),
+            out = "%s_%s.inc" % (path, suffix),
+            symbol = "sulfur_math_%s_%s_spirv" % (name, suffix),
         ),
         _MATH_SHADER_EMBEDS.append(":math_%s_%s_embed" % (name, suffix)),
     ]
@@ -1201,23 +1209,19 @@ _TYPED_SHADERS = [
     for suffix, type_id in [("i32", "0"), ("u32", "1"), ("i64", "2"), ("u64", "3"), ("f32", "4"), ("f64", "5")]
 ]
 
-genrule(
+spirv_compile(
     name = "math_sha256_spv",
     srcs = ["src/math/hash/sha256.comp"],
-    outs = ["src/math/hash/sha256.spv"],
-    tools = [
-        "@vulkan_sdk_tools//:bin/glslc",
-        "@vulkan_sdk_tools//:bin/spirv-val",
-    ],
+    out = "src/math/hash/sha256.spv",
+    flags = "-fshader-stage=compute",
     visibility = ["//benchmarks:__pkg__"],
-    cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 -fshader-stage=compute $(location src/math/hash/sha256.comp) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@",
 )
 
-genrule(
+spirv_embed(
     name = "math_sha256_embed",
-    srcs = [":math_sha256_spv"],
-    outs = ["src/math/hash/sha256.inc"],
-    cmd = "xxd -i -n sulfur_math_sha256_spirv $(location :math_sha256_spv) | sed -e 's/^unsigned char/static const unsigned char/' -e '/^unsigned int /d' > $@",
+    src = ":math_sha256_spv",
+    out = "src/math/hash/sha256.inc",
+    symbol = "sulfur_math_sha256_spirv",
 )
 
 _MATH_SHADER_EMBEDS.append(":math_sha256_embed")
@@ -1227,6 +1231,7 @@ genrule(
     srcs = ["@wayland_protocols//:staging/xdg-toplevel-icon/xdg-toplevel-icon-v1.xml"],
     outs = ["src/window/xdg-toplevel-icon-client-protocol.h"],
     cmd = "wayland-scanner client-header $< $@",
+    target_compatible_with = _LINUX,
 )
 
 genrule(
@@ -1234,6 +1239,7 @@ genrule(
     srcs = ["@wayland_protocols//:staging/xdg-toplevel-icon/xdg-toplevel-icon-v1.xml"],
     outs = ["src/window/xdg-toplevel-icon-protocol.c"],
     cmd = "wayland-scanner private-code $< $@",
+    target_compatible_with = _LINUX,
 )
 
 genrule(
@@ -1241,6 +1247,7 @@ genrule(
     srcs = ["@wayland_protocols//:staging/xdg-toplevel-icon/xdg-toplevel-icon-v1.xml"],
     outs = ["src/window/xdg-toplevel-icon-LICENSE"],
     cmd = "sed -n '/<copyright>/,/<\\/copyright>/{ /<.*copyright>/d; s/^    //; p; }' $< > $@ && test -s $@",
+    target_compatible_with = _LINUX,
 )
 
 genrule(
@@ -1248,6 +1255,7 @@ genrule(
     srcs = ["@wayland_protocols//:stable/xdg-shell/xdg-shell.xml"],
     outs = ["src/window/xdg-shell-client-protocol.h"],
     cmd = "wayland-scanner client-header $(location @wayland_protocols//:stable/xdg-shell/xdg-shell.xml) $@",
+    target_compatible_with = _LINUX,
 )
 
 genrule(
@@ -1255,6 +1263,7 @@ genrule(
     srcs = ["@wayland_protocols//:stable/xdg-shell/xdg-shell.xml"],
     outs = ["src/window/xdg-shell-protocol.c"],
     cmd = "wayland-scanner private-code $(location @wayland_protocols//:stable/xdg-shell/xdg-shell.xml) $@",
+    target_compatible_with = _LINUX,
 )
 
 genrule(
@@ -1262,6 +1271,7 @@ genrule(
     srcs = ["@wayland_protocols//:unstable/xdg-decoration/xdg-decoration-unstable-v1.xml"],
     outs = ["src/window/xdg-decoration-client-protocol.h"],
     cmd = "wayland-scanner client-header $(location @wayland_protocols//:unstable/xdg-decoration/xdg-decoration-unstable-v1.xml) $@",
+    target_compatible_with = _LINUX,
 )
 
 genrule(
@@ -1269,6 +1279,7 @@ genrule(
     srcs = ["@wayland_protocols//:unstable/xdg-decoration/xdg-decoration-unstable-v1.xml"],
     outs = ["src/window/xdg-decoration-protocol.c"],
     cmd = "wayland-scanner private-code $(location @wayland_protocols//:unstable/xdg-decoration/xdg-decoration-unstable-v1.xml) $@",
+    target_compatible_with = _LINUX,
 )
 
 genrule(
@@ -1276,6 +1287,7 @@ genrule(
     srcs = ["@wayland_protocols//:staging/cursor-shape/cursor-shape-v1.xml"],
     outs = ["src/window/cursor-shape-client-protocol.h"],
     cmd = "wayland-scanner client-header $(location @wayland_protocols//:staging/cursor-shape/cursor-shape-v1.xml) $@",
+    target_compatible_with = _LINUX,
 )
 
 genrule(
@@ -1283,6 +1295,7 @@ genrule(
     srcs = ["@wayland_protocols//:staging/cursor-shape/cursor-shape-v1.xml"],
     outs = ["src/window/cursor-shape-protocol.c"],
     cmd = "wayland-scanner private-code $(location @wayland_protocols//:staging/cursor-shape/cursor-shape-v1.xml) $@",
+    target_compatible_with = _LINUX,
 )
 
 genrule(
@@ -1290,6 +1303,7 @@ genrule(
     srcs = ["@wayland_protocols//:stable/tablet/tablet-v2.xml"],
     outs = ["src/window/tablet-protocol.c"],
     cmd = "wayland-scanner private-code $(location @wayland_protocols//:stable/tablet/tablet-v2.xml) $@",
+    target_compatible_with = _LINUX,
 )
 
 genrule(
@@ -1297,6 +1311,7 @@ genrule(
     srcs = ["@wayland_protocols//:unstable/text-input/text-input-unstable-v3.xml"],
     outs = ["src/window/text-input-unstable-v3-client-protocol.h"],
     cmd = "wayland-scanner client-header $(location @wayland_protocols//:unstable/text-input/text-input-unstable-v3.xml) $@",
+    target_compatible_with = _LINUX,
 )
 
 genrule(
@@ -1304,22 +1319,22 @@ genrule(
     srcs = ["@wayland_protocols//:unstable/text-input/text-input-unstable-v3.xml"],
     outs = ["src/window/text-input-unstable-v3-protocol.c"],
     cmd = "wayland-scanner private-code $(location @wayland_protocols//:unstable/text-input/text-input-unstable-v3.xml) $@",
+    target_compatible_with = _LINUX,
 )
 
 [
     [
-        genrule(
+        spirv_compile(
             name = "graphics_%s_spv" % stage,
             srcs = ["src/graphics/draw.%s" % stage],
-            outs = ["src/graphics/draw.%s.spv" % stage],
-            tools = ["@vulkan_sdk_tools//:bin/glslc", "@vulkan_sdk_tools//:bin/spirv-val"],
-            cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 $(location src/graphics/draw.%s) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@" % stage,
+            out = "src/graphics/draw.%s.spv" % stage,
         ),
-        genrule(
+        spirv_embed(
             name = "graphics_%s_embed" % stage,
-            srcs = [":graphics_%s_spv" % stage],
-            outs = ["src/graphics/draw_%s_spirv.h" % stage],
-            cmd = "xxd -i -n sulfur_graphics_%s_spirv $(location :graphics_%s_spv) | sed -e 's/^unsigned char/alignas(4) static const unsigned char/' -e '/^unsigned int /d' > $@" % (stage, stage),
+            src = ":graphics_%s_spv" % stage,
+            out = "src/graphics/draw_%s_spirv.h" % stage,
+            symbol = "sulfur_graphics_%s_spirv" % stage,
+            aligned = True,
         ),
     ]
     for stage in ["vert", "frag"]
@@ -1327,18 +1342,18 @@ genrule(
 
 [
     [
-        genrule(
+        spirv_compile(
             name = "graphics_geometry_%s_spv" % stage,
             srcs = ["src/graphics/draw.%s" % stage],
-            outs = ["src/graphics/geometry.%s.spv" % stage],
-            tools = ["@vulkan_sdk_tools//:bin/glslc", "@vulkan_sdk_tools//:bin/spirv-val"],
-            cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 -DSULFUR_GEOMETRY $(location src/graphics/draw.%s) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@" % stage,
+            out = "src/graphics/geometry.%s.spv" % stage,
+            flags = "-DSULFUR_GEOMETRY",
         ),
-        genrule(
+        spirv_embed(
             name = "graphics_geometry_%s_embed" % stage,
-            srcs = [":graphics_geometry_%s_spv" % stage],
-            outs = ["src/graphics/geometry_%s_spirv.h" % stage],
-            cmd = "xxd -i -n sulfur_graphics_geometry_%s_spirv $(location :graphics_geometry_%s_spv) | sed -e 's/^unsigned char/alignas(4) static const unsigned char/' -e '/^unsigned int /d' > $@" % (stage, stage),
+            src = ":graphics_geometry_%s_spv" % stage,
+            out = "src/graphics/geometry_%s_spirv.h" % stage,
+            symbol = "sulfur_graphics_geometry_%s_spirv" % stage,
+            aligned = True,
         ),
     ]
     for stage in ["vert", "frag"]
@@ -1346,45 +1361,44 @@ genrule(
 
 [
     [
-        genrule(
+        spirv_compile(
             name = "graphics_texture_%s_spv" % stage,
             srcs = ["src/graphics/draw.%s" % stage],
-            outs = ["src/graphics/texture.%s.spv" % stage],
-            tools = ["@vulkan_sdk_tools//:bin/glslc", "@vulkan_sdk_tools//:bin/spirv-val"],
-            cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 -DSULFUR_GEOMETRY -DSULFUR_TEXTURE $(location src/graphics/draw.%s) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@" % stage,
+            out = "src/graphics/texture.%s.spv" % stage,
+            flags = "-DSULFUR_GEOMETRY -DSULFUR_TEXTURE",
         ),
-        genrule(
+        spirv_embed(
             name = "graphics_texture_%s_embed" % stage,
-            srcs = [":graphics_texture_%s_spv" % stage],
-            outs = ["src/graphics/texture_%s_spirv.h" % stage],
-            cmd = "xxd -i -n sulfur_graphics_texture_%s_spirv $(location :graphics_texture_%s_spv) | sed -e 's/^unsigned char/alignas(4) static const unsigned char/' -e '/^unsigned int /d' > $@" % (stage, stage),
+            src = ":graphics_texture_%s_spv" % stage,
+            out = "src/graphics/texture_%s_spirv.h" % stage,
+            symbol = "sulfur_graphics_texture_%s_spirv" % stage,
+            aligned = True,
         ),
     ]
     for stage in ["vert", "frag"]
 ]
 
-genrule(
+spirv_compile(
     name = "graphics_composite_frag_spv",
     srcs = ["src/graphics/draw.frag"],
-    outs = ["src/graphics/composite.frag.spv"],
-    tools = ["@vulkan_sdk_tools//:bin/glslc", "@vulkan_sdk_tools//:bin/spirv-val"],
-    cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 -DSULFUR_COMPOSITE $(location src/graphics/draw.frag) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@",
+    out = "src/graphics/composite.frag.spv",
+    flags = "-DSULFUR_COMPOSITE",
 )
 
 [
     [
-        genrule(
+        spirv_compile(
             name = "graphics_normal_%s_spv" % stage,
             srcs = ["src/graphics/draw.%s" % stage],
-            outs = ["src/graphics/normal.%s.spv" % stage],
-            tools = ["@vulkan_sdk_tools//:bin/glslc", "@vulkan_sdk_tools//:bin/spirv-val"],
-            cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 -DSULFUR_NORMAL $(location src/graphics/draw.%s) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@" % stage,
+            out = "src/graphics/normal.%s.spv" % stage,
+            flags = "-DSULFUR_NORMAL",
         ),
-        genrule(
+        spirv_embed(
             name = "graphics_normal_%s_embed" % stage,
-            srcs = [":graphics_normal_%s_spv" % stage],
-            outs = ["src/graphics/normal_%s_spirv.h" % stage],
-            cmd = "xxd -i -n sulfur_graphics_normal_%s_spirv $(location :graphics_normal_%s_spv) | sed -e 's/^unsigned char/alignas(4) static const unsigned char/' -e '/^unsigned int /d' > $@" % (stage, stage),
+            src = ":graphics_normal_%s_spv" % stage,
+            out = "src/graphics/normal_%s_spirv.h" % stage,
+            symbol = "sulfur_graphics_normal_%s_spirv" % stage,
+            aligned = True,
         ),
     ]
     for stage in ["vert", "frag"]
@@ -1392,18 +1406,18 @@ genrule(
 
 [
     [
-        genrule(
+        spirv_compile(
             name = "graphics_material_%s_%s_spv" % (model, stage),
             srcs = ["src/graphics/draw.%s" % stage] + (["src/graphics/material_sampling.glsl"] if stage == "frag" else []),
-            outs = ["src/graphics/material_%s.%s.spv" % (model, stage)],
-            tools = ["@vulkan_sdk_tools//:bin/glslc", "@vulkan_sdk_tools//:bin/spirv-val"],
-            cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 -DSULFUR_MATERIAL %s $(location src/graphics/draw.%s) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@" % (defines, stage),
+            out = "src/graphics/material_%s.%s.spv" % (model, stage),
+            flags = "-DSULFUR_MATERIAL %s" % defines,
         ),
-        genrule(
+        spirv_embed(
             name = "graphics_material_%s_%s_embed" % (model, stage),
-            srcs = [":graphics_material_%s_%s_spv" % (model, stage)],
-            outs = ["src/graphics/material_%s_%s_spirv.h" % (model, stage)],
-            cmd = "xxd -i -n sulfur_graphics_material_%s_%s_spirv $(location :graphics_material_%s_%s_spv) | sed -e 's/^unsigned char/alignas(4) static const unsigned char/' -e '/^unsigned int /d' > $@" % (model, stage, model, stage),
+            src = ":graphics_material_%s_%s_spv" % (model, stage),
+            out = "src/graphics/material_%s_%s_spirv.h" % (model, stage),
+            symbol = "sulfur_graphics_material_%s_%s_spirv" % (model, stage),
+            aligned = True,
         ),
     ]
     for model, defines in [
@@ -1427,66 +1441,67 @@ genrule(
     for stage in (["vert"] if model == "shadow_opaque" else ["vert", "frag"])
 ]
 
-genrule(
+spirv_compile(
     name = "graphics_material_pack_spv",
     srcs = ["src/graphics/draw.frag"],
-    outs = ["src/graphics/material_pack.comp.spv"],
-    tools = ["@vulkan_sdk_tools//:bin/glslc", "@vulkan_sdk_tools//:bin/spirv-val"],
-    cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 -fshader-stage=compute -DSULFUR_PACK_MATERIAL_MAP $(location src/graphics/draw.frag) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@",
+    out = "src/graphics/material_pack.comp.spv",
+    flags = "-fshader-stage=compute -DSULFUR_PACK_MATERIAL_MAP",
 )
 
-genrule(
+spirv_embed(
     name = "graphics_material_pack_embed",
-    srcs = [":graphics_material_pack_spv"],
-    outs = ["src/graphics/material_pack_spirv.h"],
-    cmd = "xxd -i -n sulfur_graphics_material_pack_spirv $(location :graphics_material_pack_spv) | sed -e 's/^unsigned char/alignas(4) static const unsigned char/' -e '/^unsigned int /d' > $@",
+    src = ":graphics_material_pack_spv",
+    out = "src/graphics/material_pack_spirv.h",
+    symbol = "sulfur_graphics_material_pack_spirv",
+    aligned = True,
 )
 
-genrule(
+spirv_compile(
     name = "graphics_optical_depth_spv",
     srcs = ["src/graphics/draw.frag"],
-    outs = ["src/graphics/optical_depth.comp.spv"],
-    tools = ["@vulkan_sdk_tools//:bin/glslc", "@vulkan_sdk_tools//:bin/spirv-val"],
-    cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 -fshader-stage=compute -DSULFUR_OPTICAL_DEPTH $(location src/graphics/draw.frag) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@",
+    out = "src/graphics/optical_depth.comp.spv",
+    flags = "-fshader-stage=compute -DSULFUR_OPTICAL_DEPTH",
 )
 
-genrule(
+spirv_embed(
     name = "graphics_optical_depth_embed",
-    srcs = [":graphics_optical_depth_spv"],
-    outs = ["src/graphics/optical_depth_spirv.h"],
-    cmd = "xxd -i -n sulfur_graphics_optical_depth_spirv $(location :graphics_optical_depth_spv) | sed -e 's/^unsigned char/alignas(4) static const unsigned char/' -e '/^unsigned int /d' > $@",
+    src = ":graphics_optical_depth_spv",
+    out = "src/graphics/optical_depth_spirv.h",
+    symbol = "sulfur_graphics_optical_depth_spirv",
+    aligned = True,
 )
 
-genrule(
+spirv_embed(
     name = "graphics_composite_frag_embed",
-    srcs = [":graphics_composite_frag_spv"],
-    outs = ["src/graphics/composite_frag_spirv.h"],
-    cmd = "xxd -i -n sulfur_graphics_composite_frag_spirv $(location :graphics_composite_frag_spv) | sed -e 's/^unsigned char/alignas(4) static const unsigned char/' -e '/^unsigned int /d' > $@",
+    src = ":graphics_composite_frag_spv",
+    out = "src/graphics/composite_frag_spirv.h",
+    symbol = "sulfur_graphics_composite_frag_spirv",
+    aligned = True,
 )
 
-genrule(
+spirv_compile(
     name = "graphics_post_frag_spv",
     srcs = ["src/graphics/post.frag"],
-    outs = ["src/graphics/post.frag.spv"],
-    tools = ["@vulkan_sdk_tools//:bin/glslc", "@vulkan_sdk_tools//:bin/spirv-val"],
-    cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 -fshader-stage=frag $(location src/graphics/post.frag) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@",
+    out = "src/graphics/post.frag.spv",
+    flags = "-fshader-stage=frag",
 )
 
-genrule(
+spirv_embed(
     name = "graphics_post_frag_embed",
-    srcs = [":graphics_post_frag_spv"],
-    outs = ["src/graphics/post_frag_spirv.h"],
-    cmd = "xxd -i -n sulfur_graphics_post_frag_spirv $(location :graphics_post_frag_spv) | sed -e 's/^unsigned char/alignas(4) static const unsigned char/' -e '/^unsigned int /d' > $@",
+    src = ":graphics_post_frag_spv",
+    out = "src/graphics/post_frag_spirv.h",
+    symbol = "sulfur_graphics_post_frag_spirv",
+    aligned = True,
 )
 
 cc_library(
     name = "sulfur_scheduler_native",
     srcs = ["src/scheduler/native.c"],
     hdrs = ["include/sulfur/scheduler_native.h", "src/scheduler/native_internal.h"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
-    linkopts = ["-lpthread"],
-    deps = [":sulfur_status"],
+    linkopts = _PTHREAD_LINKOPTS,
+    deps = [":sulfur_platform", ":sulfur_status"],
     linkstatic = True,
     visibility = ["//visibility:public"],
 )
@@ -1516,17 +1531,18 @@ cc_library(
         "src/compute/compute_internal.h",
         "src/scheduler/scheduler_internal.h",
     ],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include", "src", "src/device", "src/memory", "src/compute", "src/scheduler"],
-    linkopts = ["-lm", "-lpthread"],
+    linkopts = _MATH_LINKOPTS + _PTHREAD_LINKOPTS,
     linkstatic = True,
     deps = [
+        ":sulfur_platform",
         ":sulfur_cache",
         ":sulfur_math_core",
         ":sulfur_scheduler_native",
         ":sulfur_status",
-        "@vulkan_sdk_tools//:vulkan_headers",
-        "@vulkan_sdk_tools//:vulkan_loader",
+        "//tools/dependencies/vulkan:headers",
+        "//tools/dependencies/vulkan:loader",
     ],
     visibility = ["//tests/integration/math:__pkg__"],
 )
@@ -1567,18 +1583,17 @@ cc_library(
     ] + _MATH_SHADER_EMBEDS,
     hdrs = ["src/math/math_internal.h"],
     copts = [
-        "-std=c23",
-        "-Wall",
         "-Wextra",
         "-Wpedantic",
         "-Werror",
     ],
     includes = ["include", "src", "src/device", "src/memory", "src/compute", "src/scheduler", "src/math"],
-    linkopts = ["-lm", "-lpthread"],
+    linkopts = _MATH_LINKOPTS + _PTHREAD_LINKOPTS,
     deps = [
+        ":sulfur_platform",
         ":sulfur_execution_runtime",
         ":sulfur_math_native",
-        "@vulkan_sdk_tools//:vulkan_headers",
+        "//tools/dependencies/vulkan:headers",
     ],
     linkstatic = True,
     visibility = ["//visibility:public"],
@@ -1588,7 +1603,7 @@ cc_library(
     name = "sulfur_pane",
     srcs = ["src/window/window.c"],
     hdrs = ["include/sulfur/window.h", "src/window/window_internal.h"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include", "src"],
     deps = [":sulfur_event", ":sulfur_graphics", ":sulfur_input"],
     linkstatic = True,
@@ -1597,44 +1612,59 @@ cc_library(
 
 cc_library(
     name = "sulfur_window",
-    srcs = [
-        "src/window/wayland.c",
-        ":xdg_shell_protocol_source",
-        ":xdg_toplevel_icon_protocol_source",
-        ":xdg_decoration_protocol_source",
-        ":cursor_shape_protocol_source",
-        ":tablet_protocol_source",
-    ],
-    hdrs = [
-        ":xdg_shell_protocol_header",
-        ":xdg_toplevel_icon_protocol_header",
-        ":xdg_decoration_protocol_header",
-        ":cursor_shape_protocol_header",
-        ":text_input_protocol_header",
-    ],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    srcs = select({
+        "@platforms//os:windows": [
+            "src/window/win32.c",
+            "src/window/window_context.c",
+        ],
+        "//conditions:default": [
+            "src/window/wayland.c",
+            ":xdg_shell_protocol_source",
+            ":xdg_toplevel_icon_protocol_source",
+            ":xdg_decoration_protocol_source",
+            ":cursor_shape_protocol_source",
+            ":tablet_protocol_source",
+        ],
+    }),
+    hdrs = select({
+        "@platforms//os:windows": [],
+        "//conditions:default": [
+            ":xdg_shell_protocol_header",
+            ":xdg_toplevel_icon_protocol_header",
+            ":xdg_decoration_protocol_header",
+            ":cursor_shape_protocol_header",
+            ":text_input_protocol_header",
+        ],
+    }),
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include", "src"],
-    linkopts = ["-lwayland-client", "-lxkbcommon", "-ldl"],
+    linkopts = select({
+        "@platforms//os:windows": ["user32.lib", "gdi32.lib"],
+        "//conditions:default": ["-lwayland-client", "-lxkbcommon", "-ldl"],
+    }),
     deps = [":sulfur", ":sulfur_event", ":sulfur_image", ":sulfur_graphics", ":sulfur_input", ":sulfur_pane"],
-    implementation_deps = ["@system_libdecor//:headers"],
+    implementation_deps = select({
+        "@platforms//os:windows": [],
+        "//conditions:default": ["@system_libdecor//:headers"],
+    }),
     linkstatic = True,
     visibility = ["//visibility:public"],
 )
 
 [
     [
-        genrule(
+        spirv_compile(
             name = "graphics_environment_%d_spv" % mode,
             srcs = ["src/graphics/environment.comp"],
-            outs = ["src/graphics/environment_%d.spv" % mode],
-            tools = ["@vulkan_sdk_tools//:bin/glslc", "@vulkan_sdk_tools//:bin/spirv-val"],
-            cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 -DMODE=%d $(location src/graphics/environment.comp) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@" % mode,
+            out = "src/graphics/environment_%d.spv" % mode,
+            flags = "-DMODE=%d" % mode,
         ),
-        genrule(
+        spirv_embed(
             name = "graphics_environment_%d_embed" % mode,
-            srcs = [":graphics_environment_%d_spv" % mode],
-            outs = ["src/graphics/environment_%d.inc" % mode],
-            cmd = "xxd -i -n sulfur_graphics_environment_%d_spirv $(location :graphics_environment_%d_spv) | sed -e 's/^unsigned char/alignas(4) static const unsigned char/' -e '/^unsigned int /d' > $@" % (mode, mode),
+            src = ":graphics_environment_%d_spv" % mode,
+            out = "src/graphics/environment_%d.inc" % mode,
+            symbol = "sulfur_graphics_environment_%d_spirv" % mode,
+            aligned = True,
         ),
     ]
     for mode in range(9)
@@ -1642,18 +1672,18 @@ cc_library(
 
 [
     [
-        genrule(
+        spirv_compile(
             name = "graphics_custom_%s_vert_spv" % kind,
             srcs = ["src/graphics/draw.vert"],
-            outs = ["src/graphics/custom_%s.vert.spv" % kind],
-            tools = ["@vulkan_sdk_tools//:bin/glslc", "@vulkan_sdk_tools//:bin/spirv-val"],
-            cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 -D%s $(location src/graphics/draw.vert) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@" % define,
+            out = "src/graphics/custom_%s.vert.spv" % kind,
+            flags = "-D%s" % define,
         ),
-        genrule(
+        spirv_embed(
             name = "graphics_custom_%s_vert_embed" % kind,
-            srcs = [":graphics_custom_%s_vert_spv" % kind],
-            outs = ["src/graphics/custom_%s_vert_spirv.h" % kind],
-            cmd = "xxd -i -n sulfur_graphics_custom_%s_vert_spirv $(location :graphics_custom_%s_vert_spv) | sed -e 's/^unsigned char/alignas(4) static const unsigned char/' -e '/^unsigned int /d' > $@" % (kind, kind),
+            src = ":graphics_custom_%s_vert_spv" % kind,
+            out = "src/graphics/custom_%s_vert_spirv.h" % kind,
+            symbol = "sulfur_graphics_custom_%s_vert_spirv" % kind,
+            aligned = True,
         ),
     ]
     for kind, define in [("draw", "SULFUR_CUSTOM_DRAW"), ("post", "SULFUR_CUSTOM_POST")]
@@ -1705,33 +1735,32 @@ cc_library(
         ":graphics_material_environment_lighting_optical_compact_frag_embed",
         ":graphics_material_environment_lighting_optical_minimal_frag_embed",
     ],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include", "src"],
-    deps = [":sulfur", ":sulfur_appearance", ":sulfur_image", ":sulfur_mesh", ":sulfur_text"],
+    deps = [":sulfur", ":sulfur_appearance", ":sulfur_image", ":sulfur_mesh", ":sulfur_platform", ":sulfur_text"],
     linkstatic = True,
     visibility = ["//visibility:public"],
 )
 
-genrule(
+spirv_compile(
     name = "graphics_deform_spv",
     srcs = ["src/graphics/deform.comp"],
-    outs = ["src/graphics/deform.spv"],
-    tools = ["@vulkan_sdk_tools//:bin/glslc", "@vulkan_sdk_tools//:bin/spirv-val"],
-    cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 $(location src/graphics/deform.comp) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@",
+    out = "src/graphics/deform.spv",
 )
 
-genrule(
+spirv_embed(
     name = "graphics_deform_embed",
-    srcs = [":graphics_deform_spv"],
-    outs = ["src/graphics/deform.inc"],
-    cmd = "xxd -i -n sulfur_graphics_deform_spirv $(location :graphics_deform_spv) | sed -e 's/^unsigned char/alignas(4) static const unsigned char/' -e '/^unsigned int /d' > $@",
+    src = ":graphics_deform_spv",
+    out = "src/graphics/deform.inc",
+    symbol = "sulfur_graphics_deform_spirv",
+    aligned = True,
 )
 
 cc_library(
     name = "sulfur_graphics_mesh",
     srcs = ["src/graphics/mesh.c", "src/graphics/deform.c", "src/graphics/mesh_internal.h", ":graphics_deform_embed"],
     hdrs = ["include/sulfur/graphics_mesh.h"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include", "src"],
     deps = [":sulfur", ":sulfur_animation", ":sulfur_execution_runtime", ":sulfur_image", ":sulfur_mesh", ":sulfur_graphics"],
     visibility = ["//visibility:public"],
@@ -1741,7 +1770,7 @@ cc_library(
     name = "sulfur_graphics_scene",
     srcs = ["src/graphics/scene.c"],
     hdrs = ["include/sulfur/graphics_scene.h"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include", "src"],
     deps = [":sulfur_graphics_mesh"],
     visibility = ["//visibility:public"],
@@ -1781,7 +1810,7 @@ cc_library(
     name = "device_internal_headers",
     hdrs = ["src/device/device_internal.h"],
     strip_include_prefix = "src",
-    deps = ["@vulkan_sdk_tools//:vulkan_headers"],
+    deps = ["//tools/dependencies/vulkan:headers"],
     visibility = ["//:__pkg__", "//tests/unit:__pkg__"],
 )
 
@@ -1791,7 +1820,7 @@ cc_library(
     strip_include_prefix = "src",
     deps = [
         ":memory_internal_headers",
-        "@vulkan_sdk_tools//:vulkan_headers",
+        "//tools/dependencies/vulkan:headers",
     ],
     visibility = ["//tests/unit:__pkg__"],
 )
@@ -1802,7 +1831,7 @@ cc_library(
     strip_include_prefix = "src",
     deps = [
         ":device_internal_headers",
-        "@vulkan_sdk_tools//:vulkan_headers",
+        "//tools/dependencies/vulkan:headers",
     ],
     visibility = ["//tests/unit:__pkg__"],
 )
@@ -1819,20 +1848,23 @@ cc_library(
     srcs = ["src/network/http.c"],
     hdrs = ["include/sulfur/network.h"],
     includes = ["include"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    deps = [":sulfur_status", "@libcurl_headers//:libcurl"],
-    linkopts = ["-lpthread"],
-    target_compatible_with = ["@platforms//os:linux"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
+    deps = [":sulfur_status", ":sulfur_platform"],
+    implementation_deps = select({
+        "@platforms//os:windows": ["@windows_curl//:libcurl"],
+        "//conditions:default": ["@libcurl_headers//:libcurl"],
+    }),
+    linkopts = _PTHREAD_LINKOPTS,
 )
 
 cc_library(
     name = "sulfur_network",
     srcs = ["src/network/http.c"],
     includes = ["include"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     local_defines = ["SULFUR_HTTP_EVENT_BRIDGE"],
-    deps = [":sulfur_event", ":sulfur_http_transport", "@libcurl_headers//:libcurl"],
-    target_compatible_with = ["@platforms//os:linux"],
+    deps = [":sulfur_event", ":sulfur_http_transport"],
+    implementation_deps = select({"@platforms//os:windows": ["@windows_curl//:libcurl"], "//conditions:default": ["@libcurl_headers//:libcurl"]}),
     visibility = ["//visibility:public"],
 )
 
@@ -1841,15 +1873,15 @@ cc_library(
     srcs = ["src/network/webtransport.c"],
     hdrs = ["include/sulfur/webtransport.h"],
     includes = ["include"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"] + select({"@platforms//os:windows": ["-Wno-language-extension-token"], "//conditions:default": []}),
     deps = [":sulfur_event", ":sulfur_status"],
     implementation_deps = [
-        "@sulfur_webtransport_openssl//:crypto",
         "@sulfur_webtransport_picoquic//:picoquic",
-    ],
-    linkopts = ["-pthread"],
-    tags = ["manual"],
-    target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
+    ] + select({
+        "@platforms//os:windows": ["@windows_webtransport_openssl//:crypto"],
+        "//conditions:default": ["@sulfur_webtransport_openssl//:crypto"],
+    }),
+    linkopts = _PTHREAD_LINKOPTS,
     visibility = ["//visibility:public"],
 )
 
@@ -1858,10 +1890,8 @@ cc_library(
     srcs = ["src/format/audio/opus_webtransport.c"],
     hdrs = ["include/sulfur/format/audio/opus_webtransport.h"],
     includes = ["include"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     deps = [":sulfur_format_audio_opus", ":sulfur_network_webtransport"],
-    tags = ["manual"],
-    target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
     visibility = ["//visibility:public"],
 )
 
@@ -1869,10 +1899,16 @@ cc_library(
     name = "sulfur_cache",
     srcs = ["src/cache.c"],
     hdrs = ["include/sulfur/cache.h"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror", "-ffunction-sections", "-fdata-sections"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"] + select({
+        "@platforms//os:windows": [],
+        "//conditions:default": ["-ffunction-sections", "-fdata-sections"],
+    }),
     includes = ["include"],
-    linkopts = ["-pthread"],
-    deps = [":sulfur_status"],
+    linkopts = select({
+        "@platforms//os:windows": [],
+        "//conditions:default": ["-pthread"],
+    }),
+    deps = [":sulfur_platform", ":sulfur_status"],
     visibility = ["//visibility:public"],
 )
 
@@ -1882,7 +1918,10 @@ cc_library(
     hdrs = ["include/sulfur/version.h"],
     deps = [":sulfur_cache", ":sulfur_status", "@sulfur_release//:version_values"],
     includes = ["include"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror", "-ffunction-sections", "-fdata-sections"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"] + select({
+        "@platforms//os:windows": [],
+        "//conditions:default": ["-ffunction-sections", "-fdata-sections"],
+    }),
     linkstatic = True,
     visibility = ["//visibility:public"],
 )
@@ -1915,6 +1954,7 @@ genrule(
     cmd = "python3 -B $(location tools/distribution/generate_exports.py) $@ " +
           "$(location src/distribution/core_exports.lds) $(locations :sdk_headers) " +
           "$(locations :sdk_webtransport_headers) $(locations :sdk_webtransport_audio_headers)",
+    target_compatible_with = _LINUX,
 )
 
 [
@@ -1933,6 +1973,7 @@ genrule(
         outs = [component + "-source-notices.txt"],
         cmd = "python3 -B $(location //tools/dependencies:webtransport/source_notices.py) $@ $(SRCS)",
         tags = ["manual"],
+        target_compatible_with = _LINUX,
     )
     for component in ["picoquic", "picotls"]
 ]
@@ -1943,10 +1984,11 @@ filegroup(
         ":sulfur_python_free_threaded": ["@cpython_embed_free_threaded//:lib/python3.15t/LICENSE.txt"],
         "//conditions:default": ["@cpython_embed//:lib/python3.15/LICENSE.txt"],
     }),
+    target_compatible_with = _LINUX,
 )
 
 [
-    filegroup(name = "sdk_license_" + name, srcs = [notice])
+    filegroup(name = "sdk_license_" + name, srcs = [notice], target_compatible_with = _LINUX)
     for name, notice in {
         "sulfur": "LICENSE",
         "vulkan": "@vulkan_sdk_tools//:distribution_licenses",
@@ -1983,8 +2025,8 @@ filegroup(
     }.items()
 ]
 
-filegroup(name = "sdk_vulkan_headers", srcs = ["@vulkan_sdk_tools//:distribution_headers"])
-filegroup(name = "sdk_python_notices", srcs = ["@cpython_embed_notices//:distribution_notices"])
+filegroup(name = "sdk_vulkan_headers", srcs = ["@vulkan_sdk_tools//:distribution_headers"], target_compatible_with = _LINUX)
+filegroup(name = "sdk_python_notices", srcs = ["@cpython_embed_notices//:distribution_notices"], target_compatible_with = _LINUX)
 
 sdk_libraries()
 
@@ -2011,7 +2053,7 @@ cc_test(
     data = _WEBTRANSPORT_TEST_CREDENTIALS,
     args = ["$(location :%s)" % file for file in _WEBTRANSPORT_TEST_CREDENTIALS],
     deps = [":sulfur_network_webtransport"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     tags = ["manual"],
 )
 
@@ -2022,19 +2064,23 @@ cc_test(
     args = ["$(location :%s)" % file for file in _WEBTRANSPORT_TEST_CREDENTIALS],
     local_defines = ["SULFUR_WEBTRANSPORT_TEST_AUDIO"],
     deps = [":sulfur_audio_opus_webtransport"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     tags = ["manual"],
 )
 
-repository_hygiene_test(
+py_test(
     name = "sdk_negative_test",
-    script = "tools/distribution/test_distribution.py",
+    main = "tools/distribution/test_distribution.py",
+    srcs = [
+        "tools/distribution/test_distribution.py",
+        "tools/distribution/distribution.py",
+        "tools/distribution/validate_distribution.py",
+    ],
+    imports = ["tools/distribution"],
     args = ["--negative-only"],
     data = [
         "MODULE.bazel",
         "src/distribution/libraries.bzl",
-        "tools/distribution/distribution.py",
-        "tools/distribution/validate_distribution.py",
     ] + glob(["include/sulfur/**/*.h"]),
 )
 
@@ -2042,7 +2088,7 @@ cc_library(
     name = "sulfur_video",
     srcs = ["src/video/codec.c", "src/video/frame.c"],
     hdrs = ["include/sulfur/video.h"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
     deps = [":sulfur_status"],
     visibility = ["//visibility:public"],
@@ -2052,10 +2098,10 @@ cc_library(
     name = "sulfur_format_video_av1",
     srcs = ["src/format/video/av1.c"],
     hdrs = ["include/sulfur/format/video/av1.h"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"] + select({"@platforms//os:windows": ["-Wno-language-extension-token"], "//conditions:default": []}),
     includes = ["include"],
     local_defines = ["SULFUR_VIDEO_SDK_ABI=%s" % SULFUR_RELEASE_MAJOR],
-    linkopts = ["-ldl"],
+    linkopts = select({"@platforms//os:windows": [], "//conditions:default": ["-ldl"]}),
     deps = [":sulfur_video"],
     implementation_deps = [":device_internal_headers", ":sulfur_video_vulkan", "@libaom"],
     visibility = ["//visibility:public"],
@@ -2065,7 +2111,7 @@ cc_library(
     name = "sulfur_format_webm",
     srcs = ["src/format/video/webm.cc"],
     hdrs = ["include/sulfur/format/webm.h"],
-    copts = ["-std=c++17", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = [ "-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
     deps = [":sulfur_format_asset"],
     implementation_deps = ["@libwebm"],
@@ -2076,34 +2122,31 @@ cc_library(
     name = "sulfur_video_recording",
     srcs = ["src/format/video/recording.c"],
     hdrs = ["include/sulfur/format/video/recording.h"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
     deps = [":sulfur_audio", ":sulfur_video", ":sulfur_format_audio_opus", ":sulfur_format_video_av1", ":sulfur_format_webm"],
     visibility = ["//visibility:public"],
 )
 
-genrule(
+spirv_compile(
     name = "graphics_video_spv",
     srcs = ["src/graphics/video.comp"],
-    outs = ["graphics_video.spv"],
-    tools = ["@vulkan_sdk_tools//:bin/glslc", "@vulkan_sdk_tools//:bin/spirv-val"],
-    cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 $(SRCS) -o $@ && " +
-          "$(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@",
+    out = "graphics_video.spv",
 )
 
-genrule(
+spirv_embed(
     name = "graphics_video_shader",
-    srcs = [":graphics_video_spv"],
-    outs = ["src/graphics/video_spirv.h"],
-    cmd = "xxd -i -n sulfur_graphics_video_spirv $(SRCS) | " +
-          "sed -e 's/^unsigned char/alignas(4) static const unsigned char/' -e '/^unsigned int /d' > $@",
+    src = ":graphics_video_spv",
+    out = "src/graphics/video_spirv.h",
+    symbol = "sulfur_graphics_video_spirv",
+    aligned = True,
 )
 
 cc_library(
     name = "sulfur_graphics_video",
     srcs = ["src/graphics/video.c", ":graphics_video_shader"],
     hdrs = ["include/sulfur/graphics_video.h"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include", "src"],
     deps = [":sulfur", ":sulfur_graphics", ":sulfur_video"],
     visibility = ["//visibility:public"],
@@ -2114,9 +2157,9 @@ cc_library(
     alwayslink = True,
     srcs = ["src/device/video.c"],
     hdrs = ["include/sulfur/video_vulkan.h"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include", "src/device"],
-    deps = [":sulfur_execution_runtime", ":sulfur_video", "@vulkan_sdk_tools//:vulkan_headers"],
+    deps = [":sulfur_execution_runtime", ":sulfur_video", "//tools/dependencies/vulkan:headers"],
     implementation_deps = [":device_internal_headers", ":memory_internal_headers"],
     visibility = ["//visibility:public"],
 )
@@ -2125,7 +2168,7 @@ cc_library(
     name = "sulfur_format_webm_video",
     srcs = ["src/format/video/webm_video.c"],
     hdrs = ["include/sulfur/format/video/webm.h"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
     deps = [":sulfur_format_asset", ":sulfur_format_webm", ":sulfur_format_webm_audio",
             ":sulfur_format_video_av1", ":sulfur_video", ":sulfur_video_playback"],
@@ -2142,7 +2185,7 @@ cc_library(
     name = "sulfur_video_playback",
     srcs = ["src/video/playback.c"],
     hdrs = ["include/sulfur/video_playback.h"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
     deps = [":sulfur_video", ":sulfur_audio", ":sulfur_event"],
     visibility = ["//visibility:public"],
@@ -2152,7 +2195,7 @@ cc_library(
     name = "sulfur_format_webm_audio",
     srcs = ["src/format/audio/webm.c"],
     hdrs = ["include/sulfur/format/audio/webm.h"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
     deps = [":sulfur_format_audio_opus", ":sulfur_format_webm"],
     visibility = ["//visibility:public"],

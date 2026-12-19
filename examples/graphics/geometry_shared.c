@@ -1,11 +1,14 @@
 #define _POSIX_C_SOURCE 200809L
 
+#include "platform/platform_internal.h"
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 #include "examples/graphics/geometry_gallery.h"
 
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 
 static const sulfur_graphics_color card_bg = {.105f, .148f, .214f, 1.f};
 static const sulfur_graphics_color card_ink = {.92f, .96f, 1.f, 1.f};

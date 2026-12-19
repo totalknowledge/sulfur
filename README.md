@@ -60,7 +60,7 @@ See the [quick start](https://totalknowledge.github.io/sulfur/getting-started.ht
 
 ## Build from source
 
-Sulfur is under active development. Linux x86-64 is the current SDK platform. A full build uses a C23 compiler, Bazel, Linux development packages and the pinned dependencies in [MODULE.bazel](MODULE.bazel).
+Sulfur is under active development. Linux x86-64 is the current SDK platform. Both platforms use C23 and the pinned dependencies in [MODULE.bazel](MODULE.bazel).
 
 ```bash
 bazel build --config=release //...
@@ -69,6 +69,24 @@ bazel test //...
 ```
 
 [Build prerequisites](https://totalknowledge.github.io/sulfur/technical-reference.html#building) · [Repository examples](examples/) · [Technical documentation](https://totalknowledge.github.io/sulfur/technical-reference.html)
+
+## Run on Windows
+
+Install Git for Windows, LLVM with clang-cl, and Visual Studio Build Tools with
+the C++ workload and Windows SDK. Open a new terminal after installation. Bazel discovers these
+tools and downloads pinned x64 Vulkan headers, the import library, and shader
+tools. Set `VULKAN_SDK` to use an existing LunarG SDK instead.
+
+```sh
+bazelisk build --config=release //...
+bazelisk run --config=release //examples/window:native
+```
+
+The wildcard build includes every example. The native demo uses the Vulkan
+runtime supplied by the graphics driver. Pass `-- --smoke` to present one frame
+and close. The Windows language example runs Python and JavaScript in process.
+The isolated worker examples, X3D script execution and PipeWire audio output
+require Linux.
 
 ## Explore the graphics showcase
 

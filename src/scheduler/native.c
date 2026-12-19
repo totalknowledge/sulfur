@@ -2,10 +2,14 @@
 
 #include "native_internal.h"
 
-#include <pthread.h>
+#include "platform/platform_internal.h"
 #include <stdatomic.h>
 #include <stdlib.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
 #include <unistd.h>
+#endif
 
 struct sulfur_native_pool {
     pthread_t *threads;
@@ -160,7 +164,11 @@ static void *native_job_worker_main(void *raw)
 sulfur_native_pool *sulfur_native_pool_create(uint32_t thread_count)
 {
     if (thread_count == 0U) {
+#ifdef _WIN32
+        const long online = (long)GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+#else
         const long online = sysconf(_SC_NPROCESSORS_ONLN);
+#endif
         thread_count = (online > 0 && online <= SULFUR_SCHEDULER_NATIVE_MAX_WORKERS) ? (uint32_t)online :
             (online > SULFUR_SCHEDULER_NATIVE_MAX_WORKERS ? SULFUR_SCHEDULER_NATIVE_MAX_WORKERS : 1U);
     }

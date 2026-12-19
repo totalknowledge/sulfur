@@ -1,6 +1,7 @@
 #ifndef SULFUR_X3D_FIELDS_INTERNAL_H
 #define SULFUR_X3D_FIELDS_INTERNAL_H
 
+#include "platform/platform_internal.h"
 #include <locale.h>
 #include <sulfur/format/x3d.h>
 

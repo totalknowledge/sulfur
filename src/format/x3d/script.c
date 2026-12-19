@@ -8,6 +8,7 @@
 #include <string.h>
 #include <time.h>
 
+#ifndef _WIN32
 /* The binding opens with "var __sulfur_script = (()=>{const valueNodes=N;", where N is the Script's node budget. */
 static const char prelude_start[] =
     "const g=globalThis, fields=new Map(), out=new Map();"
@@ -277,6 +278,7 @@ static const char prelude_events[] =
     "return [[['\\0state',state()]],typeof g.prepareEvents==='function'];}"
     "return {install,dispatch,restore};})();";
 
+#endif
 enum phase {START, BOOT, BROKER, FIELDS, SOURCE, INITIALIZE, IDLE, PREPARE, INPUT, PROCESSED, RESTORE, SHUTDOWN, FINISHING,
     FAILED};
 
@@ -314,6 +316,7 @@ struct x3d_script {
     bool has_state, restore_pending;
 };
 
+#ifndef _WIN32
 static uint64_t now(void)
 {
     struct timespec clock = {0};
@@ -363,12 +366,18 @@ static sulfur_status script_broker(const void *request,size_t request_size,void 
     return work.status;
 }
 
+#endif
 sulfur_status x3d_script_create(const sulfur_x3d_script_config *config, const x3d_script_source *source,
     const char *document_origin, sulfur_x3d_script_permission_fn allow_script, void *permission_user,
     const sulfur_embed_value *fields, const sulfur_embed_binding *binding, sulfur_embed_sandbox_broker *broker,
     sulfur_event_context *events, uint32_t node, double initialization_time, x3d_script **out)
 {
     *out = NULL;
+#ifdef _WIN32
+    (void)config; (void)source; (void)document_origin; (void)allow_script; (void)permission_user;
+    (void)fields; (void)binding; (void)broker; (void)events; (void)node; (void)initialization_time;
+    return SULFUR_STATUS_UNSUPPORTED;
+#else
     sulfur_execution_policy defaults;
     sulfur_execution_policy_default(SULFUR_EXECUTION_X3D, &defaults);
     sulfur_execution_policy policy = config->policy == NULL ? defaults : *config->policy;
@@ -412,6 +421,7 @@ sulfur_status x3d_script_create(const sulfur_x3d_script_config *config, const x3
     script->deadline = now() + script->request_timeout;
     *out = script;
     return SULFUR_STATUS_SUCCESS;
+#endif
 }
 
 double x3d_script_timestamp(const x3d_script *script)
@@ -433,7 +443,9 @@ static void pop(x3d_script *script)
 void x3d_script_destroy(x3d_script *script)
 {
     if (script == NULL) return;
+#ifndef _WIN32
     sulfur_sandbox_destroy(script->worker);
+#endif
     while (script->head != NULL) pop(script);
     sulfur_event_release_cascade(script->events,script->cascade);
     sulfur_event_release_cascade(script->events,script->prepare_cascade);
@@ -480,7 +492,9 @@ void x3d_script_shutdown(x3d_script *script, double timestamp)
     script->shutdown_cascade = sulfur_event_capture_cascade(script->events);
     while (script->head != NULL) pop(script);
     if (script->phase < IDLE) {
+#ifndef _WIN32
         sulfur_sandbox_cancel(script->worker);
+#endif
         script->phase = FAILED;
     }
 }
@@ -588,6 +602,7 @@ sulfur_status x3d_script_input(x3d_script *script, const char *name, const sulfu
     return SULFUR_STATUS_SUCCESS;
 }
 
+#ifndef _WIN32
 static bool script_ident_start(char value)
 {
     return (value >= 'A' && value <= 'Z') || (value >= 'a' && value <= 'z') || value == '_' || value == '$';
@@ -1007,10 +1022,16 @@ static void pump_in_cascade(void *user)
         request->emit,request->report,request->user);
 }
 
+#endif
 void x3d_script_pump(x3d_script *script,double cascade_time,uint64_t input_order,bool allow_processed,
     x3d_script_emit emit,x3d_script_report report,void *user)
 {
     if (script == NULL) return;
+#ifdef _WIN32
+    (void)cascade_time; (void)input_order; (void)allow_processed; (void)emit; (void)report; (void)user;
+    report(user,script->node,SULFUR_X3D_DIAGNOSTIC_RUNTIME_UPDATE,"url","","Script worker unavailable","","",script->timestamp,false);
+#else
     struct script_pump request = {script,cascade_time,input_order,allow_processed,emit,report,user};
     sulfur_event_in_cascade(script->events,callback_cascade(script),pump_in_cascade,&request);
+#endif
 }

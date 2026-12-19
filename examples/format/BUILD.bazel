@@ -6,7 +6,7 @@ cc_binary(
     name = "svg",
     srcs = ["svg.c"],
     data = ["sample.svg"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur_format_svg"],
     visibility = ["//examples:__pkg__"],
 )
@@ -14,7 +14,7 @@ cc_binary(
 cc_binary(
     name = "svg_elements",
     srcs = ["svg_elements.c"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur_format_svg"],
     visibility = ["//examples:__pkg__"],
 )
@@ -22,7 +22,7 @@ cc_binary(
 cc_binary(
     name = "png",
     srcs = ["png.c"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur_format_image"],
     visibility = ["//examples:__pkg__"],
 )
@@ -30,7 +30,7 @@ cc_binary(
 cc_binary(
     name = "jpeg",
     srcs = ["jpeg.c"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur_format_image"],
     visibility = ["//examples:__pkg__"],
 )

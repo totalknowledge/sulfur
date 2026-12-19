@@ -1,4 +1,11 @@
 #define _GNU_SOURCE
+#include "platform/platform_internal.h"
+#ifndef _WIN32
+#include <dlfcn.h>
+#include <link.h>
+#include <strings.h>
+#include <unistd.h>
+#endif
 #include <sulfur/format/scene_document.h>
 #include <sulfur/animation.h>
 #include <sulfur/format/image.h>
@@ -8,17 +15,13 @@
 #include "x3d/fields_internal.h"
 
 #include <errno.h>
-#include <dlfcn.h>
 #include <fcntl.h>
 #include <math.h>
-#include <linux/input-event-codes.h>
-#include <link.h>
+#include "input/input_codes.h"
 #include <stdio.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
-#include <unistd.h>
 
 struct sulfur_scene_document {
     atomic_size_t references;
@@ -75,6 +78,9 @@ static const sulfur_x3d_scene_document_api *available_x3d(void)
     if (sulfur_x3d_scene_document_adapter != NULL) {
         return sulfur_x3d_scene_document_adapter();
     }
+#ifdef _WIN32
+    return NULL;
+#else
     Dl_info info;
     struct link_map *library = NULL;
     if (!dladdr1((const void *)(uintptr_t)available_x3d, &info, (void **)&library, RTLD_DL_LINKMAP) ||
@@ -93,6 +99,7 @@ static const sulfur_x3d_scene_document_api *available_x3d(void)
     const sulfur_x3d_scene_document_api *adapter = symbol != NULL ? factory() : NULL;
     (void)dlclose(module);
     return adapter;
+#endif
 }
 
 void sulfur_scene_document_config_default(sulfur_scene_document_config *config)

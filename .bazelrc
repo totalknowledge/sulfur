@@ -1,38 +1,46 @@
 build --enable_bzlmod
 build --enable_platform_specific_config
 build --incompatible_enable_cc_toolchain_resolution
-build --repo_env=CC=clang
+build:linux --repo_env=CC=clang
+build:linux --conlyopt=-std=c23
+build:linux --per_file_copt=^(src|examples|tests|benchmarks)/@-Wall
+
+build:windows --extra_execution_platforms=//:windows_clang_cl
+build:windows --extra_toolchains=@local_config_cc//:cc-toolchain-x64_windows-clang-cl
+build:windows --features=compiler_param_file
+build:windows --features=-default_c_std
+build:windows --per_file_copt=external/.*sulfur_libwebp/.*_sse41.c$@/clang:-msse4.1
+build:windows --per_file_copt=external/.*sulfur_libwebp/.*_avx2.c$@/clang:-mavx2
+build:windows --conlyopt=/clang:-std=c23
+build:windows --repo_env=BAZEL_WIN32_WINNT=/D_WIN32_WINNT=0x0A00
+build:windows --per_file_copt=^(src|examples|tests|benchmarks)/@/clang:-Wall
+build:windows --copt=/DUNICODE
+build:windows --copt=/D_UNICODE
+build:windows --copt=/D_CRT_SECURE_NO_WARNINGS
+build:windows --copt=/D_CRT_NONSTDC_NO_WARNINGS
 
 build:debug --compilation_mode=dbg
-build:debug --copt=-g
-build:debug --conlyopt=-Wall
 build:debug --conlyopt=-Wextra
 build:debug --conlyopt=-Wpedantic
 build:debug --conlyopt=-Werror
-build:debug --conlyopt=-std=c23
 
 build:release --compilation_mode=opt
-build:release --copt=-O3
 build:release --copt=-DNDEBUG
-build:release --conlyopt=-Wall
 build:release --conlyopt=-Wextra
 build:release --conlyopt=-Wpedantic
 build:release --conlyopt=-Werror
-build:release --conlyopt=-std=c23
 
 build:asan --compilation_mode=dbg
 build:asan --copt=-g
 build:asan --copt=-fno-omit-frame-pointer
 build:asan --copt=-fsanitize=address,undefined
 build:asan --linkopt=-fsanitize=address,undefined
-build:asan --conlyopt=-std=c23
 
 build:tsan --compilation_mode=dbg
 build:tsan --copt=-g
 build:tsan --copt=-fno-omit-frame-pointer
 build:tsan --copt=-fsanitize=thread
 build:tsan --linkopt=-fsanitize=thread
-build:tsan --conlyopt=-std=c23
 
 run:asan --run_under= --test_env=ASAN_OPTIONS=detect_leaks=1
 run:tsan --test_env=TSAN_OPTIONS=halt_on_error=1

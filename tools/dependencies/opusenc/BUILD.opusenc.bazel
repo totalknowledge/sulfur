@@ -16,7 +16,7 @@ cc_library(
         "PACKAGE_NAME=\\\"libopusenc\\\"",
         "PACKAGE_VERSION=\\\"0.2.1\\\"",
     ],
-    linkopts = ["-lm"],
+    linkopts = select({"@platforms//os:windows": [], "//conditions:default": ["-lm"]}),
     deps = ["@opus"],
     visibility = ["//visibility:public"],
 )

@@ -1,4 +1,8 @@
 #define _POSIX_C_SOURCE 200809L
+#include "platform/platform_internal.h"
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 #include "examples/graphics/gallery_arrows.h"
 
 #include <sulfur/format/model.h>
@@ -8,7 +12,7 @@
 #include <sulfur/ui.h>
 #include <sulfur/window.h>
 
-#include <linux/input-event-codes.h>
+#include "input/input_codes.h"
 
 #include <errno.h>
 #include <math.h>
@@ -16,7 +20,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#include <unistd.h>
 
 enum { WIDTH = 1040, HEIGHT = 720 };
 
@@ -460,6 +463,6 @@ int main(int argc, char **argv)
         fprintf(stderr,"FBX rendering failed: %s\n",sulfur_status_string(status));
         return 1;
     }
-    printf("Rendered %zu FBX frames %s\n",frames,headless ? "offscreen" : "on Wayland");
+    printf("Rendered %zu FBX frames %s\n",frames,headless ? "offscreen" : "in a native window");
     return 0;
 }

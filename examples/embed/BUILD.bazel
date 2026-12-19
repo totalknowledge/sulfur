@@ -62,13 +62,12 @@ genrule(
 cc_binary(
     name = "languages",
     srcs = ["languages.c"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     deps = [
-        ":sandbox_workloads",
         "//:sulfur_embed_javascript",
         "//:sulfur_embed_python",
         "//:sulfur_embed_runtime",
         "//:sulfur",
-    ],
-    target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
+    ] + select({"@platforms//os:windows": [], "//conditions:default": [":sandbox_workloads"]}),
+    visibility = ["//examples:__pkg__"],
 )

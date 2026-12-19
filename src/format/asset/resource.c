@@ -1,19 +1,22 @@
 #define _POSIX_C_SOURCE 200809L
 #define _XOPEN_SOURCE 700
+#include "platform/platform_internal.h"
+#ifndef _WIN32
+#include <pthread.h>
+#include <strings.h>
+#include <unistd.h>
+#endif
 #include "../asset_io_internal.h"
 
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
-#include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
 #include <sys/stat.h>
-#include <unistd.h>
 
 static void note_resolved_resource(const sulfur_asset_resource *resource, sulfur_status status);
 
@@ -98,7 +101,7 @@ bool sulfur_asset_location_in_ancestry(const sulfur_asset_location *location, co
 asset_deadline asset_deadline_start(uint32_t duration_ms, bool (*cancelled)(void *), void *user)
 {
     asset_deadline deadline = {.duration_ms = duration_ms, .cancelled = cancelled, .user = user};
-    deadline.running = duration_ms != 0 && clock_gettime(CLOCK_MONOTONIC, &deadline.start) == 0;
+    deadline.running = duration_ms != 0 && sulfur_monotonic_time(&deadline.start) == 0;
     return deadline;
 }
 
@@ -111,7 +114,7 @@ sulfur_asset_failure asset_deadline_check(const asset_deadline *deadline)
         return SULFUR_ASSET_CANCELLED;
     }
     struct timespec now;
-    if (deadline->running && clock_gettime(CLOCK_MONOTONIC, &now) == 0) {
+    if (deadline->running && sulfur_monotonic_time(&now) == 0) {
         const time_t seconds = now.tv_sec - deadline->start.tv_sec;
         const time_t limit = deadline->duration_ms / 1000U;
         const int64_t nanos = (int64_t)(seconds - limit) * 1000000000 +
@@ -396,6 +399,9 @@ static size_t scheme_length(const char *location)
 bool asset_location_is_uri(const char *location)
 {
     const size_t length = scheme_length(location);
+#ifdef _WIN32
+    if (length == 1 && location[1] == ':') return false;
+#endif
     return length != 0 && location[length] == ':';
 }
 
@@ -663,7 +669,11 @@ static sulfur_status read_http(const char *url, size_t limit, const asset_deadli
         }
         status = sulfur_http_poll(request, &response);
         if (status == SULFUR_STATUS_RESOURCE_BUSY) {
+#ifdef _WIN32
+            Sleep(10);
+#else
             nanosleep(&(const struct timespec){.tv_nsec = 10000000}, NULL);
+#endif
         }
     } while (status == SULFUR_STATUS_RESOURCE_BUSY);
     if (status == SULFUR_STATUS_SUCCESS) {
@@ -1298,13 +1308,6 @@ static asset_record *publish_shared_record(sulfur_asset_cache *cache, const char
     return record;
 }
 
-static bool same_file_version(const struct stat *a, const struct stat *b)
-{
-    return a->st_dev == b->st_dev && a->st_ino == b->st_ino && a->st_size == b->st_size &&
-        a->st_mtim.tv_sec == b->st_mtim.tv_sec && a->st_mtim.tv_nsec == b->st_mtim.tv_nsec &&
-        a->st_ctim.tv_sec == b->st_ctim.tv_sec && a->st_ctim.tv_nsec == b->st_ctim.tv_nsec;
-}
-
 sulfur_status asset_file_resource_cached(int fd, const char *path, size_t limit, bool allow_empty,
     const asset_deadline *deadline, sulfur_asset_resource *resource, sulfur_asset_diagnostic *diagnostic)
 {
@@ -1327,7 +1330,7 @@ sulfur_status asset_file_resource_cached(int fd, const char *path, size_t limit,
     pthread_mutex_lock(&cache->mutex);
     const uint64_t generation = cache->generation;
     asset_record *record = get_shared_record(cache, key);
-    if (record != NULL && !same_file_version(&record->local, &metadata)) {
+    if (record != NULL && !asset_same_version(&record->local, &metadata)) {
         (void)sulfur_cache_invalidate(cache->store, cache->class_id, key);
         release_record(NULL, record);
         record = NULL;
@@ -1346,7 +1349,7 @@ sulfur_status asset_file_resource_cached(int fd, const char *path, size_t limit,
     sulfur_status status = asset_file_resource(fd, limit, allow_empty, deadline, resource, diagnostic);
     struct stat current;
     if (status == SULFUR_STATUS_SUCCESS && stat(key + sizeof("file:") - 1U, &current) == 0) {
-        if (same_file_version(&metadata, &current) &&
+        if (asset_same_version(&metadata, &current) &&
             (uintmax_t)metadata.st_size == resource->size) {
             asset_record *candidate = create_record(key + sizeof("file:") - 1U);
             if (candidate != NULL) {
@@ -1396,7 +1399,7 @@ static bool record_is_current(const asset_record *record)
     }
     if (strncmp(key, "file:", sizeof("file:") - 1U) == 0) {
         struct stat current;
-        return stat(key + sizeof("file:") - 1U, &current) == 0 && same_file_version(&record->local, &current);
+        return stat(key + sizeof("file:") - 1U, &current) == 0 && asset_same_version(&record->local, &current);
     }
     uint64_t provider;
     if (!shared_record_provider(record->resolved, &provider)) {

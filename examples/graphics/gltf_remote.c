@@ -1,11 +1,14 @@
 #define _POSIX_C_SOURCE 200809L
+#include "platform/platform_internal.h"
+#ifndef _WIN32
+#include <strings.h>
+#endif
 #include "examples/graphics/gltf_remote.h"
 
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
 #include <time.h>
 
 enum {
@@ -83,7 +86,7 @@ const char *const *gltf_supported_extensions(size_t *count)
 static uint64_t remote_time_ms(void)
 {
     struct timespec now;
-    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) {
+    if (sulfur_monotonic_time(&now) != 0) {
         return 0;
     }
     return (uint64_t)now.tv_sec * 1000U + (uint64_t)now.tv_nsec / 1000000U;

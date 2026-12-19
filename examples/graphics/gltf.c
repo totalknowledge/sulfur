@@ -1,4 +1,9 @@
 #define _XOPEN_SOURCE 700
+#include "platform/platform_internal.h"
+#ifndef _WIN32
+#include <pthread.h>
+#include <strings.h>
+#endif
 #include "examples/graphics/gallery_arrows.h"
 #include "examples/graphics/gltf_remote.h"
 #include "tests/integration/visual_example.h"
@@ -12,15 +17,13 @@
 
 #include <inttypes.h>
 #include <limits.h>
-#include <linux/input-event-codes.h>
+#include "input/input_codes.h"
 #include <math.h>
-#include <pthread.h>
 #include <stdarg.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
 #include <time.h>
 
 enum {
@@ -254,7 +257,7 @@ static const char *diagnostic_kind_name(sulfur_scene_document_diagnostic_kind ki
 static double monotonic_now(void)
 {
     struct timespec now;
-    return clock_gettime(CLOCK_MONOTONIC, &now) == 0 ? (double)now.tv_sec + (double)now.tv_nsec * 1e-9 : 0.0;
+    return sulfur_monotonic_time(&now) == 0 ? (double)now.tv_sec + (double)now.tv_nsec * 1e-9 : 0.0;
 }
 
 static float viewport_aspect(const gallery *state)
@@ -2470,7 +2473,6 @@ int main(int argc, char **argv)
     sulfur_window_config window_cfg;
     sulfur_window_config_default(&window_cfg);
     window_cfg.title = "Sulfur glTF / GLB Gallery";
-    window_cfg.decoration_mode = SULFUR_WINDOW_DECORATION_SULFUR;
     window_cfg.width = 1180U;
     window_cfg.height = 740U;
     window_cfg.min_width = 760U;

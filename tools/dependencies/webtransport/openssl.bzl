@@ -46,3 +46,28 @@ openssl_shared = rule(
         "ssl": attr.output(mandatory = True),
     },
 )
+
+def _windows_crypto_impl(ctx):
+    package = "openssl-3.5.9-hf411b9b_0"
+    ctx.download_and_extract(
+        url = "https://conda.anaconda.org/conda-forge/win-64/" + package + ".conda",
+        sha256 = "827e55e37cc3208f285ae435b13bd1f389d35728d3aa6974ee447c7086232cc5",
+        type = "zip",
+        output = "archive",
+    )
+    ctx.extract("archive/pkg-" + package + ".tar.zst", stripPrefix = "Library")
+    ctx.delete("archive")
+    ctx.file("BUILD.bazel", """
+load("@rules_cc//cc:cc_import.bzl", "cc_import")
+
+cc_import(
+    name = "crypto",
+    hdrs = glob(["include/openssl/*.h"]),
+    includes = ["include"],
+    interface_library = "lib/libcrypto.lib",
+    shared_library = "bin/libcrypto-3-x64.dll",
+    visibility = ["//visibility:public"],
+)
+""")
+
+windows_crypto = repository_rule(implementation = _windows_crypto_impl)

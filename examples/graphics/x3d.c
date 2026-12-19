@@ -1,4 +1,9 @@
 #define _XOPEN_SOURCE 700
+#include "platform/platform_internal.h"
+#ifndef _WIN32
+#include <pthread.h>
+#include <sys/wait.h>
+#endif
 #include "tests/integration/visual_example.h"
 #include "examples/graphics/x3d_remote.h"
 #include "examples/graphics/gallery_arrows.h"
@@ -14,14 +19,17 @@
 #include <inttypes.h>
 #include <math.h>
 #include <limits.h>
-#include <linux/input-event-codes.h>
+#include "input/input_codes.h"
 #include <stdarg.h>
 #include <stdatomic.h>
-#include <pthread.h>
+#ifdef _WIN32
+#include <shellapi.h>
+#define PATH_MAX MAX_PATH
+#else
 #include <spawn.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
-#include <sys/wait.h>
 #include <time.h>
 
 #define ARCHIVE X3D_EXAMPLES_HTTP2 "X3dForWebAuthors/"
@@ -380,7 +388,9 @@ typedef struct gallery {
     double exercise_elapsed;
     uint32_t exercise_pointer_captures, exercise_key_events, exercise_viewpoints;
     uint64_t exercise_pixels;
+#ifndef _WIN32
     pid_t browser;
+#endif
 } gallery;
 
 static const char *diagnostic_category(sulfur_x3d_diagnostic_kind kind)
@@ -605,6 +615,7 @@ static void open_audio(gallery *state)
     close_audio(state);
 }
 
+#ifndef _WIN32
 extern char **environ;
 
 static void reap_browser(gallery *state)
@@ -612,11 +623,14 @@ static void reap_browser(gallery *state)
     if (state->browser > 0 && waitpid(state->browser,NULL,WNOHANG) != 0) state->browser = 0;
 }
 
+#endif
 static void follow_anchor(gallery *state)
 {
     sulfur_x3d_anchor_activation activation;
     if (state->runtime == NULL || !sulfur_x3d_runtime_take_anchor(state->runtime,&activation)) return;
+#ifndef _WIN32
     reap_browser(state);
+#endif
     sulfur_http_config web;
     sulfur_http_config_default(&web);
     web.require_https = true;
@@ -625,11 +639,21 @@ static void follow_anchor(gallery *state)
         if (sulfur_http_resolve_url(activation.source,activation.urls[i],&web,&target) != SULFUR_STATUS_SUCCESS) continue;
         note(state,false,"Anchor · %s · %s",activation.description[0] != '\0' ? activation.description : "link",target);
         fprintf(stderr,"X3D Anchor %s\n",target);
+#ifdef _WIN32
+        if (!state->exercise) {
+            int count = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, target, -1, NULL, 0);
+            wchar_t *url = count > 0 ? calloc((size_t)count, sizeof(*url)) : NULL;
+            if (url && MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, target, -1, url, count))
+                ShellExecuteW(NULL, L"open", url, NULL, NULL, SW_SHOWNORMAL);
+            free(url);
+        }
+#else
         if (!state->exercise && state->browser == 0) {
             char *const arguments[] = {"xdg-open",target,NULL};
             pid_t child;
             if (posix_spawnp(&child,"xdg-open",NULL,NULL,arguments,environ) == 0) state->browser = child;
         }
+#endif
         free(target);
         return;
     }
@@ -814,7 +838,7 @@ static float viewport_aspect(const gallery *state)
 static double navigation_now(void)
 {
     struct timespec time;
-    return clock_gettime(CLOCK_MONOTONIC,&time) == 0 ? (double)time.tv_sec + (double)time.tv_nsec * 1e-9 : 0;
+    return sulfur_monotonic_time(&time) == 0 ? (double)time.tv_sec + (double)time.tv_nsec * 1e-9 : 0;
 }
 
 static sulfur_scene_navigation_mode preferred_mode(sulfur_scene_navigation navigation)
@@ -2309,10 +2333,12 @@ static sulfur_status exercise_readback(gallery *state, const sulfur_window_info 
 int main(int argc, char **argv)
 {
     gallery state = {.redraw = true};
+#ifndef _WIN32
     char executable[PATH_MAX];
     if (argc > 0 && realpath(argv[0],executable) != NULL &&
         snprintf(state.script_worker,sizeof(state.script_worker),"%s.runfiles/_main/sulfur_embed_javascript_worker",
             executable) >= (int)sizeof(state.script_worker)) state.script_worker[0] = '\0';
+#endif
     uint32_t limit = 0;
     uint32_t scene = 0;
     for (int i = 1; i < argc; ++i) {
@@ -2353,7 +2379,6 @@ int main(int argc, char **argv)
     sulfur_window_config window;
     sulfur_window_config_default(&window);
     window.title = "Sulfur X3D Gallery";
-    window.decoration_mode = SULFUR_WINDOW_DECORATION_SULFUR;
     window.width = 1024;
     window.height = 680;
     window.min_width = 650;
@@ -2363,7 +2388,7 @@ int main(int argc, char **argv)
     STEP(sulfur_event_loop_create(events, NULL, &loop));
     state.loop = loop;
     struct timespec realtime;
-    if (clock_gettime(CLOCK_REALTIME,&realtime) == 0) {
+    if (timespec_get(&realtime,TIME_UTC) == TIME_UTC) {
         state.sensor_epoch = (double)realtime.tv_sec + (double)realtime.tv_nsec*1e-9 - navigation_now();
     }
     STEP(sulfur_window_context_create(&windows));
@@ -2507,7 +2532,9 @@ int main(int argc, char **argv)
         status = release;
     }
     close_audio(&state);
+#ifndef _WIN32
     if (state.browser > 0) (void)waitpid(state.browser,NULL,0);
+#endif
     sulfur_ui_context_destroy(state.ui);
     sulfur_visual_destroy(state.arrows[0]);
     sulfur_visual_destroy(state.arrows[1]);

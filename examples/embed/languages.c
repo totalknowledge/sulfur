@@ -2,7 +2,9 @@
 #include <sulfur/embed/runtime.h>
 #include <sulfur/math.h>
 
+#ifndef _WIN32
 #include "sandbox_workloads.h"
+#endif
 
 #include <stdio.h>
 #include <string.h>
@@ -170,6 +172,12 @@ int main(int argc, char **argv)
     sulfur_embed_value_release(&samples);
     sulfur_event_context_destroy(example.events);
     sulfur_math_context_destroy(example.math);
+#ifdef _WIN32
+    (void)argc;
+    (void)argv;
+    return status == SULFUR_STATUS_SUCCESS ? 0 : 1;
+#else
     const int sandboxed = argc != 0 ? sulfur_embed_sandbox_workloads(argv[0], false) : 1;
     return status == SULFUR_STATUS_SUCCESS ? sandboxed : 1;
+#endif
 }

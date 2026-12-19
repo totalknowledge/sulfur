@@ -8,9 +8,15 @@
 
 #include "../adapter_internal.h"
 
-#include <dlfcn.h>
 #include <limits.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <io.h>
+#else
+#include <dlfcn.h>
 #include <unistd.h>
+#endif
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
@@ -833,6 +839,11 @@ static void initialize_mutex(void)
 
 static const char *python_platlibdir(const char *home)
 {
+#ifdef _WIN32
+    char encodings[MAX_PATH];
+    const int length = snprintf(encodings, sizeof(encodings), "%s/Lib/encodings/__init__.py", home);
+    return length > 0 && (size_t)length < sizeof(encodings) && _access(encodings, 4) == 0 ? "DLLs" : NULL;
+#else
     static const char *const directories[] = {"lib", "lib64"};
     char encodings[PATH_MAX];
 #ifdef Py_GIL_DISABLED
@@ -848,10 +859,36 @@ static const char *python_platlibdir(const char *home)
         }
     }
     return NULL;
+#endif
 }
 
 static char *discover_python_home(void)
 {
+#ifdef _WIN32
+    char path[MAX_PATH];
+    const DWORD length = GetModuleFileNameA(NULL, path, sizeof(path));
+    if (!length || length >= sizeof(path)) return NULL;
+    char manifest[MAX_PATH];
+    const int count = snprintf(manifest, sizeof(manifest), "%s.runfiles_manifest", path);
+    if (count < 0 || (size_t)count >= sizeof(manifest)) return NULL;
+    FILE *file = fopen(manifest, "r");
+    if (!file) return NULL;
+    char line[4096];
+    char *home = NULL;
+    while (fgets(line, sizeof(line), file)) {
+        char *entry = strstr(line, "+windows_cpython/Lib/encodings/__init__.py ");
+        if (!entry) continue;
+        char *directory = strchr(entry, ' ') + 1;
+        char *end = strstr(directory, "/Lib/encodings/__init__.py");
+        if (end) {
+            *end = '\0';
+            home = _strdup(directory);
+            break;
+        }
+    }
+    fclose(file);
+    return home;
+#else
     void (*initialize)(void) = Py_Initialize;
     void *address;
     static_assert(sizeof(address) == sizeof(initialize));
@@ -876,6 +913,7 @@ static char *discover_python_home(void)
     }
     free(path);
     return NULL;
+#endif
 }
 
 static sulfur_status initialize_process(python_state *state, sulfur_embed_diagnostic *diagnostic)

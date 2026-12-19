@@ -34,3 +34,87 @@
      js_free(ctx, buf);
      if (out_len < 0)
          return -1;
+diff --git a/dtoa.c b/dtoa.c
+--- a/dtoa.c
++++ b/dtoa.c
+@@ -28,7 +28,12 @@
+ #include <string.h>
+ #include <assert.h>
+ #include <ctype.h>
++#ifdef _MSC_VER
++#include <malloc.h>
++#include <time.h>
++#else
+ #include <sys/time.h>
++#endif
+ #include <math.h>
+ #include <setjmp.h>
+
+diff --git a/quickjs.c b/quickjs.c
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -28,7 +28,12 @@
+ #include <inttypes.h>
+ #include <string.h>
+ #include <assert.h>
++#ifdef _MSC_VER
++#include <malloc.h>
++#include <time.h>
++#else
+ #include <sys/time.h>
++#endif
+ #include <time.h>
+ #include <fenv.h>
+ #include <math.h>
+@@ -68,7 +73,7 @@
+
+ /* define to include Atomics.* operations which depend on the OS
+    threads */
+-#if !defined(__EMSCRIPTEN__)
++#if !defined(__EMSCRIPTEN__) && !defined(_MSC_VER)
+ #define CONFIG_ATOMICS
+ #endif
+
+@@ -624,2 +629,2 @@
+ typedef struct JSClosureVar {
+-    JSClosureTypeEnum closure_type : 3;
++    unsigned int closure_type : 3;
+@@ -47150,9 +47155,15 @@
+
+ static void js_random_init(JSContext *ctx)
+ {
++#ifdef _MSC_VER
++    struct timespec tv;
++    timespec_get(&tv, TIME_UTC);
++    ctx->random_state = ((int64_t)tv.tv_sec * 1000000) + (tv.tv_nsec / 1000);
++#else
+     struct timeval tv;
+     gettimeofday(&tv, NULL);
+     ctx->random_state = ((int64_t)tv.tv_sec * 1000000) + tv.tv_usec;
++#endif
+     /* the state must be non zero */
+     if (ctx->random_state == 0)
+         ctx->random_state = 1;
+@@ -55173,9 +55184,15 @@
+
+ /* OS dependent: return the UTC time in ms since 1970. */
+ static int64_t date_now(void) {
++#ifdef _MSC_VER
++    struct timespec tv;
++    timespec_get(&tv, TIME_UTC);
++    return (int64_t)tv.tv_sec * 1000 + ((tv.tv_nsec / 1000) / 1000);
++#else
+     struct timeval tv;
+     gettimeofday(&tv, NULL);
+     return (int64_t)tv.tv_sec * 1000 + (tv.tv_usec / 1000);
++#endif
+ }
+
+ static JSValue js_date_constructor(JSContext *ctx, JSValueConst new_target,
+diff --git a/quickjs.h b/quickjs.h
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -67,2 +67,2 @@
+-#if defined(__SIZEOF_INT128__) && (INTPTR_MAX >= INT64_MAX)
++#if !defined(_MSC_VER) && defined(__SIZEOF_INT128__) && (INTPTR_MAX >= INT64_MAX)
+ #define JS_LIMB_BITS 64

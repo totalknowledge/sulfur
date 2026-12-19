@@ -1,4 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
+#include "platform/platform_internal.h"
 #include "examples/graphics/x3d_remote.h"
 
 #include <stdio.h>
@@ -25,7 +26,7 @@ void x3d_remote_http_config(sulfur_http_config *config)
 static uint64_t remote_time_ms(void)
 {
     struct timespec now;
-    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) {
+    if (sulfur_monotonic_time(&now) != 0) {
         return 0;
     }
     return (uint64_t)now.tv_sec * 1000 + (uint64_t)now.tv_nsec / 1000000;

@@ -1,4 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
+#include "platform/platform_internal.h"
 #include <sulfur/math/arithmetic.h>
 #include <sulfur/mesh.h>
 #include "format/image/image_internal.h"
@@ -2768,7 +2769,7 @@ static void graphics_trace_wsi(const sulfur_graphics_target *target,
         return;
     }
     struct timespec timestamp = {0};
-    (void)clock_gettime(CLOCK_MONOTONIC, &timestamp);
+    (void)sulfur_monotonic_time(&timestamp);
     fprintf(stderr, "Sulfur WSI %jd.%09ld target=%p %s generation=%" PRIu64
         " submission=%" PRIu64 " image=%" PRIu32 " result=%d acquire_pending=%d present_fences=%d\n",
         (intmax_t)timestamp.tv_sec, timestamp.tv_nsec, (const void *)target, operation,
@@ -3613,7 +3614,8 @@ struct graphics_shader_pipeline {
     struct graphics_shader_pipeline *next;
     VkPipeline handle;
     VkFormat color, depth;
-    uint32_t topology, state;
+    sulfur_graphics_topology topology;
+    uint32_t state;
     bool normals, offscreen;
 };
 

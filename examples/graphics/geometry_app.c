@@ -5,7 +5,7 @@
 #include "tests/integration/visual_example.h"
 
 #include <ctype.h>
-#include <linux/input-event-codes.h>
+#include "input/input_codes.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1840,6 +1840,6 @@ int geom_run(int argc, char **argv)
         return 1;
     }
     printf("Rendered %u %s frame%s %s\n", frames, manifest[final_demo].slug,
-        frames == 1U ? "" : "s", options.headless ? "offscreen" : "on Wayland");
+        frames == 1U ? "" : "s", options.headless ? "offscreen" : "in a native window");
     return 0;
 }

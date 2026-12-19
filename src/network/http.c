@@ -1,4 +1,14 @@
 #define _POSIX_C_SOURCE 200809L
+#ifdef _WIN32
+#include <winsock2.h>
+#endif
+#include "platform/platform_internal.h"
+#ifndef _WIN32
+#include <pthread.h>
+#include <strings.h>
+#include <sys/eventfd.h>
+#include <unistd.h>
+#endif
 #ifdef SULFUR_HTTP_EVENT_BRIDGE
 #include <sulfur/event.h>
 #endif
@@ -7,15 +17,11 @@
 #include <curl/curl.h>
 #include <errno.h>
 #include <limits.h>
-#include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
-#include <sys/eventfd.h>
 #include <time.h>
-#include <unistd.h>
 
 struct sulfur_http_client {
     pthread_mutex_t mutex;
@@ -48,13 +54,19 @@ struct sulfur_http_request {
     sulfur_http_response response;
 };
 
+#if !defined(_WIN32) || !defined(SULFUR_HTTP_EVENT_BRIDGE)
 static void signal_completion(int fd)
 {
+#ifdef _WIN32
+    (void)fd;
+#else
     if (fd >= 0) {
         while (eventfd_write(fd, 1) < 0 && errno == EINTR) {
         }
     }
+#endif
 }
+#endif
 
 #ifndef SULFUR_HTTP_EVENT_BRIDGE
 static pthread_once_t curl_once = PTHREAD_ONCE_INIT;
@@ -318,7 +330,7 @@ static CURLcode transfer(CURLM *multi, CURL *easy, sulfur_http_request *request)
 static uint64_t now_ms(void)
 {
     struct timespec time;
-    if (clock_gettime(CLOCK_MONOTONIC, &time) != 0) {
+    if (sulfur_monotonic_time(&time) != 0) {
         return 0;
     }
     return (uint64_t)time.tv_sec * 1000 + (uint64_t)time.tv_nsec / 1000000;
@@ -854,12 +866,26 @@ sulfur_status sulfur_http_request_detach_event_loop(sulfur_http_request *request
     if (request->loop == NULL) {
         return SULFUR_STATUS_SUCCESS;
     }
+#ifdef _WIN32
+    sulfur_status status = sulfur_event_loop_cancel_timer(request->loop, request->source);
+#else
     sulfur_status status = sulfur_event_loop_remove_source(request->loop, request->source);
+#endif
     request->loop = NULL;
     request->detach = NULL;
     return status;
 }
 
+#ifdef _WIN32
+static void completion_ready(void *user)
+{
+    sulfur_http_request *request = user;
+    if (atomic_load(&request->completed) &&
+        sulfur_http_request_detach_event_loop(request) == SULFUR_STATUS_SUCCESS) {
+        request->ready(request, request->ready_user);
+    }
+}
+#else
 static sulfur_status completion_ready(void *user, uint32_t readiness)
 {
     sulfur_http_request *request = user;
@@ -880,6 +906,7 @@ static sulfur_status completion_ready(void *user, uint32_t readiness)
     }
     return detached;
 }
+#endif
 
 sulfur_status sulfur_http_request_attach_event_loop(sulfur_http_request *request, sulfur_event_loop *loop,
     sulfur_http_ready_fn ready, void *user)
@@ -890,6 +917,9 @@ sulfur_status sulfur_http_request_attach_event_loop(sulfur_http_request *request
     if (request->loop != NULL) {
         return SULFUR_STATUS_RESOURCE_BUSY;
     }
+#ifdef _WIN32
+    sulfur_status status = sulfur_event_loop_every(loop, 10000000, completion_ready, request, &request->source);
+#else
     int fd = atomic_load(&request->completion_fd);
     if (fd < 0) {
         fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
@@ -900,14 +930,17 @@ sulfur_status sulfur_http_request_attach_event_loop(sulfur_http_request *request
     }
     sulfur_status status = sulfur_event_loop_add_source(loop, fd, SULFUR_EVENT_READABLE, NULL,
         completion_ready, NULL, request, &request->source);
+#endif
     if (status == SULFUR_STATUS_SUCCESS) {
         request->loop = loop;
         request->detach = sulfur_http_request_detach_event_loop;
         request->ready = ready;
         request->ready_user = user;
+#ifndef _WIN32
         if (atomic_load(&request->completed)) {
             signal_completion(fd);
         }
+#endif
     }
     return status;
 }

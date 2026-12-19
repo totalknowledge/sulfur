@@ -284,7 +284,7 @@ int main(int argc, char **argv)
     sulfur_input_context_destroy(input);
     sulfur_runtime_destroy(state.runtime);
     if (status != SULFUR_STATUS_SUCCESS) {
-        fprintf(stderr, "Sulfur UI Runtime failed: %s. Window mode requires Wayland and Vulkan.\n",
+        fprintf(stderr, "Sulfur UI Runtime failed: %s. Window mode requires a native display and Vulkan.\n",
             sulfur_status_string(status));
         return 1;
     }

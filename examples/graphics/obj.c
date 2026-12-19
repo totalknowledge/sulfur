@@ -1,4 +1,8 @@
 #define _POSIX_C_SOURCE 200809L
+#include "platform/platform_internal.h"
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 #include "examples/graphics/gallery_arrows.h"
 
 #include <sulfur/format/obj.h>
@@ -10,13 +14,12 @@
 #include <sulfur/window.h>
 
 #include <errno.h>
-#include <linux/input-event-codes.h>
+#include "input/input_codes.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#include <unistd.h>
 
 typedef struct obj_page {
     sulfur_scene_document *document;
@@ -245,7 +248,7 @@ static sulfur_status load_page(const char *path, bool geometry_only, sulfur_grap
 static double seconds(void)
 {
     struct timespec now;
-    return clock_gettime(CLOCK_MONOTONIC, &now) == 0 ? (double)now.tv_sec + now.tv_nsec * 1e-9 : 0;
+    return sulfur_monotonic_time(&now) == 0 ? (double)now.tv_sec + now.tv_nsec * 1e-9 : 0;
 }
 
 int main(int argc, char **argv)
@@ -415,7 +418,7 @@ int main(int argc, char **argv)
     if (status != SULFUR_STATUS_SUCCESS) {
         fprintf(stderr, "OBJ viewer: %s\n", sulfur_status_string(status));
     } else if (limit != 0) {
-        printf("Rendered %zu OBJ frames %s\n", frames,headless ? "offscreen" : "on Wayland");
+        printf("Rendered %zu OBJ frames %s\n", frames,headless ? "offscreen" : "in a native window");
     }
     return status == SULFUR_STATUS_SUCCESS ? EXIT_SUCCESS : EXIT_FAILURE;
 }

@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 
+#include "platform/platform_internal.h"
 #include "compute_internal.h"
 
 #include <stdlib.h>
@@ -14,7 +15,7 @@ static sulfur_status sulfur_compute_vk_status(VkResult result)
 static double sulfur_compute_now(void)
 {
     struct timespec time;
-    if (clock_gettime(CLOCK_MONOTONIC, &time) != 0) {
+    if (sulfur_monotonic_time(&time) != 0) {
         return 0.0;
     }
     return (double)time.tv_sec + (double)time.tv_nsec / 1.0e9;
@@ -60,7 +61,7 @@ static sulfur_status submit_prepared_batch(const sulfur_compute_batch *batch, co
     }
     *execution = NULL;
     struct timespec started_at;
-    if (clock_gettime(CLOCK_MONOTONIC, &started_at) != 0) {
+    if (sulfur_monotonic_time(&started_at) != 0) {
         return SULFUR_STATUS_COMPUTE_FAILED;
     }
 
@@ -418,7 +419,7 @@ static sulfur_status submit_prepared_batch(const sulfur_compute_batch *batch, co
         goto failure;
     }
     created->timing.command_recording_seconds = sulfur_compute_duration(recording_started);
-    if (clock_gettime(CLOCK_MONOTONIC, &created->submitted_at) != 0) {
+    if (sulfur_monotonic_time(&created->submitted_at) != 0) {
         status = SULFUR_STATUS_COMPUTE_FAILED;
         goto failure;
     }
@@ -447,7 +448,7 @@ static sulfur_status submit_prepared_batch(const sulfur_compute_batch *batch, co
         ++created->pipelines[i]->submissions;
     }
     struct timespec prepared_at;
-    if (clock_gettime(CLOCK_MONOTONIC, &prepared_at) == 0) {
+    if (sulfur_monotonic_time(&prepared_at) == 0) {
         created->timing.preparation_seconds =
             (double)(prepared_at.tv_sec - started_at.tv_sec) +
             (double)(prepared_at.tv_nsec - started_at.tv_nsec) / 1.0e9;
@@ -776,7 +777,7 @@ sulfur_status sulfur_compute_wait(sulfur_compute_execution *execution,
                             result == VK_ERROR_DEVICE_LOST ? SULFUR_STATUS_DEVICE_LOST :
                             SULFUR_STATUS_COMPUTE_FAILED;
         struct timespec finished_at;
-        if (clock_gettime(CLOCK_MONOTONIC, &finished_at) == 0) {
+        if (sulfur_monotonic_time(&finished_at) == 0) {
             execution->timing.host_seconds =
                 (double)(finished_at.tv_sec - execution->submitted_at.tv_sec) +
                 (double)(finished_at.tv_nsec - execution->submitted_at.tv_nsec) / 1.0e9;
@@ -906,7 +907,7 @@ sulfur_status sulfur_compute_execute_batch(const sulfur_compute_batch *batch,
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     struct timespec started_at;
-    if (clock_gettime(CLOCK_MONOTONIC, &started_at) != 0) {
+    if (sulfur_monotonic_time(&started_at) != 0) {
         return SULFUR_STATUS_COMPUTE_FAILED;
     }
     sulfur_compute_execution *execution = NULL;
@@ -925,7 +926,7 @@ sulfur_status sulfur_compute_execute_batch(const sulfur_compute_batch *batch,
     if (timing != NULL) {
         timing->cleanup_seconds = sulfur_compute_duration(cleanup_started);
         struct timespec finished_at;
-        if (clock_gettime(CLOCK_MONOTONIC, &finished_at) == 0) {
+        if (sulfur_monotonic_time(&finished_at) == 0) {
             timing->complete_host_seconds =
                 (double)(finished_at.tv_sec - started_at.tv_sec) +
                 (double)(finished_at.tv_nsec - started_at.tv_nsec) / 1.0e9;

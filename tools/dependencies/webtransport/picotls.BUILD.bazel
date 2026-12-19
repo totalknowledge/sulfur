@@ -11,10 +11,26 @@ filegroup(
 
 cc_library(
     name = "picotls",
-    srcs = ["lib/asn1.c", "lib/hpke.c", "lib/openssl.c", "lib/pembase64.c", "lib/picotls.c"] + glob(["lib/*.h"]),
-    hdrs = glob(["include/**/*.h"]),
-    includes = ["include"],
-    copts = ["-std=gnu11", "-fPIC", "-Wno-error", "-Wno-pedantic"],
-    deps = ["@sulfur_webtransport_openssl//:crypto"],
+    srcs = ["lib/asn1.c", "lib/hpke.c", "lib/openssl.c", "lib/pembase64.c", "lib/picotls.c"] + glob(["lib/*.h"]) + select({
+        "@platforms//os:windows": ["picotlsvs/picotls/wintimeofday.c"],
+        "//conditions:default": [],
+    }),
+    hdrs = glob(["include/**/*.h"]) + select({
+        "@platforms//os:windows": glob(["picotlsvs/picotls/*.h"]),
+        "//conditions:default": [],
+    }),
+    includes = ["include"] + select({
+        "@platforms//os:windows": ["picotlsvs/picotls"],
+        "//conditions:default": [],
+    }),
+    defines = select({"@platforms//os:windows": ["_WINDOWS"], "//conditions:default": []}),
+    copts = select({
+        "@platforms//os:windows": ["-w", "/clang:-std=gnu11", "/FIintrin.h", "/DPTLS_BUILD_ASSERT_EXPR(cond)=(sizeof(char[2*!!(!__builtin_constant_p(cond)||(cond))-1])!=0)"],
+        "//conditions:default": ["-std=gnu11", "-fPIC", "-Wno-error", "-Wno-pedantic"],
+    }),
+    deps = select({
+        "@platforms//os:windows": ["@windows_webtransport_openssl//:crypto"],
+        "//conditions:default": ["@sulfur_webtransport_openssl//:crypto"],
+    }),
     visibility = ["//visibility:public"],
 )

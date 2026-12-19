@@ -6,7 +6,7 @@
 #include <sulfur/scheduler.h>
 #include "compute/compute_internal.h"
 
-#include <pthread.h>
+#include "platform/platform_internal.h"
 
 
 #define SULFUR_SCHEDULER_PROFILE_MAX 32U

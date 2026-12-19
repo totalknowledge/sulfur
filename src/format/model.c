@@ -1,14 +1,17 @@
 #define _POSIX_C_SOURCE 200809L
+#include "platform/platform_internal.h"
+#ifndef _WIN32
+#include <strings.h>
+#include <unistd.h>
+#endif
 #include <sulfur/format/model.h>
 #include "asset_io_internal.h"
 #include "gltf/dispatch.h"
 
 #include <errno.h>
 #include <stdio.h>
-#include <strings.h>
 #include <fcntl.h>
 #include <sys/stat.h>
-#include <unistd.h>
 #include <stdlib.h>
 #include <string.h>
 

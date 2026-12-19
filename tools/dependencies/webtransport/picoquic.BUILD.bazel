@@ -23,8 +23,14 @@ cc_library(
     srcs = _SERVER_SOURCES,
     hdrs = _HEADERS,
     includes = ["picoquic", "picohttp", "loglib"],
-    copts = ["-std=gnu11", "-fPIC", "-Wno-error", "-Wno-pedantic"],
+    copts = select({
+        "@platforms//os:windows": ["-w", "/clang:-std=gnu11"],
+        "//conditions:default": ["-std=gnu11", "-fPIC", "-Wno-error", "-Wno-pedantic"],
+    }),
     deps = ["@sulfur_webtransport_picotls//:picotls"],
-    linkopts = ["-pthread", "-lm"],
+    linkopts = select({
+        "@platforms//os:windows": ["ws2_32.lib", "iphlpapi.lib", "bcrypt.lib", "crypt32.lib"],
+        "//conditions:default": ["-pthread", "-lm"],
+    }),
     visibility = ["//visibility:public"],
 )

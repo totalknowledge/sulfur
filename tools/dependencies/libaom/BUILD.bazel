@@ -1,1 +1,9 @@
-exports_files(["BUILD.libaom.bazel", "configure.py"])
+load("@rules_python//python:defs.bzl", "py_binary")
+
+exports_files(["BUILD.libaom.bazel", "parser.patch"])
+
+py_binary(
+    name = "configure",
+    srcs = ["configure.py"],
+    visibility = ["//visibility:public"],
+)

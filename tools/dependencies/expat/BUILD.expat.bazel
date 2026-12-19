@@ -7,15 +7,21 @@ exports_files(["COPYING"])
 cc_library(
     name = "expat",
     srcs = [
-        "lib/random_arc4random_buf.c",
         "lib/xmlparse.c",
         "lib/xmlrole.c",
         "lib/xmltok.c",
         "lib/xcs.c",
-    ],
+    ] + select({
+        "@platforms//os:windows": ["lib/random_rand_s.c"],
+        "//conditions:default": ["lib/random_arc4random_buf.c"],
+    }),
     hdrs = glob(["lib/*.h"]) + ["lib/xmltok_impl.c", "lib/xmltok_ns.c", "expat_config.h", "COPYING"],
     includes = ["lib", "."],
-    defines = [symbol + "=sulfur_expat_" + symbol[4:] for symbol in [
+    local_defines = select({
+        "@platforms//os:windows": ["EXPAT_CONFIG_H", "BYTEORDER=1234", "XML_CONTEXT_BYTES=1024", "XML_DTD=1", "XML_GE=1", "XML_NS=1"],
+        "//conditions:default": [],
+    }),
+    defines = ["XML_STATIC"] + [symbol + "=sulfur_expat_" + symbol[4:] for symbol in [
         "XML_DefaultCurrent",
         "XML_ErrorString",
         "XML_ExpatVersion",
@@ -100,6 +106,6 @@ cc_library(
         "XML_UseForeignDTD",
         "XML_UseParserAsHandlerArg",
     ]],
-    linkopts = ["-lm"],
+    linkopts = select({"@platforms//os:windows": ["advapi32.lib"], "//conditions:default": ["-lm"]}),
     visibility = ["//visibility:public"],
 )

@@ -10,7 +10,7 @@
 static double scheduler_now(void)
 {
     struct timespec time;
-    if (clock_gettime(CLOCK_MONOTONIC, &time) != 0) {
+    if (sulfur_monotonic_time(&time) != 0) {
         return NAN;
     }
     return (double)time.tv_sec + (double)time.tv_nsec / 1.0e9;

@@ -1,3 +1,4 @@
+load("//tools/dependencies/vulkan:sdk.bzl", "spirv_compile", "spirv_embed")
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
@@ -11,30 +12,33 @@ alias(
 cc_binary(
     name = "event_benchmark",
     srcs = ["event_bench.c"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur_runtime"],
+    target_compatible_with = ["@platforms//os:linux"],
 )
 
 cc_binary(
     name = "svg_benchmark",
     srcs = ["svg_bench.c"],
     data = ["//examples/format:sample.svg"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur_graphics_svg", "//:sulfur_ui"],
 )
 
 cc_binary(
     name = "ui_benchmark",
     srcs = ["ui_bench.c"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur_ui"],
+    target_compatible_with = ["@platforms//os:linux"],
 )
 
 cc_binary(
     name = "shadow_benchmark",
     srcs = ["shadow_bench.c"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur_graphics"],
+    target_compatible_with = ["@platforms//os:linux"],
 )
 
 _BENCH_SHADERS = [
@@ -51,21 +55,17 @@ _BENCH_SHADER_EMBEDS = []
 
 [
     [
-        genrule(
+        spirv_compile(
             name = "bench_integer_reduce_%s_spv" % suffix,
             srcs = ["reduction/integer_reduce.comp"],
-            outs = ["reduction/integer_reduce_%s.spv" % suffix],
-            tools = [
-                "@vulkan_sdk_tools//:bin/glslc",
-                "@vulkan_sdk_tools//:bin/spirv-val",
-            ],
-            cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 -fshader-stage=compute -DTYPE_ID=%d $(location reduction/integer_reduce.comp) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@" % type_id,
+            out = "reduction/integer_reduce_%s.spv" % suffix,
+            flags = "-fshader-stage=compute -DTYPE_ID=%d" % type_id,
         ),
-        genrule(
+        spirv_embed(
             name = "bench_integer_reduce_%s_embed" % suffix,
-            srcs = [":bench_integer_reduce_%s_spv" % suffix],
-            outs = ["reduction/integer_reduce_%s.inc" % suffix],
-            cmd = "xxd -i -n bench_integer_reduce_%s_spirv $(location :bench_integer_reduce_%s_spv) | sed -e 's/^unsigned char/static const unsigned char/' -e '/^unsigned int /d' > $@" % (suffix, suffix),
+            src = ":bench_integer_reduce_%s_spv" % suffix,
+            out = "reduction/integer_reduce_%s.inc" % suffix,
+            symbol = "bench_integer_reduce_%s_spirv" % suffix,
         ),
         _BENCH_SHADER_EMBEDS.append(":bench_integer_reduce_%s_embed" % suffix),
     ]
@@ -74,21 +74,17 @@ _BENCH_SHADER_EMBEDS = []
 
 [
     [
-        genrule(
+        spirv_compile(
             name = "bench_%s_%s_spv" % (name, suffix),
             srcs = [path + ".comp"],
-            outs = ["%s_%s.spv" % (path, suffix)],
-            tools = [
-                "@vulkan_sdk_tools//:bin/glslc",
-                "@vulkan_sdk_tools//:bin/spirv-val",
-            ],
-            cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 -fshader-stage=compute -DFP64=%s $(location %s.comp) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@" % (fp64, path),
+            out = "%s_%s.spv" % (path, suffix),
+            flags = "-fshader-stage=compute -DFP64=%s" % fp64,
         ),
-        genrule(
+        spirv_embed(
             name = "bench_%s_%s_embed" % (name, suffix),
-            srcs = [":bench_%s_%s_spv" % (name, suffix)],
-            outs = ["%s_%s.inc" % (path, suffix)],
-            cmd = "xxd -i -n bench_%s_%s_spirv $(location :bench_%s_%s_spv) | sed -e 's/^unsigned char/static const unsigned char/' -e '/^unsigned int /d' > $@" % (name, suffix, name, suffix),
+            src = ":bench_%s_%s_spv" % (name, suffix),
+            out = "%s_%s.inc" % (path, suffix),
+            symbol = "bench_%s_%s_spirv" % (name, suffix),
         ),
         _BENCH_SHADER_EMBEDS.append(":bench_%s_%s_embed" % (name, suffix)),
     ]
@@ -107,21 +103,17 @@ _SORT_SHADER_VARIANTS = [
 
 [
     [
-        genrule(
+        spirv_compile(
             name = "bench_%s_spv" % variant,
             srcs = ["sorting/bitonic_sort.comp"],
-            outs = ["sorting/%s.spv" % variant],
-            tools = [
-                "@vulkan_sdk_tools//:bin/glslc",
-                "@vulkan_sdk_tools//:bin/spirv-val",
-            ],
-            cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 -fshader-stage=compute %s $(location sorting/bitonic_sort.comp) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@" % flags,
+            out = "sorting/%s.spv" % variant,
+            flags = "-fshader-stage=compute %s" % flags,
         ),
-        genrule(
+        spirv_embed(
             name = "bench_%s_embed" % variant,
-            srcs = [":bench_%s_spv" % variant],
-            outs = ["sorting/%s.inc" % variant],
-            cmd = "xxd -i -n bench_%s_spirv $(location :bench_%s_spv) | sed -e 's/^unsigned char/static const unsigned char/' -e '/^unsigned int /d' > $@" % (variant, variant),
+            src = ":bench_%s_spv" % variant,
+            out = "sorting/%s.inc" % variant,
+            symbol = "bench_%s_spirv" % variant,
         ),
         _BENCH_SHADER_EMBEDS.append(":bench_%s_embed" % variant),
     ]
@@ -130,11 +122,11 @@ _SORT_SHADER_VARIANTS = [
 
 [
     [
-        genrule(
+        spirv_embed(
             name = "bench_ray_sphere_%s_embed" % suffix,
-            srcs = ["//:math_ray_sphere_%s_spv" % suffix],
-            outs = ["intersection/ray_sphere_%s.inc" % suffix],
-            cmd = "xxd -i -n bench_ray_sphere_%s_spirv $(location //:math_ray_sphere_%s_spv) | sed -e 's/^unsigned char/static const unsigned char/' -e '/^unsigned int /d' > $@" % (suffix, suffix),
+            src = "//:math_ray_sphere_%s_spv" % suffix,
+            out = "intersection/ray_sphere_%s.inc" % suffix,
+            symbol = "bench_ray_sphere_%s_spirv" % suffix,
         ),
         _BENCH_SHADER_EMBEDS.append(":bench_ray_sphere_%s_embed" % suffix),
     ]
@@ -143,11 +135,11 @@ _SORT_SHADER_VARIANTS = [
 
 [
     [
-        genrule(
+        spirv_embed(
             name = "bench_nearest_%s_embed" % suffix,
-            srcs = ["//:math_nearest_%s_spv" % suffix],
-            outs = ["intersection/nearest_%s.inc" % suffix],
-            cmd = "xxd -i -n bench_nearest_%s_spirv $(location //:math_nearest_%s_spv) | sed -e 's/^unsigned char/static const unsigned char/' -e '/^unsigned int /d' > $@" % (suffix, suffix),
+            src = "//:math_nearest_%s_spv" % suffix,
+            out = "intersection/nearest_%s.inc" % suffix,
+            symbol = "bench_nearest_%s_spirv" % suffix,
         ),
         _BENCH_SHADER_EMBEDS.append(":bench_nearest_%s_embed" % suffix),
     ]
@@ -156,11 +148,11 @@ _SORT_SHADER_VARIANTS = [
 
 [
     [
-        genrule(
+        spirv_embed(
             name = "bench_reduction_%s_%s_embed" % (name, suffix),
-            srcs = ["//:math_%s_%s_spv" % (name, suffix)],
-            outs = ["reduction/%s_%s.inc" % (name, suffix)],
-            cmd = "xxd -i -n bench_reduction_%s_%s_spirv $(location //:math_%s_%s_spv) | sed -e 's/^unsigned char/static const unsigned char/' -e '/^unsigned int /d' > $@" % (name, suffix, name, suffix),
+            src = "//:math_%s_%s_spv" % (name, suffix),
+            out = "reduction/%s_%s.inc" % (name, suffix),
+            symbol = "bench_reduction_%s_%s_spirv" % (name, suffix),
         ),
         _BENCH_SHADER_EMBEDS.append(":bench_reduction_%s_%s_embed" % (name, suffix)),
     ]
@@ -170,11 +162,11 @@ _SORT_SHADER_VARIANTS = [
 
 [
     [
-        genrule(
+        spirv_embed(
             name = "bench_mandelbrot_%s_embed" % suffix,
-            srcs = ["//:math_mandelbrot_%s_spv" % suffix],
-            outs = ["integration/mandelbrot_%s.inc" % suffix],
-            cmd = "xxd -i -n bench_mandelbrot_%s_spirv $(location //:math_mandelbrot_%s_spv) | sed -e 's/^unsigned char/static const unsigned char/' -e '/^unsigned int /d' > $@" % (suffix, suffix),
+            src = "//:math_mandelbrot_%s_spv" % suffix,
+            out = "integration/mandelbrot_%s.inc" % suffix,
+            symbol = "bench_mandelbrot_%s_spirv" % suffix,
         ),
         _BENCH_SHADER_EMBEDS.append(":bench_mandelbrot_%s_embed" % suffix),
     ]
@@ -208,43 +200,39 @@ _LIBRARY_SHADER_EMBEDS = [
 
 [
     [
-        genrule(
+        spirv_embed(
             name = "bench_lib_%s_%s_embed" % (name, suffix),
-            srcs = ["//:math_%s_%s_spv" % (name, suffix)],
-            outs = ["%s/%s_%s.inc" % (directory, name, suffix)],
-            cmd = "xxd -i -n bench_%s_%s_spirv $(location //:math_%s_%s_spv) | sed -e 's/^unsigned char/static const unsigned char/' -e '/^unsigned int /d' > $@" % (name, suffix, name, suffix),
+            src = "//:math_%s_%s_spv" % (name, suffix),
+            out = "%s/%s_%s.inc" % (directory, name, suffix),
+            symbol = "bench_%s_%s_spirv" % (name, suffix),
         ),
         _BENCH_SHADER_EMBEDS.append(":bench_lib_%s_%s_embed" % (name, suffix)),
     ]
     for name, suffix, directory in _LIBRARY_SHADER_EMBEDS
 ]
 
-genrule(
+spirv_embed(
     name = "bench_lib_sha256_embed",
-    srcs = ["//:math_sha256_spv"],
-    outs = ["sorting/sha256.inc"],
-    cmd = "xxd -i -n bench_sha256_spirv $(location //:math_sha256_spv) | sed -e 's/^unsigned char/static const unsigned char/' -e '/^unsigned int /d' > $@",
+    src = "//:math_sha256_spv",
+    out = "sorting/sha256.inc",
+    symbol = "bench_sha256_spirv",
 )
 
 _BENCH_SHADER_EMBEDS.append(":bench_lib_sha256_embed")
 
 [
     [
-        genrule(
+        spirv_compile(
             name = "bench_array_%s_spv" % suffix,
             srcs = ["arithmetic/array_ops.comp"],
-            outs = ["arithmetic/array_%s.spv" % suffix],
-            tools = [
-                "@vulkan_sdk_tools//:bin/glslc",
-                "@vulkan_sdk_tools//:bin/spirv-val",
-            ],
-            cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 -fshader-stage=compute -DTYPE_ID=%s $(location arithmetic/array_ops.comp) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@" % (type_id),
+            out = "arithmetic/array_%s.spv" % suffix,
+            flags = "-fshader-stage=compute -DTYPE_ID=%s" % type_id,
         ),
-        genrule(
+        spirv_embed(
             name = "bench_array_%s_embed" % suffix,
-            srcs = [":bench_array_%s_spv" % suffix],
-            outs = ["arithmetic/array_%s.inc" % suffix],
-            cmd = "xxd -i -n bench_array_%s_spirv $(location :bench_array_%s_spv) | sed -e 's/^unsigned char/static const unsigned char/' -e '/^unsigned int /d' > $@" % (suffix, suffix),
+            src = ":bench_array_%s_spv" % suffix,
+            out = "arithmetic/array_%s.inc" % suffix,
+            symbol = "bench_array_%s_spirv" % suffix,
         ),
         _BENCH_SHADER_EMBEDS.append(":bench_array_%s_embed" % suffix),
     ]
@@ -253,8 +241,6 @@ _BENCH_SHADER_EMBEDS.append(":bench_lib_sha256_embed")
 ]
 
 _COMMON_COPTS = [
-    "-std=c23",
-    "-Wall",
     "-Wextra",
     "-Wpedantic",
     "-Werror",
@@ -266,10 +252,11 @@ cc_library(
     hdrs = ["raw_vulkan.h"],
     copts = _COMMON_COPTS,
     deps = [
-        "@vulkan_sdk_tools//:vulkan_headers",
-        "@vulkan_sdk_tools//:vulkan_loader",
+        "//tools/dependencies/vulkan:headers",
+        "//tools/dependencies/vulkan:loader",
     ],
     visibility = ["//visibility:private"],
+    target_compatible_with = ["@platforms//os:linux"],
 )
 
 cc_library(
@@ -325,6 +312,7 @@ cc_library(
         "//:sulfur_scene",
     ],
     visibility = ["//visibility:private"],
+    target_compatible_with = ["@platforms//os:linux"],
 )
 
 cc_binary(
@@ -350,28 +338,31 @@ cc_binary(
     name = "obj_benchmark",
     srcs = ["obj_bench.c"],
     data = ["//examples/graphics:obj_assets"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur_graphics_obj"],
+    target_compatible_with = ["@platforms//os:linux"],
 )
 
 cc_binary(
     name = "fbx_benchmark",
     srcs = ["fbx_bench.c"],
     data = ["//examples/graphics:fbx_assets"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur_format_fbx", "//:sulfur_graphics_scene"],
+    target_compatible_with = ["@platforms//os:linux"],
 )
 
 cc_binary(
     name = "lighting_bench",
     srcs = ["lighting_bench.c"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur_format_image", "//:sulfur", "//:sulfur_graphics_mesh"],
 )
 
 cc_binary(
     name = "mesh_benchmark",
     srcs = ["mesh_bench.c"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur_animation", "//:sulfur_format_mesh", "//:sulfur_format_x3d_static_scene", "//:sulfur_graphics_scene"],
+    target_compatible_with = ["@platforms//os:linux"],
 )

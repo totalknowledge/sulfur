@@ -7,7 +7,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 
 #define CHECK(operation) do { \
     const sulfur_status status = (operation); \
@@ -508,10 +507,10 @@ int main(int argc, char **argv)
     const char *temp = getenv("TEST_TMPDIR");
     assert(temp != NULL);
     char path[4096];
-    const int size = snprintf(path, sizeof(path), "%s/sulfur-video-XXXXXX", temp);
+    const int size = snprintf(path, sizeof(path), "%s/sulfur-video.webm", temp);
     assert(size > 0 && (size_t)size < sizeof(path));
-    const int fd = mkstemp(path);
-    assert(fd >= 0 && !close(fd));
+    FILE *temporary = fopen(path, "wbx");
+    assert(temporary && !fclose(temporary));
     round_trip(path, SULFUR_VIDEO_I420);
     round_trip(path, SULFUR_VIDEO_I010);
     round_trip(path, SULFUR_VIDEO_NV12);
@@ -523,6 +522,6 @@ int main(int argc, char **argv)
     verify_hardware_decode();
     verify_recording_backends(path);
 #endif
-    assert(!unlink(path));
+    assert(!remove(path));
     return EXIT_SUCCESS;
 }

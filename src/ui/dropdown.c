@@ -2,8 +2,9 @@
 
 #include "ui/ui_internal.h"
 
+#include "platform/platform_internal.h"
 #include <locale.h>
-#include <linux/input-event-codes.h>
+#include "input/input_codes.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -49,7 +50,9 @@ struct sulfur_ui_dropdown {
     sulfur_ui_style item_style;
     sulfur_ui_dropdown_filter_fn filter;
     void *filter_user;
+#ifndef _WIN32
     locale_t utf8;
+#endif
     uint64_t request_id;
     double max_height;
     const sulfur_svg *popup_svg;
@@ -503,6 +506,20 @@ static bool contains_folded(const char *label, const char *query)
     if (query[0] == '\0') {
         return true;
     }
+#ifdef _WIN32
+    int label_size = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, label, -1, NULL, 0);
+    int query_size = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, query, -1, NULL, 0);
+    if (label_size == 0 || query_size == 0) return false;
+    wchar_t *wide = malloc(((size_t)label_size + query_size) * sizeof(*wide));
+    if (wide == NULL) return false;
+    wchar_t *needle = wide + label_size;
+    bool found = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, label, -1, wide, label_size) &&
+        MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, query, -1, needle, query_size) &&
+        FindNLSStringEx(LOCALE_NAME_INVARIANT, FIND_FROMSTART | NORM_IGNORECASE,
+            wide, -1, needle, -1, NULL, NULL, NULL, 0) >= 0;
+    free(wide);
+    return found;
+#else
     const char *start = label;
     while (start[0] != '\0') {
         const char *left = start;
@@ -534,6 +551,7 @@ static bool contains_folded(const char *label, const char *query)
         start += advance;
     }
     return false;
+#endif
 }
 
 static sulfur_status show_matches(sulfur_ui_dropdown *dropdown)
@@ -543,10 +561,12 @@ static sulfur_status show_matches(sulfur_ui_dropdown *dropdown)
     const char *query = sulfur_ui_dropdown_get_query(dropdown);
     bool any = false;
     sulfur_status status = SULFUR_STATUS_SUCCESS;
+#ifndef _WIN32
     locale_t previous_locale = (locale_t)0;
     if (dropdown->utf8 != (locale_t)0 && dropdown->filter == NULL) {
         previous_locale = uselocale(dropdown->utf8);
     }
+#endif
     for (size_t i = 0U; i < list->count && status == SULFUR_STATUS_SUCCESS; ++i) {
         dropdown_row *row = list->rows[i];
         if (row == NULL || row->popup != root) {
@@ -562,9 +582,11 @@ static sulfur_status show_matches(sulfur_ui_dropdown *dropdown)
         status = sulfur_ui_control_set_visible(&row->binary.control, visible);
         any |= visible && (row->item.flags & SULFUR_UI_DROPDOWN_ITEM_SEPARATOR) == 0U;
     }
+#ifndef _WIN32
     if (previous_locale != (locale_t)0) {
         (void)uselocale(previous_locale);
     }
+#endif
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_ui_control_set_visible(&root->empty->binary.control, !any);
     }
@@ -1084,9 +1106,11 @@ static void dropdown_destroy(sulfur_ui_control *control)
     if (is_typeahead(dropdown)) {
         sulfur_ui_text_field_release(&dropdown->field);
     }
+#ifndef _WIN32
     if (dropdown->utf8 != (locale_t)0) {
         freelocale(dropdown->utf8);
     }
+#endif
     free((void *)dropdown->choice.label);
     free(dropdown->label);
     sulfur_ui_binary_destroy(control);
@@ -1135,9 +1159,11 @@ sulfur_status sulfur_ui_dropdown_create(sulfur_ui_context *context, sulfur_ui_dr
     created->kind = kind;
     created->max_height = 280.0;
     created->allow_empty = kind == SULFUR_UI_DROPDOWN_TYPEAHEAD;
+#ifndef _WIN32
     if (is_typeahead(created)) {
         created->utf8 = newlocale(LC_CTYPE_MASK, "C.UTF-8", (locale_t)0);
     }
+#endif
     sulfur_ui_style_init(&created->item_style, SULFUR_UI_STYLE_STANDARD);
     created->item_style.states[SULFUR_UI_VISUAL_NORMAL] = (sulfur_ui_style_override){
         .fields = SULFUR_UI_STYLE_PADDING | SULFUR_UI_STYLE_MIN_SIZE,
@@ -1149,9 +1175,11 @@ sulfur_status sulfur_ui_dropdown_create(sulfur_ui_context *context, sulfur_ui_dr
         (sulfur_ui_indicator){.width = kind == SULFUR_UI_DROPDOWN_TYPEAHEAD ? 176.0 : 100.0,
             .height = 26.0}, 1U << SULFUR_UI_ARTWORK_INDICATOR);
     if (status != SULFUR_STATUS_SUCCESS) {
+#ifndef _WIN32
         if (created->utf8 != (locale_t)0) {
             freelocale(created->utf8);
         }
+#endif
         free(created->label);
         free(created);
         return end_change(context, status);

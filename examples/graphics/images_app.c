@@ -1,5 +1,10 @@
 #define _POSIX_C_SOURCE 200809L
 
+#include "platform/platform_internal.h"
+#ifndef _WIN32
+#include <strings.h>
+#include <unistd.h>
+#endif
 #include "examples/graphics/images.h"
 #include "examples/graphics/gallery_arrows.h"
 #include "tests/integration/visual_example.h"
@@ -8,8 +13,6 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
-#include <unistd.h>
 
 static const images_demo_entry demo_manifest[IMAGES_DEMO_COUNT] = {
     {
@@ -220,7 +223,11 @@ void images_resolve_bundled_asset(const char *relative, char *out, size_t capaci
         return;
     }
     char exe_path[3500];
+#ifdef _WIN32
+    const DWORD exe_len = GetModuleFileNameA(NULL, exe_path, sizeof(exe_path) - 1U);
+#else
     const ssize_t exe_len = readlink("/proc/self/exe", exe_path, sizeof(exe_path) - 1U);
+#endif
     if (exe_len > 0) {
         exe_path[exe_len] = '\0';
         char exe_runfiles[3600];
@@ -1222,6 +1229,6 @@ int images_run(int argc, char **argv)
         return 1;
     }
     printf("Rendered %u %s frame%s %s\n", frames, demo_manifest[final_demo].format,
-        frames == 1U ? "" : "s", options.headless ? "offscreen" : "on Wayland");
+        frames == 1U ? "" : "s", options.headless ? "offscreen" : "in a native window");
     return 0;
 }

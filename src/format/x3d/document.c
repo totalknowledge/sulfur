@@ -1,4 +1,5 @@
 #define _GNU_SOURCE
+#include "platform/platform_internal.h"
 #include "fields_internal.h"
 #include "../asset_io_internal.h"
 
@@ -1756,7 +1757,7 @@ static uint32_t expand_scene_node(proto_expansion *exp,const proto_frame *frame,
         return SULFUR_X3D_NO_NODE;
     }
     struct timespec now;
-    if (exp->has_clock && clock_gettime(CLOCK_MONOTONIC,&now) == 0) {
+    if (exp->has_clock && sulfur_monotonic_time(&now) == 0) {
         const int64_t elapsed = (int64_t)(now.tv_sec-exp->started.tv_sec)*1000+(now.tv_nsec-exp->started.tv_nsec)/1000000;
         if (elapsed >= exp->source->config.composition.max_duration_ms) {
             limit(&exp->parse,NULL,"Prototype expansion duration exceeded");
@@ -1885,7 +1886,7 @@ sulfur_status x3d_document_expand_prototypes(const sulfur_x3d_document *source,u
     proto_expansion exp = {.parse = {.document = document,.diagnostic = out_diagnostic,.last_root = SULFUR_X3D_NO_NODE},
         .source = source,.original = source,.resolve = resolve,.resolve_user = user,.next_scope = source->info.node_count+1,
         .dependency_depth = dependency_depth};
-    exp.has_clock = clock_gettime(CLOCK_MONOTONIC,&exp.started) == 0;
+    exp.has_clock = sulfur_monotonic_time(&exp.started) == 0;
     exp.parse.locale = newlocale(LC_NUMERIC_MASK,"C",NULL);
     if (exp.parse.locale == NULL) exp.parse.status = SULFUR_STATUS_ALLOCATION_FAILED;
     document->nodes = grow(&exp.parse,NULL,&document->node_capacity,source->info.node_count,sizeof(*document->nodes));

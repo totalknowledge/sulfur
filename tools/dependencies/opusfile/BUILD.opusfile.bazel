@@ -10,7 +10,7 @@ cc_library(
     hdrs = ["include/opusfile.h"],
     copts = ["-w"],
     includes = ["include"],
-    linkopts = ["-lm"],
+    linkopts = select({"@platforms//os:windows": [], "//conditions:default": ["-lm"]}),
     deps = ["@ogg", "@opus"],
     visibility = ["//visibility:public"],
 )

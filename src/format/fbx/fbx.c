@@ -1,4 +1,9 @@
 #define _XOPEN_SOURCE 700
+#include "platform/platform_internal.h"
+#ifndef _WIN32
+#include <strings.h>
+#include <unistd.h>
+#endif
 #include "fbx_internal.h"
 #include "../asset_io_internal.h"
 
@@ -8,15 +13,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
 #include <sys/stat.h>
 #include <time.h>
-#include <unistd.h>
 
 double fbx_time(void)
 {
     struct timespec now;
-    return clock_gettime(CLOCK_MONOTONIC, &now) == 0 ? (double)now.tv_sec + (double)now.tv_nsec * 1e-9 : 0.;
+    return sulfur_monotonic_time(&now) == 0 ? (double)now.tv_sec + (double)now.tv_nsec * 1e-9 : 0.;
 }
 
 sulfur_status fbx_fail(fbx_import *import, sulfur_status status, sulfur_fbx_diagnostic_kind kind, const char *reason)

@@ -1,5 +1,9 @@
 #define _POSIX_C_SOURCE 200809L
 
+#include "platform/platform_internal.h"
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 #include <sulfur/format/video/av1.h>
 #include <sulfur/format/video/recording.h>
 #include <sulfur/format/video/webm.h>
@@ -10,7 +14,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#include <unistd.h>
 
 enum { width = 160, height = 96, samples_per_frame = 800, frame_count = 30 };
 
@@ -29,7 +32,7 @@ typedef struct timings {
 static double seconds(void)
 {
     struct timespec time;
-    if (clock_gettime(CLOCK_MONOTONIC, &time)) {
+    if (sulfur_monotonic_time(&time)) {
         return 0;
     }
     return (double)time.tv_sec + (double)time.tv_nsec / 1000000000.0;

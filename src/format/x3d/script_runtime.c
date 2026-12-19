@@ -1916,6 +1916,9 @@ sulfur_status sulfur_x3d_runtime_enable_scripts_with_permission(sulfur_x3d_runti
         (config->event_loop != NULL && !sulfur_event_loop_is_owner_thread(config->event_loop)) ||
         (config->resource_count != 0 && config->resources == NULL) || config->resource_count > 64)
         return SULFUR_STATUS_INVALID_ARGUMENT;
+#ifdef _WIN32
+    return SULFUR_STATUS_UNSUPPORTED;
+#endif
     if (runtime->initialized || runtime->script_config.worker_path != NULL) return SULFUR_STATUS_RESOURCE_BUSY;
     sulfur_execution_policy *policy = NULL;
     if (config->policy != NULL) {

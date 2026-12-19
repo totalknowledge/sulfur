@@ -14,8 +14,11 @@ cc_library(
     ],
     hdrs = ["geometry_gallery.h", "gallery_arrows.h"],
     visibility = ["//tests/integration/graphics:__pkg__"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    linkopts = ["-lm"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
+    linkopts = select({
+        "@platforms//os:windows": [],
+        "//conditions:default": ["-lm"],
+    }),
     deps = [
         "//:sulfur_format_visual",
         "//:sulfur_event",
@@ -36,7 +39,7 @@ cc_library(
 cc_binary(
     name = "geometry",
     srcs = ["geometry.c"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     deps = [":geometry_lib"],
     visibility = ["//examples:__pkg__", "//tests/integration/graphics:__pkg__"],
 )
@@ -64,8 +67,11 @@ cc_library(
     ],
     hdrs = ["images.h", "gallery_arrows.h"],
     visibility = ["//tests/integration/graphics:__pkg__"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    linkopts = ["-lm"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
+    linkopts = select({
+        "@platforms//os:windows": [],
+        "//conditions:default": ["-lm"],
+    }),
     deps = [
         "//:sulfur_format_visual",
         "//:sulfur_animation",
@@ -85,7 +91,7 @@ cc_binary(
     name = "images",
     srcs = ["images.c"],
     data = [":images_assets"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     deps = [":images_lib"],
     visibility = ["//examples:__pkg__", "//tests/integration/graphics:__pkg__"],
 )
@@ -93,9 +99,12 @@ cc_binary(
 cc_binary(
     name = "obj",
     srcs = ["obj.c", "gallery_arrows.h"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     data = [":obj_assets"],
-    linkopts = ["-lm"],
+    linkopts = select({
+        "@platforms//os:windows": [],
+        "//conditions:default": ["-lm"],
+    }),
     deps = ["//:sulfur_format_model", "//:sulfur_format_scene_document", "//:sulfur_format_visual",
             "//:sulfur_graphics_scene", "//:sulfur_window", "//:sulfur_input", "//:sulfur_ui"],
     visibility = ["//examples:__pkg__", "//tests/integration/graphics:__pkg__"],
@@ -117,7 +126,7 @@ cc_binary(
     name = "fbx",
     srcs = ["fbx.c", "gallery_arrows.h"],
     data = [":fbx_assets"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur_event", "//:sulfur_format_fbx", "//:sulfur_format_model", "//:sulfur_format_scene_document", "//:sulfur_format_visual", "//:sulfur_graphics_scene", "//:sulfur_input", "//:sulfur_ui", "//:sulfur_window"],
     visibility = ["//examples:__pkg__", "//tests/integration/graphics:__pkg__"],
 )
@@ -132,8 +141,11 @@ cc_library(
 cc_binary(
     name = "showcase",
     srcs = ["showcase.c", "gallery_arrows.h", "coordinate_scene.c", "graphics_demo.c", "shared_occurrences.c", "particles.c", "post_processing.c"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    linkopts = ["-lm"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
+    linkopts = select({
+        "@platforms//os:windows": [],
+        "//conditions:default": ["-lm"],
+    }),
     deps = [
         ":showcase_headers", "//examples/window:showcase_demos", "//examples/window:shader_resources_demo",
         "//:sulfur", "//:sulfur_animation",
@@ -148,7 +160,7 @@ cc_library(
     name = "x3d_remote",
     srcs = ["x3d_remote.c"],
     hdrs = ["x3d_remote.h"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     visibility = ["//tests/unit:__pkg__"],
     deps = ["//:sulfur_format_scene_document", "//:sulfur_format_x3d", "//:sulfur_network"],
 )
@@ -157,17 +169,16 @@ cc_binary(
     name = "x3d",
     srcs = ["x3d.c", "gallery_arrows.h"],
     data = [
-        "//:sulfur_embed_javascript_worker",
         "cameras/SulfurTimeSensors.x3d",
         "cameras/SulfurCameraAtmosphere.x3d",
         "elevation_grid/SulfurElevationGrid.x3d",
         "extrusion/SulfurExtrusion.x3d",
         "nurbs/SulfurNurbs.x3d",
-    ],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    deps = ["//:sulfur_animation", "//:sulfur_audio", "//:sulfur_audio_pipewire", "//:sulfur_event", "//:sulfur_network", "//:sulfur_format_visual", "//:sulfur_format_scene_document", "//:sulfur_format_x3d_static_scene", "//:sulfur_graphics", "//:sulfur_graphics_scene",
-            ":x3d_remote", "//:sulfur_input", "//:sulfur_math_native", "//:sulfur_ui", "//:sulfur_window", "//tests/integration:visual_options"],
-    linkopts = ["-lpthread"],
+    ] + select({"@platforms//os:windows": [], "//conditions:default": ["//:sulfur_embed_javascript_worker"]}),
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_animation", "//:sulfur_audio", "//:sulfur_event", "//:sulfur_network", "//:sulfur_format_visual", "//:sulfur_format_scene_document", "//:sulfur_format_x3d_static_scene", "//:sulfur_graphics", "//:sulfur_graphics_scene",
+            ":x3d_remote", "//:sulfur_input", "//:sulfur_math_native", "//:sulfur_ui", "//:sulfur_window", "//tests/integration:visual_options"] + select({"@platforms//os:windows": [], "//conditions:default": ["//:sulfur_audio_pipewire"]}),
+    linkopts = select({"@platforms//os:windows": ["shell32.lib"], "//conditions:default": ["-lpthread"]}),
     visibility = ["//examples:__pkg__", "//tests/integration/graphics:__pkg__"],
 )
 
@@ -175,7 +186,7 @@ cc_library(
     name = "gltf_remote",
     srcs = ["gltf_remote.c"],
     hdrs = ["gltf_remote.h"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     visibility = ["//tests/unit:__pkg__"],
     deps = ["//:sulfur_format_scene_document", "//:sulfur_network"],
 )
@@ -183,7 +194,7 @@ cc_library(
 cc_binary(
     name = "gltf",
     srcs = ["gltf.c", "gallery_arrows.h"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     deps = [
         ":gltf_remote",
         "//:sulfur_animation",
@@ -199,6 +210,6 @@ cc_binary(
         "//:sulfur_window",
         "//tests/integration:visual_options",
     ],
-    linkopts = ["-lm", "-lpthread"],
+    linkopts = select({"@platforms//os:windows": [], "//conditions:default": ["-lm", "-lpthread"]}),
     visibility = ["//examples:__pkg__", "//tests/integration/graphics:__pkg__"],
 )

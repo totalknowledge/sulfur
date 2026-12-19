@@ -1,10 +1,13 @@
 #define _POSIX_C_SOURCE 200809L
+#include "platform/platform_internal.h"
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 #include <sulfur/format/image.h>
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
-#include <unistd.h>
 
 int main(int argc, char **argv)
 {
@@ -18,12 +21,12 @@ int main(int argc, char **argv)
         return 1;
     }
     struct timespec start, end;
-    if (clock_gettime(CLOCK_MONOTONIC, &start) != 0) {
+    if (sulfur_monotonic_time(&start) != 0) {
         return 1;
     }
     sulfur_image *image = NULL;
     sulfur_status status = sulfur_image_load_file(argv[1], NULL, &image);
-    if (clock_gettime(CLOCK_MONOTONIC, &end) != 0) {
+    if (sulfur_monotonic_time(&end) != 0) {
         sulfur_image_destroy(image);
         return 1;
     }

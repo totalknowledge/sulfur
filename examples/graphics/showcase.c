@@ -6,7 +6,7 @@
 #include <sulfur/input.h>
 #include <sulfur/ui.h>
 
-#include <linux/input-event-codes.h>
+#include "input/input_codes.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -413,6 +413,6 @@ int main(int argc, char **argv)
         fprintf(stderr, "%s: %s\n", entries[app.selected].title, sulfur_status_string(status));
         return 1;
     }
-    printf("Rendered %u %s frames %s\n", total, entries[app.selected].name, headless ? "offscreen" : "on Wayland");
+    printf("Rendered %u %s frames %s\n", total, entries[app.selected].name, headless ? "offscreen" : "in a native window");
     return 0;
 }

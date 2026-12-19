@@ -11,27 +11,30 @@ _CINEMATIC_DEPS = [
 cc_binary(
     name = "cinematic",
     srcs = ["cinematic.c"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     deps = _CINEMATIC_DEPS,
+    visibility = ["//examples:__pkg__"],
 )
 
 cc_test(
     name = "cinematic_test",
     srcs = ["cinematic.c"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     deps = _CINEMATIC_DEPS,
 )
 
 cc_binary(
     name = "inspect",
     srcs = ["inspect.c"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur_format_video_av1", "//:sulfur_format_webm", "//:sulfur_video_vulkan"],
+    visibility = ["//examples:__pkg__"],
 )
 
 cc_binary(
     name = "play",
     srcs = ["play.c"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur_graphics_video", "//:sulfur_video_load", "//:sulfur_window"],
+    visibility = ["//examples:__pkg__"],
 )

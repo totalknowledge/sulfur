@@ -33,13 +33,13 @@ def _assert_architecture(ctx):
         fail("Math Core depends on Math Geometry")
     scene_dependencies = _dependencies(ctx.attr.scene)
     for dep in scene_dependencies:
-        if dep not in allowed + [ctx.attr.scene.label, ctx.attr.mesh_types.label, ctx.attr.appearance.label, ctx.attr.scheduler_native.label]:
+        if dep not in allowed + [ctx.attr.scene.label, ctx.attr.mesh_types.label, ctx.attr.appearance.label, ctx.attr.scheduler_native.label, ctx.attr.platform.label]:
             fail("Scene depends on %s" % dep)
     for dep in _dependencies(ctx.attr.audio):
         if dep not in [ctx.attr.audio.label, ctx.attr.core.label, ctx.attr.status.label, ctx.attr.ed25519.label] and dep.name != "sulfur_audio_headers":
             fail("Audio depends on %s" % dep)
     for dep in _dependencies(ctx.attr.scheduler_native):
-        if dep not in [ctx.attr.scheduler_native.label, ctx.attr.status.label]:
+        if dep not in [ctx.attr.scheduler_native.label, ctx.attr.status.label, ctx.attr.platform.label]:
             fail("Native Scheduler depends on %s" % dep)
     for target in [ctx.attr.appearance, ctx.attr.mesh_types]:
         for dep in _dependencies(target):
@@ -185,7 +185,7 @@ if [[ -s "$TEST_TMPDIR/combined-duplicates" ]]; then
     exit 1
 fi
 """.format(sources = _arguments(ctx.files.sources), native = native.short_path, scene = scene.short_path, archives = _arguments(archives),
-           full = full.short_path, combined = combined.short_path), is_executable = True)
+           full = full.short_path, combined = combined.short_path).replace("\r\n", "\n"), is_executable = True)
     runfiles = ctx.runfiles(files = ctx.files.sources + archives + [native, scene, full, combined])
     return [DefaultInfo(executable = script, runfiles = runfiles.merge(ctx.attr.combined[DefaultInfo].default_runfiles))]
 
@@ -203,6 +203,7 @@ math_architecture_test = rule(
         "scene": attr.label(aspects = [_graph]),
         "audio": attr.label(aspects = [_graph]),
         "scheduler_native": attr.label(aspects = [_graph]),
+        "platform": attr.label(),
         "mesh_types": attr.label(aspects = [_graph]),
         "appearance": attr.label(aspects = [_graph]),
         "graphics": attr.label(aspects = [_graph]),
