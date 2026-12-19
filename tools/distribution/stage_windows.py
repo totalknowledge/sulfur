@@ -121,12 +121,22 @@ def stage(output, bazel, temporary):
     targets = [*archives.values(), *header_groups, "//:sdk_windows_vulkan_loader", *license_targets.values()]
     bazel.build(targets)
     execroot = Path(bazel.run("info", *bazel.options, "execution_root").strip())
+    output_base = Path(bazel.run("info", *bazel.options, "output_base").strip())
     files = bazel.files(targets)
+
+    def resolve(source):
+        # Source files of external repositories are only linked into the execroot when an action uses them.
+        source = Path(source)
+        if (execroot / source).is_file():
+            return execroot / source
+        if source.parts and source.parts[0] == "external" and (output_base / source).is_file():
+            return output_base / source
+        raise ValueError(f"cannot find Bazel file {source} under {execroot} or {output_base}")
 
     def copy(source, destination):
         target = output / destination
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(execroot / source, target)
+        shutil.copyfile(resolve(source), target)
 
     for group in header_groups:
         for header in files[group.removeprefix("//:")]:
