@@ -1969,11 +1969,10 @@ genrule(
     genrule(
         name = "sdk_license_" + component + "_notices",
         srcs = ["@sulfur_webtransport_" + component + "//:notice_sources"],
-        tools = ["//tools/dependencies:webtransport/source_notices.py"],
+        tools = ["//tools/dependencies:webtransport_source_notices"],
         outs = [component + "-source-notices.txt"],
-        cmd = "python3 -B $(location //tools/dependencies:webtransport/source_notices.py) $@ $(SRCS)",
+        cmd = "$(execpath //tools/dependencies:webtransport_source_notices) $@ $(SRCS)",
         tags = ["manual"],
-        target_compatible_with = _LINUX,
     )
     for component in ["picoquic", "picotls"]
 ]
