@@ -12,7 +12,7 @@ import subprocess
 import sys
 import tempfile
 
-from distribution import ADAPTERS, COMPANIONS, DIST, MAJOR, PRIMARY, ROOT, VERSION, run
+from distribution import ADAPTERS, COMPANIONS, DIST, MAJOR, OPTIONAL, PRIMARY, ROOT, VERSION, run
 from validate_distribution import loader_environment, require
 
 
@@ -56,6 +56,9 @@ def webtransport_build_isolation(temporary, startup, options):
 
 def removed_artifact_checks(sdk, python_abi):
     validator = ROOT / "tools/distribution/validate_distribution.py"
+    manifest = json.loads((sdk / "manifest.json").read_text())
+    optional = sorted({library["subsystem"] for library in manifest["libraries"] if library["subsystem"] in OPTIONAL})
+    subsystems = [argument for name in optional for argument in ("--subsystem", name)]
     for path, expected in (
         ("lib/libsulfur-core.a", "missing or empty static archive"),
         (f"lib/libsulfur-core.so.{VERSION}", "missing or empty shared library"),
@@ -65,7 +68,7 @@ def removed_artifact_checks(sdk, python_abi):
         saved = artifact.with_name("removed-artifact")
         artifact.rename(saved)
         try:
-            check = subprocess.run([sys.executable, "-B", validator, "--output", sdk, "--python-abi", python_abi], text=True, capture_output=True)
+            check = subprocess.run([sys.executable, "-B", validator, "--output", sdk, "--python-abi", python_abi, *subsystems], text=True, capture_output=True)
             require(check.returncode != 0 and expected in check.stderr, f"invalid SDK was accepted: {check.stdout}{check.stderr}")
             print(f"PASS: rejected missing {path}")
         finally:
@@ -77,7 +80,7 @@ def removed_artifact_checks(sdk, python_abi):
         unwanted.mkdir()
         (unwanted / "unexpected").write_text("external runtime")
         try:
-            check = subprocess.run([sys.executable, "-B", validator, "--output", sdk, "--python-abi", python_abi], text=True, capture_output=True)
+            check = subprocess.run([sys.executable, "-B", validator, "--output", sdk, "--python-abi", python_abi, *subsystems], text=True, capture_output=True)
             require(check.returncode != 0 and "unexpected Python, Java" in check.stderr,
                     f"SDK accepted copied {name} tree: {check.stdout}{check.stderr}")
             print(f"PASS: rejected copied {name} tree")
