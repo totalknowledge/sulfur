@@ -138,6 +138,14 @@ cc_library(
     visibility = ["//visibility:public"],
 )
 
+exports_files(["lib/vulkan-1.lib"])
+
+filegroup(
+    name = "distribution_headers",
+    srcs = glob(["include/vulkan/**/*.h", "include/vk_video/**/*.h"]),
+    visibility = ["//visibility:public"],
+)
+
 cc_import(
     name = "loader",
     interface_library = "lib/vulkan-1.lib",

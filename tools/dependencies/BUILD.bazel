@@ -1,1 +1,10 @@
+load("@rules_python//python:defs.bzl", "py_binary")
+
 exports_files(["release.bzl", "webtransport/source_notices.py"])
+
+py_binary(
+    name = "webtransport_source_notices",
+    srcs = ["webtransport/source_notices.py"],
+    main = "webtransport/source_notices.py",
+    visibility = ["//visibility:public"],
+)

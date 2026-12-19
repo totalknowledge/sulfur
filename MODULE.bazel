@@ -639,6 +639,12 @@ http_archive(
 load("@rules_cc//cc:cc_import.bzl", "cc_import")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 
+filegroup(
+    name = "license",
+    srcs = glob(["LICENSE.txt"], allow_empty = True),
+    visibility = ["//visibility:public"],
+)
+
 cc_import(
     name = "runtime",
     shared_library = "python314.dll",

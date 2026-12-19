@@ -1,4 +1,4 @@
-name: Linux SDK
+name: SDK
 
 on:
   push:
@@ -6,6 +6,11 @@ on:
     tags: ['v[0-9]*.[0-9][0-9].[0-9][0-9][0-9][0-9]']
   pull_request:
   workflow_dispatch:
+    inputs:
+      attach_windows_to:
+        description: Release tag to attach the Windows SDK .zip to (its library sources must match this commit)
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -46,9 +51,80 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+  build-windows:
+    runs-on: windows-2025
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install current LLVM
+        # The runner's LLVM is older than the Visual Studio STL accepts (it requires Clang 22 or newer).
+        run: |
+          choco upgrade llvm -y --no-progress
+          "/c/Program Files/LLVM/bin/clang-cl.exe" --version
+      - name: Set up pinned Bazel
+        uses: bazel-contrib/setup-bazel@0.19.1
+        with:
+          bazelisk-version: 1.x
+          bazelisk-cache: true
+          repository-cache: true
+      - name: Build and package the Windows SDK
+        run: |
+          python -B tools/distribution/stage_windows.py --output "$RUNNER_TEMP/windows-sdk" \
+            --bazel-startup-option=--output_user_root=C:/b --bazel-option=--config=release
+      - name: Test and verify the Windows SDK archive
+        run: |
+          archive=$(ls "$(cygpath -u "$RUNNER_TEMP")"/windows-sdk/*.zip)
+          python -B tools/distribution/test_windows_distribution.py "$(cygpath -w "$archive")"
+          python -B tools/distribution/verify_release.py --windows --negative-check "$(cygpath -w "$archive")"
+      - name: Upload Windows SDK archive and checksum
+        uses: actions/upload-artifact@v6
+        with:
+          name: sulfur-windows-x86_64
+          path: ${{ runner.temp }}/windows-sdk/sulfur-*
+          if-no-files-found: error
+          compression-level: 0
+
+  attach-windows:
+    if: github.event_name == 'workflow_dispatch' && inputs.attach_windows_to != ''
+    needs: build-windows
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/download-artifact@v5
+        with:
+          name: sulfur-windows-x86_64
+          path: assets
+      - name: Attach the Windows SDK to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.attach_windows_to }}
+        run: |
+          version="${TAG#v}"
+          grep -q "version = \"$version\"" MODULE.bazel
+          git diff --exit-code "$TAG" HEAD -- src include ':!src/distribution'
+          cd assets
+          versioned="sulfur-$version-windows-x86_64.zip"
+          archive=sulfur-windows-x86_64.zip
+          sha256sum -c "$versioned.sha256"
+          python3 -B ../tools/distribution/verify_release.py --windows "$versioned"
+          mv -- "$versioned" "$archive"
+          sha256sum "$archive" > "$archive.sha256"
+          gh release upload "$TAG" "$archive" "$archive.sha256" --clobber
+
   publish:
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: build
+    needs: [build, build-windows]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -62,6 +138,10 @@ jobs:
         with:
           name: sulfur-linux-x86_64
           path: assets
+      - uses: actions/download-artifact@v5
+        with:
+          name: sulfur-windows-x86_64
+          path: assets
       - name: Publish direct GitHub Release assets
         env:
           GH_TOKEN: ${{ github.token }}
@@ -74,5 +154,12 @@ jobs:
           python3 -B ../source/tools/distribution/verify_release.py "$versioned"
           mv -- "$versioned" "$archive"
           sha256sum "$archive" > "$archive.sha256"
-          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --latest "$archive" "$archive.sha256"
+          windows_versioned="sulfur-${GITHUB_REF_NAME#v}-windows-x86_64.zip"
+          windows=sulfur-windows-x86_64.zip
+          sha256sum -c "$windows_versioned.sha256"
+          python3 -B ../source/tools/distribution/verify_release.py --windows "$windows_versioned"
+          mv -- "$windows_versioned" "$windows"
+          sha256sum "$windows" > "$windows.sha256"
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --latest \
+            "$archive" "$archive.sha256" "$windows" "$windows.sha256"
           gh workflow run pages.yml --ref main

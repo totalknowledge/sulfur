@@ -1969,11 +1969,10 @@ genrule(
     genrule(
         name = "sdk_license_" + component + "_notices",
         srcs = ["@sulfur_webtransport_" + component + "//:notice_sources"],
-        tools = ["//tools/dependencies:webtransport/source_notices.py"],
+        tools = ["//tools/dependencies:webtransport_source_notices"],
         outs = [component + "-source-notices.txt"],
-        cmd = "python3 -B $(location //tools/dependencies:webtransport/source_notices.py) $@ $(SRCS)",
+        cmd = "$(execpath //tools/dependencies:webtransport_source_notices) $@ $(SRCS)",
         tags = ["manual"],
-        target_compatible_with = _LINUX,
     )
     for component in ["picoquic", "picotls"]
 ]
@@ -1988,7 +1987,12 @@ filegroup(
 )
 
 [
-    filegroup(name = "sdk_license_" + name, srcs = [notice], target_compatible_with = _LINUX)
+    filegroup(
+        name = "sdk_license_" + name,
+        srcs = [notice],
+        # Only these notices come from Linux-only archives. The Windows SDK uses the rest too.
+        target_compatible_with = _LINUX if name in ("vulkan", "temurin", "wamr") else [],
+    )
     for name, notice in {
         "sulfur": "LICENSE",
         "vulkan": "@vulkan_sdk_tools//:distribution_licenses",
@@ -2026,6 +2030,11 @@ filegroup(
 ]
 
 filegroup(name = "sdk_vulkan_headers", srcs = ["@vulkan_sdk_tools//:distribution_headers"], target_compatible_with = _LINUX)
+
+# Windows SDK inputs: Vulkan headers and loader import library, and the CPython notice.
+filegroup(name = "sdk_windows_vulkan_headers", srcs = ["@sulfur_windows_vulkan//:distribution_headers"], target_compatible_with = ["@platforms//os:windows"])
+filegroup(name = "sdk_windows_vulkan_loader", srcs = ["@sulfur_windows_vulkan//:lib/vulkan-1.lib"], target_compatible_with = ["@platforms//os:windows"])
+filegroup(name = "sdk_license_cpython_windows", srcs = ["@windows_cpython//:license"], target_compatible_with = ["@platforms//os:windows"])
 filegroup(name = "sdk_python_notices", srcs = ["@cpython_embed_notices//:distribution_notices"], target_compatible_with = _LINUX)
 
 sdk_libraries()
