@@ -7,7 +7,7 @@
 [![MIT license](https://img.shields.io/badge/license-MIT-yellow)](LICENSE)
 [![Documentation](https://img.shields.io/badge/docs-Sulfur-f4cf32)](https://totalknowledge.github.io/sulfur/)
 
-[**Download Sulfur SDK 0.26.1211**](https://github.com/totalknowledge/sulfur/releases/download/v0.26.1211/sulfur-linux-x86_64.tar.gz) · [SHA-256 checksum](https://github.com/totalknowledge/sulfur/releases/download/v0.26.1211/sulfur-linux-x86_64.tar.gz.sha256) · [Changelog](https://totalknowledge.github.io/sulfur/changelog.html#0261211) · [Release issue](https://github.com/totalknowledge/sulfur/issues/18)
+[**Download Sulfur SDK 0.26.1218**](https://github.com/totalknowledge/sulfur/releases/download/v0.26.1218/sulfur-linux-x86_64.tar.gz) · [SHA-256 checksum](https://github.com/totalknowledge/sulfur/releases/download/v0.26.1218/sulfur-linux-x86_64.tar.gz.sha256) · [Changelog](https://totalknowledge.github.io/sulfur/changelog.html#0261218) · [Release issue](https://github.com/totalknowledge/sulfur/issues/34)
 
 Sulfur is a C23 foundation for native applications. It brings together scientific computing, simulation, Vulkan rendering, desktop UI, multimedia and embedded scripting. Use it to build a numerical tool, a visualization, a desktop application or a game.
 
@@ -81,6 +81,10 @@ bazel run //examples:showcase -- --demo shared_animation --headless --frames 3
 ```
 
 [Showcase and separate model, geometry and image galleries](https://totalknowledge.github.io/sulfur/examples.html)
+
+## Explore the UI showcase
+
+Run `bazel run //examples/ui:showcase` on a Wayland desktop to see the desktop controls in light and dark themes. Its tabs cover Controls (buttons, radio buttons, segmented groups, steppers, checkboxes and switches), Inputs and menus (menus, selects, typeahead, text fields and syntax-colored multiline text), Collections (list, tree and sortable table), Progress (bars and spinners) and Modals (tooltips, dialogs, popovers, cards and notifications). Each tab shows the default look next to an SVG-skinned version.
 
 ## Architectural Contract
 
