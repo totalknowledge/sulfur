@@ -14,21 +14,44 @@
 <main id="content" class="layout"><article class="prose"><h1 id="changelog">Changelog</h1>
 <p>Each release lists its changes by capability. Download releases from <a href="https://github.com/totalknowledge/sulfur/releases">GitHub Releases</a>.</p>
 <h2 id="unreleased">Unreleased</h2>
-<h3 id="unreleased-embed">Embed</h3>
+<h2 id="0261218">0.26.1218</h2>
+<p>Released <time datetime="2026-12-18">December 18, 2026</time>. <a href="https://github.com/totalknowledge/sulfur/issues/34">Release issue</a></p>
+<h3 id="ui-1218">UI</h3>
+<ul>
+<li id="text-ranges">Text fields color byte ranges of their text for syntax highlighting with <code>sulfur_ui_text_field_set_ranges</code>, and read them back with <code>sulfur_ui_text_field_range_count</code> and <code>sulfur_ui_text_field_get_range</code>. Ranges scroll and clip with the viewport, the selection and caret draw over them, and edits shift and trim them.</li>
+<li id="focus-rings">Focus rings follow the control's corner radius and are drawn inside its bounds, so a row pane or the next button in a group no longer clips them. Connected buttons keep square edges where they join, a radius of 0 still draws a square ring, and Suggested and Destructive buttons use a white ring.</li>
+<li>Standard buttons have a visible border in the dark theme, and the selected background is a darker blue in both themes, so a selected tab no longer looks like a Suggested button.</li>
+<li>Tooltips, dialogs, cards, popovers and notifications follow the current theme's background until the application sets its own appearance. Before, they stayed dark after a switch to the light theme.</li>
+<li>A multiline text field that revealed its caret before its first layout, or at an old size, no longer stays scrolled partly away from the caret.</li>
+</ul>
+<h3 id="graphics-1218">Graphics</h3>
+<ul>
+<li>Blurred text shadow textures are cached and reused instead of being rebuilt every frame.</li>
+</ul>
+<h3 id="window-1218">Window</h3>
+<ul>
+<li>Wayland key repeat stops when the key is released.</li>
+</ul>
+<h3 id="embed-1218">Embed</h3>
 <ul>
 <li>Value conversion, encoding, decoding, deep retain and release work iteratively in the core and in the JavaScript, Python and Java adapters, so deep values stay within the configured node and depth budgets without exhausting the stack. Unlimited budgets apply to deep retain and release.</li>
 <li>Sandboxed replies and broker call payloads larger than one transport message use a sealed shared buffer sized from the policy's encoded, memory and output budgets. Replies are no longer capped at 64 KiB. A broker reply that needs more room reports the required size and the cached result is returned on retry.</li>
 <li>A SCENE grant with identity 0 covers every scene object in the request, so hosts no longer list each node a script may touch.</li>
 </ul>
-<h3 id="unreleased-x3d">X3D</h3>
+<h3 id="x3d-1218">X3D</h3>
 <ul>
 <li>X3D Scripts take every bound from the host's execution policy. Multi-field and SFImage lengths follow the value node budget; node references, created nodes and routes follow the resource budget; queued inputs follow the encoded and memory budgets; console output follows the output budget. The fixed X3D Script limits and the separate script value limits setting are removed. Supply limits through the script policy.</li>
 <li>Extrusion caps are skipped where the cross-section scale is zero, which X3D 4 allows, instead of rejecting the shape.</li>
 </ul>
-<h3 id="unreleased-examples">Examples</h3>
+<h3 id="examples-1218">Examples</h3>
 <ul>
+<li>The UI showcase is rebuilt into Controls, Inputs and menus, Collections, Progress and Modals tabs. Each tab shows the default look next to an SVG-skinned version, and the controls change each other live, for example checkboxes and switches that reconfigure a slider and a typeahead that recolors a line of text.</li>
 <li>The X3D gallery requests the budgets its scenes need through its script policy: 4,096 resources, 256 MiB of memory, 5 second request and startup times, 16 MiB of output and a scene-wide grant.</li>
 <li>The sandbox workloads example loads artifacts of any size within the encoded budget and returns a large sequence from each language through the large reply path.</li>
+</ul>
+<h3 id="documentation-1218">Documentation</h3>
+<ul>
+<li>The API index footer no longer lists the Changelog link twice.</li>
 </ul>
 <h2 id="0261211">0.26.1211</h2>
 <p>Released <time datetime="2026-12-11">December 11, 2026</time>. <a href="https://github.com/totalknowledge/sulfur/issues/18">Release issue</a></p>
