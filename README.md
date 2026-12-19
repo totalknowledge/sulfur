@@ -85,6 +85,7 @@ bazelisk run --config=release //examples/window:native
 The wildcard build includes every example. The native demo uses the Vulkan
 runtime supplied by the graphics driver. Pass `-- --smoke` to present one frame
 and close. The Windows language example runs Python and JavaScript in process.
+WebAssembly scripting builds in process on Windows and Linux.
 The isolated worker examples, X3D script execution and PipeWire audio output
 require Linux.
 

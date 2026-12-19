@@ -509,20 +509,37 @@ cc_library(
     srcs = glob([
         "core/iwasm/common/*.c",
         "core/shared/mem-alloc/**/*.c",
-        "core/shared/platform/common/posix/*.c",
-        "core/shared/platform/linux/*.c",
         "core/shared/utils/*.c",
     ], exclude = [
         "core/iwasm/common/wasm_application.c",
-        "core/shared/platform/common/posix/posix_clock.c",
-        "core/shared/platform/common/posix/posix_file.c",
-        "core/shared/platform/common/posix/posix_socket.c",
     ]) + [
-        "core/iwasm/common/arch/invokeNative_em64.s",
         "core/iwasm/interpreter/wasm_interp_classic.c",
         "core/iwasm/interpreter/wasm_loader.c",
         "core/iwasm/interpreter/wasm_runtime.c",
-    ],
+    ] + select({
+        "@platforms//os:windows": [
+            "core/iwasm/common/arch/invokeNative_em64.asm",
+            "core/shared/platform/common/memory/mremap.c",
+            "core/shared/platform/windows/platform_init.c",
+            "core/shared/platform/windows/win_clock.c",
+            "core/shared/platform/windows/win_malloc.c",
+            "core/shared/platform/windows/win_memmap.c",
+            "core/shared/platform/windows/win_socket.c",
+            "core/shared/platform/windows/win_thread.c",
+            "core/shared/platform/windows/win_time.c",
+            "core/shared/platform/windows/win_util.c",
+        ],
+        "//conditions:default": glob([
+            "core/shared/platform/common/posix/*.c",
+            "core/shared/platform/linux/*.c",
+        ], exclude = [
+            "core/shared/platform/common/posix/posix_clock.c",
+            "core/shared/platform/common/posix/posix_file.c",
+            "core/shared/platform/common/posix/posix_socket.c",
+        ]) + [
+            "core/iwasm/common/arch/invokeNative_em64.s",
+        ],
+    }),
     hdrs = glob(["core/**/*.h"]),
     includes = [
         "core/iwasm/common",
@@ -530,13 +547,16 @@ cc_library(
         "core/iwasm/interpreter",
         "core/shared/mem-alloc",
         "core/shared/platform/include",
-        "core/shared/platform/linux",
         "core/shared/utils",
-    ],
-    copts = ["-std=gnu11", "-Wno-error", "-Wno-pedantic"],
+    ] + select({
+        "@platforms//os:windows": ["core/shared/platform/windows"],
+        "//conditions:default": ["core/shared/platform/linux"],
+    }),
+    copts = select({
+        "@platforms//os:windows": ["/clang:-std=gnu11", "/clang:-Wno-error", "/clang:-Wno-pedantic"],
+        "//conditions:default": ["-std=gnu11", "-Wno-error", "-Wno-pedantic"],
+    }),
     local_defines = [
-        "_GNU_SOURCE",
-        "BH_PLATFORM_LINUX",
         "BH_MALLOC=wasm_runtime_malloc",
         "BH_FREE=wasm_runtime_free",
         "WASM_DISABLE_HW_BOUND_CHECK=1",
@@ -544,10 +564,25 @@ cc_library(
         "WASM_ENABLE_INTERP=1",
         "WASM_ENABLE_INSTRUCTION_METERING=1",
         "WASM_MEM_ALLOC_WITH_USAGE=1",
-        "WASM_HAVE_MREMAP=1",
-    ],
-    linkopts = ["-lm", "-lpthread"],
-    target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
+    ] + select({
+        "@platforms//os:windows": [
+            "BH_PLATFORM_WINDOWS",
+            "COMPILING_WASM_RUNTIME_API",
+            "HAVE_STRUCT_TIMESPEC",
+            "WASM_RUNTIME_API_EXTERN=",
+            "_WINSOCK_DEPRECATED_NO_WARNINGS",
+        ],
+        "//conditions:default": [
+            "_GNU_SOURCE",
+            "BH_PLATFORM_LINUX",
+            "WASM_HAVE_MREMAP=1",
+        ],
+    }),
+    linkopts = select({
+        "@platforms//os:windows": ["ntdll.lib", "ws2_32.lib"],
+        "//conditions:default": ["-lm", "-lpthread"],
+    }),
+    target_compatible_with = ["@platforms//cpu:x86_64"],
     visibility = ["//visibility:public"],
 )
 """,
