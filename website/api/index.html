@@ -523,7 +523,7 @@ void sulfur_http_request_destroy(sulfur_http_request *request);</code></pre>
         <p>Poll on the owning thread. <code>SULFUR_STATUS_RESOURCE_BUSY</code> means the transfer is pending. A successful poll delivers the response once. Inspect its transport result and HTTP status separately, and release the response and request individually.</p>
 
         <h3>Connect a WebTransport session</h3>
-        <p>Include <code>&lt;sulfur/webtransport.h&gt;</code> and link the optional <code>sulfur-network-webtransport</code> package.</p>
+        <p>Include <code>&lt;sulfur/webtransport.h&gt;</code> and link the <code>sulfur-network-webtransport</code> package.</p>
         <pre class="codehilite"><code>sulfur_status sulfur_webtransport_endpoint_create(const sulfur_webtransport_config *config,
     sulfur_webtransport_endpoint **endpoint, sulfur_webtransport_diagnostic *diagnostic);
 sulfur_status sulfur_webtransport_connect(sulfur_webtransport_endpoint *endpoint,
@@ -534,7 +534,7 @@ sulfur_status sulfur_webtransport_endpoint_poll(sulfur_webtransport_endpoint *en
 void sulfur_webtransport_session_destroy(sulfur_webtransport_session *session);
 void sulfur_webtransport_endpoint_destroy(sulfur_webtransport_endpoint *endpoint);</code></pre>
         <p>Drive the endpoint with polling or attach it to an event loop. Check session state before opening streams or sending datagrams. Release sessions before their endpoint.</p>
-        <p><a href="../technical-reference.html#http-and-https-client">HTTP request handling</a> · <a href="../technical-reference.html#optional-webtransport">WebTransport streams and datagrams</a></p>
+        <p><a href="../technical-reference.html#http-and-https-client">HTTP request handling</a> · <a href="../technical-reference.html#webtransport">WebTransport streams and datagrams</a></p>
         <details>
           <summary>Public Networking headers</summary>
           <ul>

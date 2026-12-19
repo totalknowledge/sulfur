@@ -12,8 +12,11 @@ import subprocess
 import sys
 import tempfile
 
-from distribution import ADAPTERS, COMPANIONS, DIST, MAJOR, OPTIONAL, PRIMARY, ROOT, VERSION, run
+from distribution import ADAPTERS, COMPANIONS, DIST, MAJOR, NETWORK_COMPANIONS, PRIMARY, ROOT, VERSION, run
 from validate_distribution import loader_environment, require
+
+# Companions the general consumer links. WebTransport companions get their own consumer with system OpenSSL.
+LINKED_COMPANIONS = tuple(name for name in COMPANIONS if name not in NETWORK_COMPANIONS)
 
 
 def negative_checks(temporary):
@@ -46,7 +49,7 @@ def webtransport_build_isolation(temporary, startup, options):
     try:
         subprocess.run([*bazel, "test", *options, "--build_tests_only=false", *targets], cwd=ROOT, check=True)
         repos = list((output_base / "external").glob("*sulfur_webtransport_*"))
-        require(not repos, f"standard targets fetched the optional WebTransport stack: {repos}")
+        require(not repos, f"Core, monolithic and HTTP targets fetched the WebTransport stack: {repos}")
         graph = run([*bazel, "aquery", *options, 'mnemonic("CppLink|CppArchive", deps(set(' +
                      " ".join(targets) + ")))"], cwd=ROOT)
         require("sulfur_webtransport_" not in graph, "standard targets include a WebTransport build or linker input")
@@ -57,9 +60,6 @@ def webtransport_build_isolation(temporary, startup, options):
 
 def removed_artifact_checks(sdk, python_abi):
     validator = ROOT / "tools/distribution/validate_distribution.py"
-    manifest = json.loads((sdk / "manifest.json").read_text())
-    optional = sorted({library["subsystem"] for library in manifest["libraries"] if library["subsystem"] in OPTIONAL})
-    subsystems = [argument for name in optional for argument in ("--subsystem", name)]
     for path, expected in (
         ("lib/libsulfur-core.a", "missing or empty static archive"),
         (f"lib/libsulfur-core.so.{VERSION}", "missing or empty shared library"),
@@ -69,7 +69,7 @@ def removed_artifact_checks(sdk, python_abi):
         saved = artifact.with_name("removed-artifact")
         artifact.rename(saved)
         try:
-            check = subprocess.run([sys.executable, "-B", validator, "--output", sdk, "--python-abi", python_abi, *subsystems], text=True, capture_output=True)
+            check = subprocess.run([sys.executable, "-B", validator, "--output", sdk, "--python-abi", python_abi], text=True, capture_output=True)
             require(check.returncode != 0 and expected in check.stderr, f"invalid SDK was accepted: {check.stdout}{check.stderr}")
             print(f"PASS: rejected missing {path}")
         finally:
@@ -81,7 +81,7 @@ def removed_artifact_checks(sdk, python_abi):
         unwanted.mkdir()
         (unwanted / "unexpected").write_text("external runtime")
         try:
-            check = subprocess.run([sys.executable, "-B", validator, "--output", sdk, "--python-abi", python_abi, *subsystems], text=True, capture_output=True)
+            check = subprocess.run([sys.executable, "-B", validator, "--output", sdk, "--python-abi", python_abi], text=True, capture_output=True)
             require(check.returncode != 0 and "unexpected Python, Java" in check.stderr,
                     f"SDK accepted copied {name} tree: {check.stdout}{check.stderr}")
             print(f"PASS: rejected copied {name} tree")
@@ -192,10 +192,10 @@ def consumer(source, cwd, sdk, packages, runtimes, *, static, mono, forbidden=No
     elif mono:
         expected = {f"libsulfur.so.{MAJOR}"}
         if source.stem == "consumer":
-            expected |= {f"libsulfur-{name}.so.{MAJOR}" for name in COMPANIONS}
+            expected |= {f"libsulfur-{name}.so.{MAJOR}" for name in LINKED_COMPANIONS}
         require(sulfur == expected, f"monolithic application loaded an incorrect set of libraries: {sulfur}")
     elif source.stem == "consumer":
-        expected = {f"libsulfur-{name}.so.{MAJOR}" for name in (*PRIMARY, *COMPANIONS)}
+        expected = {f"libsulfur-{name}.so.{MAJOR}" for name in (*PRIMARY, *LINKED_COMPANIONS)}
         require(sulfur == expected, f"modular application loaded an incorrect set of libraries: {sulfur}")
     require(all(Path(path).resolve().is_relative_to(libdir) for path in
                 re.findall(r"^\s*libsulfur\S+\s+=>\s+(\S+)", loaded, re.MULTILINE)),
@@ -354,6 +354,8 @@ def main():
         cwd = temporary / "application"
         cwd.mkdir()
         modular_capabilities(cwd, sdk, config)
+        if set(NETWORK_COMPANIONS) & set(config["included_subsystems"]):
+            webtransport_consumers(sdk, temporary)
         if not set(PRIMARY) <= set(config["included_subsystems"]):
             return
         abi = config["python_abi"]
@@ -365,7 +367,7 @@ def main():
             shutil.copy2(source, cwd / source.name)
         for mono in (False, True) if (sdk / "monolithic").is_dir() else (False,):
             aggregate = "sulfur-monolithic" if mono else "sulfur"
-            adapters = [f"{aggregate}-{name}" for name in COMPANIONS]
+            adapters = [f"{aggregate}-{name}" for name in LINKED_COMPANIONS]
             for static in (False, True):
                 consumer(sources[0], cwd, sdk, [aggregate, *adapters], runtimes, static=static, mono=mono)
                 consumer(sources[1], cwd, sdk, [aggregate] if mono else ["sulfur-format-model", "sulfur-graphics"], runtimes, static=static, mono=mono)
