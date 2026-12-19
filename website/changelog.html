@@ -22,7 +22,8 @@
 <li>Windows, input and Vulkan surfaces use Win32. The Vulkan renderer is shared, and Linux keeps its Wayland backend. <code>bazelisk run --config=release //examples/window:native</code> presents Vulkan frames, and <code>-- --smoke</code> presents one frame and closes.</li>
 <li>Bazel selects Clang on Linux and clang-cl on Windows, with C23 for debug and release. Shader tools are chosen for the execution platform, and Vulkan headers and the loader for the target. Windows uses <code>VULKAN_SDK</code> when set, or else checksum-pinned shader tools, headers and loader import library. The graphics driver supplies the Vulkan runtime.</li>
 <li>Files, threads, timing, events, HTTP and WebTransport (over Winsock) are ported, with pinned x64 CPython, curl and OpenSSL packages. Media codecs build on both platforms. The Windows language example runs Python and JavaScript in process.</li>
-<li>Isolated language workers, Java, X3D script execution and PipeWire audio output still require Linux. Windows audio through WASAPI and a Windows SDK archive are tracked separately. The release archive targets Linux x86-64.</li>
+<li>Isolated language workers, Java, X3D script execution and PipeWire audio output still require Linux. Windows audio through WASAPI is tracked separately.</li>
+<li id="windows-sdk">The release includes a Windows x64 SDK, <code>sulfur-windows-x86_64.zip</code>, with clang-cl static libraries for every library that builds on Windows, the monolithic <code>sulfur.lib</code>, headers, the Vulkan loader import library, and the curl, OpenSSL and CPython runtimes. The release build checks that every library links with its declared dependencies. <a href="https://github.com/totalknowledge/sulfur/issues/47">Issue 47</a></li>
 </ul>
 <h3 id="distribution-1219">Distribution</h3>
 <ul>
