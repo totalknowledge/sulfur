@@ -65,7 +65,7 @@ Sulfur is under active development. Linux x86-64 is the current SDK platform. A 
 ```bash
 bazel build --config=release //...
 bazel test //...
-./scripts/distribute --monolithic --bazel-option=--config=release
+./scripts/package-release /path/to/release-output
 ```
 
 [Build prerequisites](https://totalknowledge.github.io/sulfur/technical-reference.html#building) · [Repository examples](examples/) · [Technical documentation](https://totalknowledge.github.io/sulfur/technical-reference.html)

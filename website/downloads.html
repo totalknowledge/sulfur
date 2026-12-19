@@ -64,13 +64,13 @@ tar<span class="w"> </span>-xzf<span class="w"> </span><span class="s2">&quot;</
 </tr>
 <tr>
 <td>Optional WebTransport</td>
-<td>Stage the WebTransport companion separately and provide a compatible OpenSSL 3.5 runtime.</td>
+<td>The SDK includes the <code>sulfur-network-webtransport</code> and <code>sulfur-network-webtransport-audio</code> companions in both layouts. Provide a compatible OpenSSL 3.5 runtime.</td>
 </tr>
 </tbody>
 </table>
 <p>Python and Java runtimes are installed separately. Make their shared libraries discoverable by the loader. The worker interface accepts a runtime library directory when the system loader cannot discover it directly. See <a href="technical-reference.html#linux-sdk-distribution">SDK and runtime details</a>.</p>
 <h2 id="build-an-sdk-from-source">Build an SDK from source</h2>
-<p>Use Bash and Bazel on Linux x86-64. This invokes the same packaging and extracted consumer checks as the release workflow.</p>
+<p>Use Bash and Bazel on Linux x86-64. This invokes the same packaging and extracted consumer checks as the release workflow. It stages every subsystem, WebTransport included, with <code>./scripts/distribute --monolithic --complete</code>, and <code>tools/distribution/verify_release.py</code> fails the build when the archive lacks any library, header, pkg-config file or notice of the complete SDK.</p>
 <div class="codehilite"><pre><span></span><code>./scripts/package-release<span class="w"> </span>/path/to/release-output
 </code></pre></div>
 

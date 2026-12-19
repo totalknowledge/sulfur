@@ -14,6 +14,11 @@
 <main id="content" class="layout"><article class="prose"><h1 id="changelog">Changelog</h1>
 <p>Each release lists its changes by capability. Download releases from <a href="https://github.com/totalknowledge/sulfur/releases">GitHub Releases</a>.</p>
 <h2 id="unreleased">Unreleased</h2>
+<h3 id="distribution-unreleased">Distribution</h3>
+<ul>
+<li>The release SDK includes the <code>network-webtransport</code> and <code>network-webtransport-audio</code> libraries, headers, pkg-config files and notices in the modular and monolithic layouts. <code>0.26.1218</code> and earlier releases left them out. <a href="https://github.com/totalknowledge/sulfur/issues/37">Issue 37</a></li>
+<li>The release build fails when the packaged archive is missing any library, header, pkg-config file, worker or notice of the complete SDK, before anything is uploaded.</li>
+</ul>
 <h2 id="0261218">0.26.1218</h2>
 <p>Released <time datetime="2026-12-18">December 18, 2026</time>. <a href="https://github.com/totalknowledge/sulfur/issues/34">Release issue</a></p>
 <h3 id="ui-1218">UI</h3>

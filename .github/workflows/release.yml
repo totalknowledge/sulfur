@@ -25,7 +25,7 @@ jobs:
             binutils build-essential ca-certificates clang curl fonts-dejavu-core git \
             libcurl4t64 libdecor-0-dev libegl1 libfontconfig1 libgl1 libpipewire-0.3-dev \
             libseccomp-dev libvulkan-dev libwayland-bin libwayland-dev libxkbcommon-dev \
-            libxi6 libxrender1 libxtst6 mesa-vulkan-drivers pkgconf python3 unzip \
+            libssl3t64 libxi6 libxrender1 libxtst6 mesa-vulkan-drivers openssl pkgconf python3 unzip \
             wayland-protocols xxd xz-utils
       - uses: actions/checkout@v6
         with:
@@ -54,6 +54,10 @@ jobs:
       contents: write
       actions: write
     steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          path: source
       - uses: actions/download-artifact@v5
         with:
           name: sulfur-linux-x86_64
@@ -67,6 +71,7 @@ jobs:
           versioned="sulfur-${GITHUB_REF_NAME#v}-linux-x86_64.tar.gz"
           archive=sulfur-linux-x86_64.tar.gz
           sha256sum -c "$versioned.sha256"
+          python3 -B ../source/tools/distribution/verify_release.py "$versioned"
           mv -- "$versioned" "$archive"
           sha256sum "$archive" > "$archive.sha256"
           gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --latest "$archive" "$archive.sha256"

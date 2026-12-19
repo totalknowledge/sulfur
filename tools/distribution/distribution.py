@@ -175,6 +175,8 @@ class Library:
 def configuration_arguments(parser: argparse.ArgumentParser):
     parser.add_argument("--output", type=Path, default=DIST)
     parser.add_argument("--monolithic", action="store_true", help="include the monolithic SDK and its separate adapters")
+    parser.add_argument("--complete", action="store_true",
+                        help="include every subsystem, optional companions such as WebTransport included (the official release)")
     linkage = parser.add_mutually_exclusive_group()
     linkage.add_argument("--shared-only", action="store_true")
     linkage.add_argument("--static-only", action="store_true")
@@ -191,6 +193,10 @@ def configuration(parser, args, *, monolithic=False):
         parser.error("--monolithic requires the full subsystem inventory")
     if args.monolithic or monolithic:
         selected.update(STANDARD)
+    if getattr(args, "complete", False):
+        if args.subsystem:
+            parser.error("--complete already includes every subsystem")
+        selected.update(LIBRARIES)
     while True:
         dependencies = {dep for name in selected for dep in LIBRARIES[name]["requires"]}
         if dependencies <= selected:
@@ -200,6 +206,11 @@ def configuration(parser, args, *, monolithic=False):
         tuple(name for name in LIBRARIES if name in selected),
         not args.static_only, not args.shared_only, args.monolithic or monolithic, args.python_abi,
     )
+
+
+def complete_configuration(python_abi="regular"):
+    """The configuration of the official release SDK: every library, both layouts, both linkages."""
+    return Configuration(tuple(LIBRARIES), True, True, True, python_abi)
 
 
 def inventory(config):
