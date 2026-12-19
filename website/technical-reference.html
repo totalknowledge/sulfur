@@ -438,7 +438,7 @@ the C++ workload and Windows SDK, then open a new terminal. Run
 Vulkan window demo. Pass <code>-- --smoke</code> to present one frame and close. The Windows
 language example runs Python and JavaScript in process. Isolated language workers,
 X3D script execution and PipeWire audio output require Linux. Windows audio
-(WASAPI) and a Windows SDK archive are tracked separately.</p>
+(WASAPI) is tracked separately. Each release also publishes a Windows x64 SDK, <code>sulfur-windows-x86_64.zip</code>, built and checked by <code>tools/distribution/stage_windows.py</code> and <code>test_windows_distribution.py</code>.</p>
 <h2 id="linux-sdk-distribution">Linux SDK distribution</h2>
 <div class="codehilite"><pre><span></span><code>./scripts/distribute
 ./scripts/distribute<span class="w"> </span>--monolithic

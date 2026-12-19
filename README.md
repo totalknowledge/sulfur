@@ -7,7 +7,7 @@
 [![MIT license](https://img.shields.io/badge/license-MIT-yellow)](LICENSE)
 [![Documentation](https://img.shields.io/badge/docs-Sulfur-f4cf32)](https://totalknowledge.github.io/sulfur/)
 
-[**Download Sulfur SDK 0.26.1219**](https://github.com/totalknowledge/sulfur/releases/download/v0.26.1219/sulfur-linux-x86_64.tar.gz) · [SHA-256 checksum](https://github.com/totalknowledge/sulfur/releases/download/v0.26.1219/sulfur-linux-x86_64.tar.gz.sha256) · [Changelog](https://totalknowledge.github.io/sulfur/changelog.html#0261219) · [Release issue](https://github.com/totalknowledge/sulfur/issues/40)
+[**Download Sulfur SDK 0.26.1219**](https://github.com/totalknowledge/sulfur/releases/download/v0.26.1219/sulfur-linux-x86_64.tar.gz) · [SHA-256 checksum](https://github.com/totalknowledge/sulfur/releases/download/v0.26.1219/sulfur-linux-x86_64.tar.gz.sha256) · [**Windows SDK (.zip)**](https://github.com/totalknowledge/sulfur/releases/download/v0.26.1219/sulfur-windows-x86_64.zip) · [Changelog](https://totalknowledge.github.io/sulfur/changelog.html#0261219) · [Release issue](https://github.com/totalknowledge/sulfur/issues/40)
 
 Sulfur is a C23 foundation for native applications. It brings together scientific computing, simulation, Vulkan rendering, desktop UI, multimedia and embedded scripting. Use it to build a numerical tool, a visualization, a desktop application or a game.
 
@@ -60,7 +60,7 @@ See the [quick start](https://totalknowledge.github.io/sulfur/getting-started.ht
 
 ## Build from source
 
-Sulfur is under active development. The release SDK archive targets Linux x86-64, and the source builds natively on Linux x86-64 and x64 Windows. Both platforms use C23 and the pinned dependencies in [MODULE.bazel](MODULE.bazel).
+Sulfur is under active development. Release SDKs are published for Linux x86-64 and x64 Windows, and the source builds natively on both. Both platforms use C23 and the pinned dependencies in [MODULE.bazel](MODULE.bazel).
 
 ```bash
 bazel build --config=release //...
