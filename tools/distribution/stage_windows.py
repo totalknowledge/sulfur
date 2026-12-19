@@ -34,6 +34,9 @@ LINKER_INPUTS = r'''
 def _path(file):
     return file.path if file else None
 
+def _generator(file):
+    return str(file.owner) if file and not file.is_source else None
+
 def format(target):
     info = None
     for key, value in providers(target).items():
@@ -48,6 +51,9 @@ def format(target):
                     "static": _path(library.static_library) or _path(library.pic_static_library),
                     "interface": _path(library.interface_library),
                     "dynamic": _path(library.dynamic_library),
+                    "generators": [_generator(file) for file in [library.interface_library, library.dynamic_library,
+                                                                 library.static_library, library.pic_static_library]
+                                   if _generator(file)],
                 })
             inputs.append({"owner": str(entry.owner), "libraries": libraries, "flags": entry.user_link_flags})
     return json.encode({"label": str(target.label), "inputs": inputs})
@@ -147,6 +153,12 @@ def stage(output, bazel, temporary):
     results = {name: bazel.linker_inputs(owners[name], script) for name in WINDOWS_LIBRARIES}
     owned = {result["label"] for name in WINDOWS_LIBRARIES for result in results[name]}
     owned |= {item.removeprefix("@@") for item in owned} | {"@@" + item.lstrip("@") for item in owned}
+
+    generated = sorted({generator for name in WINDOWS_LIBRARIES for result in results[name]
+                        for entry in result["inputs"] if entry["owner"] not in owned
+                        for library in entry["libraries"] for generator in library.get("generators", [])})
+    if generated:
+        bazel.build(generated)
 
     def externals(name):
         link, runtime = [], []
