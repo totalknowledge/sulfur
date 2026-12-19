@@ -434,3 +434,31 @@ def manifest(dist, config):
         "licenses": [path.relative_to(dist).as_posix() for path in files if path.is_relative_to(dist / LICENSE_ROOT)],
         "artifacts": artifacts,
     }
+
+
+# Windows x64 SDK: static libraries built with clang-cl (MSVC ABI). It holds every library that
+# builds on Windows, with third-party import libraries in lib/ and their DLLs in bin/.
+WINDOWS_UNSUPPORTED = ast.literal_eval(re.search(
+    r"^WINDOWS_UNSUPPORTED = (\[[^\]]*\])", (ROOT / "src/distribution/archives.bzl").read_text(), re.MULTILINE).group(1))
+WINDOWS_LIBRARIES = tuple(name for name in LIBRARIES if name not in WINDOWS_UNSUPPORTED)
+WINDOWS_PRIMARY = tuple(name for name in PRIMARY if name in WINDOWS_LIBRARIES)
+WINDOWS_NAME = f"sulfur-{VERSION}-windows-x86_64"
+WINDOWS_VULKAN_LOADER = Path("lib/vulkan-1.lib")
+WINDOWS_LICENSES = {"cpython": "CPython-LICENSE.txt"}
+
+
+def windows_library(subsystem):
+    return Path("lib") / ("sulfur.lib" if subsystem == "monolithic" else f"sulfur-{subsystem}.lib")
+
+
+def windows_notices():
+    names = ["sulfur", "apache"]
+    for subsystem in WINDOWS_LIBRARIES:
+        names.extend(name for name in REDISTRIBUTED_NOTICES.get(subsystem, ())
+                     if name not in ("apache", "xdg_toplevel_icon"))  # Win32 windows use no Wayland protocol
+        names.extend(EXTERNAL_RUNTIME_NOTICES.get(subsystem, ()))
+    return list(dict.fromkeys(names))
+
+
+def windows_license_paths():
+    return [LICENSE_ROOT / WINDOWS_LICENSES.get(name, LICENSES[name]) for name in windows_notices()]

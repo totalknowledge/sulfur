@@ -6,6 +6,18 @@ load("@sulfur_release//:release.bzl", "SULFUR_RELEASE_MAJOR", "SULFUR_RELEASE_VE
 load("//:src/distribution/libraries.bzl", "SDK_LIBRARIES")
 
 _LINUX_X86_64 = ["@platforms//os:linux", "@platforms//cpu:x86_64"]
+_X86_64 = ["@platforms//cpu:x86_64"]
+
+# Static archives build for Linux and Windows. These libraries and owners need Linux services
+# (PipeWire, isolated workers, WAMR and Java), so the Windows SDK leaves them out.
+WINDOWS_UNSUPPORTED = ["audio-pipewire", "embed-webassembly", "embed-java"]
+_LINUX_ONLY_OWNERS = [":sulfur_sandbox"]
+
+def _platform_owners(owners):
+    windows = [owner for owner in owners if owner not in _LINUX_ONLY_OWNERS]
+    if windows == owners:
+        return owners
+    return select({"@platforms//os:windows": windows, "//conditions:default": owners})
 _RUNTIME = {
     "embed-java": ["@temurin_embed//:lib/server/libjvm.so"],
     "embed-python": select({
@@ -41,13 +53,14 @@ archive_inputs = rule(
     attrs = {"deps": attr.label_list(providers = [CcInfo])},
 )
 
-def _archive(stem, owners, tags = []):
-    archive_inputs(name = stem + "_objects", deps = owners, target_compatible_with = _LINUX_X86_64, tags = tags)
+def _archive(stem, owners, tags = [], linux_only = False):
+    compatible = _LINUX_X86_64 if linux_only else _X86_64
+    archive_inputs(name = stem + "_objects", deps = _platform_owners(owners), target_compatible_with = compatible, tags = tags)
     cc_static_library(
         name = stem,
         deps = [":" + stem + "_objects"],
         tags = tags,
-        target_compatible_with = _LINUX_X86_64,
+        target_compatible_with = compatible,
     )
 
 def _shared(stem, archive, shared_deps, system_deps, runtime = [], tags = []):
@@ -81,7 +94,7 @@ def sdk_libraries():
         stem = "sulfur-" + key
         optional = spec.get("optional", False)
         tags = ["manual"] if optional else []
-        _archive(stem, spec["owners"], tags)
+        _archive(stem, spec["owners"], tags, linux_only = key in WINDOWS_UNSUPPORTED)
         runtime = [":sdk_" + key + "_runtime_link"] if key in _RUNTIME else []
         if key == "network-webtransport":
             runtime = ["@sulfur_webtransport_openssl//:libcrypto.so.3"]
