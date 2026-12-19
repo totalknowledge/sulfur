@@ -4357,6 +4357,8 @@ the full SDK and the separate WebTransport companion in each layout.
 Applications link <code>sulfur-network-webtransport</code> or
 <code>sulfur-monolithic-network-webtransport</code> through pkg-config. Standard
 distributions and the core and monolithic libraries exclude the adapter.
+The official release archive is staged with <code>--monolithic --complete</code>,
+so it includes both WebTransport companions in each layout.
 The existing HTTP client continues to use the system libcurl runtime,
 whose own TLS dependencies are determined by the system.</p>
 <p>Supply the maintained OpenSSL 3.5 LTS runtime through the deployment
