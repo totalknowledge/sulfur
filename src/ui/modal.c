@@ -1,8 +1,15 @@
-#define _POSIX_C_SOURCE 200809L
+#define _XOPEN_SOURCE 700
 
 #include "ui/ui_internal.h"
 
+#include <errno.h>
 #include <float.h>
+#ifdef _WIN32
+#include "platform/platform_internal.h"
+#else
+#include <dirent.h>
+#include <sys/stat.h>
+#endif
 #include "input/input_codes.h"
 #include <math.h>
 #include <stdlib.h>
@@ -20,7 +27,14 @@ typedef struct modal_action {
     bool cancel, closes;
 } modal_action;
 
+typedef struct file_selector file_selector;
+static sulfur_status selector_open(file_selector *selector);
+static void selector_stop(file_selector *selector);
+static void selector_destroy(file_selector *selector);
+static sulfur_status selector_action(file_selector *selector, uint64_t id);
+
 typedef struct sulfur_ui_modal_variation {
+    file_selector *selector;
     sulfur_ui_modal_variant_config config;
     bool themed_background;
     sulfur_pane *header, *body, *footer, *anchor_pane, *slot;
@@ -379,11 +393,22 @@ static sulfur_status modal_open_now(sulfur_ui_modal *modal)
     if (modal->open) return SULFUR_STATUS_SUCCESS;
     sulfur_ui_context *context = modal->context;
     ++context->operation_depth;
+    if (modal->variation != NULL && modal->variation->selector != NULL) {
+        sulfur_status status = selector_open(modal->variation->selector);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            --context->operation_depth;
+            sulfur_ui_notify_dirty(context);
+            return status;
+        }
+    }
     modal->previous_focus = context->focused;
     modal->open = true;
     sulfur_status layout = modal_reposition(modal);
     if (layout != SULFUR_STATUS_SUCCESS) {
         modal->open = false;
+        if (modal->variation != NULL) {
+            selector_stop(modal->variation->selector);
+        }
         --context->operation_depth;
         sulfur_ui_notify_dirty(context);
         return layout;
@@ -1237,6 +1262,7 @@ static void variation_closed(sulfur_ui_modal *modal)
         cancel_timer(modal, &v->timeout_timer);
         cancel_timer(modal, &v->delay_timer);
         v->pending = 0;
+        selector_stop(v->selector);
         v->remaining = 0;
         v->hover_open = false;
         animate_variation(modal, false);
@@ -1359,8 +1385,18 @@ static sulfur_event_flow variation_action(const void *payload, void *user)
             }
             --context->operation_depth;
             sulfur_ui_notify_dirty(context);
-            break;
+            return SULFUR_EVENT_CONTINUE;
         }
+    }
+    if (v->selector != NULL) {
+        sulfur_ui_context *context = modal->context;
+        ++context->operation_depth;
+        sulfur_status status = selector_action(v->selector, event->control_id);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            context->last_error = status;
+        }
+        --context->operation_depth;
+        sulfur_ui_notify_dirty(context);
     }
     return SULFUR_EVENT_CONTINUE;
 }
@@ -1438,6 +1474,7 @@ static void variation_destroy(sulfur_ui_modal *modal)
         (void)sulfur_event_off(modal->context->config.events, v->subscription);
     }
     modal->variation = NULL;
+    selector_destroy(v->selector);
     for (size_t i = 0; i < v->action_count; ++i) {
         sulfur_ui_control_destroy(v->actions[i].control);
     }
@@ -1894,4 +1931,682 @@ void sulfur_ui_modal_refresh_variations(sulfur_ui_context *context, const sulfur
         }
     }
     context->refreshing_modals = false;
+}
+
+typedef struct selector_entry {
+    char *name;
+    bool directory;
+} selector_entry;
+
+struct file_selector {
+    sulfur_ui_modal *modal;
+    sulfur_ui_file_selector_mode mode;
+    bool show_hidden, skipped_names;
+    bool (*accept_file)(const char *filename, void *user);
+    void *user;
+    sulfur_pane *toolbar;
+    sulfur_ui_control *up, *home, *go, *hidden, *confirm, *message;
+    sulfur_ui_text_field *location;
+    sulfur_ui_collection *list;
+    sulfur_svg *folder, *file, *home_icon, *up_icon;
+    sulfur_event_subscription subscription;
+    char *directory, *result;
+    uint64_t selected, next_id;
+    selector_entry *entries;
+    size_t count, capacity;
+    sulfur_event_timer timer;
+#ifdef _WIN32
+    HANDLE stream;
+    WIN32_FIND_DATAW data;
+#else
+    DIR *stream;
+#endif
+};
+
+static char *selector_join(const char *base, const char *name)
+{
+    size_t length = strlen(base), size = strlen(name);
+    if (size > SIZE_MAX - length - 2) {
+        return NULL;
+    }
+    char *path = malloc(length + size + 2);
+    if (path != NULL) {
+        memcpy(path, base, length);
+        if (length != 0 && base[length - 1] != '/') {
+            path[length++] = '/';
+        }
+        memcpy(path + length, name, size + 1);
+    }
+    return path;
+}
+
+static void selector_stop(file_selector *selector)
+{
+    if (selector == NULL) {
+        return;
+    }
+    cancel_timer(selector->modal, &selector->timer);
+    if (selector->stream != NULL) {
+#ifdef _WIN32
+        FindClose(selector->stream);
+#else
+        closedir(selector->stream);
+#endif
+        selector->stream = NULL;
+    }
+    for (size_t i = 0; i < selector->count; ++i) {
+        free(selector->entries[i].name);
+    }
+    free(selector->entries);
+    selector->entries = NULL;
+    selector->count = selector->capacity = 0;
+}
+
+static void selector_destroy(file_selector *selector)
+{
+    if (selector == NULL) {
+        return;
+    }
+    selector_stop(selector);
+    if (selector->subscription != 0) {
+        (void)sulfur_event_off(selector->modal->context->config.events, selector->subscription);
+    }
+    sulfur_ui_collection_destroy(selector->list);
+    sulfur_ui_text_field_destroy(selector->location);
+    sulfur_ui_control_destroy(selector->up);
+    sulfur_ui_control_destroy(selector->home);
+    sulfur_ui_control_destroy(selector->go);
+    sulfur_ui_control_destroy(selector->hidden);
+    sulfur_ui_control_destroy(selector->confirm);
+    sulfur_ui_control_destroy(selector->message);
+    sulfur_pane_destroy(selector->toolbar);
+    sulfur_svg_destroy(selector->home_icon);
+    sulfur_svg_destroy(selector->up_icon);
+    sulfur_svg_destroy(selector->folder);
+    sulfur_svg_destroy(selector->file);
+    free(selector->directory);
+    free(selector->result);
+    free(selector);
+}
+
+static bool selector_accepts(const file_selector *selector, const char *name)
+{
+    return selector->mode == SULFUR_UI_SELECT_FILE &&
+        (selector->accept_file == NULL || selector->accept_file(name, selector->user));
+}
+
+static sulfur_status selector_copy_name(const char *name, char **copy)
+{
+    size_t length = strlen(name), copied = 0;
+    char *text = malloc(length + 1);
+    if (text == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    text[0] = '\0';
+    bool changed;
+    sulfur_status status = sulfur_input_edit_text(text, length + 1, &copied, 0, name, &changed);
+    if (status != SULFUR_STATUS_SUCCESS || copied != length) {
+        free(text);
+        return status == SULFUR_STATUS_SUCCESS ? SULFUR_STATUS_INVALID_ARGUMENT : status;
+    }
+    *copy = text;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status selector_append(file_selector *selector, const char *name, bool directory)
+{
+    if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0 ||
+        (!selector->show_hidden && name[0] == '.') || (!directory && !selector_accepts(selector, name))) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    if (selector->count == selector->capacity) {
+        size_t capacity = selector->capacity == 0 ? 64 : selector->capacity * 2;
+        if (capacity < selector->capacity || capacity > SIZE_MAX / sizeof(selector_entry)) {
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+        selector_entry *entries = realloc(selector->entries, capacity * sizeof(*entries));
+        if (entries == NULL) {
+            return SULFUR_STATUS_ALLOCATION_FAILED;
+        }
+        selector->entries = entries;
+        selector->capacity = capacity;
+    }
+    char *copy = NULL;
+    sulfur_status status = selector_copy_name(name, &copy);
+    if (status == SULFUR_STATUS_INVALID_ARGUMENT) {
+        selector->skipped_names = true;
+        return SULFUR_STATUS_SUCCESS;
+    }
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    selector->entries[selector->count++] = (selector_entry){copy, directory};
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static int selector_compare(const void *left, const void *right)
+{
+    const selector_entry *a = left, *b = right;
+    if (a->directory != b->directory) {
+        return a->directory ? -1 : 1;
+    }
+    return strcmp(a->name, b->name);
+}
+
+static sulfur_status selector_item(size_t index, sulfur_ui_collection_item *item, void *user)
+{
+    file_selector *selector = user;
+    selector_entry entry = selector->entries[index];
+    *item = (sulfur_ui_collection_item){.id = ++selector->next_id, .text = entry.name,
+        .value = entry.directory, .icon = entry.directory ? selector->folder : selector->file};
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status selector_read(file_selector *selector, bool *finished)
+{
+#ifdef _WIN32
+    WIN32_FIND_DATAW *data = &selector->data;
+    char name[MAX_PATH * 4];
+    if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, data->cFileName, -1, name, sizeof name, NULL, NULL) == 0) {
+        return SULFUR_STATUS_ENUMERATION_FAILED;
+    }
+    bool directory = (data->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    bool hidden = (data->dwFileAttributes & FILE_ATTRIBUTE_HIDDEN) != 0;
+    if (!FindNextFileW(selector->stream, data)) {
+        if (GetLastError() != ERROR_NO_MORE_FILES) {
+            return SULFUR_STATUS_ENUMERATION_FAILED;
+        }
+        *finished = true;
+    }
+    return hidden && !selector->show_hidden ? SULFUR_STATUS_SUCCESS : selector_append(selector, name, directory);
+#else
+    errno = 0;
+    struct dirent *entry = readdir(selector->stream);
+    if (entry == NULL) {
+        *finished = true;
+        return errno == 0 ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_ENUMERATION_FAILED;
+    }
+    struct stat info;
+    if (fstatat(dirfd(selector->stream), entry->d_name, &info, 0) != 0) {
+        return errno == ENOENT || errno == ELOOP || errno == EACCES
+            ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_ENUMERATION_FAILED;
+    }
+    return S_ISDIR(info.st_mode) || S_ISREG(info.st_mode)
+        ? selector_append(selector, entry->d_name, S_ISDIR(info.st_mode)) : SULFUR_STATUS_SUCCESS;
+#endif
+}
+
+static void selector_continue(void *user);
+
+static sulfur_status selector_load(file_selector *selector)
+{
+    sulfur_event_loop *loop = selector->modal->context->config.loop;
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    bool finished = false;
+    for (size_t i = 0; !finished && status == SULFUR_STATUS_SUCCESS; ++i) {
+        if (loop != NULL && i == 256) {
+            status = sulfur_event_loop_after(loop, 1000000, selector_continue, selector, &selector->timer);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                return status;
+            }
+            break;
+        }
+        status = selector_read(selector, &finished);
+    }
+    if (status == SULFUR_STATUS_ENUMERATION_FAILED) {
+        selector_stop(selector);
+        return sulfur_ui_control_set_text(selector->message, "Could not read the directory. Try a different location.");
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        if (selector->count > 1) {
+            qsort(selector->entries, selector->count, sizeof(selector_entry), selector_compare);
+        }
+        uint64_t first = selector->next_id + 1;
+        status = sulfur_ui_collection_set_model(selector->list, selector->count, selector_item, selector);
+        if (status == SULFUR_STATUS_SUCCESS && selector->count != 0) {
+            status = sulfur_ui_collection_scroll_to(selector->list, first);
+        }
+    }
+    selector_stop(selector);
+    bool directory = selector->mode == SULFUR_UI_SELECT_DIRECTORY;
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_control_set_enabled(selector->confirm, directory);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        const char *hint = directory ? "Select the current directory or highlight a folder."
+            : "Select a file or double-click a folder to open it.";
+        status = sulfur_ui_control_set_text(selector->message,
+            selector->skipped_names ? "Some names cannot be displayed as single-line UTF-8." : hint);
+    }
+    return status;
+}
+
+static void selector_continue(void *user)
+{
+    file_selector *selector = user;
+    sulfur_ui_context *context = selector->modal->context;
+    selector->timer = 0;
+    ++context->operation_depth;
+    sulfur_status status = selector_load(selector);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        context->last_error = status;
+    }
+    --context->operation_depth;
+    sulfur_ui_notify_dirty(context);
+}
+
+#ifdef _WIN32
+static char *selector_resolve(const char *path, bool *directory)
+{
+    wchar_t input[4096], absolute[4096];
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, input, 4096)) {
+        return NULL;
+    }
+    DWORD length = GetFullPathNameW(input, 4096, absolute, NULL);
+    if (length == 0 || length >= 4096) {
+        return NULL;
+    }
+    DWORD attributes = GetFileAttributesW(absolute);
+    if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DEVICE)) {
+        return NULL;
+    }
+    *directory = (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    for (DWORD i = 0; i < length; ++i) {
+        if (absolute[i] == L'\\') {
+            absolute[i] = L'/';
+        }
+    }
+    int size = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, absolute, -1, NULL, 0, NULL, NULL);
+    char *result = size > 0 ? malloc((size_t)size) : NULL;
+    if (result != NULL && !WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, absolute, -1, result, size, NULL, NULL)) {
+        free(result);
+        return NULL;
+    }
+    return result;
+}
+
+static bool selector_begin(file_selector *selector, const char *directory)
+{
+    char *pattern = selector_join(directory, "*");
+    wchar_t wide[4096];
+    bool valid = pattern != NULL && MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, pattern, -1, wide, 4096);
+    free(pattern);
+    if (!valid) {
+        return false;
+    }
+    HANDLE stream = FindFirstFileW(wide, &selector->data);
+    if (stream == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    selector->stream = stream;
+    return true;
+}
+#else
+static char *selector_resolve(const char *path, bool *directory)
+{
+    struct stat info;
+    if (stat(path, &info) != 0 || (!S_ISDIR(info.st_mode) && !S_ISREG(info.st_mode))) {
+        return NULL;
+    }
+    *directory = S_ISDIR(info.st_mode);
+    return realpath(path, NULL);
+}
+
+static bool selector_begin(file_selector *selector, const char *directory)
+{
+    selector->stream = opendir(directory);
+    return selector->stream != NULL;
+}
+#endif
+
+typedef enum selector_operation {
+    SELECTOR_BROWSE,
+    SELECTOR_OPEN_PATH,
+    SELECTOR_CONFIRM,
+} selector_operation;
+
+static sulfur_status selector_visit(file_selector *selector, const char *path, selector_operation operation)
+{
+    bool directory = false;
+    errno = 0;
+    char *resolved = selector_resolve(path, &directory);
+    if (resolved == NULL) {
+        if (errno == ENOMEM) {
+            return SULFUR_STATUS_ALLOCATION_FAILED;
+        }
+        return sulfur_ui_control_set_text(selector->message, "Location unavailable. Check the path and permissions.");
+    }
+    bool select_directory = selector->mode == SULFUR_UI_SELECT_DIRECTORY;
+    if (!directory || (operation == SELECTOR_CONFIRM && select_directory)) {
+        const char *name = strrchr(resolved, '/');
+        if (operation == SELECTOR_BROWSE || (!directory && !selector_accepts(selector, name ? name + 1 : resolved))) {
+            free(resolved);
+            return sulfur_ui_control_set_text(selector->message, "Choose a directory or a supported file.");
+        }
+        sulfur_status status = selector_copy_name(resolved, &selector->result);
+        free(resolved);
+        if (status == SULFUR_STATUS_INVALID_ARGUMENT) {
+            return sulfur_ui_control_set_text(selector->message, "Cannot display this path as single-line UTF-8.");
+        }
+        return status == SULFUR_STATUS_SUCCESS
+            ? sulfur_ui_modal_close(selector->modal, SULFUR_UI_MODAL_CLOSED_ACTION) : status;
+    }
+    selector_stop(selector);
+    if (!selector_begin(selector, resolved)) {
+        free(resolved);
+        return sulfur_ui_control_set_text(selector->message, "Cannot open this directory. Check permissions.");
+    }
+    sulfur_status status = sulfur_ui_text_field_set_text(selector->location, resolved);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        free(resolved);
+        selector_stop(selector);
+        return status == SULFUR_STATUS_INVALID_ARGUMENT
+            ? sulfur_ui_control_set_text(selector->message, "Cannot display this path as single-line UTF-8.") : status;
+    }
+    free(selector->directory);
+    selector->directory = resolved;
+    selector->skipped_names = false;
+    selector->selected = 0;
+    if (selector->modal->open) {
+        status = sulfur_ui_collection_set_model(selector->list, 0, NULL, NULL);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_ui_control_set_enabled(selector->confirm, false);
+        }
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_control_set_text(selector->message, "Loading directory…");
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        return selector_load(selector);
+    }
+    selector_stop(selector);
+    return status;
+}
+
+static sulfur_status selector_open(file_selector *selector)
+{
+    free(selector->result);
+    selector->result = NULL;
+    selector->selected = 0;
+    sulfur_status status = sulfur_ui_control_set_enabled(selector->confirm, false);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_collection_set_model(selector->list, 0, NULL, NULL);
+    }
+    return status == SULFUR_STATUS_SUCCESS
+        ? selector_visit(selector, selector->directory, SELECTOR_BROWSE) : status;
+}
+
+static sulfur_status selector_relative(file_selector *selector, const char *name, selector_operation operation)
+{
+    char *path = selector_join(selector->directory, name);
+    if (path == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    sulfur_status status = selector_visit(selector, path, operation);
+    free(path);
+    return status;
+}
+
+static sulfur_status selector_action(file_selector *selector, uint64_t id)
+{
+    if (id == selector->up->id) {
+        return selector_relative(selector, "..", SELECTOR_BROWSE);
+    }
+    if (id == selector->home->id) {
+#ifdef _WIN32
+        const char *home = getenv("USERPROFILE");
+#else
+        const char *home = getenv("HOME");
+#endif
+        return home == NULL ? sulfur_ui_control_set_text(selector->message, "Home directory unavailable.")
+            : selector_visit(selector, home, SELECTOR_BROWSE);
+    }
+    if (id == selector->hidden->id) {
+        selector->show_hidden = !selector->show_hidden;
+        sulfur_status status = sulfur_ui_control_set_text(selector->hidden,
+            selector->show_hidden ? "Hide hidden" : "Show hidden");
+        return status == SULFUR_STATUS_SUCCESS ? selector_visit(selector, selector->directory, SELECTOR_BROWSE) : status;
+    }
+    const char *path = sulfur_ui_text_field_text(selector->location);
+    if (id == selector->go->id || id == sulfur_ui_text_field_control(selector->location)->id ||
+        (id == selector->confirm->id && strcmp(path, selector->directory) != 0)) {
+        bool absolute = path[0] == '/';
+#ifdef _WIN32
+        absolute |= path[0] == '\\' || (path[0] != '\0' && path[1] == ':');
+#endif
+        return absolute ? selector_visit(selector, path, SELECTOR_OPEN_PATH)
+            : selector_relative(selector, path, SELECTOR_OPEN_PATH);
+    }
+    if (id == selector->confirm->id && selector->confirm->enabled) {
+        if (selector->selected == 0) {
+            return selector_visit(selector, selector->directory, SELECTOR_CONFIRM);
+        }
+        sulfur_ui_collection_item item;
+        sulfur_status status = sulfur_ui_collection_get_item(selector->list, selector->selected, &item);
+        return status == SULFUR_STATUS_SUCCESS ? selector_relative(selector, item.text, SELECTOR_CONFIRM) : status;
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_event_flow selector_selection(const void *payload, void *user)
+{
+    file_selector *selector = user;
+    sulfur_ui_context *context = selector->modal->context;
+    const sulfur_ui_collection_event *event = payload;
+    if (!selector->modal->open || event->context_id != context->config.context_id ||
+        event->control_id != sulfur_ui_collection_control(selector->list)->id || event->item_id == 0) {
+        return SULFUR_EVENT_CONTINUE;
+    }
+    sulfur_ui_collection_item item;
+    if (sulfur_ui_collection_get_item(selector->list, event->item_id, &item) != SULFUR_STATUS_SUCCESS) {
+        return SULFUR_EVENT_CONTINUE;
+    }
+    ++context->operation_depth;
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    if (event->kind == SULFUR_UI_COLLECTION_ACTIVATED) {
+        status = selector_relative(selector, item.text, SELECTOR_OPEN_PATH);
+    } else if (event->kind == SULFUR_UI_COLLECTION_SELECTION_CHANGED) {
+        selector->selected = event->selected ? event->item_id : 0;
+        status = sulfur_ui_control_set_enabled(selector->confirm,
+            event->selected || selector->mode == SULFUR_UI_SELECT_DIRECTORY);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_ui_text_field_set_text(selector->location, selector->directory);
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_ui_control_set_text(selector->message, event->selected ? item.text : selector->directory);
+        }
+    }
+    if (status != SULFUR_STATUS_SUCCESS) {
+        context->last_error = status;
+    }
+    --context->operation_depth;
+    sulfur_ui_notify_dirty(context);
+    return SULFUR_EVENT_CONTINUE;
+}
+
+static sulfur_status selector_button(sulfur_ui_context *context, sulfur_pane *pane,
+    const char *label, sulfur_ui_control **out)
+{
+    sulfur_ui_button *button = NULL;
+    sulfur_status status = sulfur_ui_button_create(context, &button);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        *out = sulfur_ui_button_control(button);
+        status = sulfur_ui_button_set_text(button, label);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_pane_insert_control(pane, *out, pane->child_count, &(sulfur_layout_item){0});
+    }
+    return status;
+}
+
+static sulfur_status selector_navigation_button(file_selector *selector, const char *name, const char *svg,
+    sulfur_svg **icon, sulfur_ui_control **button)
+{
+    sulfur_status status = sulfur_svg_load_memory(svg, strlen(svg), icon);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = selector_button(selector->modal->context, selector->toolbar, name, button);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_control_set_content_layout(*button, SULFUR_UI_CONTENT_IMAGE_ONLY);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_control_set_svg_icon(*button, *icon, 18, 18);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        sulfur_ui_style style;
+        sulfur_ui_style_init(&style, SULFUR_UI_STYLE_STANDARD);
+        style.states[SULFUR_UI_VISUAL_NORMAL] = (sulfur_ui_style_override){
+            .fields = SULFUR_UI_STYLE_PADDING, .values = {.padding_x = 6, .padding_y = 6},
+        };
+        status = sulfur_ui_control_set_style(*button, &style);
+    }
+    return status;
+}
+
+static sulfur_status selector_controls(file_selector *selector)
+{
+    static const char home[] =
+        "<svg xmlns='http://www.w3.org/2000/svg' width='18' height='18'>"
+        "<path fill='#5899dc' d='M0 9L9 1L18 9H16V17H11V11H7V17H2V9Z'/></svg>";
+    static const char up[] =
+        "<svg xmlns='http://www.w3.org/2000/svg' width='18' height='18'>"
+        "<path fill='#5899dc' d='M1 9L9 1L17 9L15 11L10.5 6.5V17H7.5V6.5L3 11Z'/></svg>";
+    static const char folder[] =
+        "<svg xmlns='http://www.w3.org/2000/svg' width='18' height='18'>"
+        "<path fill='#ca8422' d='M1 3h6l2 2h8v10H1Z'/><path fill='#f4bd50' d='M1 7h16v8H1Z'/></svg>";
+    static const char file[] =
+        "<svg xmlns='http://www.w3.org/2000/svg' width='18' height='18'>"
+        "<path fill='#81b7eb' d='M3 1h8l4 4v12H3Z'/><path fill='#e2efff' d='M10 1v5h5Z M5 9h8v1H5Z M5 12h6v1H5Z'/></svg>";
+    sulfur_ui_modal *modal = selector->modal;
+    sulfur_ui_context *context = modal->context;
+    sulfur_pane *body = modal->variation->body, *footer = modal->variation->footer;
+    sulfur_status status = sulfur_svg_load_memory(folder, sizeof folder - 1, &selector->folder);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_svg_load_memory(file, sizeof file - 1, &selector->file);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_pane_create_detached(&selector->toolbar);
+    }
+    sulfur_pane *toolbar = selector->toolbar;
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_pane_set_layout(toolbar, &(sulfur_pane_layout){
+            .mode = SULFUR_PANE_LAYOUT_ROW, .gap = 6, .vertical = SULFUR_LAYOUT_MIDDLE});
+    }
+    sulfur_layout_size fill = {SULFUR_LAYOUT_SIZE_FILL, 1};
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_pane_insert_pane(body, toolbar, 0, &(sulfur_layout_item){.width = fill});
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = selector_navigation_button(selector, "Home", home, &selector->home_icon, &selector->home);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = selector_navigation_button(selector, "Up", up, &selector->up_icon, &selector->up);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_text_field_create(context, &selector->location);
+    }
+    sulfur_ui_control *location = sulfur_ui_text_field_control(selector->location);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_control_set_accessibility(location, "Location", "Enter a path and press Enter");
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_pane_insert_control(toolbar, location, 2, &(sulfur_layout_item){.width = fill});
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = selector_button(context, toolbar, "Go", &selector->go);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = selector_button(context, toolbar, selector->show_hidden ? "Hide hidden" : "Show hidden",
+            &selector->hidden);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_collection_create(context, &(sulfur_ui_collection_config){
+            .item_extent = 32, .alternating = true, .allow_empty = true, .empty_text = "No matching entries",
+            .activation = SULFUR_UI_COLLECTION_DOUBLE_CLICK}, &selector->list);
+    }
+    sulfur_ui_control *list = sulfur_ui_collection_control(selector->list);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_pane_insert_control(body, list, 1, &(sulfur_layout_item){.width = fill, .height = fill});
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_label_create(context, &selector->message);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_control_set_alignment(selector->message, SULFUR_UI_ALIGN_START, SULFUR_UI_ALIGN_CENTER);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_pane_insert_control(body, selector->message, 2,
+            &(sulfur_layout_item){.width = fill, .height = {SULFUR_LAYOUT_SIZE_FIXED, 30}});
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_modal_add_action(modal, 1, "Cancel", false, true, true, NULL);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = selector_button(context, footer,
+            selector->mode == SULFUR_UI_SELECT_DIRECTORY ? "Select directory" : "Open", &selector->confirm);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        sulfur_ui_style style;
+        sulfur_ui_style_init(&style, SULFUR_UI_STYLE_SUGGESTED);
+        status = sulfur_ui_control_set_style(selector->confirm, &style);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_modal_set_initial_focus(modal, list);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_event_on(context->config.events, &sulfur_ui_collection_event_type,
+            context->config.input_priority, selector_selection, selector, &selector->subscription);
+    }
+    return status;
+}
+
+sulfur_status sulfur_ui_file_selector_create(sulfur_ui_context *context,
+    const sulfur_ui_file_selector_config *config, sulfur_ui_modal **modal)
+{
+    if (context == NULL || modal == NULL || config == NULL ||
+        (config->mode != SULFUR_UI_SELECT_FILE && config->mode != SULFUR_UI_SELECT_DIRECTORY)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *modal = NULL;
+    sulfur_ui_modal *dialog = NULL;
+    ++context->operation_depth;
+    sulfur_status status = sulfur_ui_modal_create(context, &dialog);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        const char *title = config->mode == SULFUR_UI_SELECT_DIRECTORY ? "Select directory" : "Open file";
+        status = sulfur_ui_modal_configure(dialog, &(sulfur_ui_modal_variant_config){
+            .variant = SULFUR_UI_MODAL_DIALOG, .title = config->title == NULL ? title : config->title,
+            .blocking = true, .dim_background = true});
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_modal_set_fixed_size(dialog, 720, 500);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        file_selector *selector = calloc(1, sizeof(*selector));
+        if (selector == NULL) {
+            status = SULFUR_STATUS_ALLOCATION_FAILED;
+        } else {
+            dialog->variation->selector = selector;
+            selector->modal = dialog;
+            selector->mode = config->mode;
+            selector->show_hidden = config->show_hidden;
+            selector->accept_file = config->accept_file;
+            selector->user = config->user;
+            selector->directory = strdup(config->initial_directory == NULL ? "." : config->initial_directory);
+            status = selector->directory == NULL ? SULFUR_STATUS_ALLOCATION_FAILED : selector_controls(selector);
+        }
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        *modal = dialog;
+    } else {
+        sulfur_ui_modal_destroy(dialog);
+    }
+    --context->operation_depth;
+    sulfur_ui_notify_dirty(context);
+    return status;
+}
+
+const char *sulfur_ui_file_selector_path(const sulfur_ui_modal *modal)
+{
+    return modal != NULL && modal->variation != NULL && modal->variation->selector != NULL
+        ? modal->variation->selector->result : NULL;
 }

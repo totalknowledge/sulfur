@@ -1894,6 +1894,8 @@ contains them.</p>
 <p>Tabs borrow the child panes supplied to <code>sulfur_ui_tabs_insert</code>. The selected
 child fills the application's content area. Other children retain their state
 while hidden. Tabs can sit on any edge and their strip scrolls when it fills.
+Set <code>tab_length</code> to <code>SULFUR_UI_TAB_FILL</code> to divide the strip equally
+among the tabs after reserving space for the gaps.
 Apply an image or SVG icon through <code>sulfur_ui_tabs_control</code>. An application
 accepts a close request by calling <code>sulfur_ui_tabs_remove</code> with the requested
 pane ID. Removal or destruction of the tab set detaches the children, and the
@@ -1909,8 +1911,10 @@ owns the attachment lifetime.</p>
 visibility, a reserved scrollbar can make the other axis overflow. An
 always-visible scrollbar is disabled when that axis has no range. Both axes
 use the existing pane scroll offset, including changes from <code>sulfur_pane_set_scroll</code>.
-Use the UI context's input handling for wheels and touch, and focus a scrollbar
-to adjust it with navigation keys or a controller.</p>
+The UI context translates negative wheel and trackpad deltas into increasing
+scroll offsets on either axis. Positive deltas decrease the offset. Raw input
+events remain unchanged. Focus a scrollbar to adjust it with navigation keys
+or a controller.</p>
 <p>Subscribe to <code>sulfur_ui_pane_event_type</code> for selection, close requests,
 reordering, resizing, and scroll changes. Events carry <code>sulfur_pane_id</code>
 identifiers that remain valid as identifiers after pane destruction. The tab
@@ -1941,7 +1945,8 @@ own. Exclusive permits an empty group and required exclusive keeps a member
 expanded whenever the group has members. Horizontal and vertical groups can
 nest inside a member's content.</p>
 <h3 id="text-fields">Text fields</h3>
-<p>Create a single-line field with <code>sulfur_ui_text_field_create</code>. Typeahead uses
+<p>Create a single-line field with <code>sulfur_ui_text_field_create</code>. Single-line
+fields and buttons share the theme's default minimum height. Typeahead uses
 the same editor. Configure multiline mode, a grapheme limit, text validation,
 wrapping, line height, and read-only mode with <code>sulfur_ui_text_field_configure</code>.
 Set alignment on the underlying control. A Content height grows between the
@@ -1962,7 +1967,7 @@ range keeps the style's text color. The ranges scroll and clip with the viewport
 the selection and caret draw over them. Edits shift and trim the ranges, so an
 application that tokenizes the text sets them again after <code>SULFUR_UI_TEXT_CHANGED</code>.
 Read them back with <code>sulfur_ui_text_field_range_count</code> and
-<code>sulfur_ui_text_field_get_range</code>. The Inputs and menus tab of
+<code>sulfur_ui_text_field_get_range</code>. The Inputs and Menus tab of
 <code>bazel run //examples/ui:showcase</code> recolors a line of its notes this way.</p>
 <h3 id="modal-variations">Modal variations</h3>
 <p>Use <code>sulfur_ui_modal_configure</code> on a new modal to set up a tooltip, dialog,
@@ -1977,6 +1982,13 @@ ordinary pane. An embedded card borrows its supplied panes. Applications can
 draw its background with <code>sulfur_pane_draw_background</code> when using a detached
 layout. A stacked notification uses the shared bottom-right column. Disable
 stacking to position a notification explicitly or anchor it to a pane.</p>
+<p>Use <code>sulfur_ui_file_selector_create</code> with <code>SULFUR_UI_SELECT_FILE</code> or
+<code>SULFUR_UI_SELECT_DIRECTORY</code>. Set <code>initial_directory</code> to choose a starting
+folder and <code>accept_file</code> to filter files by name. Open the dialog with
+<code>sulfur_ui_modal_open</code>. When the matching modal ID reports
+<code>SULFUR_UI_MODAL_CLOSED</code>, <code>sulfur_ui_file_selector_path</code> returns the selected
+absolute path or <code>NULL</code> on cancellation. Copy the path before reopening or
+destroying the dialog.</p>
 <h3 id="collections-and-progress">Collections and progress</h3>
 <p><code>sulfur_ui_collection_create</code> builds a list or tree using one viewport and
 scrollbar. Items have stable IDs and own copies of their labels. Artwork,
@@ -2057,7 +2069,7 @@ bazel<span class="w"> </span>run<span class="w"> </span>//benchmarks:ui_benchmar
 </code></pre></div>
 
 <p>The examples open decorated Wayland windows and redraw on interaction and window changes. The combined controls gallery shares one context across standard and SVG controls. It has commands to change the theme, swap overlapping controls, change values, show a hidden control, add or remove a button, and switch between direct and buffered panes. Start in buffered mode with <code>--buffered</code> before the usual window arguments. The headless run exercises touch, dynamic control changes, and Vulkan readback. Each control gallery includes standard and SVG-styled controls. Tab and Shift+Tab move focus. Use Space to activate the focused button or checkbox and the arrow keys to adjust a slider. The slider gallery shows live and committed values and includes a slider with wheel adjustment. Buttons and checkboxes have light and dark themes. The panes example shows overlapping direct and buffered panes alongside a composited virtual pane. The Runtime example shows rendering on demand and displays its frame count. Each example also accepts <code>--headless</code> for a deterministic run.</p>
-<p>The UI showcase has five tabs. Controls covers button styles, radio buttons, a segmented group, a stepper, and checkboxes and switches that reconfigure a slider. Inputs and menus covers menus with submenus, selects, typeahead, text fields and a multiline field with colored ranges. Collections covers a filtered list, a tree and a sortable, resizable table. Progress covers determinate and indeterminate bars and spinners in every state. Modals covers tooltips, dialogs, popovers, cards and notifications. Each tab shows the default look next to an SVG override, and the header switches between the light and dark themes.</p>
+<p>The UI showcase has six tabs. Basics covers button styles, radio buttons, a segmented group, a stepper, and checkboxes and switches that reconfigure a slider. Inputs and Menus covers menus with submenus, selects, typeahead, text fields and a multiline field with colored ranges. Collections covers a filtered list, a tree and a sortable, resizable table. Progress covers determinate and indeterminate bars and spinners in every state. Modals covers tooltips, dialogs, popovers, cards and notifications. Controls demonstrates file and directory selection and a custom filter for C files. Start there with <code>bazel run //examples/ui:file_selector</code>.</p>
 <p>Grouped controls can share a native windowed gallery. Include representative behavior and standard and SVG-styled appearances.</p>
 <p>The benchmark measures button creation, preferred-size measurement, hit testing, normalized event handling, optional offscreen rendering, resident-memory change, and idle thread CPU time at 10, 100, 1,000, and 10,000 buttons. GPU results depend on the available Vulkan device and fonts.</p>
 <h2 id="ui-radio-buttons-selection-groups-and-switches">UI radio buttons, selection groups, and switches</h2>

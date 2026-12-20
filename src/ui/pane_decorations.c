@@ -378,7 +378,8 @@ sulfur_status sulfur_ui_tabs_create(sulfur_ui_context *context, sulfur_pane *pan
         ? (sulfur_ui_tabs_config){.edge = SULFUR_UI_PANE_TOP, .strip_size = 38.0} : *config;
     if (values.edge < SULFUR_UI_PANE_TOP || values.edge > SULFUR_UI_PANE_RIGHT ||
         values.alignment < SULFUR_UI_ALIGN_START || values.alignment > SULFUR_UI_ALIGN_END ||
-        !valid_size(values.strip_size) || values.strip_size <= 0.0 || !valid_size(values.tab_length)) {
+        !valid_size(values.strip_size) || values.strip_size <= 0.0 ||
+        (values.tab_length != SULFUR_UI_TAB_FILL && !valid_size(values.tab_length))) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     decorations *owner;
@@ -480,6 +481,9 @@ static sulfur_layout_item tab_item(const sulfur_ui_tabs *tabs)
     sulfur_layout_size length = tabs->config.tab_length > 0.0
         ? (sulfur_layout_size){SULFUR_LAYOUT_SIZE_FIXED, tabs->config.tab_length}
         : (sulfur_layout_size){SULFUR_LAYOUT_SIZE_CONTENT, 0.0};
+    if (tabs->config.tab_length == SULFUR_UI_TAB_FILL) {
+        length = (sulfur_layout_size){SULFUR_LAYOUT_SIZE_FILL, 1};
+    }
     return vertical_tabs(tabs) ? (sulfur_layout_item){.height = length, .width = {SULFUR_LAYOUT_SIZE_FILL, 1}}
         : (sulfur_layout_item){.width = length, .height = {SULFUR_LAYOUT_SIZE_FILL, 1}};
 }

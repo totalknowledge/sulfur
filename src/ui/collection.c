@@ -804,12 +804,12 @@ static sulfur_status collection_input(sulfur_ui_control *control, const sulfur_i
     } else if (prev || next || (!controller && (code == keys->home || code == keys->end))) {
         *handled = true;
         size_t count = collection->visible_count;
-        if (code == keys->home || position == NO_ITEM) {
-            position = 0;
-            prev = false;
-        } else if (code == keys->end) {
+        if (!controller && code == keys->end) {
             position = count - 1U;
             prev = true;
+        } else if (code == keys->home || position == NO_ITEM) {
+            position = 0;
+            prev = false;
         } else if (prev && position > 0) {
             --position;
         } else if (next && position + 1 < count) {
