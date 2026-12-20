@@ -50,6 +50,10 @@ typedef struct sulfur_ui_pane_event {
 
 extern const sulfur_event_type sulfur_ui_pane_event_type;
 
+/* Use as tab_length to share the strip equally after subtracting the gaps.
+   Zero sizes tabs to content, positive lengths are fixed. */
+enum { SULFUR_UI_TAB_FILL = -1 };
+
 typedef struct sulfur_ui_tabs_config {
     sulfur_ui_pane_edge edge;
     double strip_size;

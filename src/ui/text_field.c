@@ -1428,6 +1428,20 @@ static sulfur_ui_text_field *get_field(const sulfur_ui_control *control)
     return &((text_field_control *)control->binary)->field;
 }
 
+static double field_preferred_height(const sulfur_ui_text_field *field, const sulfur_ui_style_values *style,
+    sulfur_ui_insets padding, double scrollbar)
+{
+    if (!field->config.multiline) {
+        return fmin(INT32_MAX, fmax(style->min_height, field->line_height + padding.top + padding.bottom));
+    }
+    size_t minimum = field->config.min_lines > 0 ? field->config.min_lines : 1;
+    size_t lines = field->line_count < minimum ? minimum : field->line_count;
+    if (field->config.max_lines != 0 && lines > field->config.max_lines) {
+        lines = field->config.max_lines;
+    }
+    return fmin(INT32_MAX, field->line_height * lines + padding.top + padding.bottom + scrollbar);
+}
+
 static sulfur_status text_field_measure_height(sulfur_ui_control *control, double width, double *height)
 {
     sulfur_ui_text_field *field = get_field(control);
@@ -1438,13 +1452,9 @@ static sulfur_status text_field_measure_height(sulfur_ui_control *control, doubl
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
-    size_t min_lines = field->config.multiline && field->config.min_lines > 0 ? field->config.min_lines : 1U;
-    size_t max_lines = field->config.multiline ? field->config.max_lines : 1U;
-    size_t lines = field->line_count < min_lines ? min_lines : field->line_count;
-    lines = max_lines != 0U && lines > max_lines ? max_lines : lines;
     double bar = field->config.multiline && field->config.wrap == SULFUR_UI_TEXT_WRAP_NONE &&
         field->extent_width + 2 > inner_width ? 13 : 0;
-    *height = fmin(INT32_MAX, field->line_height * lines + padding.top + padding.bottom + bar);
+    *height = field_preferred_height(field, &style, padding, bar);
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -1458,11 +1468,7 @@ static sulfur_status text_field_measure(const sulfur_ui_control *control, double
     *width = fmax(control->min_width, natural);
     if (field->viewport != NULL && field->viewport->layout_outer.width > 0 &&
         field->dirty_at == SIZE_MAX && field->font_size == style.font_size) {
-        size_t minimum = field->config.multiline && field->config.min_lines > 0 ? field->config.min_lines : 1;
-        size_t maximum = field->config.multiline ? field->config.max_lines : 1;
-        size_t visible = field->line_count > minimum ? field->line_count : minimum;
-        visible = maximum > 0 && maximum < visible ? maximum : visible;
-        *height = fmin(INT32_MAX, field->line_height * visible + padding.top + padding.bottom);
+        *height = field_preferred_height(field, &style, padding, 0);
         return SULFUR_STATUS_SUCCESS;
     }
     return text_field_measure_height(field->control, *width, height);
@@ -1658,6 +1664,7 @@ sulfur_status sulfur_ui_text_field_create(sulfur_ui_context *context, sulfur_ui_
         --context->operation_depth;
         return status;
     }
+    created->binary.style.states[SULFUR_UI_VISUAL_NORMAL].fields &= ~SULFUR_UI_STYLE_MIN_SIZE;
     sulfur_ui_text_field *edit = &created->field;
     edit->control = &created->binary.control;
     edit->control->content->horizontal_alignment = SULFUR_UI_ALIGN_START;

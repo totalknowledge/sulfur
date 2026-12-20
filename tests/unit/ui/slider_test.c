@@ -241,7 +241,7 @@ static void test_reversed_and_wheel(void **state)
     assert_int_equal(sulfur_ui_slider_set_wheel_increment(test->slider, 5.0),
         SULFUR_STATUS_SUCCESS);
     sulfur_input_event wheel = {
-        .kind = SULFUR_INPUT_SCROLLED, .value = -1.0,
+        .kind = SULFUR_INPUT_SCROLLED, .value = 1.0,
         .monotonic_ns = 100000000U,
     };
     bool handled = false;
@@ -253,6 +253,10 @@ static void test_reversed_and_wheel(void **state)
         sulfur_ui_slider_control(test->slider), true), SULFUR_STATUS_SUCCESS);
     input(test, SULFUR_INPUT_KEY_PRESSED, 106U, 0.0, 0.0, 0U);
     assert_true(value(test) == 94.0);
+    wheel.value = -1.0;
+    assert_int_equal(sulfur_ui_handle_input(test->ui, &wheel, &handled), SULFUR_STATUS_SUCCESS);
+    assert_true(handled);
+    assert_true(value(test) == 99.0);
 }
 
 static void test_track_page_drag_offset(void **state)

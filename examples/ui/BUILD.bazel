@@ -108,7 +108,7 @@ cc_binary(
         deps = ["//:sulfur_ui", "//:sulfur_window", "//tests/integration:visual_options"],
         visibility = ["//examples:__pkg__", "//tests/integration/graphics:__pkg__"],
     )
-    for name, page in [("showcase", 0), ("collections", 2), ("progress", 3), ("modal_variations", 4)]
+    for name, page in [("showcase", 0), ("collections", 2), ("progress", 3), ("modal_variations", 4), ("file_selector", 5)]
 ]
 
 [

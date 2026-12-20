@@ -140,6 +140,31 @@ typedef struct sulfur_ui_modal_result_event {
 
 extern const sulfur_event_type sulfur_ui_modal_result_event_type;
 
+typedef enum sulfur_ui_file_selector_mode {
+    SULFUR_UI_SELECT_FILE,
+    SULFUR_UI_SELECT_DIRECTORY,
+} sulfur_ui_file_selector_mode;
+
+typedef struct sulfur_ui_file_selector_config {
+    sulfur_ui_file_selector_mode mode;
+    const char *initial_directory;
+    const char *title;
+    bool show_hidden;
+    bool (*accept_file)(const char *filename, void *user);
+    void *user;
+} sulfur_ui_file_selector_config;
+
+/* Creates a reusable dialog on the UI owner thread. Open and destroy it with
+   the modal API. Strings are copied, user is borrowed. The optional predicate
+   receives a basename and never hides directories. A NULL directory starts in
+   the working directory. Large listings yield between batches when a loop is
+   configured. Without a loop navigation is synchronous. */
+sulfur_status sulfur_ui_file_selector_create(sulfur_ui_context *context,
+    const sulfur_ui_file_selector_config *config, sulfur_ui_modal **modal);
+/* On SULFUR_UI_MODAL_CLOSED, returns the confirmed absolute path, or NULL
+   for cancellation. The path is borrowed until the next open or destruction. */
+const char *sulfur_ui_file_selector_path(const sulfur_ui_modal *modal);
+
 sulfur_status sulfur_ui_modal_configure(sulfur_ui_modal *modal, const sulfur_ui_modal_variant_config *config);
 void sulfur_ui_modal_dialog_config_default(sulfur_ui_modal_tone tone, sulfur_ui_modal_variant_config *config);
 sulfur_status sulfur_ui_modal_get_regions(sulfur_ui_modal *modal,

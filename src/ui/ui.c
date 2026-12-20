@@ -1192,17 +1192,19 @@ sulfur_status sulfur_ui_handle_input(sulfur_ui_context *context,
             }
         } else if (kind == SULFUR_INPUT_SCROLLED && context->pointer_known &&
                    context->pointer_device == event->device_id && context->pointer_window == event->window_id) {
+            sulfur_input_event scroll = *event;
+            scroll.value = -event->value;
             sulfur_ui_control *hit = NULL;
             status = find_hit(context, context->pointer_x - context->config.origin_x,
                 context->pointer_y - context->config.origin_y, true, &hit);
             if (status == SULFUR_STATUS_SUCCESS) {
-                status = route_input(hit, event, SULFUR_UI_SOURCE_POINTER, code, handled);
+                status = route_input(hit, &scroll, SULFUR_UI_SOURCE_POINTER, code, handled);
             }
             if (status == SULFUR_STATUS_SUCCESS && !*handled && context->capture == NULL &&
                 event->control_index <= 1U && isfinite(event->value)) {
                 sulfur_pane *pane = scroll_pane_at(context, context->pointer_x - context->config.origin_x,
                     context->pointer_y - context->config.origin_y);
-                double delta = event->value * 28.0;
+                double delta = scroll.value * 28.0;
                 if (pane != NULL && fabs(sulfur_pane_scroll_by(pane, event->control_index == 0U, delta) - delta) > 1e-8) {
                     sulfur_ui_mark_dirty(context);
                     *handled = true;

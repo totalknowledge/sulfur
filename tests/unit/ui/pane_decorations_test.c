@@ -234,6 +234,45 @@ static void splitter_constraints_preview_and_removal(void **state)
     cleanup(&test);
 }
 
+static void tabs_fill_after_resize_and_reorder(void **state)
+{
+    (void)state;
+    fixture test = {0};
+    prepare(&test);
+    sulfur_pane *root = pane();
+    sulfur_pane *panels[6];
+    sulfur_ui_tabs *tabs = NULL;
+    assert_int_equal(sulfur_ui_tabs_create(test.ui, root, &(sulfur_ui_tabs_config){
+        .strip_size = 42, .tab_length = SULFUR_UI_TAB_FILL, .drag_reorder = true,
+    }, &tabs), SULFUR_STATUS_SUCCESS);
+    for (size_t i = 0; i < 6; ++i) {
+        panels[i] = pane();
+        assert_int_equal(sulfur_ui_tabs_insert(tabs, panels[i], i,
+            &(sulfur_ui_tab_config){.label = i == 1 ? "Inputs and menus" : "Tab"}), SULFUR_STATUS_SUCCESS);
+    }
+    const double widths[] = {960, 620, 1403};
+    for (size_t n = 0; n < 3; ++n) {
+        assert_int_equal(sulfur_ui_tabs_move(tabs, sulfur_pane_id(panels[n]), 5), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_pane_arrange(root, (sulfur_layout_rect){0, 0, widths[n], 420}), SULFUR_STATUS_SUCCESS);
+        double right = 0;
+        for (size_t i = 0; i < 6; ++i) {
+            sulfur_ui_tab_info tab;
+            sulfur_ui_rect rect;
+            assert_int_equal(sulfur_ui_tabs_get_tab(tabs, i, &tab), SULFUR_STATUS_SUCCESS);
+            assert_int_equal(sulfur_ui_control_get_bounds(tab.control, &rect), SULFUR_STATUS_SUCCESS);
+            assert_float_equal(rect.x, right + (i == 0 ? 0 : 2), 0.001);
+            assert_float_equal(rect.width, (widths[n] - 10) / 6, 0.001);
+            right = rect.x + rect.width;
+        }
+        assert_float_equal(right, widths[n], 0.001);
+    }
+    cleanup(&test);
+    for (size_t i = 0; i < 6; ++i) {
+        sulfur_pane_destroy(panels[i]);
+    }
+    sulfur_pane_destroy(root);
+}
+
 static void tabs_inside_modal(void **state)
 {
     (void)state;
@@ -361,6 +400,20 @@ static void scrollbar_geometry_drag_and_events(void **state)
     assert_int_equal(sulfur_pane_set_scroll(root, 0.0, 5.0), SULFUR_STATUS_SUCCESS);
     flush(&test);
     assert_int_equal(test.counts[SULFUR_UI_PANE_SCROLLED], 2U);
+    send(&test, SULFUR_INPUT_POINTER_MOVED, 0, 50, 44);
+    bool handled;
+    sulfur_input_event wheel = {.kind = SULFUR_INPUT_SCROLLED, .control_index = 1, .value = -0.5};
+    assert_int_equal(sulfur_ui_handle_input(test.ui, &wheel, &handled), SULFUR_STATUS_SUCCESS);
+    assert_true(handled);
+    assert_int_equal(sulfur_pane_get_scroll(root, &scroll), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(scroll.x, 14, 0.001);
+    assert_float_equal(scroll.y, 5, 0.001);
+    wheel.control_index = 0;
+    wheel.value = 1;
+    assert_int_equal(sulfur_ui_handle_input(test.ui, &wheel, &handled), SULFUR_STATUS_SUCCESS);
+    assert_true(handled);
+    assert_int_equal(sulfur_pane_get_scroll(root, &scroll), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(scroll.y, 0, 0.001);
     config.overlay = true;
     assert_int_equal(sulfur_ui_scrollbar_configure(x, &config), SULFUR_STATUS_SUCCESS);
     assert_float_equal(bounds(root, true).height, 100.0, 0.001);
@@ -559,6 +612,7 @@ int main(void)
 {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(tabs_select_layout_and_ownership),
+        cmocka_unit_test(tabs_fill_after_resize_and_reorder),
         cmocka_unit_test(tabs_inside_modal),
         cmocka_unit_test(splitter_constraints_preview_and_removal),
         cmocka_unit_test(splitter_touch_keyboard_and_reorder),

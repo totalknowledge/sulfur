@@ -1,8 +1,14 @@
+#define _XOPEN_SOURCE 700
+
 #include <stdarg.h>
 #include <stddef.h>
 #include <setjmp.h>
 #include <cmocka.h>
 #include <stdlib.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <linux/input-event-codes.h>
 
 #include <sulfur/ui.h>
@@ -246,10 +252,232 @@ static void variant_timing_focus_and_ownership(void **state)
     sulfur_event_context_destroy(events);
 }
 
+static sulfur_pane_child selector_child(sulfur_pane *pane, size_t index)
+{
+    sulfur_pane_child child;
+    assert_int_equal(sulfur_pane_get_child(pane, index, &child), SULFUR_STATUS_SUCCESS);
+    return child;
+}
+
+static void selector_key(sulfur_ui_context *ui, sulfur_event_context *events, uint32_t code)
+{
+    bool handled = false;
+    assert_int_equal(sulfur_ui_handle_input(ui, &(sulfur_input_event){
+        .kind = SULFUR_INPUT_KEY_PRESSED, .control_index = code,
+    }, &handled), SULFUR_STATUS_SUCCESS);
+    assert_true(handled);
+    assert_int_equal(sulfur_event_dispatch(events, 0, NULL), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_last_error(ui), SULFUR_STATUS_SUCCESS);
+}
+
+static void selector_press(sulfur_ui_context *ui, sulfur_event_context *events, sulfur_ui_control *control)
+{
+    assert_int_equal(sulfur_ui_control_activate(control), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_event_dispatch(events, 0, NULL), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_last_error(ui), SULFUR_STATUS_SUCCESS);
+}
+
+static bool accept_text(const char *name, void *user)
+{
+    return strstr(name, user) != NULL;
+}
+
+static void selector_navigation_and_confirmation(void **state)
+{
+    (void)state;
+    char root[] = "/tmp/sulfur-selector-XXXXXX";
+    assert_non_null(mkdtemp(root));
+    char folder[128], file[128], excluded[128], hidden[128], multiline[128];
+    snprintf(folder, sizeof folder, "%s/Folder", root);
+    snprintf(file, sizeof file, "%s/Folder/blue sky.txt", root);
+    snprintf(excluded, sizeof excluded, "%s/Folder/alpha.png", root);
+    snprintf(hidden, sizeof hidden, "%s/Folder/.hidden.txt", root);
+    assert_int_equal(mkdir(folder, 0700), 0);
+    snprintf(multiline, sizeof multiline, "%s/Folder/a\nb.txt", root);
+    const char *paths[] = {file, excluded, hidden, multiline};
+    for (size_t i = 0; i < sizeof paths / sizeof paths[0]; ++i) {
+        FILE *stream = fopen(paths[i], "w");
+        assert_non_null(stream);
+        assert_int_equal(fclose(stream), 0);
+    }
+    sulfur_event_context *events = NULL;
+    sulfur_ui_context *ui = NULL;
+    assert_int_equal(sulfur_event_context_create(NULL, &events), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_context_create(&(sulfur_ui_config){
+        .events = events, .context_id = 91, .width = 620, .height = 420,
+    }, &ui), SULFUR_STATUS_SUCCESS);
+    sulfur_ui_file_selector_config config = {.initial_directory = root, .mode = SULFUR_UI_SELECT_FILE,
+        .accept_file = accept_text, .user = ".txt"};
+    sulfur_ui_modal *modal = NULL;
+    assert_int_equal(sulfur_ui_file_selector_create(ui, NULL, &modal), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_ui_file_selector_create(ui, &config, &modal), SULFUR_STATUS_SUCCESS);
+    sulfur_pane *body = NULL, *footer = NULL;
+    assert_int_equal(sulfur_ui_modal_get_regions(modal, NULL, &body, &footer), SULFUR_STATUS_SUCCESS);
+    sulfur_pane *toolbar = selector_child(body, 0).pane;
+    sulfur_ui_control *location = selector_child(toolbar, 2).control;
+    sulfur_ui_control *list = selector_child(body, 1).control;
+    sulfur_ui_control *confirm = selector_child(footer, 1).control;
+    assert_int_equal(sulfur_ui_modal_open(modal), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_control_activate(confirm), SULFUR_STATUS_INVALID_ARGUMENT);
+    sulfur_ui_rect bounds, field_bounds;
+    assert_int_equal(sulfur_ui_control_get_bounds(location, &field_bounds), SULFUR_STATUS_SUCCESS);
+    const char *names[] = {"Home", "Up", "Location", "Go", "Show hidden"};
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; ++i) {
+        sulfur_ui_control *control = selector_child(toolbar, i).control;
+        sulfur_ui_accessibility info;
+        assert_int_equal(sulfur_ui_control_get_accessibility(control, &info), SULFUR_STATUS_SUCCESS);
+        assert_string_equal(info.name, names[i]);
+        assert_int_equal(sulfur_ui_control_get_bounds(control, &bounds), SULFUR_STATUS_SUCCESS);
+        assert_float_equal(bounds.height, field_bounds.height, 0.001);
+        assert_float_equal(bounds.y, field_bounds.y, 0.001);
+        double width, height;
+        assert_int_equal(sulfur_ui_control_measure(control, &width, &height), SULFUR_STATUS_SUCCESS);
+        assert_float_equal(height, field_bounds.height, 0.001);
+        if (i < 2) {
+            assert_float_equal(width, height, 0.001);
+        }
+    }
+    assert_int_equal(sulfur_ui_control_get_bounds(list, &bounds), SULFUR_STATUS_SUCCESS);
+    bool handled = false;
+    assert_int_equal(sulfur_ui_handle_input(ui, &(sulfur_input_event){
+        .kind = SULFUR_INPUT_POINTER_MOVED, .x = bounds.x + 60, .y = bounds.y + 15,
+    }, &handled), SULFUR_STATUS_SUCCESS);
+    assert_true(handled);
+    for (unsigned i = 0; i < 4; ++i) {
+        assert_int_equal(sulfur_ui_handle_input(ui, &(sulfur_input_event){
+            .kind = i % 2 == 0 ? SULFUR_INPUT_BUTTON_PRESSED : SULFUR_INPUT_BUTTON_RELEASED,
+            .control_index = BTN_LEFT, .x = bounds.x + 60, .y = bounds.y + 15,
+            .monotonic_ns = (i + 1) * 50000000U,
+        }, &handled), SULFUR_STATUS_SUCCESS);
+        assert_true(handled);
+        assert_int_equal(sulfur_event_dispatch(events, 0, NULL), SULFUR_STATUS_SUCCESS);
+    }
+    assert_true(sulfur_ui_modal_is_open(modal));
+    selector_key(ui, events, KEY_ENTER);
+    assert_false(sulfur_ui_modal_is_open(modal));
+    assert_string_equal(sulfur_ui_file_selector_path(modal), file);
+
+    assert_int_equal(sulfur_ui_modal_open(modal), SULFUR_STATUS_SUCCESS);
+    assert_null(sulfur_ui_file_selector_path(modal));
+    selector_press(ui, events, selector_child(toolbar, 4).control);
+    selector_key(ui, events, KEY_SPACE);
+    selector_press(ui, events, confirm);
+    assert_string_equal(sulfur_ui_file_selector_path(modal), hidden);
+
+    assert_int_equal(sulfur_ui_modal_open(modal), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_focus_control(ui, location, true), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_control_set_text(location, "missing"), SULFUR_STATUS_SUCCESS);
+    selector_key(ui, events, KEY_ENTER);
+    assert_true(sulfur_ui_modal_is_open(modal));
+    assert_int_equal(sulfur_ui_control_set_text(location, excluded), SULFUR_STATUS_SUCCESS);
+    selector_key(ui, events, KEY_ENTER);
+    assert_true(sulfur_ui_modal_is_open(modal));
+    assert_int_equal(sulfur_ui_control_set_text(location, ".."), SULFUR_STATUS_SUCCESS);
+    selector_key(ui, events, KEY_ENTER);
+    assert_int_equal(sulfur_ui_focus_control(ui, list, true), SULFUR_STATUS_SUCCESS);
+    selector_key(ui, events, KEY_ENTER);
+    assert_true(sulfur_ui_modal_is_open(modal));
+    selector_key(ui, events, KEY_ESC);
+    assert_null(sulfur_ui_file_selector_path(modal));
+    assert_false(sulfur_ui_modal_is_open(modal));
+    sulfur_ui_modal_destroy(modal);
+
+    config.mode = SULFUR_UI_SELECT_DIRECTORY;
+    assert_int_equal(sulfur_ui_file_selector_create(ui, &config, &modal), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_modal_get_regions(modal, NULL, &body, &footer), SULFUR_STATUS_SUCCESS);
+    confirm = selector_child(footer, 1).control;
+    assert_int_equal(sulfur_ui_modal_open(modal), SULFUR_STATUS_SUCCESS);
+    selector_key(ui, events, KEY_SPACE);
+    selector_press(ui, events, confirm);
+    assert_string_equal(sulfur_ui_file_selector_path(modal), folder);
+    assert_int_equal(sulfur_ui_modal_open(modal), SULFUR_STATUS_SUCCESS);
+    selector_key(ui, events, KEY_ENTER);
+    selector_press(ui, events, selector_child(selector_child(body, 0).pane, 1).control);
+    selector_press(ui, events, confirm);
+    assert_string_equal(sulfur_ui_file_selector_path(modal), root);
+    assert_int_equal(sulfur_ui_modal_open(modal), SULFUR_STATUS_SUCCESS);
+    selector_press(ui, events, selector_child(footer, 0).control);
+    assert_null(sulfur_ui_file_selector_path(modal));
+    assert_false(sulfur_ui_modal_is_open(modal));
+    sulfur_ui_context_destroy(ui);
+    sulfur_event_context_destroy(events);
+    for (size_t i = 0; i < sizeof paths / sizeof paths[0]; ++i) {
+        assert_int_equal(unlink(paths[i]), 0);
+    }
+    assert_int_equal(rmdir(folder), 0);
+    assert_int_equal(rmdir(root), 0);
+}
+
+static void selector_batched_loading(void **state)
+{
+    (void)state;
+    char root[] = "/tmp/sulfur-selector-batch-XXXXXX";
+    assert_non_null(mkdtemp(root));
+    char path[128];
+    for (size_t i = 0; i < 260; ++i) {
+        snprintf(path, sizeof path, "%s/%03zu", root, i);
+        FILE *stream = fopen(path, "w");
+        assert_non_null(stream);
+        assert_int_equal(fclose(stream), 0);
+    }
+    uint64_t now = 1;
+    sulfur_event_context *events = NULL;
+    sulfur_event_loop *loop = NULL;
+    sulfur_ui_context *ui = NULL;
+    sulfur_ui_modal *modal = NULL;
+    assert_int_equal(sulfur_event_context_create(NULL, &events), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_event_loop_create(events,
+        &(sulfur_event_loop_config){.clock = fake_time, .clock_user = &now}, &loop), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_context_create(&(sulfur_ui_config){
+        .events = events, .loop = loop, .context_id = 92, .width = 960, .height = 660,
+    }, &ui), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_file_selector_create(ui, &(sulfur_ui_file_selector_config){
+        .initial_directory = root,
+    }, &modal), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_modal_open(modal), SULFUR_STATUS_SUCCESS);
+    selector_key(ui, events, KEY_ESC);
+    assert_int_equal(sulfur_ui_modal_open(modal), SULFUR_STATUS_SUCCESS);
+    now += 2000000;
+    assert_int_equal(sulfur_event_loop_poll(loop), SULFUR_STATUS_SUCCESS);
+    sulfur_pane *body = NULL;
+    assert_int_equal(sulfur_ui_modal_get_regions(modal, NULL, &body, NULL), SULFUR_STATUS_SUCCESS);
+    sulfur_ui_rect bounds;
+    assert_int_equal(sulfur_ui_control_get_bounds(selector_child(body, 1).control, &bounds), SULFUR_STATUS_SUCCESS);
+    bool handled;
+    assert_int_equal(sulfur_ui_handle_input(ui, &(sulfur_input_event){
+        .kind = SULFUR_INPUT_POINTER_MOVED, .x = bounds.x + 50, .y = bounds.y + 15,
+    }, &handled), SULFUR_STATUS_SUCCESS);
+    sulfur_input_event wheel = {.kind = SULFUR_INPUT_SCROLLED, .value = -1};
+    assert_int_equal(sulfur_ui_handle_input(ui, &wheel, &handled), SULFUR_STATUS_SUCCESS);
+    assert_true(handled);
+    assert_float_equal(wheel.value, -1, 0.001);
+    wheel.value = 1;
+    assert_int_equal(sulfur_ui_handle_input(ui, &wheel, &handled), SULFUR_STATUS_SUCCESS);
+    assert_true(handled);
+    assert_int_equal(sulfur_ui_handle_input(ui, &wheel, &handled), SULFUR_STATUS_SUCCESS);
+    assert_false(handled);
+    selector_key(ui, events, KEY_END);
+    selector_key(ui, events, KEY_ENTER);
+    assert_string_equal(sulfur_ui_file_selector_path(modal), path);
+    assert_int_equal(sulfur_ui_modal_open(modal), SULFUR_STATUS_SUCCESS);
+    sulfur_ui_context_destroy(ui);
+    now += 2000000;
+    assert_int_equal(sulfur_event_loop_poll(loop), SULFUR_STATUS_SUCCESS);
+    sulfur_event_loop_destroy(loop);
+    sulfur_event_context_destroy(events);
+    for (size_t i = 0; i < 260; ++i) {
+        snprintf(path, sizeof path, "%s/%03zu", root, i);
+        assert_int_equal(unlink(path), 0);
+    }
+    assert_int_equal(rmdir(root), 0);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(lifecycle),
+        cmocka_unit_test(selector_navigation_and_confirmation),
+        cmocka_unit_test(selector_batched_loading),
         cmocka_unit_test(parent_child),
         cmocka_unit_test(anchored),
         cmocka_unit_test(modal_control_focus),

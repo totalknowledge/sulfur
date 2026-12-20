@@ -103,7 +103,9 @@ bazel run //examples:showcase -- --demo shared_animation --headless --frames 3
 
 ## Explore the UI showcase
 
-Run `bazel run //examples/ui:showcase` on a Wayland desktop to see the desktop controls in light and dark themes. Its tabs cover Controls (buttons, radio buttons, segmented groups, steppers, checkboxes and switches), Inputs and menus (menus, selects, typeahead, text fields and syntax-colored multiline text), Collections (list, tree and sortable table), Progress (bars and spinners) and Modals (tooltips, dialogs, popovers, cards and notifications). Each tab shows the default look next to an SVG-skinned version.
+Run `bazel run //examples/ui:showcase` on Wayland to explore Basics, Inputs and Menus, Collections, Progress, Modals, and Controls. Use Basics to switch between light and dark themes.
+
+Run `bazel run //examples/ui:file_selector` to start on Controls. Choose an existing file, a directory, or a C source or header file. Enter a path or double-click folders to navigate. In directory mode, select a folder or confirm the current directory. Cancel or press Escape to keep your previous selection.
 
 ## Architectural Contract
 

@@ -11,7 +11,7 @@
 #define SULFUR_UI_START_PAGE 0
 #endif
 
-enum { width = 960, height = 660, page_count = 5 };
+enum { width = 960, height = 660, page_count = 6, selector_count = 3 };
 
 typedef struct gallery {
     sulfur_window *window;
@@ -19,6 +19,9 @@ typedef struct gallery {
     sulfur_pane *root, *pages[page_count], *panes[128], *card, *custom_row;
     size_t pane_count;
     sulfur_ui_tabs *tabs;
+    bool compact_tabs;
+    sulfur_ui_modal *selectors[selector_count];
+    sulfur_ui_text_field *paths[selector_count];
     sulfur_ui_collection *list, *tree;
     sulfur_ui_progress *progress;
     sulfur_ui_slider *slider;
@@ -462,7 +465,7 @@ static void edit_controls(gallery *demo)
 {
     sulfur_pane *page = demo->pages[1];
     const sulfur_layout_size content = {0};
-    caption_sized(demo, page, "Inputs and menus", 21, fill);
+    caption_sized(demo, page, "Inputs and Menus", 21, fill);
     sulfur_pane *top = make_pane(demo, SULFUR_PANE_LAYOUT_ROW);
     keep(demo, sulfur_pane_set_layout(top, &(sulfur_pane_layout){
         .mode = SULFUR_PANE_LAYOUT_ROW, .gap = 24, .overflow = SULFUR_LAYOUT_CLIP,
@@ -1034,6 +1037,57 @@ static void modal_controls(gallery *demo)
     embedded_card(demo, cards, &demo->skinned_card, "Skinned card", true);
 }
 
+static bool source_file(const char *name, void *user)
+{
+    (void)user;
+    const char *extension = strrchr(name, '.');
+    return extension != NULL && (strcmp(extension, ".c") == 0 || strcmp(extension, ".h") == 0);
+}
+
+static void file_controls(gallery *demo)
+{
+    sulfur_pane *page = demo->pages[5];
+    keep(demo, sulfur_pane_set_layout(page, &(sulfur_pane_layout){
+        .mode = SULFUR_PANE_LAYOUT_COLUMN, .gap = 16, .padding = {24, 24, 24, 24}, .overflow = SULFUR_LAYOUT_CLIP,
+    }));
+    caption(demo, page, "File system selector", 22);
+    const char *titles[] = {"File", "Directory", "C source or header (.c, .h)"};
+    const char *actions[] = {"Choose file", "Choose directory", "Choose source"};
+    const char *start = demo->window == NULL ? "." : getenv("BUILD_WORKSPACE_DIRECTORY");
+    for (size_t i = 0; i < selector_count; ++i) {
+        sulfur_pane *group = section(demo, page, SULFUR_PANE_LAYOUT_ROW, titles[i], fill, (sulfur_layout_size){0});
+        keep(demo, sulfur_ui_file_selector_create(demo->ui, &(sulfur_ui_file_selector_config){
+            .mode = i == 1 ? SULFUR_UI_SELECT_DIRECTORY : SULFUR_UI_SELECT_FILE,
+            .initial_directory = start, .title = actions[i], .accept_file = i == 2 ? source_file : NULL,
+        }, &demo->selectors[i]));
+        keep(demo, sulfur_ui_text_field_create(demo->ui, &demo->paths[i]));
+        keep(demo, sulfur_ui_text_field_configure(demo->paths[i], &(sulfur_ui_text_field_config){
+            .read_only = true, .placeholder = "No selection",
+        }));
+        put(demo, group, sulfur_ui_text_field_control(demo->paths[i]), fill, (sulfur_layout_size){0});
+        sulfur_ui_control *choose = opener(demo, group, actions[i], demo->selectors[i]);
+        keep(demo, sulfur_ui_control_set_size_limits(choose, 156, 0, 0, 0));
+    }
+    caption(demo, page, "Double-click a folder to browse. Press Esc to keep your previous selection.", 13);
+}
+
+static sulfur_event_flow selector_closed(const void *payload, void *user)
+{
+    const sulfur_ui_modal_event *event = payload;
+    gallery *demo = user;
+    if (event->kind == SULFUR_UI_MODAL_CLOSED) {
+        for (size_t i = 0; i < selector_count; ++i) {
+            if (event->modal_id == sulfur_ui_modal_id(demo->selectors[i])) {
+                const char *path = sulfur_ui_file_selector_path(demo->selectors[i]);
+                if (path != NULL) {
+                    keep(demo, sulfur_ui_text_field_set_text(demo->paths[i], path));
+                }
+            }
+        }
+    }
+    return SULFUR_EVENT_CONTINUE;
+}
+
 static sulfur_event_flow gallery_input(const void *payload, void *user)
 {
     gallery *demo = user;
@@ -1146,6 +1200,10 @@ static sulfur_event_flow load_children(const void *payload, void *user)
 {
     const sulfur_ui_collection_event *event = payload;
     gallery *demo = user;
+    if (event->control_id != sulfur_ui_control_id(sulfur_ui_collection_control(demo->list)) &&
+        event->control_id != sulfur_ui_control_id(sulfur_ui_collection_control(demo->tree))) {
+        return SULFUR_EVENT_CONTINUE;
+    }
     static const char *const kinds[] = {"Selection changed", "Activated", "Reordered", "Expanded", "Collapsed",
         "Loading children of", "Check changed"};
     if (event->kind <= SULFUR_UI_COLLECTION_CHECK_CHANGED && demo->collection_readout != NULL) {
@@ -1173,6 +1231,7 @@ static void setup(gallery *demo, sulfur_graphics_context *graphics)
 {
     if (demo->window == NULL) {
         demo->root = make_pane(demo, SULFUR_PANE_LAYOUT_COLUMN);
+        keep(demo, sulfur_pane_set_layout(demo->root, &(sulfur_pane_layout){.mode = SULFUR_PANE_LAYOUT_COLUMN}));
     } else {
         keep(demo, sulfur_window_get_default_pane(demo->window, &demo->root));
     }
@@ -1189,25 +1248,39 @@ static void setup(gallery *demo, sulfur_graphics_context *graphics)
     keep(demo, sulfur_svg_load_memory(card_svg, sizeof card_svg - 1U, &demo->card_art));
     keep(demo, sulfur_ui_set_theme(demo->ui, SULFUR_UI_THEME_DARK));
     keep(demo, sulfur_ui_tabs_create(demo->ui, demo->root, &(sulfur_ui_tabs_config){
-        .edge = SULFUR_UI_PANE_TOP, .strip_size = 42, .tab_length = 165, .drag_reorder = true,
+        .edge = SULFUR_UI_PANE_TOP, .strip_size = 42, .tab_length = SULFUR_UI_TAB_FILL, .drag_reorder = true,
     }, &demo->tabs));
-    const char *names[] = {"Controls", "Inputs and menus", "Collections", "Progress", "Modals"};
+    const char *names[] = {"Basics", "Inputs and Menus", "Collections", "Progress", "Modals", "Controls"};
     for (size_t i = 0; i < page_count; ++i) {
         demo->pages[i] = make_pane(demo, SULFUR_PANE_LAYOUT_COLUMN);
         keep(demo, sulfur_ui_tabs_insert(demo->tabs, demo->pages[i], i,
             &(sulfur_ui_tab_config){.label = names[i], .icon = demo->icon}));
+        sulfur_ui_control *tab = sulfur_ui_tabs_control(demo->tabs, sulfur_pane_id(demo->pages[i]));
+        keep(demo, sulfur_ui_control_set_alignment(tab, SULFUR_UI_ALIGN_CENTER, SULFUR_UI_ALIGN_CENTER));
     }
     basic_controls(demo);
     edit_controls(demo);
     collection_controls(demo);
     progress_controls(demo);
     modal_controls(demo);
+    file_controls(demo);
     keep(demo, sulfur_ui_tabs_select(demo->tabs, sulfur_pane_id(demo->pages[SULFUR_UI_START_PAGE])));
 }
 
 static sulfur_status frame(gallery *demo, sulfur_graphics_target *target, sulfur_window_info info,
     bool *presented)
 {
+    bool compact = info.logical_width < 930;
+    if (demo->compact_tabs != compact) {
+        demo->compact_tabs = compact;
+        for (size_t i = 0; i < page_count; ++i) {
+            sulfur_ui_control *tab = sulfur_ui_tabs_control(demo->tabs, sulfur_pane_id(demo->pages[i]));
+            keep(demo, sulfur_ui_control_set_svg_icon(tab, compact ? NULL : demo->icon, 16, 16));
+            if (i == 1) {
+                keep(demo, sulfur_ui_control_set_text(tab, compact ? "Inputs" : "Inputs and Menus"));
+            }
+        }
+    }
     *presented = false;
     sulfur_status status = demo->window == NULL ? sulfur_graphics_begin(target, width, height, 1)
         : sulfur_window_frame_begin(demo->window, &target);
@@ -1235,6 +1308,13 @@ static void headless(gallery *demo, sulfur_graphics_target *target, sulfur_windo
     for (size_t i = 0; i < page_count && demo->status == SULFUR_STATUS_SUCCESS; ++i) {
         keep(demo, sulfur_ui_tabs_select(demo->tabs, sulfur_pane_id(demo->pages[i])));
         if (i == 2) keep(demo, sulfur_ui_collection_scroll_to(demo->list, 99000));
+        if (i == 5) {
+            keep(demo, sulfur_ui_modal_close(demo->floating_card, SULFUR_UI_MODAL_CLOSED_PROGRAMMATIC));
+            for (size_t n = 0; n < 4; ++n) {
+                keep(demo, sulfur_ui_modal_close(demo->notifications[n], SULFUR_UI_MODAL_CLOSED_PROGRAMMATIC));
+            }
+            keep(demo, sulfur_ui_modal_open(demo->selectors[0]));
+        }
         if (i == 4) {
             keep(demo, sulfur_ui_modal_open(demo->dialog));
             keep(demo, sulfur_ui_modal_open(demo->nested));
@@ -1301,6 +1381,7 @@ int main(int argc, char **argv)
     if (demo.status == SULFUR_STATUS_SUCCESS) setup(&demo, graphics);
     sulfur_event_subscription subscription;
     keep(&demo, sulfur_event_on(events, &sulfur_ui_event_type, 0, gallery_input, &demo, &subscription));
+    keep(&demo, sulfur_event_on(events, &sulfur_ui_modal_event_type, 0, selector_closed, &demo, &subscription));
     keep(&demo, sulfur_event_on(events, &sulfur_ui_collection_event_type, 0, load_children, &demo, &subscription));
     keep(&demo, sulfur_event_on(events, &sulfur_window_event_type, 0, configured, &demo, &subscription));
     keep(&demo, sulfur_event_on(events, &sulfur_ui_dropdown_event_type, 0, input_changed, &demo, &subscription));
@@ -1352,6 +1433,6 @@ int main(int argc, char **argv)
         fprintf(stderr, "Showcase failed: %s\n", sulfur_status_string(demo.status));
         return 1;
     }
-    printf("Sulfur UI showcase rendered %u %s frames\n", offscreen ? 6U : frames, offscreen ? "offscreen" : "window");
+    printf("Sulfur UI showcase rendered %u %s frames\n", offscreen ? page_count + 1U : frames, offscreen ? "offscreen" : "window");
     return 0;
 }
