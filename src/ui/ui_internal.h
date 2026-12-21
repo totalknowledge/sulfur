@@ -267,6 +267,7 @@ struct sulfur_ui_button {
 
 typedef struct sulfur_ui_text_stop {
     size_t offset;
+    size_t display_offset;
     double x;
     uint32_t codepoint;
 } sulfur_ui_text_stop;
@@ -285,8 +286,19 @@ typedef struct sulfur_ui_text_history {
     size_t count;
 } sulfur_ui_text_history;
 
+typedef struct sulfur_ui_numeric {
+    sulfur_ui_numeric_config config;
+    int64_t scale, minimum, maximum, step, value;
+    int pressed;
+    bool armed;
+    sulfur_event_timer repeat;
+} sulfur_ui_numeric;
+
 struct sulfur_ui_text_field {
     char *text;
+    char *digit_format, *display;
+    size_t digit_count, display_capacity;
+    bool sensitive;
     char *preedit;
     char *placeholder;
     size_t caret;
@@ -298,6 +310,7 @@ struct sulfur_ui_text_field {
     sulfur_ui_control *control;
     sulfur_status (*change)(sulfur_ui_control *control, const char *text);
     sulfur_ui_text_field_config config;
+    sulfur_ui_numeric numeric;
     sulfur_pane *viewport;
     sulfur_ui_scrollbar *horizontal_bar, *vertical_bar;
     sulfur_ui_text_stop *stops;

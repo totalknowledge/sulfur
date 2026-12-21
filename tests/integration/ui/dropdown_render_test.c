@@ -188,6 +188,68 @@ static void pixels_and_hit_testing(void **state)
     assert_true(scroll.x > 0 && scroll.y > 0);
     render(ui, target, pixels);
     assert_memory_equal(top_pixel, pixel(pixels, 12, 105), sizeof top_pixel);
+    assert_int_equal(sulfur_ui_text_field_configure(field, &(sulfur_ui_text_field_config){
+        .numeric = &(sulfur_ui_numeric_config){.minimum = -10, .maximum = 10, .value = 1.25,
+            .step = 0.25, .decimal_places = 2},
+    }), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_control_set_bounds(edit, (sulfur_ui_rect){8, 26, 150, 34}), SULFUR_STATUS_SUCCESS);
+    for (int pass = 0; pass < 2; ++pass) {
+        assert_int_equal(sulfur_ui_set_theme(ui, pass == 0 ? SULFUR_UI_THEME_DARK : SULFUR_UI_THEME_LIGHT),
+            SULFUR_STATUS_SUCCESS);
+        render(ui, target, pixels);
+        for (int y = 35; y <= 52; y += 17) {
+            int arrow = pixel(pixels, 143, y)[0];
+            int surface = pixel(pixels, 133, y)[0];
+            assert_true(pass == 0 ? arrow > surface + 80 : surface > arrow + 80);
+        }
+    }
+    bool step_handled = false;
+    assert_int_equal(sulfur_ui_handle_input(ui, &(sulfur_input_event){
+        .kind = SULFUR_INPUT_POINTER_MOVED, .x = 143, .y = 35,
+    }, &step_handled), SULFUR_STATUS_SUCCESS);
+    assert_true(step_handled);
+    render(ui, target, pixels);
+    assert_int_equal(sulfur_ui_handle_input(ui, &(sulfur_input_event){
+        .kind = SULFUR_INPUT_BUTTON_PRESSED, .control_index = BTN_LEFT,
+    }, &step_handled), SULFUR_STATUS_SUCCESS);
+    assert_true(step_handled);
+    render(ui, target, pixels);
+    assert_string_equal(sulfur_ui_text_field_text(field), "1.50");
+    assert_int_equal(sulfur_ui_handle_input(ui, &(sulfur_input_event){
+        .kind = SULFUR_INPUT_BUTTON_RELEASED, .control_index = BTN_LEFT,
+    }, &step_handled), SULFUR_STATUS_SUCCESS);
+    send_key(ui, KEY_UP);
+    assert_string_equal(sulfur_ui_text_field_text(field), "1.75");
+    assert_int_equal(sulfur_ui_control_set_skin_svg(edit, &(sulfur_ui_artwork){
+        .layer = SULFUR_UI_ARTWORK_INCREMENT, .sizing = SULFUR_UI_SKIN_STRETCH}, icon), SULFUR_STATUS_SUCCESS);
+    render(ui, target, pixels);
+    const uint8_t *increment = pixel(pixels, 143, 35);
+    assert_true(increment[0] < 30 && increment[1] > 230 && increment[2] < 30);
+    const struct {
+        sulfur_ui_text_field_config config;
+        const char *first, *second, *visible;
+    } samples[] = {
+        {{.password = true}, "Wié", "a👩‍💻x", "•••"},
+        {{.digit_format = "***-**-####"}, "000001234", "999991234", "***-**-1234"},
+        {{.digit_format = "(###) ###-####"}, "2025550147", "(202) 555-0147", "(202) 555-0147"},
+    };
+    uint8_t expected[width * height * 4U];
+    assert_int_equal(sulfur_ui_text_field_configure(field, &(sulfur_ui_text_field_config){0}),
+        SULFUR_STATUS_SUCCESS);
+    for (size_t i = 0; i < sizeof samples / sizeof samples[0]; ++i) {
+        assert_int_equal(sulfur_ui_text_field_set_text(field, ""), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_ui_text_field_configure(field, &samples[i].config), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_ui_text_field_set_text(field, samples[i].first), SULFUR_STATUS_SUCCESS);
+        render(ui, target, expected);
+        assert_int_equal(sulfur_ui_text_field_set_text(field, samples[i].second), SULFUR_STATUS_SUCCESS);
+        render(ui, target, pixels);
+        assert_int_equal(memcmp(expected, pixels, sizeof expected), 0);
+        assert_int_equal(sulfur_ui_text_field_configure(field, &(sulfur_ui_text_field_config){0}),
+            SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_ui_text_field_set_text(field, samples[i].visible), SULFUR_STATUS_SUCCESS);
+        render(ui, target, pixels);
+        assert_int_equal(memcmp(expected, pixels, sizeof expected), 0);
+    }
     sulfur_ui_text_field_destroy(field);
     sulfur_ui_context_destroy(ui);
     sulfur_pane_destroy(root);

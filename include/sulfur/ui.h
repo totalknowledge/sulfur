@@ -34,6 +34,7 @@ typedef enum sulfur_ui_event_kind {
     SULFUR_UI_SELECTED_CHANGED,
     SULFUR_UI_TEXT_CHANGED,
     SULFUR_UI_TEXT_SELECTION_CHANGED,
+    SULFUR_UI_NUMERIC_VALUE_CHANGED,
 } sulfur_ui_event_kind;
 
 typedef struct sulfur_ui_event {

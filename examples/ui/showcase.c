@@ -428,10 +428,17 @@ static sulfur_ui_dropdown *dropdown(gallery *demo, sulfur_pane *pane, sulfur_ui_
     return control;
 }
 
+static sulfur_ui_control *input_caption(gallery *demo, sulfur_pane *pane, const char *text)
+{
+    sulfur_ui_control *label = caption_sized(demo, pane, text, 13, fill);
+    keep(demo, sulfur_ui_control_set_size_limits(label, 0, 0, 0, 20));
+    return label;
+}
+
 static sulfur_ui_text_field *input(gallery *demo, sulfur_pane *pane, const char *heading,
     sulfur_ui_text_field_config config, const char *text)
 {
-    caption(demo, pane, heading, 13);
+    input_caption(demo, pane, heading);
     sulfur_ui_text_field *field = NULL;
     keep(demo, sulfur_ui_text_field_create(demo->ui, &field));
     keep(demo, sulfur_ui_text_field_configure(field, &config));
@@ -468,7 +475,11 @@ static void edit_controls(gallery *demo)
 {
     sulfur_pane *page = demo->pages[1];
     const sulfur_layout_size content = {0};
-    caption_sized(demo, page, "Inputs and Menus", 21, fill);
+    keep(demo, sulfur_pane_set_layout(page, &(sulfur_pane_layout){
+        .mode = SULFUR_PANE_LAYOUT_COLUMN, .gap = 8, .padding = {8, 8, 8, 8}, .overflow = SULFUR_LAYOUT_SCROLL,
+    }));
+    sulfur_ui_control *title = caption_sized(demo, page, "Inputs and Menus", 21, fill);
+    keep(demo, sulfur_ui_control_set_size_limits(title, 0, 0, 0, 26));
     sulfur_pane *top = make_pane(demo, SULFUR_PANE_LAYOUT_ROW);
     keep(demo, sulfur_pane_set_layout(top, &(sulfur_pane_layout){
         .mode = SULFUR_PANE_LAYOUT_ROW, .gap = 24, .overflow = SULFUR_LAYOUT_CLIP,
@@ -485,14 +496,14 @@ static void edit_controls(gallery *demo)
         {.id = 3, .flags = SULFUR_UI_DROPDOWN_ITEM_SEPARATOR},
         {.id = 4, .label = "Save", .shortcut = "Ctrl+S", .flags = SULFUR_UI_DROPDOWN_ITEM_DISABLED},
     };
-    caption(demo, menus, "Icons, shortcuts, separator, disabled", 13);
+    input_caption(demo, menus, "Icons, shortcuts, separator, disabled");
     dropdown(demo, menus, SULFUR_UI_DROPDOWN_MENU, "File", actions, 4);
     const sulfur_ui_dropdown_item checks[] = {
         {.id = 1, .label = "Show grid", .flags = SULFUR_UI_DROPDOWN_ITEM_CHECKED | SULFUR_UI_DROPDOWN_ITEM_KEEP_OPEN},
         {.id = 2, .label = "Show rulers", .flags = SULFUR_UI_DROPDOWN_ITEM_KEEP_OPEN},
         {.id = 3, .label = "Snap to guides", .flags = SULFUR_UI_DROPDOWN_ITEM_CHECKED | SULFUR_UI_DROPDOWN_ITEM_KEEP_OPEN},
     };
-    caption(demo, menus, "Checkable items · stays open", 13);
+    input_caption(demo, menus, "Checkable items · stays open");
     dropdown(demo, menus, SULFUR_UI_DROPDOWN_MENU, "View", checks, 3);
     const sulfur_ui_dropdown_item nested[] = {
         {.id = 1, .label = "Export", .icon = demo->icon},
@@ -501,7 +512,7 @@ static void edit_controls(gallery *demo)
         {.id = 5, .parent_id = 4, .label = "WebP"}, {.id = 6, .parent_id = 4, .label = "PDF"},
         {.id = 7, .label = "Print…", .shortcut = "Ctrl+P"},
     };
-    caption(demo, menus, "Nested submenus", 13);
+    input_caption(demo, menus, "Nested submenus");
     dropdown(demo, menus, SULFUR_UI_DROPDOWN_MENU, "Share", nested, 7);
 
     sulfur_pane *selects = section(demo, top, SULFUR_PANE_LAYOUT_COLUMN, "Selects", fill, content);
@@ -512,10 +523,10 @@ static void edit_controls(gallery *demo)
         {.id = 1, .label = "Basel", .icon = demo->icon}, {.id = 2, .label = "Bern"}, {.id = 3, .label = "Geneva"},
         {.id = 4, .label = "Lausanne"}, {.id = 5, .label = "Luzern"}, {.id = 6, .label = "Zürich"},
     };
-    caption(demo, selects, "Default look", 13);
+    input_caption(demo, selects, "Default look");
     sulfur_ui_dropdown *plain = dropdown(demo, selects, SULFUR_UI_DROPDOWN_SELECT, "Select · default look", cities, 6);
     keep(demo, sulfur_ui_dropdown_set_popup_height(plain, 150));
-    caption(demo, selects, "SVG override", 13);
+    input_caption(demo, selects, "SVG override");
     sulfur_ui_dropdown *skinned = dropdown(demo, selects, SULFUR_UI_DROPDOWN_SELECT, "Select · SVG override", cities, 6);
     keep(demo, sulfur_ui_dropdown_set_popup_height(skinned, 150));
     keep(demo, sulfur_ui_dropdown_select(skinned, 6, false));
@@ -534,7 +545,7 @@ static void edit_controls(gallery *demo)
     for (size_t i = 0; i < sizeof palette / sizeof palette[0]; ++i) {
         colors[i] = (sulfur_ui_dropdown_item){.id = i + 1U, .value = i, .label = palette[i].name};
     }
-    caption(demo, selects, "Typeahead · 20 colors for notes line 2", 13);
+    input_caption(demo, selects, "Typeahead · 20 colors for notes line 2");
     demo->colors = dropdown(demo, selects, SULFUR_UI_DROPDOWN_TYPEAHEAD, "Type a color · try “bl”",
         colors, sizeof colors / sizeof colors[0]);
     keep(demo, sulfur_ui_dropdown_set_popup_height(demo->colors, 160));
@@ -553,19 +564,65 @@ static void edit_controls(gallery *demo)
         (sulfur_ui_text_field_config){.placeholder = "Unavailable"}, NULL);
     keep(demo, sulfur_ui_control_set_enabled(sulfur_ui_text_field_control(off), false));
 
+    sulfur_ui_control *extended = caption_sized(demo, page, "Extended text input", 15, fill);
+    keep(demo, sulfur_ui_control_set_size_limits(extended, 0, 0, 0, 22));
+    sulfur_pane *numbers = make_pane(demo, SULFUR_PANE_LAYOUT_ROW);
+    put_pane(demo, page, numbers, fill, content);
+    keep(demo, sulfur_pane_set_layout(numbers, &(sulfur_pane_layout){
+        .mode = SULFUR_PANE_LAYOUT_ROW, .gap = 24, .vertical = SULFUR_LAYOUT_MIDDLE,
+    }));
+    const sulfur_ui_numeric_config settings[] = {
+        {.minimum = 0, .maximum = 100, .step = 1, .value = 5},
+        {.minimum = -10, .maximum = 10, .step = 0.25, .value = 1.25, .decimal_places = 2},
+    };
+    const char *labels[] = {"Integer stepper · 0 to 100", "Decimal stepper · -10 to 10 by 0.25"};
+    for (size_t i = 0; i < 2; ++i) {
+        sulfur_pane *column = section(demo, numbers, SULFUR_PANE_LAYOUT_COLUMN, NULL, fill, content);
+        sulfur_ui_text_field *field = input(demo, column, labels[i],
+            (sulfur_ui_text_field_config){.numeric = &settings[i]}, NULL);
+        keep(demo, sulfur_ui_control_set_accessibility(sulfur_ui_text_field_control(field),
+            i == 0 ? "Quantity" : "Offset", "Use Up and Down to step. Press Escape to undo an edit."));
+    }
+    sulfur_pane *tips = section(demo, numbers, SULFUR_PANE_LAYOUT_COLUMN, NULL, fill, content);
+    input_caption(demo, tips, "Use Up / Down or hold an arrow.");
+    input_caption(demo, tips, "Enter to apply. Esc to reset.");
+
+    sulfur_pane *formats = make_pane(demo, SULFUR_PANE_LAYOUT_ROW);
+    keep(demo, sulfur_pane_set_layout(formats, &(sulfur_pane_layout){
+        .mode = SULFUR_PANE_LAYOUT_ROW, .gap = 24, .overflow = SULFUR_LAYOUT_CLIP,
+    }));
+    put_pane(demo, page, formats, fill, content);
+    const struct {
+        const char *label, *pattern, *example;
+    } examples[] = {
+        {"Password", NULL, "Example!"},
+        {"Phone number", "(###) ###-####", "2025550147"},
+        {"SSN · first five digits masked", "***-**-####", "000001234"},
+    };
+    for (size_t i = 0; i < sizeof examples / sizeof examples[0]; ++i) {
+        sulfur_pane *column = section(demo, formats, SULFUR_PANE_LAYOUT_COLUMN, NULL, fill, content);
+        sulfur_ui_text_field *field = input(demo, column, examples[i].label, (sulfur_ui_text_field_config){
+            .password = examples[i].pattern == NULL, .digit_format = examples[i].pattern,
+        }, examples[i].example);
+        keep(demo, sulfur_ui_control_set_accessibility(sulfur_ui_text_field_control(field), examples[i].label, NULL));
+    }
+
     sulfur_pane *split = make_pane(demo, SULFUR_PANE_LAYOUT_COLUMN);
     keep(demo, sulfur_pane_set_layout(split, &(sulfur_pane_layout){
-        .mode = SULFUR_PANE_LAYOUT_COLUMN, .overflow = SULFUR_LAYOUT_CLIP,
+        .mode = SULFUR_PANE_LAYOUT_COLUMN, .min_height = 124, .overflow = SULFUR_LAYOUT_CLIP,
     }));
     put_pane(demo, page, split, fill, fill);
     sulfur_pane *notes = make_pane(demo, SULFUR_PANE_LAYOUT_COLUMN);
     sulfur_pane *below = make_pane(demo, SULFUR_PANE_LAYOUT_COLUMN);
+    keep(demo, sulfur_pane_set_layout(below, &(sulfur_pane_layout){
+        .mode = SULFUR_PANE_LAYOUT_COLUMN, .padding = {0, 4, 0, 0}, .overflow = SULFUR_LAYOUT_CLIP,
+    }));
     keep(demo, sulfur_pane_set_layout(notes, &(sulfur_pane_layout){
         .mode = SULFUR_PANE_LAYOUT_COLUMN, .gap = 2, .overflow = SULFUR_LAYOUT_CLIP,
     }));
     put_pane(demo, split, notes, fill, (sulfur_layout_size){SULFUR_LAYOUT_SIZE_FIXED, 95});
     put_pane(demo, split, below, fill, fill);
-    caption(demo, notes, "Multiline notes · 10 lines, 3 shown · drag the bar below to resize", 13);
+    input_caption(demo, notes, "Multiline notes · 10 lines, 3 shown · drag the bar below to resize");
     keep(demo, sulfur_ui_text_field_create(demo->ui, &demo->notes));
     keep(demo, sulfur_ui_text_field_configure(demo->notes, &(sulfur_ui_text_field_config){
         .multiline = true, .min_lines = 3, .wrap = SULFUR_UI_TEXT_WRAP_NONE,
@@ -579,7 +636,7 @@ static void edit_controls(gallery *demo)
     keep(demo, sulfur_ui_splitter_create(demo->ui, notes, below, &(sulfur_ui_splitter_config){
         .thickness = 6, .hit_size = 10, .keyboard_step = 18, .resettable = true}, &resize));
     keep(demo, sulfur_ui_control_set_accessibility(sulfur_ui_splitter_control(resize), "Resize notes", NULL));
-    demo->input_readout = caption(demo, below, "Choose a menu action, a city or a color", 13);
+    demo->input_readout = input_caption(demo, below, "Choose a menu action, a city or a color");
     color_second_line(demo, 12);
 }
 
