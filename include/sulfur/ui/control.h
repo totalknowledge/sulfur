@@ -85,6 +85,7 @@ typedef enum sulfur_ui_role {
     SULFUR_UI_ROLE_COLUMN_HEADER,
     SULFUR_UI_ROLE_CELL,
     SULFUR_UI_ROLE_DISCLOSURE,
+    SULFUR_UI_ROLE_SPIN_BUTTON,
 } sulfur_ui_role;
 
 typedef struct sulfur_ui_accessibility {
@@ -164,6 +165,13 @@ typedef enum sulfur_ui_text_wrap {
 
 typedef sulfur_status (*sulfur_ui_text_validate_fn)(const char *text, void *user);
 
+/* All values must fit the given precision (0–9 decimal places), with a positive
+   step and at most 15 significant decimal digits after scaling to integers. */
+typedef struct sulfur_ui_numeric_config {
+    double minimum, maximum, step, value;
+    unsigned decimal_places;
+} sulfur_ui_numeric_config;
+
 typedef struct sulfur_ui_text_field_config {
     bool multiline;
     bool read_only;
@@ -176,6 +184,13 @@ typedef struct sulfur_ui_text_field_config {
     const char *placeholder;
     sulfur_ui_text_validate_fn validate;
     void *validate_user;
+    /* Copied when configured. Numeric mode supplies its own single-line validation. */
+    const sulfur_ui_numeric_config *numeric;
+    /* Single-line display modes. Passwords hide each grapheme. A digit format
+       uses # for a visible digit, * for a masked digit and punctuation for
+       separators. The field copies the pattern. Choose one mode per field. */
+    bool password;
+    const char *digit_format;
 } sulfur_ui_text_field_config;
 
 /* A colored range of a text field's text: length bytes starting at byte offset. */
@@ -190,7 +205,15 @@ void sulfur_ui_text_field_destroy(sulfur_ui_text_field *field);
 sulfur_ui_control *sulfur_ui_text_field_control(sulfur_ui_text_field *field);
 sulfur_status sulfur_ui_text_field_configure(sulfur_ui_text_field *field, const sulfur_ui_text_field_config *config);
 sulfur_status sulfur_ui_text_field_set_text(sulfur_ui_text_field *field, const char *text);
+/* Returns the raw value, including hidden characters. Selection offsets refer
+   to this text. A formatted digit field stores only digits. */
 const char *sulfur_ui_text_field_text(const sulfur_ui_text_field *field);
+/* Borrowed display text, including any formatting and masking, without the placeholder. */
+const char *sulfur_ui_text_field_display_text(const sulfur_ui_text_field *field);
+/* Numeric fields commit on Enter, step or focus loss. Escape restores the
+   committed value. Programmatic edits must be within the configured range. */
+sulfur_status sulfur_ui_text_field_get_value(const sulfur_ui_text_field *field, double *value);
+sulfur_status sulfur_ui_text_field_set_value(sulfur_ui_text_field *field, double value);
 sulfur_status sulfur_ui_text_field_set_selection(sulfur_ui_text_field *field, size_t anchor, size_t caret);
 sulfur_status sulfur_ui_text_field_get_selection(const sulfur_ui_text_field *field, size_t *anchor, size_t *caret);
 const sulfur_pane *sulfur_ui_text_field_viewport(const sulfur_ui_text_field *field);

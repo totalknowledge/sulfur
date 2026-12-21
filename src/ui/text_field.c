@@ -3,7 +3,9 @@
 #include "ui/ui_internal.h"
 #include "text/font_internal.h"
 
+#include <float.h>
 #include <limits.h>
+#include <stdio.h>
 
 #include "input/input_codes.h"
 #include <math.h>
@@ -316,14 +318,29 @@ static sulfur_event_flow clipboard_event(const void *payload, void *user)
     return SULFUR_EVENT_CONTINUE;
 }
 
+static sulfur_input_text_purpose field_purpose(const sulfur_ui_text_field *field)
+{
+    if (field->config.password) {
+        return SULFUR_INPUT_TEXT_PURPOSE_PASSWORD;
+    }
+    if (field->digit_format != NULL) {
+        return field->sensitive ? SULFUR_INPUT_TEXT_PURPOSE_PIN : SULFUR_INPUT_TEXT_PURPOSE_NUMBER;
+    }
+    if (field->config.numeric != NULL) {
+        return field->numeric.config.decimal_places == 0 ? SULFUR_INPUT_TEXT_PURPOSE_NUMBER
+            : SULFUR_INPUT_TEXT_PURPOSE_DECIMAL;
+    }
+    return field->config.multiline ? SULFUR_INPUT_TEXT_PURPOSE_MULTILINE
+        : field->viewport != NULL ? SULFUR_INPUT_TEXT_PURPOSE_GENERAL : SULFUR_INPUT_TEXT_PURPOSE_SEARCH;
+}
+
 void sulfur_ui_text_field_focus(sulfur_ui_text_field *field, bool focused)
 {
     sulfur_ui_context *context = field->control->context;
     sulfur_input_context *input = context->config.input;
     if (focused && input != NULL && !field->config.read_only && field->session == 0U &&
         context->config.window_id != 0U) {
-        sulfur_input_text_config config = {.purpose = field->config.multiline ? SULFUR_INPUT_TEXT_PURPOSE_MULTILINE
-            : field->viewport != NULL ? SULFUR_INPUT_TEXT_PURPOSE_GENERAL : SULFUR_INPUT_TEXT_PURPOSE_SEARCH};
+        sulfur_input_text_config config = {.purpose = field_purpose(field)};
         sulfur_status status = sulfur_input_text_session_start(input, context->config.window_id,
             &config, &field->session);
         if (status == SULFUR_STATUS_SUCCESS) {
@@ -365,12 +382,37 @@ void sulfur_ui_text_field_release(sulfur_ui_text_field *field)
     free(field->undo);
     free(field->ranges);
     free(field->placeholder);
+    free(field->digit_format);
+    free(field->display);
     free(field->stops);
     free(field->lines);
     free(field->text);
 }
 
-sulfur_status sulfur_ui_text_field_set(sulfur_ui_text_field *field, const char *text, bool select_all)
+static bool digit_slot(char ch)
+{
+    return ch == '#' || ch == '*';
+}
+
+static bool strip_separators(const char *pattern, char *text, size_t *length)
+{
+    size_t written = 0;
+    for (size_t i = 0; i < *length; ++i) {
+        if (text[i] >= '0' && text[i] <= '9') {
+            text[written++] = text[i];
+        } else if (digit_slot(text[i]) || strchr(pattern, text[i]) == NULL) {
+            return false;
+        }
+    }
+    if (*length != 0 && written == 0) {
+        return false;
+    }
+    text[written] = '\0';
+    *length = written;
+    return true;
+}
+
+static sulfur_status assign_text(sulfur_ui_text_field *field, const char *text, bool select_all, bool *modified)
 {
     size_t length = strlen(text);
     char *copy = malloc(length + 1U);
@@ -386,7 +428,12 @@ sulfur_status sulfur_ui_text_field_set(sulfur_ui_text_field *field, const char *
         free(copy);
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    if (!respects_limit(copy, field->config.max_characters)) {
+    if (field->digit_format != NULL && !strip_separators(field->digit_format, copy, &copied)) {
+        free(copy);
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if ((field->digit_format != NULL && copied > field->digit_count) ||
+        !respects_limit(copy, field->config.max_characters)) {
         free(copy);
         return SULFUR_STATUS_INVALID_RANGE;
     }
@@ -396,6 +443,9 @@ sulfur_status sulfur_ui_text_field_set(sulfur_ui_text_field *field, const char *
             free(copy);
             return status;
         }
+    }
+    if (modified != NULL) {
+        *modified = strcmp(copy, field->text) != 0;
     }
     clear_history(field->undo);
     clear_history(field->redo);
@@ -414,6 +464,11 @@ sulfur_status sulfur_ui_text_field_set(sulfur_ui_text_field *field, const char *
         sulfur_ui_control_invalidate(field->control);
     }
     return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_ui_text_field_set(sulfur_ui_text_field *field, const char *text, bool select_all)
+{
+    return assign_text(field, text, select_all, NULL);
 }
 
 static sulfur_status field_clipboard(sulfur_ui_text_field *field, uint32_t code, size_t begin, size_t end)
@@ -440,7 +495,7 @@ static sulfur_status field_clipboard(sulfur_ui_text_field *field, uint32_t code,
         return status == SULFUR_STATUS_INVALID_ARGUMENT || status == SULFUR_STATUS_RESOURCE_BUSY
             ? SULFUR_STATUS_SUCCESS : status;
     }
-    if (begin == end) {
+    if (begin == end || field->sensitive) {
         return SULFUR_STATUS_SUCCESS;
     }
     const sulfur_input_clipboard_data format = {.mime_type = utf8_mime,
@@ -596,6 +651,21 @@ static sulfur_status layout_text(sulfur_ui_text_field *field, double width,
     }
 
     if (field->dirty_at != SIZE_MAX || field->stop_count == 0) {
+        const char *pattern = field->digit_format;
+        size_t display_at = 0;
+        if (field->config.password || pattern != NULL) {
+            size_t length = strlen(field->text);
+            if (length > (SIZE_MAX - 1) / 3) {
+                return SULFUR_STATUS_INVALID_RANGE;
+            }
+            size_t capacity = pattern != NULL ? strlen(pattern) + 1 : length * 3 + 1;
+            void *display = field->display;
+            status = reserve(&display, &field->display_capacity, capacity, 1);
+            if (status != SULFUR_STATUS_SUCCESS) {
+                return status;
+            }
+            field->display = display;
+        }
         size_t offset = start == 0 ? 0 : field->stops[start].offset;
         double x = start == 0 ? 0.0 : field->stops[start].x;
         size_t i = start;
@@ -608,16 +678,42 @@ static sulfur_status layout_text(sulfur_ui_text_field *field, double width,
             field->stops = stops;
             size_t after_code = offset;
             uint32_t cp = field->text[offset] == '\0' ? 0 : codepoint(field->text, &after_code);
-            field->stops[i++] = (sulfur_ui_text_stop){offset, x, cp};
+            size_t shown = field->display == NULL ? offset : display_at;
             if (cp == 0) {
+                if (field->display != NULL) {
+                    field->display[shown] = '\0';
+                }
+                field->stops[i++] = (sulfur_ui_text_stop){offset, shown, x, 0};
                 break;
             }
             size_t after = next_boundary(field->text, offset);
+            const char *span = field->text + offset;
+            size_t bytes = after - offset;
+            if (field->config.password) {
+                cp = 0x2022;
+                span = "•";
+                bytes = sizeof "•" - 1;
+                memcpy(field->display + display_at, span, bytes);
+                display_at += bytes;
+            } else if (pattern != NULL) {
+                while (*pattern != '\0' && !digit_slot(*pattern)) {
+                    field->display[display_at++] = *pattern++;
+                }
+                if (*pattern == '\0') {
+                    return SULFUR_STATUS_INVALID_RANGE;
+                }
+                char digit = *pattern++ == '*' ? '*' : field->text[offset];
+                field->display[display_at++] = digit;
+                cp = (uint32_t)digit;
+                span = field->display + shown;
+                bytes = display_at - shown;
+            }
+            field->stops[i++] = (sulfur_ui_text_stop){offset, shown, x, cp};
             double advance = 0;
             if (cp == '\t') {
                 status = measure_span(field, "    ", 4U, false, &advance);
             } else if (cp != '\n' || !multiline) {
-                status = measure_span(field, field->text + offset, after - offset, !multiline, &advance);
+                status = measure_span(field, span, bytes, !multiline, &advance);
             }
             if (status != SULFUR_STATUS_SUCCESS) {
                 return status;
@@ -683,10 +779,21 @@ static sulfur_ui_insets field_padding(const sulfur_ui_control *control, const su
         p.right + style->padding_x, p.bottom + style->padding_y};
 }
 
-static sulfur_ui_rect field_content(sulfur_ui_control *control, const sulfur_ui_style_values *style)
+static sulfur_ui_rect stepper_bounds(const sulfur_ui_control *control)
 {
+    sulfur_ui_rect b = control->bounds;
+    double width = fmin(30, b.width / 3);
+    return (sulfur_ui_rect){b.x + b.width - width, b.y, width, b.height};
+}
+
+static sulfur_ui_rect field_content(sulfur_ui_text_field *field, const sulfur_ui_style_values *style)
+{
+    sulfur_ui_control *control = field->control;
     sulfur_ui_rect bounds = control->bounds;
     sulfur_ui_insets p = field_padding(control, style);
+    if (field->config.numeric != NULL) {
+        p.right += stepper_bounds(control).width;
+    }
     return (sulfur_ui_rect){bounds.x + p.left, bounds.y + p.top,
         fmax(0, bounds.width - p.left - p.right), fmax(0, bounds.height - p.top - p.bottom)};
 }
@@ -798,7 +905,7 @@ static void update_session(sulfur_ui_text_field *field)
     sulfur_ui_rect bounds = control->bounds;
     if (field->viewport != NULL) {
         sulfur_ui_style_values style = field_style(control);
-        sulfur_ui_rect content = field_content(control, &style);
+        sulfur_ui_rect content = field_content(field, &style);
         sulfur_status status = arrange_viewport(field, content, &style);
         if (status != SULFUR_STATUS_SUCCESS) {
             control->context->last_error = status;
@@ -811,13 +918,12 @@ static void update_session(sulfur_ui_text_field *field)
     }
     if (field->session != 0U) {
         sulfur_input_text_config config = {
-            .purpose = field->config.multiline ? SULFUR_INPUT_TEXT_PURPOSE_MULTILINE
-                : field->viewport != NULL ? SULFUR_INPUT_TEXT_PURPOSE_GENERAL : SULFUR_INPUT_TEXT_PURPOSE_SEARCH,
-            .surrounding_text = field->text,
-            .caret_offset = field->caret,
-            .selection_anchor_offset = field->anchor,
+            .purpose = field_purpose(field),
+            .surrounding_text = field->sensitive ? NULL : field->text,
+            .caret_offset = field->sensitive ? 0 : field->caret,
+            .selection_anchor_offset = field->sensitive ? 0 : field->anchor,
             .caret_rect = {bounds.x, bounds.y, bounds.width, bounds.height},
-            .allow_surrounding_text = true,
+            .allow_surrounding_text = !field->sensitive,
         };
         sulfur_status status = sulfur_input_text_session_update(control->context->config.input, field->session, &config);
         if (status != SULFUR_STATUS_SUCCESS) {
@@ -951,6 +1057,113 @@ static void shift_ranges(sulfur_ui_text_field *field, size_t begin, size_t end, 
     field->range_count = kept;
 }
 
+enum { numeric_capacity = 32 };
+static const int64_t numeric_limit = INT64_C(1000000000000000);
+
+static bool numeric_ticks(double value, int64_t scale, int64_t *ticks)
+{
+    double scaled = value * (double)scale;
+    if (!isfinite(scaled) || fabs(scaled) >= numeric_limit ||
+        fabs(scaled - round(scaled)) > DBL_EPSILON * fabs(scaled)) {
+        return false;
+    }
+    *ticks = (int64_t)round(scaled);
+    return true;
+}
+
+static void numeric_format(const sulfur_ui_numeric *number, int64_t ticks, char text[numeric_capacity])
+{
+    long long magnitude = llabs(ticks);
+    if (number->scale == 1) {
+        (void)snprintf(text, numeric_capacity, "%lld", (long long)ticks);
+    } else {
+        (void)snprintf(text, numeric_capacity, "%s%lld.%0*lld", ticks < 0 ? "-" : "",
+            magnitude / number->scale, (int)number->config.decimal_places, magnitude % number->scale);
+    }
+}
+
+static sulfur_status numeric_prepare(const sulfur_ui_text_field_config *config,
+    sulfur_ui_numeric *number, char **initial)
+{
+    const sulfur_ui_numeric_config *c = config->numeric;
+    if (config->multiline || config->validate != NULL || c->decimal_places > 9) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    number->scale = 1;
+    for (unsigned i = 0; i < c->decimal_places; ++i) {
+        number->scale *= 10;
+    }
+    if (!numeric_ticks(c->minimum, number->scale, &number->minimum) ||
+        !numeric_ticks(c->maximum, number->scale, &number->maximum) ||
+        !numeric_ticks(c->step, number->scale, &number->step) ||
+        !numeric_ticks(c->value, number->scale, &number->value) ||
+        number->minimum > number->maximum || number->step <= 0 ||
+        number->value < number->minimum || number->value > number->maximum) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    number->config = *c;
+    number->config.value = (double)number->value / number->scale;
+    char text[numeric_capacity];
+    if (config->max_characters != 0) {
+        numeric_format(number, number->minimum, text);
+        if (strlen(text) > config->max_characters) {
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+        numeric_format(number, number->maximum, text);
+        if (strlen(text) > config->max_characters) {
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+    }
+    numeric_format(number, number->value, text);
+    *initial = strdup(text);
+    return *initial == NULL ? SULFUR_STATUS_ALLOCATION_FAILED : SULFUR_STATUS_SUCCESS;
+}
+
+static bool numeric_parse(const sulfur_ui_numeric *number, const char *text, int64_t *result)
+{
+    bool negative = *text == '-';
+    if (negative || *text == '+') {
+        ++text;
+    }
+    bool decimal = false, digits = false;
+    int64_t value = 0;
+    unsigned remaining = number->config.decimal_places;
+    bool round_up = false, discarded = false;
+    for (; *text != '\0'; ++text) {
+        if (*text == '.' && number->scale > 1 && !decimal) {
+            decimal = true;
+            continue;
+        }
+        if (*text < '0' || *text > '9') {
+            return false;
+        }
+        digits = true;
+        if (decimal && remaining == 0) {
+            if (!discarded) {
+                round_up = *text >= '5';
+                discarded = true;
+            }
+            continue;
+        }
+        if (decimal) {
+            --remaining;
+        }
+        if (value < numeric_limit) {
+            value = value * 10 + (*text - '0');
+        }
+    }
+    if (result == NULL) {
+        return true;
+    }
+    while (remaining > 0 && value < numeric_limit) {
+        value *= 10;
+        --remaining;
+    }
+    value += round_up;
+    *result = negative ? -value : value;
+    return digits;
+}
+
 static sulfur_status replace_range(sulfur_ui_text_field *field, size_t begin, size_t end, const char *insert)
 {
     if (field->config.read_only || (begin == end && (insert == NULL || *insert == '\0'))) {
@@ -973,8 +1186,18 @@ static sulfur_status replace_range(sulfur_ui_text_field *field, size_t begin, si
     sulfur_status status = sulfur_input_edit_text_mode(text, capacity, &caret, 0U, insert,
         field->config.multiline, &changed);
     if (status == SULFUR_STATUS_SUCCESS) {
+        if (field->digit_format != NULL) {
+            size_t digits = caret - begin;
+            if (!strip_separators(field->digit_format, text + begin, &digits) ||
+                begin + digits + suffix > field->digit_count) {
+                free(text);
+                return SULFUR_STATUS_SUCCESS;
+            }
+            caret = begin + digits;
+        }
         memcpy(text + caret, field->text + end, suffix + 1U);
-        if (strcmp(text, field->text) == 0 || !respects_limit(text, field->config.max_characters)) {
+        if (strcmp(text, field->text) == 0 || !respects_limit(text, field->config.max_characters) ||
+            (field->config.numeric != NULL && !numeric_parse(&field->numeric, text, NULL))) {
             free(text);
             return SULFUR_STATUS_SUCCESS;
         }
@@ -982,22 +1205,63 @@ static sulfur_status replace_range(sulfur_ui_text_field *field, size_t begin, si
             status = field->config.validate(text, field->config.validate_user);
         }
     }
-    if (status == SULFUR_STATUS_SUCCESS) {
+    if (status == SULFUR_STATUS_SUCCESS && !field->sensitive) {
         status = prepare_history(field);
     }
     if (status != SULFUR_STATUS_SUCCESS) {
         free(text);
         return status;
     }
-    sulfur_ui_text_snapshot previous = snapshot(field);
-    push_history(field->undo, previous);
-    clear_history(field->redo);
+    if (field->sensitive) {
+        free(field->text);
+    } else {
+        push_history(field->undo, snapshot(field));
+        clear_history(field->redo);
+    }
     shift_ranges(field, begin, end, caret - begin);
     size_t floor = grapheme_floor(text, caret);
     if (floor < caret) {
         caret = next_boundary(text, floor);
     }
     return committed(field, (sulfur_ui_text_snapshot){text, caret, caret}, begin);
+}
+
+static sulfur_status numeric_changed(sulfur_ui_text_field *field, int64_t value)
+{
+    sulfur_ui_numeric *number = &field->numeric;
+    if (value == number->value) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    number->value = value;
+    number->config.value = (double)value / number->scale;
+    return sulfur_ui_queue(field->control->context, field->control, SULFUR_UI_NUMERIC_VALUE_CHANGED,
+        field->source, field->timestamp);
+}
+
+static int64_t numeric_draft(const sulfur_ui_text_field *field)
+{
+    const sulfur_ui_numeric *number = &field->numeric;
+    int64_t value;
+    if (!numeric_parse(number, field->text, &value)) {
+        return number->value;
+    }
+    return value < number->minimum ? number->minimum : value > number->maximum ? number->maximum : value;
+}
+
+static sulfur_status numeric_commit(sulfur_ui_text_field *field, int steps, bool cancel)
+{
+    const sulfur_ui_numeric *number = &field->numeric;
+    int64_t value = cancel ? number->value : numeric_draft(field) + steps * number->step;
+    value = value < number->minimum ? number->minimum : value > number->maximum ? number->maximum : value;
+    char text[numeric_capacity];
+    numeric_format(number, value, text);
+    if (strcmp(text, field->text) != 0) {
+        sulfur_status status = replace_range(field, 0, strlen(field->text), text);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+    }
+    return numeric_changed(field, value);
 }
 
 static sulfur_status restore_history(sulfur_ui_text_field *field, bool redo)
@@ -1043,7 +1307,7 @@ static sulfur_status move_caret(sulfur_ui_text_field *field, uint32_t key, bool 
 {
     const sulfur_ui_input_bindings *keys = &field->control->context->config.bindings;
     sulfur_ui_style_values style = field_style(field->control);
-    sulfur_ui_rect bounds = field_content(field->control, &style);
+    sulfur_ui_rect bounds = field_content(field, &style);
     sulfur_status status = arrange_viewport(field, bounds, &style);
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
@@ -1120,7 +1384,8 @@ sulfur_status sulfur_ui_text_field_input(sulfur_ui_text_field *field, const sulf
             return SULFUR_STATUS_SUCCESS;
         }
         if (event->kind == SULFUR_INPUT_TEXT_PREEDIT) {
-            char *text = event->text == NULL ? NULL : strdup(event->text);
+            const char *preedit = field->sensitive && event->text != NULL && *event->text != '\0' ? "*" : event->text;
+            char *text = preedit == NULL ? NULL : strdup(preedit);
             if (event->text != NULL && text == NULL) {
                 return SULFUR_STATUS_ALLOCATION_FAILED;
             }
@@ -1158,6 +1423,21 @@ sulfur_status sulfur_ui_text_field_input(sulfur_ui_text_field *field, const sulf
     const sulfur_ui_input_bindings *keys = &field->control->context->config.bindings;
     bool shift = (event->modifiers & SULFUR_INPUT_MOD_SHIFT) != 0U;
     bool command = (event->modifiers & SULFUR_INPUT_MOD_CONTROL) != 0U;
+    if (field->config.numeric != NULL && !field->config.read_only &&
+        (field->preedit == NULL || *field->preedit == '\0')) {
+        int steps = (code == keys->up) - (code == keys->down) +
+            10 * ((code == keys->page_up) - (code == keys->page_down));
+        if (steps != 0 || code == keys->escape) {
+            *handled = true;
+            return numeric_commit(field, steps, code == keys->escape);
+        }
+        if (code == keys->enter || code == KEY_KPENTER) {
+            sulfur_status status = numeric_commit(field, 0, false);
+            if (status != SULFUR_STATUS_SUCCESS) {
+                return status;
+            }
+        }
+    }
     if (command && code == KEY_A) {
         *handled = true;
         field->goal_x = NAN;
@@ -1289,7 +1569,9 @@ static sulfur_status draw_colored(const sulfur_ui_text_field *field, sulfur_grap
         }
         sulfur_graphics_color span = color;
         if (range_color(field, offset, &span)) span.alpha *= opacity;
-        status = draw_span(field, target, field->text + offset, field->stops[next].offset - offset,
+        size_t shown = field->stops[first].display_offset;
+        const char *display = field->display == NULL ? field->text : field->display;
+        status = draw_span(field, target, display + shown, field->stops[next].display_offset - shown,
             origin_x + field->stops[first].x, baseline, span, shadow);
         first = next;
     }
@@ -1481,10 +1763,87 @@ static void text_field_bounds_changed(sulfur_ui_control *control)
     update_session(field);
 }
 
+static void numeric_stop(sulfur_ui_text_field *field)
+{
+    sulfur_ui_numeric *number = &field->numeric;
+    if (number->repeat != 0) {
+        (void)sulfur_event_loop_cancel_timer(field->control->context->config.loop, number->repeat);
+        number->repeat = 0;
+    }
+    if (number->pressed != 0) {
+        number->pressed = 0;
+        number->armed = false;
+        sulfur_ui_control_redraw(field->control);
+    }
+}
+
+static void numeric_repeat(void *user)
+{
+    sulfur_ui_text_field *field = user;
+    sulfur_ui_context *context = field->control->context;
+    if (!field->numeric.armed || context->capture != field->control) {
+        return;
+    }
+    ++context->operation_depth;
+    set_edit_context(field, context->capture_source, sulfur_event_loop_now_ns(context->config.loop));
+    context->last_error = numeric_commit(field, field->numeric.pressed, false);
+    if (context->last_error != SULFUR_STATUS_SUCCESS) {
+        numeric_stop(field);
+    }
+    --context->operation_depth;
+    sulfur_ui_notify_dirty(context);
+}
+
+static int stepper_hit(const sulfur_ui_control *control, double x, double y)
+{
+    sulfur_ui_rect b = stepper_bounds(control);
+    if (x < b.x || x >= b.x + b.width || y < b.y || y >= b.y + b.height) {
+        return 0;
+    }
+    return y < b.y + b.height / 2 ? 1 : -1;
+}
+
+static sulfur_status numeric_press(sulfur_ui_text_field *field, const sulfur_ui_interaction *event, int step)
+{
+    sulfur_ui_numeric *number = &field->numeric;
+    if (event->kind == SULFUR_UI_INTERACTION_MOVE) {
+        number->armed = step == number->pressed;
+        sulfur_ui_control_redraw(field->control);
+        return SULFUR_STATUS_SUCCESS;
+    }
+    if (event->kind != SULFUR_UI_INTERACTION_BEGIN) {
+        numeric_stop(field);
+        return SULFUR_STATUS_SUCCESS;
+    }
+    number->pressed = step;
+    number->armed = true;
+    set_edit_context(field, event->source, event->timestamp);
+    sulfur_status status = numeric_commit(field, step, false);
+    sulfur_event_loop *loop = field->control->context->config.loop;
+    if (status == SULFUR_STATUS_SUCCESS && loop != NULL) {
+        status = sulfur_event_loop_every(loop, UINT64_C(80000000), numeric_repeat, field, &number->repeat);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_event_loop_reschedule_timer(loop, number->repeat, UINT64_C(400000000));
+        }
+    }
+    if (status != SULFUR_STATUS_SUCCESS) {
+        numeric_stop(field);
+    }
+    sulfur_ui_control_redraw(field->control);
+    return status;
+}
+
 static sulfur_status text_field_interact(sulfur_ui_control *control,
     const sulfur_ui_interaction *interaction, bool *handled)
 {
     sulfur_ui_text_field *field = get_field(control);
+    if (field->config.numeric != NULL && !field->config.read_only) {
+        int step = stepper_hit(control, interaction->x, interaction->y);
+        if (field->numeric.pressed != 0 || (interaction->kind == SULFUR_UI_INTERACTION_BEGIN && step != 0)) {
+            *handled = true;
+            return numeric_press(field, interaction, step);
+        }
+    }
     if (interaction->kind == SULFUR_UI_INTERACTION_CANCEL ||
         interaction->kind == SULFUR_UI_INTERACTION_CONTACT_CANCEL) {
         field->dragging = false;
@@ -1496,7 +1855,7 @@ static sulfur_status text_field_interact(sulfur_ui_control *control,
         return SULFUR_STATUS_SUCCESS;
     }
     sulfur_ui_style_values style = field_style(control);
-    sulfur_ui_rect bounds = field_content(control, &style);
+    sulfur_ui_rect bounds = field_content(field, &style);
     sulfur_status status = arrange_viewport(field, bounds, &style);
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
@@ -1521,7 +1880,7 @@ static sulfur_status text_field_route(sulfur_ui_control *control, const sulfur_i
     sulfur_ui_text_field *field = get_field(control);
     if (event->kind == SULFUR_INPUT_SCROLLED && isfinite(event->value)) {
         sulfur_ui_style_values style = field_style(control);
-        sulfur_status status = arrange_viewport(field, field_content(control, &style), &style);
+        sulfur_status status = arrange_viewport(field, field_content(field, &style), &style);
         if (status == SULFUR_STATUS_SUCCESS) {
             bool vertical = event->control_index == 0 && field->viewport->scroll.max_y > 0;
             double delta = event->value * field->line_height * 1.5;
@@ -1539,6 +1898,18 @@ static sulfur_status text_field_route(sulfur_ui_control *control, const sulfur_i
 static void text_field_on_focus(sulfur_ui_control *control, bool focused)
 {
     sulfur_ui_text_field *field = get_field(control);
+    if (!control->destroying && field->config.numeric != NULL && !field->config.read_only) {
+        sulfur_status status = SULFUR_STATUS_SUCCESS;
+        if (!focused) {
+            status = numeric_commit(field, 0, false);
+        } else if (control->focus_visible) {
+            set_edit_context(field, SULFUR_UI_SOURCE_KEYBOARD, 0);
+            status = selection_changed(field, 0, strlen(field->text), false);
+        }
+        if (status != SULFUR_STATUS_SUCCESS) {
+            control->context->last_error = status;
+        }
+    }
     field->reveal = focused;
     sulfur_ui_text_field_focus(field, focused);
 }
@@ -1546,8 +1917,82 @@ static void text_field_on_focus(sulfur_ui_control *control, bool focused)
 static void text_field_hidden(sulfur_ui_control *control)
 {
     sulfur_ui_text_field *field = get_field(control);
+    numeric_stop(field);
     if (field->session != 0U) {
         sulfur_ui_text_field_focus(field, false);
+    }
+}
+
+static sulfur_status draw_stepper(sulfur_ui_text_field *field, sulfur_graphics_target *target,
+    double scale, const sulfur_ui_style_values *style)
+{
+    sulfur_ui_control *control = field->control;
+    sulfur_ui_rect b = stepper_bounds(control);
+    if (b.width < 10 || b.height < 10) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    sulfur_graphics_color line = style->border;
+    line.alpha *= (float)style->opacity;
+    sulfur_status status = sulfur_graphics_fill_rect(target, b.x, b.y + 2, 1, b.height - 4, line);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_fill_rect(target, b.x + 1, b.y + b.height / 2, b.width - 3, 1, line);
+    }
+    int64_t draft = numeric_draft(field);
+    int hover = control->context->hovered == control ? stepper_hit(control,
+        control->context->pointer_x - control->context->config.origin_x,
+        control->context->pointer_y - control->context->config.origin_y) : 0;
+    b.height /= 2;
+    for (int step = 1; step >= -1 && status == SULFUR_STATUS_SUCCESS; step -= 2) {
+        bool pressed = field->numeric.armed && field->numeric.pressed == step;
+        sulfur_ui_visual visual = sulfur_ui_control_visual(control, pressed, false);
+        visual.hovered = step == hover;
+        visual.enabled = visual.enabled && !field->config.read_only &&
+            (step > 0 ? draft < field->numeric.maximum : draft > field->numeric.minimum);
+        if (visual.enabled && (pressed || visual.hovered)) {
+            sulfur_graphics_color tint = style->focus;
+            tint.alpha *= pressed ? 0.38f : 0.18f;
+            status = sulfur_graphics_fill_rounded_rect(target, b.x + 2, b.y + 2,
+                b.width - 4, b.height - 4, fmin(3, (b.height - 4) / 2), tint);
+        }
+        bool drawn = false;
+        double opacity = style->opacity * (visual.enabled ? 1 : 0.4);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_ui_artwork_draw(control->binary,
+                step > 0 ? SULFUR_UI_ARTWORK_INCREMENT : SULFUR_UI_ARTWORK_DECREMENT,
+                &visual, b, target, scale, opacity, &drawn);
+        }
+        if (status == SULFUR_STATUS_SUCCESS && !drawn) {
+            sulfur_graphics_color color = style->text;
+            color.alpha *= (float)opacity;
+            double size = fmin(12, fmin(b.width, b.height));
+            status = sulfur_ui_draw_disclosure(target, (sulfur_ui_rect){
+                b.x + (b.width - size) / 2, b.y + (b.height - size) / 2, size, size}, -step, color);
+        }
+        b.y += b.height;
+    }
+    return status;
+}
+
+static void text_field_pointer_moved(sulfur_ui_control *control, double x, double y)
+{
+    (void)x;
+    (void)y;
+    if (get_field(control)->config.numeric != NULL) {
+        sulfur_ui_control_redraw(control);
+    }
+}
+
+static void text_field_accessibility(const sulfur_ui_control *control, sulfur_ui_accessibility *info)
+{
+    const sulfur_ui_numeric_config *number = get_field(control)->config.numeric;
+    if (number != NULL) {
+        info->role = SULFUR_UI_ROLE_SPIN_BUTTON;
+        info->has_numeric_value = true;
+        info->minimum_value = number->minimum;
+        info->maximum_value = number->maximum;
+        info->current_value = number->value;
+        info->step_size = number->step;
+        info->vertical = true;
     }
 }
 
@@ -1564,7 +2009,10 @@ static sulfur_status text_field_render(sulfur_ui_control *control, sulfur_graphi
         status = sulfur_ui_indicator_draw_surface(bounds, values.radius, 1.0, &values, target);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_ui_text_field_draw(field, target, field_content(control, &values), &values);
+        status = sulfur_ui_text_field_draw(field, target, field_content(field, &values), &values);
+    }
+    if (status == SULFUR_STATUS_SUCCESS && field->config.numeric != NULL) {
+        status = draw_stepper(field, target, scale, &values);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_ui_artwork_draw(control->binary, SULFUR_UI_ARTWORK_OVERLAY,
@@ -1583,6 +2031,7 @@ static sulfur_status text_field_render(sulfur_ui_control *control, sulfur_graphi
 
 static void destroy_text_field(sulfur_ui_control *control)
 {
+    numeric_stop(get_field(control));
     sulfur_ui_text_field_release(get_field(control));
     sulfur_ui_binary_destroy(control);
 }
@@ -1637,6 +2086,7 @@ static const sulfur_ui_control_ops text_field_ops = {
     .measure = text_field_measure, .height_for_width = text_field_measure_height,
     .bounds_changed = text_field_bounds_changed, .set_text = text_field_set_content,
     .render = text_field_render, .input = text_field_route,
+    .accessibility = text_field_accessibility, .pointer_moved = text_field_pointer_moved,
     .interact = text_field_interact, .focus_changed = text_field_on_focus, .hidden = text_field_hidden,
 };
 
@@ -1658,7 +2108,8 @@ sulfur_status sulfur_ui_text_field_create(sulfur_ui_context *context, sulfur_ui_
     }
     ++context->operation_depth;
     sulfur_status status = sulfur_ui_binary_init(context, &created->binary, &text_field_ops,
-        SULFUR_UI_ROLE_TEXT_FIELD, (sulfur_ui_indicator){0}, 0U);
+        SULFUR_UI_ROLE_TEXT_FIELD, (sulfur_ui_indicator){0},
+        (1U << SULFUR_UI_ARTWORK_INCREMENT) | (1U << SULFUR_UI_ARTWORK_DECREMENT));
     if (status != SULFUR_STATUS_SUCCESS) {
         free(created);
         --context->operation_depth;
@@ -1714,11 +2165,47 @@ sulfur_status sulfur_ui_text_field_configure(sulfur_ui_text_field *field, const 
         !isfinite(config->line_height) || config->line_height < 0.0 || config->line_height > INT32_MAX) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    if (!respects_limit(field->text, config->max_characters)) {
+    bool formatted = config->password || config->digit_format != NULL;
+    if (formatted && (config->multiline || config->numeric != NULL ||
+        (config->password && config->digit_format != NULL))) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    size_t slots = 0;
+    if (config->digit_format != NULL) {
+        const char *pattern = config->digit_format;
+        for (size_t i = 0; pattern[i] != '\0'; ++i) {
+            if (digit_slot(pattern[i])) {
+                ++slots;
+            } else if (strchr(" ()-+./", pattern[i]) == NULL) {
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            }
+        }
+        if (slots == 0 || !digit_slot(pattern[strlen(pattern) - 1]) ||
+            field->text[strspn(field->text, "0123456789")] != '\0') {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        if (strlen(field->text) > slots) {
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+    }
+    sulfur_ui_numeric numeric = {0};
+    char *initial = NULL;
+    if (config->numeric != NULL) {
+        sulfur_status status = numeric_prepare(config, &numeric, &initial);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+    } else if (!respects_limit(field->text, config->max_characters)) {
         return SULFUR_STATUS_INVALID_RANGE;
     }
     char *placeholder = config->placeholder == NULL ? NULL : strdup(config->placeholder);
     if (config->placeholder != NULL && placeholder == NULL) {
+        free(initial);
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    char *pattern = config->digit_format != NULL ? strdup(config->digit_format) : NULL;
+    if (config->digit_format != NULL && pattern == NULL) {
+        free(placeholder);
         return SULFUR_STATUS_ALLOCATION_FAILED;
     }
     sulfur_ui_context *context = field->control->context;
@@ -1730,12 +2217,37 @@ sulfur_status sulfur_ui_text_field_configure(sulfur_ui_text_field *field, const 
         status = sulfur_ui_scrollbar_configure(field->horizontal_bar, &bar);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        if (config->read_only != field->config.read_only && field->control->focused) {
+        bool change_mode = formatted || field->config.password || field->digit_format != NULL ||
+            config->numeric != NULL || field->config.numeric != NULL;
+        if ((config->read_only != field->config.read_only || change_mode) && field->control->focused) {
             sulfur_ui_text_field_focus(field, false);
+        }
+        numeric_stop(field);
+        if (change_mode) {
+            clear_history(field->undo);
+            clear_history(field->redo);
+            free(field->display);
+            field->display = NULL;
+            field->display_capacity = 0;
+            field->dirty_at = 0;
+        }
+        free(field->digit_format);
+        field->digit_format = pattern;
+        field->digit_count = slots;
+        field->sensitive = config->password || (pattern != NULL && strchr(pattern, '*') != NULL);
+        if (initial != NULL) {
+            field->range_count = 0;
+            free(field->text);
+            field->text = initial;
+            field->caret = field->anchor = strlen(initial);
+            field->dirty_at = 0;
         }
         free(field->placeholder);
         field->placeholder = placeholder;
+        field->numeric = numeric;
         field->config = *config;
+        field->config.numeric = initial != NULL ? &field->numeric.config : NULL;
+        field->config.digit_format = pattern;
         field->config.placeholder = field->placeholder;
         field->goal_x = NAN;
         field->reveal = field->control->focused;
@@ -1747,6 +2259,8 @@ sulfur_status sulfur_ui_text_field_configure(sulfur_ui_text_field *field, const 
         }
         sulfur_ui_control_invalidate(field->control);
     } else {
+        free(initial);
+        free(pattern);
         free(placeholder);
     }
     --context->operation_depth;
@@ -1754,16 +2268,22 @@ sulfur_status sulfur_ui_text_field_configure(sulfur_ui_text_field *field, const 
     return status;
 }
 
-sulfur_status sulfur_ui_text_field_set_text(sulfur_ui_text_field *field, const char *text)
+static sulfur_status field_set_programmatic(sulfur_ui_text_field *field, const char *text, int64_t value)
 {
-    if (field == NULL || text == NULL) {
-        return SULFUR_STATUS_INVALID_ARGUMENT;
+    char formatted[numeric_capacity];
+    if (field->config.numeric != NULL) {
+        numeric_format(&field->numeric, value, formatted);
+        text = formatted;
     }
     sulfur_ui_context *context = field->control->context;
     ++context->operation_depth;
-    bool changed = strcmp(text, field->text) != 0;
+    bool changed = false;
     size_t prior_caret = field->caret, prior_anchor = field->anchor;
-    sulfur_status status = sulfur_ui_text_field_set(field, text, false);
+    sulfur_status status = assign_text(field, text, false, &changed);
+    if (status == SULFUR_STATUS_SUCCESS && field->config.numeric != NULL) {
+        set_edit_context(field, SULFUR_UI_SOURCE_PROGRAMMATIC, 0);
+        status = numeric_changed(field, value);
+    }
     if (status == SULFUR_STATUS_SUCCESS && changed) {
         status = sulfur_ui_queue(context, field->control, SULFUR_UI_TEXT_CHANGED, SULFUR_UI_SOURCE_PROGRAMMATIC, 0U);
     }
@@ -1776,9 +2296,59 @@ sulfur_status sulfur_ui_text_field_set_text(sulfur_ui_text_field *field, const c
     return status;
 }
 
+sulfur_status sulfur_ui_text_field_set_text(sulfur_ui_text_field *field, const char *text)
+{
+    if (field == NULL || text == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    int64_t value = 0;
+    if (field->config.numeric != NULL) {
+        if (!numeric_parse(&field->numeric, text, &value)) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        if (value < field->numeric.minimum || value > field->numeric.maximum) {
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+    }
+    return field_set_programmatic(field, text, value);
+}
+
+sulfur_status sulfur_ui_text_field_get_value(const sulfur_ui_text_field *field, double *value)
+{
+    if (field == NULL || field->config.numeric == NULL || value == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *value = field->numeric.config.value;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_ui_text_field_set_value(sulfur_ui_text_field *field, double value)
+{
+    if (field == NULL || field->config.numeric == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    int64_t ticks;
+    if (!numeric_ticks(value, field->numeric.scale, &ticks) ||
+        ticks < field->numeric.minimum || ticks > field->numeric.maximum) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    return field_set_programmatic(field, NULL, ticks);
+}
+
 const char *sulfur_ui_text_field_text(const sulfur_ui_text_field *field)
 {
     return field == NULL ? NULL : field->text;
+}
+
+const char *sulfur_ui_text_field_display_text(const sulfur_ui_text_field *field)
+{
+    if (field == NULL) {
+        return NULL;
+    }
+    if (field->config.password || field->digit_format != NULL) {
+        return field->dirty_at == SIZE_MAX ? field->display : NULL;
+    }
+    return field->text;
 }
 
 sulfur_status sulfur_ui_text_field_set_selection(sulfur_ui_text_field *field, size_t anchor, size_t caret)

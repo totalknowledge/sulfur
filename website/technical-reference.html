@@ -1959,6 +1959,31 @@ mode, Enter inserts a newline and CR and CRLF normalize to LF. In single-line
 mode, Enter emits <code>SULFUR_UI_ACTIVATED</code>. Tab navigates by default, and multiline
 fields can opt into tab insertion. Text and selection changes use
 <code>sulfur_ui_event_type</code>. See the editors in <code>bazel run //examples/ui:dropdowns</code>.</p>
+<p>For a numeric stepper, set <code>sulfur_ui_text_field_config.numeric</code> to a
+<code>sulfur_ui_numeric_config</code> with <code>minimum</code>, <code>maximum</code>,
+<code>step</code>, initial <code>value</code>, and <code>decimal_places</code> (0 to 9).
+The field copies the configuration. Use a positive step and values that fit
+the chosen precision. Numeric mode is single-line and supplies its own validation.</p>
+<p>Use Up and Down for one step, Page Up and Page Down for ten, or hold an arrow
+to repeat when the UI has an event loop. Enter and focus loss commit typed
+values, rounding to the chosen precision and clamping to the range. Escape or
+an incomplete edit restores the last committed value. Use a period for decimals.</p>
+<p><code>sulfur_ui_text_field_text</code> returns the draft. Read the committed value
+with <code>sulfur_ui_text_field_get_value</code> on <code>SULFUR_UI_NUMERIC_VALUE_CHANGED</code>.
+Use <code>sulfur_ui_text_field_set_value</code> to supply a value within range at the
+configured precision. Try both examples with <code>bazel run //examples/ui:numeric_stepper</code>.</p>
+<p>Set <code>password</code> for one bullet per grapheme, or set
+<code>digit_format</code> for a single-line digit field. Use <code>#</code> for a
+visible digit and <code>*</code> for a masked digit. Spaces, parentheses, hyphens,
+plus signs, periods and slashes are separators. End the pattern with a digit slot.
+For example, <code>(###) ###-####</code> formats a phone number and
+<code>***-**-####</code> displays only the final four digits of an SSN.
+Paste raw digits or a number with the pattern’s separators.</p>
+<p><code>sulfur_ui_text_field_display_text</code> returns the formatted or masked display.
+<code>sulfur_ui_text_field_text</code> returns the raw password or unformatted digits.
+Selection offsets refer to that raw text. Masking controls presentation only.
+Fields with hidden characters disable copy, cut and undo history and omit
+surrounding text from the input session. Avoid logging the raw value.</p>
 <p>Color parts of the text, for example for syntax highlighting, with
 <code>sulfur_ui_text_field_set_ranges</code>. Each <code>sulfur_ui_text_range</code> gives a byte offset,
 a byte length and a text color. A call replaces the field's ranges as a whole, and a
@@ -2079,7 +2104,7 @@ bazel<span class="w"> </span>run<span class="w"> </span>//benchmarks:ui_benchmar
 </code></pre></div>
 
 <p>The examples open decorated Wayland windows and redraw on interaction and window changes. The combined controls gallery shares one context across standard and SVG controls. It has commands to change the theme, swap overlapping controls, change values, show a hidden control, add or remove a button, and switch between direct and buffered panes. Start in buffered mode with <code>--buffered</code> before the usual window arguments. The headless run exercises touch, dynamic control changes, and Vulkan readback. Each control gallery includes standard and SVG-styled controls. Tab and Shift+Tab move focus. Use Space to activate the focused button or checkbox and the arrow keys to adjust a slider. The slider gallery shows live and committed values and includes a slider with wheel adjustment. Buttons and checkboxes have light and dark themes. The panes example shows overlapping direct and buffered panes alongside a composited virtual pane. The Runtime example shows rendering on demand and displays its frame count. Each example also accepts <code>--headless</code> for a deterministic run.</p>
-<p>The UI showcase has six tabs. Basics covers button styles, radio buttons, a segmented group, a stepper, and checkboxes and switches that reconfigure a slider. Inputs and Menus covers menus with submenus, selects, typeahead, text fields and a multiline field with colored ranges. Collections covers a filtered list, a tree and a sortable, resizable table. Progress covers determinate and indeterminate bars and spinners in every state. Modals covers tooltips, dialogs, popovers, cards and notifications. Controls demonstrates color selection, file and directory selection, and a custom filter for C files. Start there with <code>bazel run //examples/ui:color_selector</code> or <code>bazel run //examples/ui:file_selector</code>.</p>
+<p>The UI showcase has six tabs. Basics covers button styles, radio buttons, a segmented group, a stepper, and checkboxes and switches that reconfigure a slider. Inputs and Menus covers menus with submenus, selects, typeahead, text fields, numeric steppers, formats, masks and a multiline field with colored ranges. Collections covers a filtered list, a tree and a sortable, resizable table. Progress covers determinate and indeterminate bars and spinners in every state. Modals covers tooltips, dialogs, popovers, cards and notifications. Controls demonstrates color selection, file and directory selection, and a custom filter for C files. Start there with <code>bazel run //examples/ui:color_selector</code> or <code>bazel run //examples/ui:file_selector</code>.</p>
 <p>Grouped controls can share a native windowed gallery. Include representative behavior and standard and SVG-styled appearances.</p>
 <p>The benchmark measures button creation, preferred-size measurement, hit testing, normalized event handling, optional offscreen rendering, resident-memory change, and idle thread CPU time at 10, 100, 1,000, and 10,000 buttons. GPU results depend on the available Vulkan device and fonts.</p>
 <h2 id="ui-radio-buttons-selection-groups-and-switches">UI radio buttons, selection groups, and switches</h2>
