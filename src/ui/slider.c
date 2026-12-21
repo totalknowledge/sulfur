@@ -46,7 +46,17 @@ static double normalized_value(const sulfur_ui_slider *slider, double value)
         ? lower : upper);
 }
 
-static sulfur_status slider_event(sulfur_ui_slider *slider,
+static bool range_mode(const sulfur_ui_slider *slider)
+{
+    return slider->thumb != SULFUR_UI_SLIDER_SINGLE_THUMB;
+}
+
+static double active_value(const sulfur_ui_slider *slider)
+{
+    return slider->thumb == SULFUR_UI_SLIDER_UPPER_THUMB ? slider->upper : slider->value;
+}
+
+static sulfur_status slider_event(sulfur_ui_slider *slider, sulfur_ui_slider_thumb thumb,
     sulfur_ui_slider_event_kind kind, double previous, double value,
     sulfur_ui_activation_source source, uint64_t timestamp)
 {
@@ -59,6 +69,9 @@ static sulfur_status slider_event(sulfur_ui_slider *slider,
         .value = value,
         .source = source,
         .monotonic_ns = timestamp,
+        .thumb = thumb,
+        .lower = thumb == SULFUR_UI_SLIDER_UPPER_THUMB ? slider->value : value,
+        .upper = thumb == SULFUR_UI_SLIDER_LOWER_THUMB ? slider->upper : value,
     };
     return sulfur_event_enqueue(context->config.events,
         &sulfur_ui_slider_event_type, &event);
@@ -66,7 +79,7 @@ static sulfur_status slider_event(sulfur_ui_slider *slider,
 
 static double slider_display(const sulfur_ui_slider *slider)
 {
-    return slider->dragging ? slider->preview : slider->value;
+    return slider->dragging ? slider->preview : active_value(slider);
 }
 
 static sulfur_status slider_change(sulfur_ui_slider *slider, double value,
@@ -74,17 +87,24 @@ static sulfur_status slider_change(sulfur_ui_slider *slider, double value,
     bool notify)
 {
     double next = normalized_value(slider, value);
-    double previous = preview_only ? slider->preview : slider->value;
+    double *current = &slider->value;
+    if (slider->thumb == SULFUR_UI_SLIDER_UPPER_THUMB) {
+        current = &slider->upper;
+        next = fmax(next, slider->value);
+    } else if (range_mode(slider)) {
+        next = fmin(next, slider->upper);
+    }
+    double previous = preview_only ? slider->preview : *current;
     if (next == previous) {
         return SULFUR_STATUS_SUCCESS;
     }
     if (preview_only) {
         slider->preview = next;
     } else {
-        slider->value = next;
+        *current = next;
         slider->preview = next;
     }
-    sulfur_status status = notify ? slider_event(slider, preview_only
+    sulfur_status status = notify ? slider_event(slider, slider->thumb, preview_only
         ? SULFUR_UI_SLIDER_PREVIEW_CHANGED : SULFUR_UI_SLIDER_VALUE_CHANGED,
         previous, next, source, timestamp) : SULFUR_STATUS_SUCCESS;
     sulfur_ui_control_invalidate(&slider->control);
@@ -116,6 +136,7 @@ sulfur_status sulfur_ui_slider_create(sulfur_ui_context *context,
     created->track_thickness = 6.0;
     created->handle_width = 18.0;
     created->handle_height = 18.0;
+    created->outline_width = 1.0;
     *slider = created;
     sulfur_ui_notify_dirty(context);
     return SULFUR_STATUS_SUCCESS;
@@ -240,7 +261,7 @@ sulfur_status sulfur_ui_slider_get_preview(const sulfur_ui_slider *slider,
     if (slider == NULL || value == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    *value = slider_display(slider);
+    *value = slider->thumb == SULFUR_UI_SLIDER_UPPER_THUMB ? slider->value : slider_display(slider);
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -256,8 +277,85 @@ sulfur_status sulfur_ui_slider_set_value(sulfur_ui_slider *slider,
             return status;
         }
     }
+    if (range_mode(slider)) {
+        return sulfur_ui_slider_set_selection(slider, fmin(value, slider->upper), slider->upper, notify);
+    }
     return slider_change(slider, value, SULFUR_UI_SOURCE_PROGRAMMATIC,
         0U, false, notify);
+}
+
+sulfur_status sulfur_ui_slider_set_range_mode(sulfur_ui_slider *slider, bool enabled)
+{
+    if (slider == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (enabled == range_mode(slider)) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    if (slider->dragging) {
+        sulfur_status status = sulfur_ui_control_cancel(&slider->control, 0U);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+    }
+    slider->thumb = enabled ? SULFUR_UI_SLIDER_LOWER_THUMB : SULFUR_UI_SLIDER_SINGLE_THUMB;
+    slider->upper = slider->maximum;
+    sulfur_ui_control_invalidate(&slider->control);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_ui_slider_get_selection(const sulfur_ui_slider *slider, double *lower, double *upper)
+{
+    if (slider == NULL || !range_mode(slider) || lower == NULL || upper == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *lower = slider->value;
+    *upper = slider->upper;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_ui_slider_get_selection_preview(const sulfur_ui_slider *slider, double *lower, double *upper)
+{
+    sulfur_status status = sulfur_ui_slider_get_selection(slider, lower, upper);
+    if (status == SULFUR_STATUS_SUCCESS && slider->dragging) {
+        if (slider->thumb == SULFUR_UI_SLIDER_UPPER_THUMB) {
+            *upper = slider->preview;
+        } else {
+            *lower = slider->preview;
+        }
+    }
+    return status;
+}
+
+sulfur_status sulfur_ui_slider_set_selection(sulfur_ui_slider *slider, double lower, double upper, bool notify)
+{
+    if (slider == NULL || !range_mode(slider) || !isfinite(lower) || !isfinite(upper) || lower > upper) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (slider->dragging) {
+        sulfur_status status = sulfur_ui_control_cancel(&slider->control, 0U);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+    }
+    double old_lower = slider->value;
+    double old_upper = slider->upper;
+    slider->value = normalized_value(slider, lower);
+    slider->upper = normalized_value(slider, upper);
+    if (old_lower == slider->value && old_upper == slider->upper) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    if (notify && old_lower != slider->value) {
+        status = slider_event(slider, SULFUR_UI_SLIDER_LOWER_THUMB, SULFUR_UI_SLIDER_VALUE_CHANGED,
+            old_lower, slider->value, SULFUR_UI_SOURCE_PROGRAMMATIC, 0U);
+    }
+    if (notify && old_upper != slider->upper && status == SULFUR_STATUS_SUCCESS) {
+        status = slider_event(slider, SULFUR_UI_SLIDER_UPPER_THUMB, SULFUR_UI_SLIDER_VALUE_CHANGED,
+            old_upper, slider->upper, SULFUR_UI_SOURCE_PROGRAMMATIC, 0U);
+    }
+    sulfur_ui_control_invalidate(&slider->control);
+    return status;
 }
 
 sulfur_status sulfur_ui_slider_get_range(const sulfur_ui_slider *slider,
@@ -286,7 +384,9 @@ sulfur_status sulfur_ui_slider_set_range(sulfur_ui_slider *slider,
     slider->minimum = minimum;
     slider->maximum = maximum;
     slider->value = normalized_value(slider, slider->value);
-    slider->preview = slider->value;
+    if (range_mode(slider)) {
+        slider->upper = normalized_value(slider, slider->upper);
+    }
     sulfur_ui_control_invalidate(&slider->control);
     return SULFUR_STATUS_SUCCESS;
 }
@@ -314,7 +414,9 @@ sulfur_status sulfur_ui_slider_set_step(sulfur_ui_slider *slider, double step)
     }
     slider->step = step;
     slider->value = normalized_value(slider, slider->value);
-    slider->preview = slider->value;
+    if (range_mode(slider)) {
+        slider->upper = normalized_value(slider, slider->upper);
+    }
     sulfur_ui_control_invalidate(&slider->control);
     return SULFUR_STATUS_SUCCESS;
 }
@@ -437,6 +539,26 @@ sulfur_status sulfur_ui_slider_set_geometry(sulfur_ui_slider *slider,
     return SULFUR_STATUS_SUCCESS;
 }
 
+sulfur_status sulfur_ui_slider_set_handle_outline(sulfur_ui_slider *slider, double width,
+    const sulfur_graphics_color *color)
+{
+    if (slider == NULL || !isfinite(width) || width < 0.0) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (color != NULL) {
+        if (!(color->red >= 0 && color->red <= 1 && color->green >= 0 && color->green <= 1 &&
+              color->blue >= 0 && color->blue <= 1 && color->alpha >= 0 && color->alpha <= 1)) {
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+        slider->outline_color = *color;
+    }
+    slider->custom_outline = color != NULL;
+    slider->outline_width = width;
+    sulfur_ui_control_redraw(&slider->control);
+    sulfur_ui_notify_dirty(slider->control.context);
+    return SULFUR_STATUS_SUCCESS;
+}
+
 sulfur_status sulfur_ui_slider_measure(const sulfur_ui_slider *slider,
     double *width, double *height)
 {
@@ -520,6 +642,29 @@ static double slider_from_coordinate(const sulfur_ui_slider *slider,
 
 static sulfur_status slider_drag(sulfur_ui_slider *slider, double x, double y, uint64_t timestamp);
 
+static double pick_thumb(sulfur_ui_slider *slider, double coordinate)
+{
+    double start, travel;
+    slider_axis(slider, &start, &travel);
+    double center = start + slider_fraction(slider, slider->value) * travel;
+    if (range_mode(slider)) {
+        double upper = start + slider_fraction(slider, slider->upper) * travel;
+        double near_lower = fabs(coordinate - center);
+        double near_upper = fabs(coordinate - upper);
+        if (center == upper && coordinate != center) {
+            bool increasing = slider_fraction(slider, slider->maximum) > 0.5;
+            slider->thumb = (coordinate > center) == increasing
+                ? SULFUR_UI_SLIDER_UPPER_THUMB : SULFUR_UI_SLIDER_LOWER_THUMB;
+        } else if (near_upper != near_lower) {
+            slider->thumb = near_upper < near_lower ? SULFUR_UI_SLIDER_UPPER_THUMB : SULFUR_UI_SLIDER_LOWER_THUMB;
+        }
+        if (slider->thumb == SULFUR_UI_SLIDER_UPPER_THUMB) {
+            center = upper;
+        }
+    }
+    return center;
+}
+
 static sulfur_status slider_begin(sulfur_ui_slider *slider, double x, double y,
     sulfur_ui_activation_source source, uint64_t timestamp)
 {
@@ -531,10 +676,7 @@ static sulfur_status slider_begin(sulfur_ui_slider *slider, double x, double y,
         ? slider->handle_width : slider->handle_height;
     double handle_across = slider->orientation == SULFUR_UI_SLIDER_HORIZONTAL
         ? slider->handle_height : slider->handle_width;
-    double start = 0.0;
-    double travel = 0.0;
-    slider_axis(slider, &start, &travel);
-    double center = start + slider_fraction(slider, slider->value) * travel;
+    double center = pick_thumb(slider, coordinate);
     double perpendicular = slider->orientation == SULFUR_UI_SLIDER_HORIZONTAL
         ? y - (slider->control.bounds.y +
                slider->control.bounds.height * 0.5)
@@ -544,10 +686,14 @@ static sulfur_status slider_begin(sulfur_ui_slider *slider, double x, double y,
                      fabs(perpendicular) <= handle_across * 0.5;
     slider->dragging = true;
     slider->drag_source = source;
-    slider->preview = slider->value;
+    slider->preview = active_value(slider);
     slider->drag_offset = on_handle ? coordinate - center : 0.0;
-    sulfur_status status = slider_event(slider, SULFUR_UI_SLIDER_DRAG_STARTED,
-        slider->value, slider->value, source, timestamp);
+    slider->coincident = range_mode(slider) && on_handle && slider->value == slider->upper;
+    if (slider->coincident) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    sulfur_status status = slider_event(slider, slider->thumb, SULFUR_UI_SLIDER_DRAG_STARTED,
+        active_value(slider), active_value(slider), source, timestamp);
     if (status != SULFUR_STATUS_SUCCESS || on_handle) {
         return status;
     }
@@ -558,12 +704,14 @@ static sulfur_status slider_begin(sulfur_ui_slider *slider, double x, double y,
         if (slider_fraction(slider, slider->maximum) == 0.0) {
             direction = -direction;
         }
-        double next = slider->value + direction * increment;
+        double next = active_value(slider) + direction * increment;
         if (!isfinite(next)) {
             next = direction > 0.0 ? slider->maximum : slider->minimum;
         }
         status = slider_change(slider, next, source, timestamp,
             slider->update_mode == SULFUR_UI_SLIDER_COMMIT_ON_RELEASE, true);
+        double start, travel;
+        slider_axis(slider, &start, &travel);
         slider->drag_offset = coordinate -
             (start + slider_fraction(slider, slider_display(slider)) * travel);
         return status;
@@ -580,7 +728,21 @@ static sulfur_status slider_drag(sulfur_ui_slider *slider, double x, double y, u
         return SULFUR_STATUS_SUCCESS;
     }
     double coordinate = slider->orientation == SULFUR_UI_SLIDER_HORIZONTAL ? x : y;
-    return slider_change(slider, slider_from_coordinate(slider, coordinate),
+    double proposed = slider_from_coordinate(slider, coordinate);
+    if (slider->coincident) {
+        double next = normalized_value(slider, proposed);
+        if (next == slider->value) {
+            return SULFUR_STATUS_SUCCESS;
+        }
+        slider->thumb = next > slider->value ? SULFUR_UI_SLIDER_UPPER_THUMB : SULFUR_UI_SLIDER_LOWER_THUMB;
+        slider->coincident = false;
+        sulfur_status status = slider_event(slider, slider->thumb, SULFUR_UI_SLIDER_DRAG_STARTED,
+            slider->value, slider->value, slider->drag_source, timestamp);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+    }
+    return slider_change(slider, proposed,
         slider->drag_source, timestamp,
         slider->update_mode == SULFUR_UI_SLIDER_COMMIT_ON_RELEASE, true);
 }
@@ -595,33 +757,37 @@ static sulfur_status sulfur_ui_slider_finish(sulfur_ui_slider *slider, bool comp
         return SULFUR_STATUS_SUCCESS;
     }
     slider->dragging = false;
+    if (slider->coincident) {
+        slider->coincident = false;
+        return SULFUR_STATUS_SUCCESS;
+    }
     sulfur_ui_activation_source source = slider->drag_source;
     if (!complete) {
-        slider->preview = slider->value;
+        slider->preview = active_value(slider);
         sulfur_ui_mark_dirty(slider->control.context);
-        return slider_event(slider, SULFUR_UI_SLIDER_DRAG_CANCELLED,
-            slider->value, slider->value, source, timestamp);
+        return slider_event(slider, slider->thumb, SULFUR_UI_SLIDER_DRAG_CANCELLED,
+            active_value(slider), active_value(slider), source, timestamp);
     }
-    double previous = slider->value;
+    double previous = active_value(slider);
     sulfur_status status = SULFUR_STATUS_SUCCESS;
     if (slider->update_mode == SULFUR_UI_SLIDER_COMMIT_ON_RELEASE) {
         status = slider_change(slider, slider->preview, source, timestamp,
             false, true);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = slider_event(slider, SULFUR_UI_SLIDER_DRAG_COMPLETED,
-            previous, slider->value, source, timestamp);
+        status = slider_event(slider, slider->thumb, SULFUR_UI_SLIDER_DRAG_COMPLETED,
+            previous, active_value(slider), source, timestamp);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = slider_event(slider, SULFUR_UI_SLIDER_VALUE_COMMITTED,
-            previous, slider->value, source, timestamp);
+        status = slider_event(slider, slider->thumb, SULFUR_UI_SLIDER_VALUE_COMMITTED,
+            previous, active_value(slider), source, timestamp);
     }
     return status;
 }
 
 static double slider_next_step(const sulfur_ui_slider *slider, bool increase)
 {
-    double current = slider->value;
+    double current = active_value(slider);
     if (increase && current >= slider->maximum) {
         return current;
     }
@@ -655,7 +821,7 @@ static sulfur_status sulfur_ui_slider_adjust(sulfur_ui_slider *slider, int direc
             increment = (slider->maximum - slider->minimum) *
                         (page ? 0.1 : 0.01);
         }
-        next = slider->value + direction * increment;
+        next = active_value(slider) + direction * increment;
         if (!isfinite(next)) {
             next = direction > 0 ? slider->maximum : slider->minimum;
         }
@@ -673,7 +839,21 @@ static sulfur_status sulfur_ui_slider_wheel(sulfur_ui_slider *slider, double del
         return SULFUR_STATUS_SUCCESS;
     }
     *handled = true;
-    double next = slider->value + delta * slider->wheel_increment;
+    if (range_mode(slider)) {
+        sulfur_ui_context *context = slider->control.context;
+        sulfur_ui_slider_thumb previous = slider->thumb;
+        if (slider->value == slider->upper) {
+            slider->thumb = delta > 0 ? SULFUR_UI_SLIDER_UPPER_THUMB : SULFUR_UI_SLIDER_LOWER_THUMB;
+        } else {
+            double coordinate = slider->orientation == SULFUR_UI_SLIDER_HORIZONTAL
+                ? context->pointer_x - context->config.origin_x : context->pointer_y - context->config.origin_y;
+            pick_thumb(slider, coordinate);
+        }
+        if (previous != slider->thumb) {
+            sulfur_ui_control_redraw(&slider->control);
+        }
+    }
+    double next = active_value(slider) + delta * slider->wheel_increment;
     if (!isfinite(next)) {
         next = delta > 0.0 ? slider->maximum : slider->minimum;
     }
@@ -725,12 +905,11 @@ static sulfur_status sulfur_ui_slider_key(sulfur_ui_slider *slider, uint32_t cod
         SULFUR_UI_SOURCE_KEYBOARD, timestamp);
 }
 
-static sulfur_status slider_artwork(sulfur_ui_slider *slider, sulfur_ui_slider_layer layer,
+static sulfur_status slider_artwork(sulfur_ui_slider *slider, const sulfur_ui_visual *state, sulfur_ui_slider_layer layer,
     sulfur_graphics_target *target, sulfur_ui_rect bounds, double scale,
     sulfur_graphics_color tint, sulfur_graphics_color fallback, double radius)
 {
-    sulfur_ui_visual state = sulfur_ui_control_visual(&slider->control, slider->dragging, false);
-    sulfur_ui_skin *skin = sulfur_ui_skin_active(&state, slider->skins[layer]);
+    sulfur_ui_skin *skin = sulfur_ui_skin_active(state, slider->skins[layer]);
     if (layer == SULFUR_UI_SLIDER_FOCUS_INDICATOR &&
         slider->skins[layer][SULFUR_UI_VISUAL_FOCUS].document != NULL) {
         skin = &slider->skins[layer][SULFUR_UI_VISUAL_FOCUS];
@@ -746,8 +925,31 @@ static sulfur_status slider_artwork(sulfur_ui_slider *slider, sulfur_ui_slider_l
         return sulfur_graphics_stroke_rect(target, (float)bounds.x, (float)bounds.y,
             (float)bounds.width, (float)bounds.height, 2.0f, fallback);
     }
-    return sulfur_graphics_fill_rounded_rect(target, (float)bounds.x, (float)bounds.y,
+    sulfur_status status = sulfur_graphics_fill_rounded_rect(target, (float)bounds.x, (float)bounds.y,
         (float)bounds.width, (float)bounds.height, (float)radius, fallback);
+    if (status == SULFUR_STATUS_SUCCESS && layer == SULFUR_UI_SLIDER_HANDLE && slider->outline_width > 0) {
+        sulfur_graphics_color edge = slider->outline_color;
+        if (!slider->custom_outline) {
+            sulfur_ui_style_values values;
+            sulfur_ui_style_resolve(slider->control.context->theme, &slider->style, state, &values);
+            edge = values.text;
+            edge.alpha *= 0.65f;
+        }
+        edge.alpha *= tint.alpha;
+        status = sulfur_ui_draw_focus_ring(target, bounds, radius, slider->outline_width, SULFUR_UI_CORNERS_ALL, edge);
+    }
+    return status;
+}
+
+static sulfur_ui_rect slider_handle_bounds(const sulfur_ui_slider *slider, double center)
+{
+    sulfur_ui_rect bounds = slider->control.bounds;
+    bool horizontal = slider->orientation == SULFUR_UI_SLIDER_HORIZONTAL;
+    return (sulfur_ui_rect){
+        .x = (horizontal ? center : bounds.x + bounds.width * 0.5) - slider->handle_width * 0.5,
+        .y = (horizontal ? bounds.y + bounds.height * 0.5 : center) - slider->handle_height * 0.5,
+        .width = slider->handle_width, .height = slider->handle_height,
+    };
 }
 
 static sulfur_status slider_render(sulfur_ui_control *control,
@@ -778,19 +980,26 @@ static sulfur_status slider_render(sulfur_ui_control *control,
     double start = 0.0;
     double travel = 0.0;
     slider_axis(slider, &start, &travel);
-    double fraction = slider_fraction(slider, slider_display(slider));
-    double center = start + fraction * travel;
+    double lower = slider_display(slider), upper = lower;
+    if (range_mode(slider)) {
+        status = sulfur_ui_slider_get_selection_preview(slider, &lower, &upper);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+    }
+    double center = start + slider_fraction(slider, lower) * travel;
+    double upper_center = start + slider_fraction(slider, upper) * travel;
     double handle_along = slider->orientation == SULFUR_UI_SLIDER_HORIZONTAL
         ? slider->handle_width : slider->handle_height;
     double half_along = handle_along * 0.5;
     double thickness = slider->track_thickness;
     double direction = slider_fraction(slider, slider->maximum) >
         slider_fraction(slider, slider->minimum) ? 1.0 : -1.0;
-    double fill_start = start + slider_fraction(slider, slider->minimum) *
-        travel - direction * half_along;
-    double fill_end = center +
-        (slider_display(slider) == slider->maximum ? direction * half_along : 0.0);
-    bool has_fill = slider_display(slider) > slider->minimum;
+    double fill_start = range_mode(slider) ? center :
+        start + slider_fraction(slider, slider->minimum) * travel - direction * half_along;
+    double fill_end = upper_center +
+        (!range_mode(slider) && upper == slider->maximum ? direction * half_along : 0.0);
+    bool has_fill = range_mode(slider) ? upper > lower : lower > slider->minimum;
     bool horizontal = slider->orientation == SULFUR_UI_SLIDER_HORIZONTAL;
     double cross = horizontal ? bounds.y + bounds.height * 0.5 : bounds.x + bounds.width * 0.5;
     sulfur_ui_rect track_bounds = horizontal
@@ -801,20 +1010,17 @@ static sulfur_status slider_render(sulfur_ui_control *control,
     sulfur_ui_rect fill_bounds = horizontal
         ? (sulfur_ui_rect){fill_origin, track_bounds.y, fill_length, thickness}
         : (sulfur_ui_rect){track_bounds.x, fill_origin, thickness, fill_length};
-    sulfur_ui_rect handle_bounds = horizontal
-        ? (sulfur_ui_rect){center - half_along, cross - slider->handle_height * 0.5,
-                           slider->handle_width, slider->handle_height}
-        : (sulfur_ui_rect){cross - slider->handle_width * 0.5, center - half_along,
-                           slider->handle_width, slider->handle_height};
+    bool upper_active = slider->thumb == SULFUR_UI_SLIDER_UPPER_THUMB;
+    sulfur_ui_rect handle_bounds = slider_handle_bounds(slider, upper_active ? upper_center : center);
     sulfur_graphics_color tint = {1, 1, 1, (float)values.opacity};
     sulfur_graphics_color clear = {0};
-    status = slider_artwork(slider, SULFUR_UI_SLIDER_BACKGROUND, target, bounds, scale,
+    status = slider_artwork(slider, &state, SULFUR_UI_SLIDER_BACKGROUND, target, bounds, scale,
                             tint, clear, 0.0);
     if (status == SULFUR_STATUS_SUCCESS && slider->draw_track != NULL) {
         status = slider->draw_track(slider, target, track_bounds, start, travel);
         has_fill = false;
     } else if (status == SULFUR_STATUS_SUCCESS) {
-        status = slider_artwork(slider, SULFUR_UI_SLIDER_TRACK, target, track_bounds, scale,
+        status = slider_artwork(slider, &state, SULFUR_UI_SLIDER_TRACK, target, track_bounds, scale,
                                 tint, track, thickness * 0.5);
     }
     if (status == SULFUR_STATUS_SUCCESS && has_fill && fill_length > 0.0) {
@@ -866,7 +1072,7 @@ static sulfur_status slider_render(sulfur_ui_control *control,
         double along = start + slider_fraction(slider, value) * travel;
         sulfur_ui_rect tick = horizontal ? (sulfur_ui_rect){along - 1.0, tick_cross, 2.0, 4.0}
                                          : (sulfur_ui_rect){tick_cross, along - 1.0, 4.0, 2.0};
-        status = slider_artwork(slider, SULFUR_UI_SLIDER_TICK, target, tick, scale,
+        status = slider_artwork(slider, &state, SULFUR_UI_SLIDER_TICK, target, tick, scale,
                                 tint, track, 0.0);
         if (status == SULFUR_STATUS_SUCCESS && slider->show_tick_labels) {
             char label[32];
@@ -887,13 +1093,27 @@ static sulfur_status slider_render(sulfur_ui_control *control,
                                              : SULFUR_GRAPHICS_TEXT_LEFT, text);
         }
     }
+    if (status == SULFUR_STATUS_SUCCESS && range_mode(slider) && center != upper_center) {
+        sulfur_ui_rect other = slider_handle_bounds(slider, upper_active ? center : upper_center);
+        sulfur_ui_visual inactive = {.enabled = state.enabled};
+        sulfur_ui_style_values normal;
+        sulfur_ui_style_resolve(control->context->theme, &slider->style, &inactive, &normal);
+        normal.background.alpha *= (float)normal.opacity;
+        status = slider_artwork(slider, &inactive, SULFUR_UI_SLIDER_HANDLE, target, other, scale,
+            (sulfur_graphics_color){1, 1, 1, (float)normal.opacity}, normal.background,
+            fmin(slider->handle_width, slider->handle_height) * 0.5);
+    }
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = slider_artwork(slider, SULFUR_UI_SLIDER_HANDLE, target, handle_bounds, scale,
+        status = slider_artwork(slider, &state, SULFUR_UI_SLIDER_HANDLE, target, handle_bounds, scale,
                                 tint, handle, fmin(slider->handle_width, slider->handle_height) * 0.5);
     }
     if (status == SULFUR_STATUS_SUCCESS && slider->show_value) {
-        char label[32];
-        (void)snprintf(label, sizeof(label), "%.6g", slider_display(slider));
+        char label[64];
+        if (range_mode(slider)) {
+            (void)snprintf(label, sizeof label, "%.6g – %.6g", lower, upper);
+        } else {
+            (void)snprintf(label, sizeof label, "%.6g", lower);
+        }
         status = sulfur_graphics_draw_text_shadow(target, font, label,
             (float)bounds.x, (float)(bounds.y + label_size),
             label_size, (float)bounds.width, SULFUR_GRAPHICS_TEXT_RIGHT, &shadow);
@@ -902,15 +1122,21 @@ static sulfur_status slider_render(sulfur_ui_control *control,
             label_size, (float)bounds.width, SULFUR_GRAPHICS_TEXT_RIGHT, text);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = slider_artwork(slider, SULFUR_UI_SLIDER_FOREGROUND, target, bounds, scale,
+        status = slider_artwork(slider, &state, SULFUR_UI_SLIDER_FOREGROUND, target, bounds, scale,
                                 tint, clear, 0.0);
+    }
+    if (status == SULFUR_STATUS_SUCCESS && range_mode(slider) && (state.focus_visible || slider->dragging)) {
+        sulfur_ui_rect ring = {handle_bounds.x - 3, handle_bounds.y - 3, handle_bounds.width + 6,
+            handle_bounds.height + 6};
+        status = sulfur_ui_draw_focus_ring(target, ring, fmin(ring.width, ring.height) * 0.5, 2,
+            SULFUR_UI_CORNERS_ALL, fill);
     }
     if (status == SULFUR_STATUS_SUCCESS && state.focus_visible) {
         sulfur_ui_rect focus_bounds = {
             bounds.x - 2.0, bounds.y - 2.0, bounds.width + 4.0, bounds.height + 4.0,
         };
-        status = slider_artwork(slider, SULFUR_UI_SLIDER_FOCUS_INDICATOR, target,
-                                focus_bounds, scale, tint, values.focus, 0.0);
+        status = slider_artwork(slider, &state, SULFUR_UI_SLIDER_FOCUS_INDICATOR, target,
+                                focus_bounds, scale, tint, range_mode(slider) ? clear : values.focus, 0.0);
     }
     return status;
 }
@@ -945,6 +1171,9 @@ static sulfur_status slider_input(sulfur_ui_control *control, const sulfur_input
     sulfur_ui_activation_source source, uint32_t code, bool *handled)
 {
     sulfur_ui_slider *slider = (sulfur_ui_slider *)control;
+    if (range_mode(slider) && slider->dragging) {
+        return SULFUR_STATUS_SUCCESS;
+    }
     if (source == SULFUR_UI_SOURCE_POINTER && event->kind == SULFUR_INPUT_SCROLLED &&
         event->control_index == 0U) {
         return sulfur_ui_slider_wheel(slider, event->value, event->monotonic_ns, handled);
@@ -967,15 +1196,58 @@ static sulfur_status slider_input(sulfur_ui_control *control, const sulfur_input
     return SULFUR_STATUS_SUCCESS;
 }
 
+static bool slider_focus_step(sulfur_ui_control *control, bool reverse, bool entering)
+{
+    sulfur_ui_slider *slider = (sulfur_ui_slider *)control;
+    if (!range_mode(slider) || slider->dragging) {
+        return false;
+    }
+    bool upper = entering ? reverse : !reverse;
+    if (upper == (slider->thumb == SULFUR_UI_SLIDER_UPPER_THUMB)) {
+        return false;
+    }
+    slider->thumb = upper ? SULFUR_UI_SLIDER_UPPER_THUMB : SULFUR_UI_SLIDER_LOWER_THUMB;
+    sulfur_ui_control_redraw(control);
+    return true;
+}
+
 static void slider_accessibility(const sulfur_ui_control *control, sulfur_ui_accessibility *info)
 {
     const sulfur_ui_slider *slider = (const sulfur_ui_slider *)control;
     info->has_numeric_value = true;
-    info->minimum_value = slider->minimum;
-    info->maximum_value = slider->maximum;
-    info->current_value = slider->value;
+    info->minimum_value = slider->thumb == SULFUR_UI_SLIDER_UPPER_THUMB ? slider->value : slider->minimum;
+    info->maximum_value = slider->thumb == SULFUR_UI_SLIDER_LOWER_THUMB ? slider->upper : slider->maximum;
+    info->current_value = active_value(slider);
     info->step_size = slider->step;
     info->vertical = slider->orientation == SULFUR_UI_SLIDER_VERTICAL;
+}
+
+sulfur_status sulfur_ui_slider_get_thumb_accessibility(const sulfur_ui_slider *slider,
+    sulfur_ui_slider_thumb thumb, sulfur_ui_accessibility *info)
+{
+    if (slider == NULL || info == NULL || !range_mode(slider) ||
+        (thumb != SULFUR_UI_SLIDER_LOWER_THUMB && thumb != SULFUR_UI_SLIDER_UPPER_THUMB)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_status status = sulfur_ui_control_get_accessibility(&slider->control, info);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    bool upper = thumb == SULFUR_UI_SLIDER_UPPER_THUMB;
+    info->name = upper ? "Upper value" : "Lower value";
+    info->description = slider->control.accessible_name;
+    info->focused = info->focused && thumb == slider->thumb;
+    info->minimum_value = upper ? slider->value : slider->minimum;
+    info->maximum_value = upper ? slider->maximum : slider->upper;
+    info->current_value = upper ? slider->upper : slider->value;
+    info->group_id = slider->control.id;
+    info->group_size = 2;
+    info->position_in_group = upper ? 2 : 1;
+    double start, travel;
+    slider_axis(slider, &start, &travel);
+    double shown = thumb == slider->thumb ? slider_display(slider) : info->current_value;
+    info->bounds = slider_handle_bounds(slider, start + slider_fraction(slider, shown) * travel);
+    return SULFUR_STATUS_SUCCESS;
 }
 
 static const sulfur_ui_control_ops slider_ops = {
@@ -984,6 +1256,7 @@ static const sulfur_ui_control_ops slider_ops = {
     .measure = slider_measure,
     .render = slider_render,
     .accessibility = slider_accessibility,
+    .focus_step = slider_focus_step,
     .interact = slider_interact,
     .input = slider_input,
 };

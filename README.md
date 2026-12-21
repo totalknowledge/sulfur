@@ -105,6 +105,8 @@ bazel run //examples:showcase -- --demo shared_animation --headless --frames 3
 
 Run `bazel run //examples/ui:showcase` on Wayland to explore Basics, Inputs and Menus, Collections, Progress, Modals, and Controls. Use Basics to switch between light and dark themes.
 
+On Basics, try the single slider and the **Range slider** below it. Drag either thumb or use Tab to switch between endpoints and arrow keys to adjust them. The checkboxes and switches apply to both sliders. Toggle **Thumb outline** to hide or restore the default outline. Turn on **Commit on release** to compare the preview with the committed range, then press Escape during a drag to cancel it.
+
 Run `bazel run //examples/ui:numeric_stepper` to open Inputs and Menus. Try an integer quantity or a signed decimal offset under **Extended text input**. Type a value or hold either arrow to step repeatedly. Enter applies your edit and Escape restores the previous value. The next row demonstrates a masked password, a formatted phone number and an SSN showing only the last four digits.
 
 Run `bazel run //examples/ui:file_selector` to start on Controls. Choose an existing file, a directory, or a C source or header file. Enter a path or double-click folders to navigate. In directory mode, select a folder or confirm the current directory. Cancel or press Escape to keep your previous selection.

@@ -131,6 +131,7 @@ typedef struct sulfur_ui_control_ops {
     void (*hidden)(sulfur_ui_control *control);
     void (*disabled)(sulfur_ui_control *control);
     void (*focus_changed)(sulfur_ui_control *control, bool focused);
+    bool (*focus_step)(sulfur_ui_control *control, bool reverse, bool entering);
     void (*pointer_entered)(sulfur_ui_control *control);
     void (*pointer_left)(sulfur_ui_control *control);
     void (*pointer_moved)(sulfur_ui_control *control, double x, double y);
@@ -227,6 +228,9 @@ struct sulfur_ui_slider {
     double minimum;
     double maximum;
     double value;
+    double upper;
+    sulfur_ui_slider_thumb thumb;
+    bool coincident;
     double preview;
     double step;
     double keyboard_increment;
@@ -235,6 +239,9 @@ struct sulfur_ui_slider {
     double track_thickness;
     double handle_width;
     double handle_height;
+    double outline_width;
+    sulfur_graphics_color outline_color;
+    bool custom_outline;
     double drag_offset;
     sulfur_ui_activation_source drag_source;
     sulfur_ui_slider_orientation orientation;

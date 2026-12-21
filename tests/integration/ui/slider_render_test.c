@@ -52,6 +52,48 @@ static sulfur_status check_pixel(sulfur_graphics_target *target,
     return status;
 }
 
+static sulfur_status check_handle_outline(sulfur_ui_context *ui, sulfur_ui_slider *slider,
+    sulfur_graphics_target *target)
+{
+    uint8_t pixels[200][200][4];
+    sulfur_status status = sulfur_graphics_target_read_rgba8(target, &pixels[0][0][0], sizeof pixels);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    const uint8_t edge[] = {pixels[36][91][0], pixels[36][91][1], pixels[36][91][2]};
+    status = sulfur_ui_slider_set_handle_outline(slider, 0, NULL);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = draw_frame(ui, target, 1);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_target_read_rgba8(target, &pixels[0][0][0], sizeof pixels);
+    }
+    if (status == SULFUR_STATUS_SUCCESS && pixels[36][91][0] < edge[0] + 30) {
+        fputs("Expected the default outline to disappear at zero width\n", stderr);
+        return SULFUR_STATUS_INITIALIZATION_FAILED;
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        sulfur_graphics_color color = {0, 1, 0, 1};
+        status = sulfur_ui_slider_set_handle_outline(slider, 3, &color);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = draw_frame(ui, target, 1);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = check_pixel(target, 200, 92, 36, 0, 255, 0);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_slider_set_handle_outline(slider, 1, NULL);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = draw_frame(ui, target, 1);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = check_pixel(target, 200, 91, 36, edge[0], edge[1], edge[2]);
+    }
+    return status;
+}
+
 static sulfur_status check_value_label(sulfur_graphics_target *target)
 {
     uint8_t pixels[200U * 200U * 4U];
@@ -110,6 +152,7 @@ int main(void)
     const char artwork[] =
         "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10' preserveAspectRatio='none'>"
         "<rect id='track' width='10' height='10' fill='blue'/>"
+        "<rect id='handle' width='10' height='10' fill='magenta'/>"
         "<rect id='fill' width='10' height='10' fill='red'/></svg>";
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_svg_load_string(artwork, &svg);
@@ -133,6 +176,9 @@ int main(void)
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         status = check_value_label(target);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = check_handle_outline(ui, slider, target);
     }
     const char css[] = "#fill { fill: lime; }";
     if (status == SULFUR_STATUS_SUCCESS) {
@@ -182,6 +228,47 @@ int main(void)
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         status = draw_frame(ui, target, 1U);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_slider_set_range_mode(slider, true);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_slider_set_selection(slider, 20, 80, false);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_slider_set_skin_svg(slider, SULFUR_UI_SLIDER_HANDLE,
+            SULFUR_UI_VISUAL_NORMAL, svg, "handle", SULFUR_UI_SKIN_STRETCH, (sulfur_ui_insets){0});
+    }
+    for (int pass = 0; pass < 2 && status == SULFUR_STATUS_SUCCESS; ++pass) {
+        bool vertical = pass == 0;
+        if (!vertical) {
+            status = sulfur_ui_slider_set_orientation(slider, SULFUR_UI_SLIDER_HORIZONTAL);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                status = sulfur_ui_control_set_bounds(sulfur_ui_slider_control(slider),
+                    (sulfur_ui_rect){20.0, 20.0, 160.0, 32.0});
+            }
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = draw_frame(ui, target, 1U);
+        }
+        const uint32_t along[] = {40, 57, 100, 143, 160};
+        const uint8_t colors[][3] = {{0, 0, 255}, {255, 0, 255}, {0, 255, 0}, {255, 0, 255}, {0, 0, 255}};
+        for (size_t i = 0; i < 5 && status == SULFUR_STATUS_SUCCESS; ++i) {
+            status = check_pixel(target, 200, vertical ? 96 : along[i], vertical ? along[i] : 36,
+                colors[i][0], colors[i][1], colors[i][2]);
+        }
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_slider_set_selection(slider, 50, 50, false);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = draw_frame(ui, target, 1U);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = check_pixel(target, 200, 100, 36, 255, 0, 255);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = check_pixel(target, 200, 140, 36, 0, 0, 255);
     }
     sulfur_ui_context_destroy(ui);
     sulfur_svg_destroy(svg);

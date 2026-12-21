@@ -706,6 +706,11 @@ sulfur_status sulfur_ui_focus_next(sulfur_ui_context *context, bool reverse)
     if (context == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
+    sulfur_ui_control *focused = context->focused;
+    if (focused != NULL && focused->ops->focus_step != NULL && sulfur_ui_can_focus(context, focused) &&
+        focused->ops->focus_step(focused, reverse, false)) {
+        return sulfur_ui_focus_control(context, focused, true);
+    }
     const sulfur_ui_control *current = context->focused == NULL ? NULL
         : sulfur_ui_selection_tab_anchor(context->focused);
     const sulfur_ui_control *first = NULL;
@@ -736,8 +741,14 @@ sulfur_status sulfur_ui_focus_next(sulfur_ui_context *context, bool reverse)
             next_target = target;
         }
     }
-    return first == NULL ? SULFUR_STATUS_SUCCESS
-        : sulfur_ui_focus_control(context, next == NULL ? first_target : next_target, true);
+    sulfur_ui_control *target = next == NULL ? first_target : next_target;
+    if (target == NULL) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    if (target->ops->focus_step != NULL) {
+        target->ops->focus_step(target, reverse, true);
+    }
+    return sulfur_ui_focus_control(context, target, true);
 }
 
 static sulfur_status set_hover(sulfur_ui_context *context, sulfur_ui_control *hit,
