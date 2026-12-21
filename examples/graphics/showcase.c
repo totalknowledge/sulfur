@@ -47,6 +47,7 @@ static const showcase_entry entries[] = {
     {"shader_resources", "Shader resources", "Generate geometry, instance transforms and texture pixels in place across frames.", &showcase_shader_resources, 0, true},
     {"particles", "Particles", "Compare moving dust emitters with camera-facing textures, sparks and lit mesh debris.", &showcase_particles, 0, true},
     {"post_processing", "Post-processing", "Toggle ambient occlusion, bloom, color adjustment and a grading LUT on a lit scene.", &showcase_post_processing, 0, true},
+    {"charts", "Solar energy", "Explore a day of sample readings with line, bar, scatter and step charts.", &showcase_charts, 0, false},
 };
 
 enum { GRAPHICS_DEMO_COUNT = 7, DEMO_COUNT = sizeof(entries) / sizeof(*entries) };
@@ -160,7 +161,9 @@ static sulfur_status switch_demo(showcase *app)
         app->frame.number = 0;
         app->frame.elapsed = 0.;
         const showcase_entry *entry = &entries[app->current];
-        status = entry->demo->open(&app->frame, entry->mode, &app->demo_state);
+        if (entry->demo->open != NULL) {
+            status = entry->demo->open(&app->frame, entry->mode, &app->demo_state);
+        }
     }
     return status;
 }

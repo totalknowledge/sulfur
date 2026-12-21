@@ -32,6 +32,7 @@ sulfur_status showcase_position_pane(const showcase_frame *frame, sulfur_pane *p
     uint32_t width, uint32_t height);
 
 extern const showcase_demo showcase_graphics_demo;
+extern const showcase_demo showcase_charts;
 extern const showcase_demo showcase_dimensions;
 extern const showcase_demo showcase_panes;
 extern const showcase_demo showcase_buffered_panes;

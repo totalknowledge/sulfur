@@ -101,6 +101,39 @@ bazel run //examples:showcase -- --demo shared_animation --headless --frames 3
 
 [Showcase and separate model, geometry and image galleries](https://totalknowledge.github.io/sulfur/examples.html)
 
+## Draw charts
+
+Run `bazel run //examples/graphics:showcase -- --demo charts` to see line, bar,
+scatter and step charts of sample solar readings. Add `--headless --frames 2`
+to render offscreen. See [the example](examples/graphics/graphics_demo.c) for
+multiple series, fixed ranges and a legend.
+
+Include `<sulfur/graphics.h>` and link `//:sulfur_graphics`. Within an active
+frame, pass an array of XY points and a rectangle in drawing coordinates.
+The caller owns the data and can reuse it as soon as the call returns.
+
+```c
+const sulfur_vec2d readings[] = {{6, 0.3}, {9, 3.6}, {12, 6.2}, {15, 4.4}, {18, 0.8}};
+const sulfur_graphics_chart_series solar = {
+    .kind = SULFUR_GRAPHICS_CHART_LINE,
+    .points = readings,
+    .point_count = sizeof(readings) / sizeof(*readings),
+    .color = {0.23f, 0.88f, 0.73f, 1},
+    .size = 3,
+};
+const sulfur_graphics_chart chart = {
+    .series = &solar, .series_count = 1,
+    .label_size = 14, .axis_color = {0.7f, 0.8f, 0.9f, 1},
+};
+sulfur_status status = sulfur_graphics_draw_chart(target, &chart, 20, 20, 480, 240);
+```
+
+Check the returned status and end the frame even on failure. The axes fit all
+series by default. Set `x_min` and `x_max` or `y_min` and `y_max` to keep a
+scale fixed across frames. Limits must contain the full data range, including
+bar widths and zero for bar charts. Omit `label_size` for a sparkline without
+a grid or labels.
+
 ## Explore the UI showcase
 
 Run `bazel run //examples/ui:showcase` on Wayland to explore Basics, Inputs and Menus, Collections, Progress, Modals, and Controls. Use Basics to switch between light and dark themes.

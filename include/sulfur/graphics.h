@@ -463,6 +463,35 @@ typedef struct sulfur_graphics_color {
     float alpha;
 } sulfur_graphics_color;
 
+typedef enum sulfur_graphics_chart_kind {
+    SULFUR_GRAPHICS_CHART_LINE,
+    SULFUR_GRAPHICS_CHART_STEP,
+    SULFUR_GRAPHICS_CHART_SCATTER,
+    SULFUR_GRAPHICS_CHART_BAR,
+} sulfur_graphics_chart_kind;
+
+typedef struct sulfur_graphics_chart_series {
+    sulfur_graphics_chart_kind kind;
+    const sulfur_vec2d *points;
+    size_t point_count;
+    sulfur_graphics_color color;
+    /* Line thickness or marker diameter in drawing units, or full bar width
+       in X data units. Zero selects 2, 6 or 0.75 respectively. */
+    float size;
+} sulfur_graphics_chart_series;
+
+typedef struct sulfur_graphics_chart {
+    const sulfur_graphics_chart_series *series;
+    size_t series_count;
+    /* A zero pair fits that axis to all series. Explicit increasing limits
+       must include the data, including bar edges and the zero baseline. */
+    double x_min, x_max, y_min, y_max;
+    /* Positive size adds numeric labels and a grid inside the rectangle.
+       Zero draws only the data. */
+    float label_size;
+    sulfur_graphics_color axis_color;
+} sulfur_graphics_chart;
+
 typedef enum sulfur_graphics_fill_rule {
     SULFUR_GRAPHICS_FILL_NONZERO,
     SULFUR_GRAPHICS_FILL_EVEN_ODD,
@@ -1049,6 +1078,14 @@ sulfur_status sulfur_graphics_stroke_line(sulfur_graphics_target *target,
 sulfur_status sulfur_graphics_stroke_rect(sulfur_graphics_target *target,
                                           float x, float y, float width, float height,
                                           float thickness, sulfur_graphics_color color);
+/* Draws nonempty series of finite points in order on shared linear axes,
+   with larger Y values toward the top. Steps hold the preceding value up to
+   the next X. Bars are centered at X and extend from zero to Y. A single
+   line or step sample draws a dot. Borrows all inputs for this call only.
+   Use on the active frame's owning thread. Returns INVALID_RANGE if the
+   data or labels cannot fit. Leaves the target mapping and clip unchanged. */
+sulfur_status sulfur_graphics_draw_chart(sulfur_graphics_target *target,
+    const sulfur_graphics_chart *chart, float x, float y, float width, float height);
 sulfur_status sulfur_graphics_fill_rect_gradient(
     sulfur_graphics_target *target, float x, float y, float width, float height,
     float radius, const sulfur_graphics_gradient_desc *gradient);

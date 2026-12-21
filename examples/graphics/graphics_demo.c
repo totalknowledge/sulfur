@@ -494,3 +494,89 @@ static sulfur_status close_demo(void *state)
 const showcase_demo showcase_graphics_demo = {
     .open = open_demo, .draw = draw_demo, .close = close_demo, .prepare = prepare_demo, .draw_panes = draw_panes,
 };
+
+static sulfur_status draw_charts(void *state, const showcase_frame *frame)
+{
+    (void)state;
+    static const sulfur_vec2d solar[] = {
+        {0, 0}, {2, 0}, {4, 0}, {6, 0.3}, {8, 2.4}, {10, 4.9}, {12, 6.2},
+        {14, 5.7}, {16, 3.1}, {18, 0.8}, {20, 0}, {22, 0}, {24, 0},
+    };
+    static const sulfur_vec2d demand[] = {
+        {0, 1.2}, {2, 0.8}, {4, 0.8}, {6, 1.6}, {8, 3.4}, {10, 2.6}, {12, 2.4},
+        {14, 1.9}, {16, 2.8}, {18, 4.1}, {20, 3.7}, {22, 2.2}, {24, 1.3},
+    };
+    static const sulfur_vec2d output[] = {
+        {55, 0.3}, {110, 0.8}, {150, 0.8}, {170, 1.3}, {220, 1.4}, {250, 1.9}, {285, 1.6},
+        {310, 2.4}, {350, 2.1}, {380, 2.8}, {410, 2.5}, {450, 3.1}, {495, 3.6}, {520, 3.1},
+        {548, 3.8}, {570, 3.4}, {610, 4.1}, {650, 4.7}, {675, 4.3}, {700, 4.9}, {730, 4.6},
+        {780, 5.1}, {815, 5.8}, {850, 5.4}, {880, 6.1}, {910, 5.7}, {950, 6.2},
+    };
+    static const sulfur_vec2d tariff[] = {
+        {0, 8}, {6, 16}, {10, 12}, {16, 28}, {20, 16}, {22, 8}, {24, 8},
+    };
+    enum { readings = sizeof(solar) / sizeof(*solar) };
+    static_assert(readings == sizeof(demand) / sizeof(*demand));
+    sulfur_vec2d surplus[readings - 2];
+    for (size_t i = 1; i < readings - 1; ++i) {
+        surplus[i - 1] = (sulfur_vec2d){solar[i].x, solar[i].y - demand[i].y};
+    }
+    const sulfur_graphics_color mint = {.23f, .88f, .73f, 1}, amber = {1, .72f, .32f, 1};
+    const sulfur_graphics_color muted = {.69f, .76f, .84f, 1};
+    const sulfur_graphics_chart_series power[] = {
+        {SULFUR_GRAPHICS_CHART_LINE, solar, readings, mint, 3},
+        {SULFUR_GRAPHICS_CHART_LINE, demand, readings, amber, 3},
+    };
+    const sulfur_graphics_chart_series net = {
+        SULFUR_GRAPHICS_CHART_BAR, surplus, readings - 2, {.37f, .7f, 1, 1}, 1.35f,
+    };
+    const sulfur_graphics_chart_series response = {
+        SULFUR_GRAPHICS_CHART_SCATTER, output, sizeof(output) / sizeof(*output), mint, 8,
+    };
+    const sulfur_graphics_chart_series rate = {
+        SULFUR_GRAPHICS_CHART_STEP, tariff, sizeof(tariff) / sizeof(*tariff), {.77f, .65f, 1, 1}, 3,
+    };
+    sulfur_graphics_chart charts[] = {
+        {.series = power, .series_count = 2, .y_max = 8},
+        {.series = &net, .series_count = 1, .x_max = 24, .y_min = -4, .y_max = 4},
+        {.series = &response, .series_count = 1, .x_max = 1000, .y_max = 8},
+        {.series = &rate, .series_count = 1, .y_max = 32},
+    };
+    const char *titles[] = {"Power", "Net export", "Panel output", "Electricity price"};
+    const char *units[] = {"kW by hour", "kW by hour (negative values show imports)",
+        "kW by solar irradiance (W/m²)", "Cents per kWh by hour"};
+    sulfur_graphics_target *target = frame->target;
+    const float scale = fminf(frame->width / 1120.f, frame->height / 680.f);
+    const float width = frame->width / scale, height = frame->height / scale;
+    const float panel_width = (width - 60) / 2, panel_height = (height - 60) / 2;
+    sulfur_status status = sulfur_graphics_set_orthographic(target, 0, width, 0, height);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_clear(target, (sulfur_graphics_color){.036f, .049f, .075f, 1});
+    }
+    for (size_t i = 0; i < sizeof(charts) / sizeof(*charts) && status == SULFUR_STATUS_SUCCESS; ++i) {
+        const float x = 20 + (i % 2) * (panel_width + 20);
+        const float y = 20 + (i / 2) * (panel_height + 20);
+        status = sulfur_graphics_fill_rounded_rect(target, x, y, panel_width, panel_height, 14,
+            (sulfur_graphics_color){.075f, .105f, .157f, 1});
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_graphics_draw_text(target, titles[i], x + 24, y + 34, 22, panel_width - 48, white);
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_graphics_draw_text(target, units[i], x + 24, y + 57, 15, panel_width - 48, muted);
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            charts[i].label_size = 14;
+            charts[i].axis_color = muted;
+            status = sulfur_graphics_draw_chart(target, &charts[i], x + 24, y + 76, panel_width - 48, panel_height - 96);
+        }
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_draw_text(target, "Solar", panel_width - 137, 53, 16, 60, mint);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_draw_text(target, "Demand", panel_width - 73, 53, 16, 76, amber);
+    }
+    return status;
+}
+
+const showcase_demo showcase_charts = {.draw = draw_charts};

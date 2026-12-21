@@ -1024,6 +1024,78 @@ static void test_soft_fade(void **state)
     assert_int_equal(sulfur_graphics_context_destroy(graphics), SULFUR_STATUS_SUCCESS);
 }
 
+static void test_chart_rendering(void **state)
+{
+    (void)state;
+    sulfur_graphics_context *graphics = NULL;
+    sulfur_status status = sulfur_graphics_context_create(&graphics);
+    if (status == SULFUR_STATUS_NO_VULKAN_IMPLEMENTATION || status == SULFUR_STATUS_NO_PHYSICAL_DEVICES ||
+        status == SULFUR_STATUS_UNSUPPORTED_VULKAN_VERSION) {
+        skip();
+    }
+    assert_int_equal(status, SULFUR_STATUS_SUCCESS);
+    sulfur_graphics_target *target = NULL;
+    assert_int_equal(sulfur_graphics_offscreen_target_create(graphics, 256, 256, &target), SULFUR_STATUS_SUCCESS);
+    const sulfur_vec2d slope[] = {{0, 0}, {2, 2}};
+    const sulfur_vec2d marker = {0.5, 1.5};
+    const sulfur_vec2d bars[] = {{1, 2}, {3, -2}};
+    sulfur_graphics_chart_series series[] = {
+        {SULFUR_GRAPHICS_CHART_LINE, slope, 2, {1, 0, 0, 1}, 4},
+        {SULFUR_GRAPHICS_CHART_STEP, slope, 2, {0, 1, 0, 1}, 4},
+        {SULFUR_GRAPHICS_CHART_SCATTER, &marker, 1, {0, 0, 1, 1}, 8},
+    };
+    sulfur_graphics_chart chart = {.series = series, .series_count = 3};
+    assert_int_equal(sulfur_graphics_draw_chart(target, &chart, 0, 0, 128, 128), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_graphics_begin(target, 256, 256, 1), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_clear(target, (sulfur_graphics_color){0, 0, 0, 1}), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_draw_chart(target, NULL, 0, 0, 128, 128), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_graphics_draw_chart(target, &chart, 0, 0, 0, 128), SULFUR_STATUS_INVALID_ARGUMENT);
+    series[2].point_count = 0;
+    assert_int_equal(sulfur_graphics_draw_chart(target, &chart, 0, 0, 128, 128), SULFUR_STATUS_INVALID_ARGUMENT);
+    series[2].point_count = 1;
+    series[2].points = &(sulfur_vec2d){NAN, 1};
+    assert_int_equal(sulfur_graphics_draw_chart(target, &chart, 0, 0, 128, 128), SULFUR_STATUS_INVALID_ARGUMENT);
+    series[2].points = &marker;
+    chart.x_max = -1;
+    assert_int_equal(sulfur_graphics_draw_chart(target, &chart, 0, 0, 128, 128), SULFUR_STATUS_INVALID_ARGUMENT);
+    chart.x_max = 1;
+    assert_int_equal(sulfur_graphics_draw_chart(target, &chart, 0, 0, 128, 128), SULFUR_STATUS_INVALID_RANGE);
+    chart.x_max = 0;
+    assert_int_equal(sulfur_graphics_draw_chart(target, &chart, 0, 0, 128, 128), SULFUR_STATUS_SUCCESS);
+
+    const sulfur_graphics_chart_series net = {SULFUR_GRAPHICS_CHART_BAR, bars, 2, {1, 1, 0, 1}, 1};
+    chart = (sulfur_graphics_chart){.series = &net, .series_count = 1, .x_max = 4};
+    assert_int_equal(sulfur_graphics_draw_chart(target, &chart, 128, 0, 128, 128), SULFUR_STATUS_SUCCESS);
+    series[0].point_count = 1;
+    chart = (sulfur_graphics_chart){.series = series, .series_count = 1};
+    assert_int_equal(sulfur_graphics_draw_chart(target, &chart, 0, 128, 32, 32), SULFUR_STATUS_SUCCESS);
+    chart.label_size = 12;
+    chart.axis_color = (sulfur_graphics_color){1, 1, 1, 1};
+    assert_int_equal(sulfur_graphics_draw_chart(target, &chart, 0, 128, 32, 32), SULFUR_STATUS_INVALID_RANGE);
+    assert_int_equal(sulfur_graphics_draw_chart(target, &chart, 36, 128, 220, 128), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_end(target), SULFUR_STATUS_SUCCESS);
+    uint8_t pixels[256][256][4];
+    assert_int_equal(sulfur_graphics_target_read_rgba8(target, &pixels[0][0][0], sizeof(pixels)), SULFUR_STATUS_SUCCESS);
+    assert_true(pixels[64][64][0] > 230);
+    assert_true(pixels[124][64][1] > 230);
+    assert_true(pixels[64][124][1] > 230);
+    assert_true(pixels[34][34][2] > 230);
+    assert_true(pixels[32][160][0] > 230 && pixels[96][160][0] == 0);
+    assert_true(pixels[96][224][0] > 230 && pixels[32][224][0] == 0);
+    assert_int_equal(pixels[32][192][0], 0);
+    assert_true(pixels[144][16][0] > 230);
+    size_t label_pixels = 0;
+    for (size_t y = 239; y < 256; ++y) {
+        for (size_t x = 36; x < 256; ++x) {
+            label_pixels += pixels[y][x][1] > 100;
+        }
+    }
+    assert_true(label_pixels > 20);
+    assert_int_equal(sulfur_graphics_target_wait(target), SULFUR_STATUS_SUCCESS);
+    sulfur_graphics_target_destroy(target);
+    assert_int_equal(sulfur_graphics_context_destroy(graphics), SULFUR_STATUS_SUCCESS);
+}
+
 static void test_texture_readback(void **state)
 {
     (void)state;
@@ -1287,6 +1359,7 @@ int main(void)
         cmocka_unit_test(test_managed_shaders),
         cmocka_unit_test(test_scene_occurrence_shaders),
         cmocka_unit_test(test_shader_resources),
+        cmocka_unit_test(test_chart_rendering),
         cmocka_unit_test(test_texture_readback),
         cmocka_unit_test(test_soft_fade),
         cmocka_unit_test(test_soft_particles),

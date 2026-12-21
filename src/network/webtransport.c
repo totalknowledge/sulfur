@@ -485,7 +485,8 @@ static sulfur_webtransport_session *add_session(sulfur_webtransport_endpoint *en
         session->control = control;
         session->state = state;
         if (state == SULFUR_WEBTRANSPORT_CONNECTING) {
-            session->deadline = picoquic_current_time() + (uint64_t)endpoint->options.limits.connect_timeout_ms * 1000U;
+            session->deadline = picoquic_get_cnx_start_time(connection) +
+                (uint64_t)endpoint->options.limits.connect_timeout_ms * 1000U;
         }
         session->id = ++endpoint->next_session;
         session->next = endpoint->sessions;

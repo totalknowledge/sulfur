@@ -267,6 +267,13 @@ sulfur_status <span id="sulfur_graphics_draw_visual">sulfur_graphics_draw_visual
     const sulfur_visual *visual, float x, float y, float width, float height);</code></pre>
         <p>Load artwork before entering the frame, then draw into the destination rectangle during an active frame. Retain the visual handle for reuse across frames.</p>
 
+        <h3>Draw charts</h3>
+        <p>Include <code>&lt;sulfur/graphics.h&gt;</code> and link <code>sulfur-graphics</code>. Draw into a rectangle during an active frame on a window, pane or offscreen target.</p>
+        <pre class="codehilite"><code>sulfur_status <span id="sulfur_graphics_draw_chart">sulfur_graphics_draw_chart</span>(sulfur_graphics_target *target,
+    const sulfur_graphics_chart *chart, float x, float y, float width, float height);</code></pre>
+        <p>Give each <code>sulfur_graphics_chart_series</code> an array of <code>sulfur_vec2d</code> points, a count, a color and a kind. Lines and steps follow input order. Scatter plots mark individual points. Bars extend from zero to each Y value. Set <code>size</code> in drawing units for stroke thickness or marker diameter, or in X data units for bar width.</p>
+        <p>Pass the series array and count in <code>sulfur_graphics_chart</code>. All series share linear scales. Leave both limits of an axis at zero to fit the data. Fixed limits must contain all samples and the full bars. Set <code>label_size</code> and <code>axis_color</code> for numeric labels and a grid. The function borrows the arrays only during the call. See the <a href="../examples.html">data visualization example</a>.</p>
+
         <h3>Render a scene or draw directly</h3>
         <p>Use <code>sulfur-graphics</code>. Create a window, pane, or offscreen target before allocating GPU resources. For Scene rendering, include <code>&lt;sulfur/graphics_scene.h&gt;</code>, evaluate the instance and prepare the renderer before beginning the target frame, then draw during the frame.</p>
         <pre class="codehilite"><code>sulfur_status sulfur_graphics_scene_renderer_create(sulfur_graphics_context *context,
