@@ -394,6 +394,7 @@ static int visual_suite(int argc, char **argv, const char *runfiles)
             "dimensions", "panes", "buffered_panes", "hybrid", "virtual_pane",
             "text", "sprite_geometry", "textures", "coordinates", "geometry", "spatial", "polygons",
             "balls", "window", "vulkan_interop", "physics_3d", "shader_resources", "particles", "post_processing",
+            "charts",
         };
         const bool images = strcmp(argv[i], "examples/graphics/images") == 0;
         const bool geometry = strcmp(argv[i], "examples/graphics/geometry") == 0;
@@ -469,8 +470,9 @@ int main(int argc, char **argv)
                         "--retention", "1.0", NULL};
     char *invalid[] = {demo, "--headless", "--retention", "1.1", NULL};
     char *unknown[] = {demo, "--demo", "999", NULL};
+    char *charts[] = {demo, "--demo", "charts", "--headless", "--frames", "2", NULL};
     if (!run_case(demo, unknown, 2, NULL) || !run_case(demo, direct, 0, NULL) || !run_case(demo, buffered, 0, NULL) ||
-        !run_case(demo, invalid, 2, NULL) || !showcase_page_cases(demo)) {
+        !run_case(demo, invalid, 2, NULL) || !run_case(demo, charts, 0, NULL) || !showcase_page_cases(demo)) {
         fprintf(stderr, "Graphics showcase integration cases failed: %s\n",
                 strerror(errno));
         return 1;

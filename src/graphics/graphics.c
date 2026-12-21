@@ -7743,17 +7743,18 @@ static sulfur_status graphics_emit_gradient(
     return SULFUR_STATUS_SUCCESS;
 }
 
+static bool graphics_color_valid(sulfur_graphics_color color)
+{
+    return color.red >= 0 && color.red <= 1 && color.green >= 0 && color.green <= 1 &&
+        color.blue >= 0 && color.blue <= 1 && color.alpha >= 0 && color.alpha <= 1;
+}
+
 static sulfur_status graphics_shape_ex(sulfur_graphics_target *target, uint32_t kind,
                                        float a, float b, float c, float d, float detail,
                                        sulfur_graphics_color color, uint32_t grad_head)
 {
     if (target == NULL || !target->frame_active || !isfinite(a) || !isfinite(b) || !isfinite(c) ||
-        !isfinite(d) || !isfinite(detail) || !isfinite(color.red) ||
-        !isfinite(color.green) || !isfinite(color.blue) || !isfinite(color.alpha) ||
-        color.red < 0.0f || color.red > 1.0f ||
-        color.green < 0.0f || color.green > 1.0f ||
-        color.blue < 0.0f || color.blue > 1.0f ||
-        color.alpha < 0.0f || color.alpha > 1.0f) {
+        !isfinite(d) || !isfinite(detail) || !graphics_color_valid(color)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     /* Shapes follow an axis-aligned mapping, as paths, text and images do. */
@@ -7953,6 +7954,237 @@ sulfur_status sulfur_graphics_stroke_rect(sulfur_graphics_target *target,
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_graphics_stroke_line(target, x, y + height, x, y,
                                              thickness, color);
+    }
+    return status;
+}
+
+enum { CHART_INTERVALS = 4 };
+
+struct chart_axis {
+    double minimum, maximum;
+    float origin, length, label_width;
+    char labels[CHART_INTERVALS + 1][32];
+};
+
+static float chart_series_size(const sulfur_graphics_chart_series *series)
+{
+    if (series->size > 0) {
+        return series->size;
+    }
+    if (series->kind == SULFUR_GRAPHICS_CHART_BAR) {
+        return 0.75f;
+    }
+    return series->kind == SULFUR_GRAPHICS_CHART_SCATTER ? 6 : 2;
+}
+
+static sulfur_status chart_limits(struct chart_axis *axis, double minimum, double maximum)
+{
+    if (minimum != 0 || maximum != 0) {
+        if (!isfinite(minimum) || !isfinite(maximum) || minimum >= maximum) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        if (minimum > axis->minimum || maximum < axis->maximum) {
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+        axis->minimum = minimum;
+        axis->maximum = maximum;
+    } else if (axis->minimum == axis->maximum) {
+        const double padding = fmax(1, fabs(axis->minimum) * 0.05);
+        axis->minimum -= padding;
+        axis->maximum += padding;
+    }
+    return isfinite(axis->maximum - axis->minimum) ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_INVALID_RANGE;
+}
+
+static float chart_position(const struct chart_axis *axis, double value)
+{
+    return axis->origin + axis->length * (float)((value - axis->minimum) / (axis->maximum - axis->minimum));
+}
+
+static sulfur_status chart_labels(struct chart_axis *axis, sulfur_graphics_font *font, float size)
+{
+    for (int precision = 5; precision <= 17; ++precision) {
+        bool distinct = true;
+        for (unsigned i = 0; i <= CHART_INTERVALS; ++i) {
+            const double fraction = (double)i / CHART_INTERVALS;
+            const double value = i == CHART_INTERVALS ? axis->maximum :
+                axis->minimum + (axis->maximum - axis->minimum) * fraction;
+            int length = snprintf(axis->labels[i], sizeof(axis->labels[i]), "%.*g", precision, value);
+            if (length < 0 || (size_t)length >= sizeof(axis->labels[i])) {
+                return SULFUR_STATUS_INVALID_RANGE;
+            }
+            if (i > 0 && strcmp(axis->labels[i - 1], axis->labels[i]) == 0) {
+                distinct = false;
+                break;
+            }
+        }
+        if (distinct) {
+            for (unsigned i = 0; i <= CHART_INTERVALS; ++i) {
+                float width;
+                sulfur_status status = sulfur_graphics_font_measure(font, axis->labels[i], size, &width);
+                if (status != SULFUR_STATUS_SUCCESS) {
+                    return status;
+                }
+                axis->label_width = fmaxf(axis->label_width, width);
+            }
+            return SULFUR_STATUS_SUCCESS;
+        }
+    }
+    return SULFUR_STATUS_INVALID_RANGE;
+}
+
+static sulfur_status chart_grid(sulfur_graphics_target *target, const sulfur_graphics_chart *chart,
+    struct chart_axis *horizontal, struct chart_axis *vertical, float radius)
+{
+    sulfur_graphics_font *font;
+    const float size = chart->label_size;
+    sulfur_status status = sulfur_graphics_get_default_font(target->context, &font);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = chart_labels(horizontal, font, size);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = chart_labels(vertical, font, size);
+    }
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    const float left = fmaxf(vertical->label_width + size + radius, horizontal->label_width / 2);
+    horizontal->origin += left;
+    horizontal->length -= left + fmaxf(radius, horizontal->label_width / 2);
+    vertical->origin -= size * 1.75f + radius;
+    vertical->length += size * 1.75f + radius + fmaxf(size, radius);
+    if (horizontal->length < CHART_INTERVALS * (horizontal->label_width + size * 0.5f) ||
+        -vertical->length < CHART_INTERVALS * size * 1.5f) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    sulfur_graphics_color grid = chart->axis_color;
+    grid.alpha *= 0.22f;
+    const float x = horizontal->origin, y = vertical->origin;
+    for (unsigned i = 0; i <= CHART_INTERVALS; ++i) {
+        const float fraction = (float)i / CHART_INTERVALS;
+        const float tick_x = x + horizontal->length * fraction;
+        const float tick_y = y + vertical->length * fraction;
+        status = sulfur_graphics_stroke_line(target, tick_x, y, tick_x, y + vertical->length, 1, grid);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_graphics_stroke_line(target, x, tick_y, x + horizontal->length, tick_y, 1, grid);
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_graphics_draw_font_text(target, font, horizontal->labels[i], tick_x,
+                y + radius + size * 1.4f, size, 0, SULFUR_GRAPHICS_TEXT_CENTER, chart->axis_color);
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_graphics_draw_font_text(target, font, vertical->labels[i],
+                x - radius - size * 0.65f, tick_y + size * 0.35f, size, 0, SULFUR_GRAPHICS_TEXT_RIGHT,
+                chart->axis_color);
+        }
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+    }
+    if (vertical->minimum <= 0 && vertical->maximum >= 0) {
+        const float zero = chart_position(vertical, 0);
+        status = sulfur_graphics_stroke_line(target, x, zero, x + horizontal->length, zero, 1, chart->axis_color);
+    }
+    return status;
+}
+
+static sulfur_status chart_draw_series(sulfur_graphics_target *target, const sulfur_graphics_chart_series *series,
+    const struct chart_axis *horizontal, const struct chart_axis *vertical)
+{
+    const float size = chart_series_size(series);
+    float previous_x = 0, previous_y = 0;
+    for (size_t i = 0; i < series->point_count; ++i) {
+        const sulfur_vec2d point = series->points[i];
+        const float x = chart_position(horizontal, point.x);
+        const float y = chart_position(vertical, point.y);
+        sulfur_status status = SULFUR_STATUS_SUCCESS;
+        if (series->kind == SULFUR_GRAPHICS_CHART_BAR) {
+            const float left = chart_position(horizontal, point.x - size * 0.5);
+            const float right = chart_position(horizontal, point.x + size * 0.5);
+            const float zero = chart_position(vertical, 0);
+            status = sulfur_graphics_fill_rect(target, left, fminf(zero, y), right - left,
+                fabsf(y - zero), series->color);
+        } else if (series->kind == SULFUR_GRAPHICS_CHART_SCATTER || series->point_count == 1) {
+            status = sulfur_graphics_fill_ellipse(target, x - size / 2, y - size / 2, size, size, series->color);
+        } else if (i > 0) {
+            const bool step = series->kind == SULFUR_GRAPHICS_CHART_STEP;
+            status = sulfur_graphics_stroke_line(target, previous_x, previous_y, x, step ? previous_y : y,
+                size, series->color);
+            if (step && status == SULFUR_STATUS_SUCCESS && previous_y != y) {
+                status = sulfur_graphics_stroke_line(target, x, previous_y, x, y, size, series->color);
+            }
+        }
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+        previous_x = x;
+        previous_y = y;
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_graphics_draw_chart(sulfur_graphics_target *target,
+    const sulfur_graphics_chart *chart, float x, float y, float width, float height)
+{
+    if (target == NULL || !target->frame_active || chart == NULL || chart->series == NULL ||
+        chart->series_count == 0 || chart->series_count > SIZE_MAX / sizeof(*chart->series) ||
+        !isfinite(x) || !isfinite(y) || !isfinite(x + width) || !isfinite(y + height) ||
+        width <= 0 || height <= 0 || !isfinite(chart->label_size) || chart->label_size < 0 ||
+        !graphics_color_valid(chart->axis_color)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    struct chart_axis horizontal = {.minimum = INFINITY, .maximum = -INFINITY, .origin = x, .length = width};
+    struct chart_axis vertical = {.minimum = INFINITY, .maximum = -INFINITY, .origin = y + height, .length = -height};
+    float radius = 0;
+    for (size_t i = 0; i < chart->series_count; ++i) {
+        const sulfur_graphics_chart_series *series = &chart->series[i];
+        if (series->kind < SULFUR_GRAPHICS_CHART_LINE || series->kind > SULFUR_GRAPHICS_CHART_BAR ||
+            series->points == NULL || series->point_count == 0 || series->point_count > SIZE_MAX / sizeof(*series->points) ||
+            !isfinite(series->size) || series->size < 0 || !graphics_color_valid(series->color)) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        const bool bars = series->kind == SULFUR_GRAPHICS_CHART_BAR;
+        const double half_width = bars ? chart_series_size(series) * 0.5 : 0;
+        if (bars) {
+            vertical.minimum = fmin(vertical.minimum, 0);
+            vertical.maximum = fmax(vertical.maximum, 0);
+        } else {
+            radius = fmaxf(radius, chart_series_size(series) / 2);
+        }
+        for (size_t j = 0; j < series->point_count; ++j) {
+            const sulfur_vec2d point = series->points[j];
+            if (!isfinite(point.x) || !isfinite(point.y)) {
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            }
+            if (bars && point.x - half_width == point.x + half_width) {
+                return SULFUR_STATUS_INVALID_RANGE;
+            }
+            horizontal.minimum = fmin(horizontal.minimum, point.x - half_width);
+            horizontal.maximum = fmax(horizontal.maximum, point.x + half_width);
+            vertical.minimum = fmin(vertical.minimum, point.y);
+            vertical.maximum = fmax(vertical.maximum, point.y);
+        }
+    }
+    sulfur_status status = chart_limits(&horizontal, chart->x_min, chart->x_max);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = chart_limits(&vertical, chart->y_min, chart->y_max);
+    }
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    if (chart->label_size > 0) {
+        status = chart_grid(target, chart, &horizontal, &vertical, radius);
+    } else {
+        if (2 * radius >= fminf(width, height)) {
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+        horizontal.origin += radius;
+        horizontal.length -= 2 * radius;
+        vertical.origin -= radius;
+        vertical.length += 2 * radius;
+    }
+    for (size_t i = 0; i < chart->series_count && status == SULFUR_STATUS_SUCCESS; ++i) {
+        status = chart_draw_series(target, &chart->series[i], &horizontal, &vertical);
     }
     return status;
 }
