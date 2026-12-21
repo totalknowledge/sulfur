@@ -52,6 +52,25 @@ Use `<sulfur/format.h>` + `<sulfur/graphics.h>` (`//:sulfur_graphics_visual`):
 - Draw inside an active frame with `sulfur_graphics_draw_visual(target, visual, x, y, w, h)`. Retain `visual` across frames; destroy with `sulfur_visual_destroy`.
 - Use `<sulfur/format/svg.h>` + `<sulfur/graphics_svg.h>` (`sulfur_graphics_draw_svg[_with_font]`, `sulfur_graphics_texture_create_from_svg[_options]`, `sulfur_graphics_svg_{rasterize,hit_test,get_ink_bounds}`) only when inspecting SVG DOM elements, applying CSS (`sulfur_svg_set_stylesheet`), or rendering specific element IDs.
 
+### B2. Draw Charts (`<sulfur/graphics.h>`, `//:sulfur_graphics`)
+Use `sulfur_graphics_draw_chart` for line, step, scatter, and bar plots instead of hand-built geometry:
+```c
+const sulfur_vec2d readings[] = {{6, 0.3}, {9, 3.6}, {12, 6.2}, {15, 4.4}, {18, 0.8}};
+const sulfur_graphics_chart_series series = {
+    .kind = SULFUR_GRAPHICS_CHART_LINE, /* or _STEP, _SCATTER, _BAR */
+    .points = readings, .point_count = 5,
+    .color = {0.23f, 0.88f, 0.73f, 1}, .size = 3, /* 0 = 2 (line), 6 (marker), 0.75 (bar width in X units) */
+};
+const sulfur_graphics_chart chart = {
+    .series = &series, .series_count = 1,
+    .label_size = 14, .axis_color = {0.7f, 0.8f, 0.9f, 1}, /* label_size 0 = sparkline, no grid */
+};
+sulfur_status st = sulfur_graphics_draw_chart(target, &chart, x, y, w, h); /* inside an active frame */
+```
+- All series share linear axes (larger Y toward the top). Leave an axis's min/max pair at zero to auto-fit; explicit increasing limits must contain all data, bar edges, and the zero baseline, else `SULFUR_STATUS_INVALID_RANGE`.
+- Steps hold each value to the next X; bars are centered at X from zero; a single line/step sample draws a dot. Inputs are borrowed for the call only; mapping and clip are unchanged. End the frame even on failure.
+- Demo: `bazel run //examples/graphics:showcase -- --demo charts` (`examples/graphics/graphics_demo.c` shows multiple series, fixed ranges, and a legend).
+
 ### C. Native Wayland Windows and Panes (`<sulfur/window.h>`)
 - **Create Window & Borrow Graphics**:
   ```c
@@ -126,7 +145,7 @@ Scene clips receiver triangles in Math (`sulfur_geometry_clip_triangle_volume`) 
 Drop down here only when Scene Renderer / Visual / UI cannot express the draw:
 - **Direct 2D Vector, Gradients, Clips, Masks, Filters, Text**:
   - State stack: `sulfur_graphics_{push,pop,discard}_state`, `sulfur_graphics_set_orthographic`, `set_mapping`, `set_clip`, `push_clip_{path,union}` / `pop_clip_path`.
-  - Shapes & gradients: `fill_{rect,rounded_rect,ellipse,path}`, `stroke_{line,rect,path}`, `*_gradient` (`LINEAR`/`RADIAL`), `draw_masked`, `draw_pattern_masked`, `apply_filter` (12 filter ops).
+  - Shapes & gradients: `fill_{rect,rounded_rect,ellipse,path}`, `stroke_{line,rect,path}`, `*_gradient` (`LINEAR`/`RADIAL`/`BILINEAR`; bilinear takes exactly 4 stops as corner colors in row order, pad spread, `p0`/`p1` opposite corners), `draw_masked`, `draw_pattern_masked`, `apply_filter` (12 filter ops).
   - Fonts: `sulfur_graphics_get_default_font` (borrowed) or `sulfur_graphics_font_create` (TrueType BMP `glyf`/`loca`), `sulfur_graphics_draw_font_text`. For headless outlines or 3D extruded text meshes, use `<sulfur/text.h>` (`//:sulfur_text`, `sulfur_spatial_text_build`).
   - Text shadows: `sulfur_graphics_draw_text_shadow(target, font or NULL, utf8, x, baseline, size, max_width, alignment, &shadow)` draws before the text; nonzero `blur` renders an offscreen layer at device pixel scale and blurs it with the Gaussian filter.
   - Texture inspection and readback: `sulfur_graphics_texture_get_info` (dimensions, mips, layers, format, encoding, usage, allocated size, revision), `get_read_layout(texture, &region, &layout)` (pixel size, row/slice/layer strides, byte count), `sulfur_graphics_texture_read` (native RGBA8 or RGBA32F bytes, full or region; zero region fields mean the rest of the axis) and `sulfur_graphics_texture_read_image` (straight alpha, optional conversion via `sulfur_image_convert`). Readback needs `SULFUR_GRAPHICS_TEXTURE_READBACK` usage, waits for pending compute and target work, and restores the shader-read layout. Render targets report `RESOURCE_BUSY` while their frame is open. Recreate a texture from a capture with `sulfur_graphics_texture_create_from_image`.
