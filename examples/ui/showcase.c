@@ -23,6 +23,8 @@ typedef struct gallery {
     sulfur_ui_modal *selectors[selector_count];
     sulfur_ui_text_field *paths[selector_count];
     sulfur_ui_modal *color_selector;
+    sulfur_ui_datetime_selector *dates[3];
+    sulfur_pane *date_row;
     sulfur_ui_control *swatch;
     sulfur_ui_text_field *color_hex;
     sulfur_ui_collection *list, *tree;
@@ -1126,7 +1128,7 @@ static void selector_controls(gallery *demo)
 {
     sulfur_pane *page = demo->pages[5];
     keep(demo, sulfur_pane_set_layout(page, &(sulfur_pane_layout){
-        .mode = SULFUR_PANE_LAYOUT_COLUMN, .gap = 12, .padding = {24, 16, 24, 16}, .overflow = SULFUR_LAYOUT_SCROLL,
+        .mode = SULFUR_PANE_LAYOUT_COLUMN, .gap = 8, .padding = {24, 16, 24, 16}, .overflow = SULFUR_LAYOUT_SCROLL,
     }));
     caption(demo, page, "File system selector", 22);
     const char *titles[] = {"File", "Directory", "C source or header (.c, .h)"};
@@ -1164,6 +1166,24 @@ static void selector_controls(gallery *demo)
     sulfur_ui_control *choose = opener(demo, group, "Choose color", demo->color_selector);
     keep(demo, sulfur_ui_control_set_size_limits(choose, 156, 0, 0, 0));
     update_color(demo);
+
+    caption(demo, page, "Date and time", 22);
+    demo->date_row = make_pane(demo, SULFUR_PANE_LAYOUT_ROW);
+    keep(demo, sulfur_pane_set_layout(demo->date_row, &(sulfur_pane_layout){
+        .mode = SULFUR_PANE_LAYOUT_ROW, .gap = 20}));
+    put_pane(demo, page, demo->date_row, fill, (sulfur_layout_size){0});
+    const char *labels[] = {"Date selector", "Time selector", "Date and time selector"};
+    const sulfur_ui_datetime_config dates[] = {
+        {.kind = SULFUR_UI_SELECT_DATE, .initial = {2026, 12, 20, 0, 0}},
+        {.kind = SULFUR_UI_SELECT_TIME, .initial = {.hour = 9, .minute = 30}, .time_dropdown = true},
+        {.kind = SULFUR_UI_SELECT_DATE_TIME, .initial = {2027, 1, 4, 14, 5}, .time_dropdown = true},
+    };
+    for (size_t i = 0; i < 3; ++i) {
+        sulfur_pane *row = section(demo, demo->date_row, SULFUR_PANE_LAYOUT_ROW, labels[i],
+            (sulfur_layout_size){SULFUR_LAYOUT_SIZE_FILL, i == 0 ? 21 : i == 1 ? 28 : 45}, (sulfur_layout_size){0});
+        keep(demo, sulfur_ui_datetime_selector_create(demo->ui, row, &dates[i], &demo->dates[i]));
+    }
+    caption(demo, page, "Type YYYY-MM-DD or open the calendar. Choose a half-hour shortcut or enter any minute.", 13);
 }
 
 static sulfur_event_flow selector_closed(const void *payload, void *user)
@@ -1372,6 +1392,8 @@ static sulfur_status frame(gallery *demo, sulfur_graphics_target *target, sulfur
     bool compact = info.logical_width < 930;
     if (demo->compact_tabs != compact) {
         demo->compact_tabs = compact;
+        keep(demo, sulfur_pane_set_layout(demo->date_row, &(sulfur_pane_layout){
+            .mode = compact ? SULFUR_PANE_LAYOUT_COLUMN : SULFUR_PANE_LAYOUT_ROW, .gap = compact ? 10 : 20}));
         for (size_t i = 0; i < page_count; ++i) {
             sulfur_ui_control *tab = sulfur_ui_tabs_control(demo->tabs, sulfur_pane_id(demo->pages[i]));
             keep(demo, sulfur_ui_control_set_svg_icon(tab, compact ? NULL : demo->icon, 16, 16));
@@ -1413,6 +1435,11 @@ static void headless(gallery *demo, sulfur_graphics_target *target, sulfur_windo
             for (size_t n = 0; n < 4; ++n) {
                 keep(demo, sulfur_ui_modal_close(demo->notifications[n], SULFUR_UI_MODAL_CLOSED_PROGRAMMATIC));
             }
+            keep(demo, sulfur_ui_datetime_selector_open_calendar(demo->dates[0]));
+            keep(demo, frame(demo, target, info, &presented));
+            bool handled = false;
+            keep(demo, sulfur_ui_handle_input(demo->ui, &(sulfur_input_event){
+                .kind = SULFUR_INPUT_KEY_PRESSED, .control_index = KEY_ESC}, &handled));
             keep(demo, sulfur_ui_modal_open(demo->selectors[0]));
             keep(demo, frame(demo, target, info, &presented));
             keep(demo, sulfur_ui_modal_close(demo->selectors[0], SULFUR_UI_MODAL_CLOSED_PROGRAMMATIC));
@@ -1540,6 +1567,6 @@ int main(int argc, char **argv)
         fprintf(stderr, "Showcase failed: %s\n", sulfur_status_string(demo.status));
         return 1;
     }
-    printf("Sulfur UI showcase rendered %u %s frames\n", offscreen ? page_count + 2U : frames, offscreen ? "offscreen" : "window");
+    printf("Sulfur UI showcase rendered %u %s frames\n", offscreen ? page_count + 3U : frames, offscreen ? "offscreen" : "window");
     return 0;
 }

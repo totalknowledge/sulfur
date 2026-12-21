@@ -358,6 +358,9 @@ void sulfur_ui_context_destroy(sulfur_ui_context *context)
         (void)sulfur_event_off(context->config.events, context->subscription);
     }
     context->config.invalidate = NULL;
+    while (context->datetime_selectors != NULL) {
+        sulfur_ui_datetime_selector_destroy(context->datetime_selectors);
+    }
     sulfur_ui_dropdown_context_destroy(context);
     sulfur_ui_pane_decorations_destroy(context);
     sulfur_ui_selection_context_destroy(context);

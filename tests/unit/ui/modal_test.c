@@ -595,6 +595,148 @@ static void color_drag_and_keyboard(void **state)
     sulfur_event_context_destroy(events);
 }
 
+static void check_datetime(sulfur_ui_datetime_selector *picker, int year, int month, int day, int hour, int minute)
+{
+    sulfur_ui_datetime value;
+    assert_int_equal(sulfur_ui_datetime_selector_get_value(picker, &value), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(value.year, year);
+    assert_int_equal(value.month, month);
+    assert_int_equal(value.day, day);
+    assert_int_equal(value.hour, hour);
+    assert_int_equal(value.minute, minute);
+}
+
+static sulfur_event_flow count_datetime(const void *payload, void *user)
+{
+    const sulfur_ui_event *event = payload;
+    if (event->kind == SULFUR_UI_DATETIME_CHANGED) {
+        unsigned *changes = user;
+        ++*changes;
+    }
+    return SULFUR_EVENT_CONTINUE;
+}
+
+static void datetime_edit_and_choose(void **state)
+{
+    (void)state;
+    sulfur_event_context *events = NULL;
+    sulfur_ui_context *ui = NULL;
+    sulfur_pane *row = NULL;
+    sulfur_ui_datetime_selector *picker = NULL;
+    assert_int_equal(sulfur_event_context_create(NULL, &events), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_context_create(&(sulfur_ui_config){
+        .events = events, .context_id = 115, .width = 640, .height = 480}, &ui), SULFUR_STATUS_SUCCESS);
+    unsigned changes = 0;
+    sulfur_event_subscription subscription;
+    assert_int_equal(sulfur_event_on(events, &sulfur_ui_event_type, 0, count_datetime, &changes, &subscription),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_pane_create_detached(&row), SULFUR_STATUS_SUCCESS);
+    sulfur_ui_datetime_config config = {.kind = SULFUR_UI_SELECT_DATE_TIME, .time_dropdown = true,
+        .initial = {1900, 2, 29, 9, 30}};
+    assert_int_equal(sulfur_ui_datetime_selector_create(ui, row, &config, &picker), SULFUR_STATUS_INVALID_RANGE);
+    config.initial.year = 2000;
+    assert_int_equal(sulfur_ui_datetime_selector_create(ui, row, &config, &picker), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_pane_arrange(row, (sulfur_layout_rect){0, 0, 480, 42}), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_pane_child_count(row), 6);
+    sulfur_ui_control *date = sulfur_ui_datetime_selector_control(picker);
+    assert_ptr_equal(date, selector_child(row, 0).control);
+    assert_int_equal(sulfur_ui_focus_control(ui, date, true), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_control_set_text(date, "2023-02-29"), SULFUR_STATUS_SUCCESS);
+    selector_key(ui, events, KEY_ENTER);
+    check_datetime(picker, 2000, 2, 29, 9, 30);
+    assert_int_equal(changes, 0);
+    assert_int_equal(sulfur_ui_control_set_text(date, "20240131"), SULFUR_STATUS_SUCCESS);
+    selector_key(ui, events, KEY_ENTER);
+    check_datetime(picker, 2024, 1, 31, 9, 30);
+    selector_press(ui, events, selector_child(row, 1).control);
+    selector_key(ui, events, KEY_PAGEDOWN);
+    selector_key(ui, events, KEY_ESC);
+    check_datetime(picker, 2024, 1, 31, 9, 30);
+    assert_int_equal(changes, 1);
+    assert_int_equal(sulfur_ui_datetime_selector_open_calendar(picker), SULFUR_STATUS_SUCCESS);
+    selector_key(ui, events, KEY_PAGEDOWN);
+    selector_key(ui, events, KEY_ENTER);
+    check_datetime(picker, 2024, 2, 29, 9, 30);
+    assert_int_equal(sulfur_ui_datetime_selector_open_calendar(picker), SULFUR_STATUS_SUCCESS);
+    selector_key(ui, events, KEY_RIGHT);
+    selector_key(ui, events, KEY_DOWN);
+    selector_key(ui, events, KEY_ENTER);
+    check_datetime(picker, 2024, 3, 8, 9, 30);
+    assert_int_equal(sulfur_ui_datetime_selector_open_calendar(picker), SULFUR_STATUS_SUCCESS);
+    selector_key(ui, events, KEY_UP);
+    selector_key(ui, events, KEY_LEFT);
+    selector_key(ui, events, KEY_ENTER);
+    check_datetime(picker, 2024, 2, 29, 9, 30);
+    assert_int_equal(sulfur_ui_focus_control(ui, selector_child(row, 4).control, true), SULFUR_STATUS_SUCCESS);
+    selector_key(ui, events, KEY_UP);
+    check_datetime(picker, 2024, 2, 29, 9, 31);
+    selector_press(ui, events, selector_child(row, 5).control);
+    selector_key(ui, events, KEY_DOWN);
+    selector_key(ui, events, KEY_ENTER);
+    check_datetime(picker, 2024, 2, 29, 10, 0);
+    assert_int_equal(sulfur_event_dispatch(events, 0, NULL), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(changes, 6);
+    assert_int_equal(sulfur_ui_datetime_selector_set_value(picker, (sulfur_ui_datetime){2025, 4, 31, 9, 20}),
+        SULFUR_STATUS_INVALID_RANGE);
+    assert_int_equal(sulfur_ui_datetime_selector_set_value(picker, (sulfur_ui_datetime){2025, 4, 30, 24, 0}),
+        SULFUR_STATUS_INVALID_RANGE);
+    check_datetime(picker, 2024, 2, 29, 10, 0);
+    assert_int_equal(sulfur_ui_datetime_selector_set_value(picker, (sulfur_ui_datetime){2024, 12, 31, 23, 59}),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_datetime_selector_open_calendar(picker), SULFUR_STATUS_SUCCESS);
+    sulfur_ui_control *focus = NULL;
+    assert_int_equal(sulfur_ui_get_focus(ui, &focus), SULFUR_STATUS_SUCCESS);
+    sulfur_pane *body = sulfur_pane_get_parent(sulfur_ui_control_get_pane(focus));
+    sulfur_pane *arrows = selector_child(body, 0).pane;
+    selector_press(ui, events, selector_child(arrows, 4).control);
+    selector_key(ui, events, KEY_RIGHT);
+    selector_key(ui, events, KEY_ENTER);
+    check_datetime(picker, 2026, 1, 1, 23, 59);
+    sulfur_ui_datetime_selector_destroy(picker);
+    assert_int_equal(sulfur_pane_child_count(row), 0);
+    config.kind = SULFUR_UI_SELECT_TIME;
+    config.time_dropdown = false;
+    assert_int_equal(sulfur_ui_datetime_selector_create(ui, row, &config, &picker), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_pane_child_count(row), 3);
+    assert_int_equal(sulfur_ui_datetime_selector_open_calendar(picker), SULFUR_STATUS_INVALID_ARGUMENT);
+    check_datetime(picker, 0, 0, 0, 9, 30);
+    sulfur_ui_datetime_selector_destroy(picker);
+    config.kind = SULFUR_UI_SELECT_DATE;
+    assert_int_equal(sulfur_ui_datetime_selector_create(ui, row, &config, &picker), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_pane_child_count(row), 2);
+    check_datetime(picker, 2000, 2, 29, 0, 0);
+    date = sulfur_ui_datetime_selector_control(picker);
+    assert_int_equal(sulfur_ui_focus_control(ui, date, true), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_control_set_text(date, "0001-01-01"), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_focus_control(ui, NULL, false), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_event_dispatch(events, 0, NULL), SULFUR_STATUS_SUCCESS);
+    check_datetime(picker, 1, 1, 1, 0, 0);
+    assert_int_equal(sulfur_ui_datetime_selector_open_calendar(picker), SULFUR_STATUS_SUCCESS);
+    selector_key(ui, events, KEY_LEFT);
+    selector_key(ui, events, KEY_PAGEUP);
+    selector_key(ui, events, KEY_ENTER);
+    check_datetime(picker, 1, 1, 1, 0, 0);
+    assert_int_equal(sulfur_ui_datetime_selector_set_value(picker, (sulfur_ui_datetime){9999, 12, 31, 0, 0}),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_datetime_selector_open_calendar(picker), SULFUR_STATUS_SUCCESS);
+    selector_key(ui, events, KEY_RIGHT);
+    selector_key(ui, events, KEY_ENTER);
+    check_datetime(picker, 9999, 12, 31, 0, 0);
+    assert_int_equal(sulfur_ui_datetime_selector_open_calendar(picker), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_get_focus(ui, &focus), SULFUR_STATUS_SUCCESS);
+    body = sulfur_pane_get_parent(sulfur_ui_control_get_pane(focus));
+    sulfur_pane *root = sulfur_pane_get_parent(body);
+    sulfur_pane *footer = selector_child(root, sulfur_pane_child_count(root) - 1).pane;
+    selector_press(ui, events, selector_child(footer, 0).control);
+    sulfur_ui_datetime today;
+    assert_int_equal(sulfur_ui_datetime_selector_get_value(picker, &today), SULFUR_STATUS_SUCCESS);
+    assert_true(today.year > 1 && today.year < 9999);
+    assert_int_equal(sulfur_ui_datetime_selector_open_calendar(picker), SULFUR_STATUS_SUCCESS);
+    sulfur_ui_context_destroy(ui);
+    sulfur_pane_destroy(row);
+    sulfur_event_context_destroy(events);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -603,6 +745,7 @@ int main(void)
         cmocka_unit_test(selector_batched_loading),
         cmocka_unit_test(color_edits_and_cancellation),
         cmocka_unit_test(color_drag_and_keyboard),
+        cmocka_unit_test(datetime_edit_and_choose),
         cmocka_unit_test(parent_child),
         cmocka_unit_test(anchored),
         cmocka_unit_test(modal_control_focus),

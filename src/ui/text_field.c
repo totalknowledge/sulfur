@@ -1074,10 +1074,11 @@ static bool numeric_ticks(double value, int64_t scale, int64_t *ticks)
 static void numeric_format(const sulfur_ui_numeric *number, int64_t ticks, char text[numeric_capacity])
 {
     long long magnitude = llabs(ticks);
+    int width = (int)number->config.minimum_digits;
     if (number->scale == 1) {
-        (void)snprintf(text, numeric_capacity, "%lld", (long long)ticks);
+        (void)snprintf(text, numeric_capacity, "%s%0*lld", ticks < 0 ? "-" : "", width, magnitude);
     } else {
-        (void)snprintf(text, numeric_capacity, "%s%lld.%0*lld", ticks < 0 ? "-" : "",
+        (void)snprintf(text, numeric_capacity, "%s%0*lld.%0*lld", ticks < 0 ? "-" : "", width,
             magnitude / number->scale, (int)number->config.decimal_places, magnitude % number->scale);
     }
 }
@@ -1086,7 +1087,7 @@ static sulfur_status numeric_prepare(const sulfur_ui_text_field_config *config,
     sulfur_ui_numeric *number, char **initial)
 {
     const sulfur_ui_numeric_config *c = config->numeric;
-    if (config->multiline || config->validate != NULL || c->decimal_places > 9) {
+    if (config->multiline || config->validate != NULL || c->decimal_places > 9 || c->minimum_digits > 15) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     number->scale = 1;

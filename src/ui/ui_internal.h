@@ -375,6 +375,7 @@ struct sulfur_ui_modal {
 
 struct sulfur_ui_context {
     sulfur_ui_config config;
+    sulfur_ui_datetime_selector *datetime_selectors;
     sulfur_event_subscription subscription;
     sulfur_ui_theme theme;
     sulfur_ui_control **controls;
@@ -522,6 +523,7 @@ bool sulfur_ui_selection_scope_allows(const sulfur_ui_control *control, const su
 void sulfur_ui_control_location_changed(sulfur_ui_control *control);
 void sulfur_ui_selection_unlink(sulfur_ui_control *control);
 void sulfur_ui_selection_context_destroy(sulfur_ui_context *context);
+void sulfur_ui_dropdown_set_start_item(sulfur_ui_dropdown *dropdown, uint64_t id);
 void sulfur_ui_dropdown_context_destroy(sulfur_ui_context *context);
 sulfur_status sulfur_ui_selection_assign(sulfur_ui_control *control, sulfur_ui_selection_group *group);
 bool sulfur_ui_selection_contains(const sulfur_ui_control *control);

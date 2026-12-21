@@ -178,6 +178,39 @@ sulfur_status sulfur_ui_color_selector_create(sulfur_ui_context *context,
    leaves it unchanged. Read it on SULFUR_UI_MODAL_CLOSED for the matching ID. */
 sulfur_status sulfur_ui_color_selector_get_color(const sulfur_ui_modal *modal, sulfur_graphics_color *color);
 
+typedef struct sulfur_ui_datetime_selector sulfur_ui_datetime_selector;
+
+typedef enum sulfur_ui_datetime_kind {
+    SULFUR_UI_SELECT_DATE,
+    SULFUR_UI_SELECT_TIME,
+    SULFUR_UI_SELECT_DATE_TIME,
+} sulfur_ui_datetime_kind;
+
+/* Gregorian civil date (years 1–9999) and 24-hour time, without a time zone.
+   Unused components are ignored on input and read back as zero. */
+typedef struct sulfur_ui_datetime {
+    int year, month, day, hour, minute;
+} sulfur_ui_datetime;
+
+typedef struct sulfur_ui_datetime_config {
+    sulfur_ui_datetime_kind kind;
+    sulfur_ui_datetime initial;
+    bool time_dropdown; /* Offer half-hour shortcuts alongside the minute-precision fields. */
+} sulfur_ui_datetime_config;
+
+/* Populate a caller-owned empty pane with a row of fields. The selector owns
+   its controls and popups and is released when the UI context is destroyed. */
+sulfur_status sulfur_ui_datetime_selector_create(sulfur_ui_context *context, sulfur_pane *row,
+    const sulfur_ui_datetime_config *config, sulfur_ui_datetime_selector **selector);
+void sulfur_ui_datetime_selector_destroy(sulfur_ui_datetime_selector *selector);
+/* The first field identifies SULFUR_UI_DATETIME_CHANGED events after commit. */
+sulfur_ui_control *sulfur_ui_datetime_selector_control(sulfur_ui_datetime_selector *selector);
+sulfur_status sulfur_ui_datetime_selector_get_value(const sulfur_ui_datetime_selector *selector,
+    sulfur_ui_datetime *value);
+sulfur_status sulfur_ui_datetime_selector_set_value(sulfur_ui_datetime_selector *selector,
+    sulfur_ui_datetime value);
+sulfur_status sulfur_ui_datetime_selector_open_calendar(sulfur_ui_datetime_selector *selector);
+
 sulfur_status sulfur_ui_modal_configure(sulfur_ui_modal *modal, const sulfur_ui_modal_variant_config *config);
 void sulfur_ui_modal_dialog_config_default(sulfur_ui_modal_tone tone, sulfur_ui_modal_variant_config *config);
 sulfur_status sulfur_ui_modal_get_regions(sulfur_ui_modal *modal,
