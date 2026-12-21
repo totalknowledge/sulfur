@@ -2124,7 +2124,7 @@ bazel<span class="w"> </span>run<span class="w"> </span>//benchmarks:ui_benchmar
 </code></pre></div>
 
 <p>The examples open decorated Wayland windows and redraw on interaction and window changes. The combined controls gallery shares one context across standard and SVG controls. It has commands to change the theme, swap overlapping controls, change values, show a hidden control, add or remove a button, and switch between direct and buffered panes. Start in buffered mode with <code>--buffered</code> before the usual window arguments. The headless run exercises touch, dynamic control changes, and Vulkan readback. Each control gallery includes standard and SVG-styled controls. Tab and Shift+Tab move focus. Use Space to activate the focused button or checkbox and the arrow keys to adjust a slider. The slider gallery shows live and committed values and includes a slider with wheel adjustment. Buttons and checkboxes have light and dark themes. The panes example shows overlapping direct and buffered panes alongside a composited virtual pane. The Runtime example shows rendering on demand and displays its frame count. Each example also accepts <code>--headless</code> for a deterministic run.</p>
-<p>The UI showcase has six tabs. Basics covers button styles, radio buttons, a segmented group, a stepper, and checkboxes and switches that reconfigure a slider. Inputs and Menus covers menus with submenus, selects, typeahead, text fields, numeric steppers, formats, masks and a multiline field with colored ranges. Collections covers a filtered list, a tree and a sortable, resizable table. Progress covers determinate and indeterminate bars and spinners in every state. Modals covers tooltips, dialogs, popovers, cards and notifications. Controls demonstrates date, time, combined date and time, color, file and directory selection. Start there with <code>bazel run //examples/ui:datetime_selector</code>, <code>bazel run //examples/ui:color_selector</code> or <code>bazel run //examples/ui:file_selector</code>.</p>
+<p>The UI showcase has six tabs. Basics covers button styles, radio buttons, a segmented group, a stepper, and checkboxes and switches that reconfigure single and range sliders. Inputs and Menus covers menus with submenus, selects, typeahead, text fields, numeric steppers, formats, masks and a multiline field with colored ranges. Collections covers a filtered list, a tree and a sortable, resizable table. Progress covers determinate and indeterminate bars and spinners in every state. Modals covers tooltips, dialogs, popovers, cards and notifications. Controls demonstrates date, time, combined date and time, color, file and directory selection. Start there with <code>bazel run //examples/ui:datetime_selector</code>, <code>bazel run //examples/ui:color_selector</code> or <code>bazel run //examples/ui:file_selector</code>.</p>
 <p>Grouped controls can share a native windowed gallery. Include representative behavior and standard and SVG-styled appearances.</p>
 <p>The benchmark measures button creation, preferred-size measurement, hit testing, normalized event handling, optional offscreen rendering, resident-memory change, and idle thread CPU time at 10, 100, 1,000, and 10,000 buttons. GPU results depend on the available Vulkan device and fonts.</p>
 <h2 id="ui-radio-buttons-selection-groups-and-switches">UI radio buttons, selection groups, and switches</h2>
@@ -2287,6 +2287,34 @@ bazel<span class="w"> </span><span class="nb">test</span><span class="w"> </span
 </code></pre></div>
 
 <h2 id="ui-sliders">UI sliders</h2>
+<p>Single and range sliders draw a thin outline around each built-in thumb.
+Use <code>sulfur_ui_slider_set_handle_outline(slider, width, color)</code> to
+set the width in logical units and optionally pass a pointer to an RGBA color.
+The slider copies the color. A width of zero hides the outline. Pass
+<code>1, NULL</code> to restore the theme default. Custom SVG handles supply
+their own outlines.</p>
+<p>For a two-thumb slider, enable range mode and supply a selection within the
+slider's bounds. For example, on a slider with the default 0–100 bounds, the
+following code selects 20–80.</p>
+<pre><code>sulfur_status status = sulfur_ui_slider_set_range_mode(slider, true);
+if (status == SULFUR_STATUS_SUCCESS) {
+    status = sulfur_ui_slider_set_selection(slider, 20, 80, false);
+}</code></pre>
+<p>Range mode starts with the current value as the lower endpoint and the maximum
+as the upper endpoint. Use <code>sulfur_ui_slider_get_selection</code> for the committed pair
+and <code>sulfur_ui_slider_get_selection_preview</code> for the displayed pair.
+<code>sulfur_ui_slider_set_range</code> controls the allowed bounds. The scalar value and
+preview functions address the lower endpoint. Disabling range mode keeps that value.</p>
+<p>Tab and Shift+Tab move between the thumbs in lower-to-upper order and back.
+The arrow, page, Home and End keys adjust the focused thumb. A track click or wheel
+adjustment targets the nearest endpoint. Thumbs can meet without crossing. Drag
+away from an overlap in the direction of the endpoint you want to move.</p>
+<p>Slider events identify the affected <code>thumb</code> and include the displayed
+<code>lower</code> and <code>upper</code> values. Setting both endpoints with notifications
+enabled emits one change per modified thumb, each with the final pair.
+Use <code>sulfur_ui_slider_get_thumb_accessibility</code> with
+<code>SULFUR_UI_SLIDER_LOWER_THUMB</code> or <code>SULFUR_UI_SLIDER_UPPER_THUMB</code>
+to read each thumb's bounds, focus, value and limits.</p>
 <p>Create a slider with <code>sulfur_ui_slider_create</code> and use <code>sulfur_ui_slider_control</code> for shared bounds, visibility, enabled state, focus, padding, and accessibility. The default range is 0 to 100. A zero step is continuous; a positive step snaps to increments anchored at the minimum, with the maximum always reachable. Values halfway between permitted points snap upward. Range and step changes normalize the current value. <code>sulfur_ui_slider_set_value</code> can publish a value-change event or update silently.</p>
 <p>Sliders support horizontal and vertical layouts, reversed direction, pointer and touch dragging, arrow and Home/End/Page keys, configurable controller button bindings, and optional wheel adjustment. The wheel is disabled until its increment is set. Live updates are the default; commit-on-release retains a preview value until release and discards it on cancellation. Subscribe to <code>sulfur_ui_slider_event_type</code> for slider events, and dispatch the Event queue after input handling. The default track, fill, handle, and focus indicator draw through Vulkan Graphics in light or dark themes. The accessible slider record includes its numeric range, value, step, and orientation; operating-system screen-reader integration is not implemented.</p>
 <p>Sliders can use separate SVG skins for the background, track, filled track, handle, ticks, foreground, and focus indicator. Each layer accepts memory, a file or a borrowed parsed SVG, with optional named elements and state-specific artwork. The filled layer caches the full artwork and clips it to the value as the handle moves. <code>sulfur_ui_slider_set_ticks</code> enables a uniform count of ticks with optional numeric labels. <code>sulfur_ui_slider_set_value_display</code> shows the live or preview value.</p>

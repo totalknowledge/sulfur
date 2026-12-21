@@ -29,11 +29,11 @@ typedef struct gallery {
     sulfur_ui_text_field *color_hex;
     sulfur_ui_collection *list, *tree;
     sulfur_ui_progress *progress;
-    sulfur_ui_slider *slider;
-    sulfur_ui_checkbox *slider_options[4];
+    sulfur_ui_slider *slider, *range_slider;
+    sulfur_ui_checkbox *slider_options[5];
     sulfur_ui_switch *slider_switches[2];
     sulfur_ui_button *theme_choice[2], *stepper[2];
-    sulfur_ui_control *stepper_value, *slider_readout, *input_readout;
+    sulfur_ui_control *stepper_value, *slider_readout, *range_readout, *input_readout;
     sulfur_ui_dropdown *colors;
     sulfur_ui_text_field *notes;
     sulfur_svg *select_art;
@@ -225,12 +225,19 @@ static void update_readouts(gallery *demo)
     keep(demo, sulfur_ui_slider_get_value(demo->slider, &value));
     (void)snprintf(text, sizeof text, "Committed value: %.0f", value);
     keep(demo, sulfur_ui_control_set_text(demo->slider_readout, text));
+    double lower = 0, upper = 0;
+    keep(demo, sulfur_ui_slider_get_selection(demo->range_slider, &lower, &upper));
+    (void)snprintf(text, sizeof text, "Committed range: %.0f – %.0f", lower, upper);
+    keep(demo, sulfur_ui_control_set_text(demo->range_readout, text));
 }
 
 static void basic_controls(gallery *demo)
 {
     sulfur_pane *pane = demo->pages[0];
     const sulfur_layout_size content = {0};
+    keep(demo, sulfur_pane_set_layout(pane, &(sulfur_pane_layout){
+        .mode = SULFUR_PANE_LAYOUT_COLUMN, .gap = 8, .padding = {8, 8, 8, 8}, .overflow = SULFUR_LAYOUT_SCROLL,
+    }));
 
     sulfur_pane *header = make_pane(demo, SULFUR_PANE_LAYOUT_ROW);
     keep(demo, sulfur_pane_set_layout(header, &(sulfur_pane_layout){
@@ -311,10 +318,11 @@ static void basic_controls(gallery *demo)
     keep(demo, sulfur_pane_set_layout(ranges_row, &(sulfur_pane_layout){
         .mode = SULFUR_PANE_LAYOUT_ROW, .gap = 24, .overflow = SULFUR_LAYOUT_CLIP,
     }));
-    put_pane(demo, pane, ranges_row, fill, fill);
-    sulfur_pane *boxes = section(demo, ranges_row, SULFUR_PANE_LAYOUT_COLUMN, "Checkboxes shape the slider", fill, content);
-    const char *box_labels[] = {"Show value", "Tick marks and labels", "Snap to steps of 10", "Reverse direction"};
-    for (unsigned i = 0; i < 4; ++i) {
+    put_pane(demo, pane, ranges_row, fill, content);
+    sulfur_pane *boxes = section(demo, ranges_row, SULFUR_PANE_LAYOUT_COLUMN, "Slider options", fill, content);
+    const char *box_labels[] = {"Show value", "Tick marks and labels", "Snap to steps of 10", "Reverse direction",
+        "Thumb outline"};
+    for (size_t i = 0; i < sizeof box_labels / sizeof box_labels[0]; ++i) {
         keep(demo, sulfur_ui_checkbox_create(demo->ui, &demo->slider_options[i]));
         sulfur_ui_control *control = sulfur_ui_checkbox_control(demo->slider_options[i]);
         keep(demo, sulfur_ui_control_set_text(control, box_labels[i]));
@@ -327,7 +335,7 @@ static void basic_controls(gallery *demo)
     keep(demo, sulfur_ui_control_set_text(sulfur_ui_checkbox_control(mixed), "Three-state"));
     put(demo, boxes, sulfur_ui_checkbox_control(mixed), content, content);
 
-    sulfur_pane *switches = section(demo, ranges_row, SULFUR_PANE_LAYOUT_COLUMN, "Switches change its behavior", fill, content);
+    sulfur_pane *switches = section(demo, ranges_row, SULFUR_PANE_LAYOUT_COLUMN, "Slider behavior", fill, content);
     const char *switch_labels[] = {"Enabled", "Commit on release"};
     for (unsigned i = 0; i < 2; ++i) {
         keep(demo, sulfur_ui_switch_create(demo->ui, &demo->slider_switches[i]));
@@ -362,29 +370,45 @@ static void basic_controls(gallery *demo)
     keep(demo, sulfur_ui_control_set_accessibility(sulfur_ui_slider_control(demo->slider), "Showcase slider", NULL));
     put(demo, slider, sulfur_ui_slider_control(demo->slider), fill, (sulfur_layout_size){SULFUR_LAYOUT_SIZE_FIXED, 56});
     demo->slider_readout = caption(demo, slider, "", 13);
+    caption(demo, slider, "Range slider", 15);
+    keep(demo, sulfur_ui_slider_create(demo->ui, &demo->range_slider));
+    keep(demo, sulfur_ui_slider_set_range_mode(demo->range_slider, true));
+    keep(demo, sulfur_ui_slider_set_selection(demo->range_slider, 20, 80, false));
+    keep(demo, sulfur_ui_slider_set_wheel_increment(demo->range_slider, 5));
+    sulfur_ui_control *range_control = sulfur_ui_slider_control(demo->range_slider);
+    keep(demo, sulfur_ui_control_set_accessibility(range_control, "Showcase range", "Tab between endpoints"));
+    put(demo, slider, range_control, fill, (sulfur_layout_size){SULFUR_LAYOUT_SIZE_FIXED, 56});
+    demo->range_readout = caption(demo, slider, "", 13);
+    caption(demo, slider, "Tab to switch thumbs.", 13);
 
     keep(demo, sulfur_ui_checkbox_set_value(demo->slider_options[0], SULFUR_UI_CHECKBOX_CHECKED, true));
     keep(demo, sulfur_ui_checkbox_set_value(demo->slider_options[1], SULFUR_UI_CHECKBOX_CHECKED, true));
+    keep(demo, sulfur_ui_checkbox_set_value(demo->slider_options[4], SULFUR_UI_CHECKBOX_CHECKED, true));
     keep(demo, sulfur_ui_switch_set_value(demo->slider_switches[0], true, true));
     update_readouts(demo);
 }
 
 static void apply_slider_options(gallery *demo)
 {
-    bool on[4];
-    for (unsigned i = 0; i < 4; ++i) {
+    bool on[5];
+    for (size_t i = 0; i < sizeof on / sizeof on[0]; ++i) {
         sulfur_ui_checkbox_value value = SULFUR_UI_CHECKBOX_UNCHECKED;
         keep(demo, sulfur_ui_checkbox_get_value(demo->slider_options[i], &value));
         on[i] = value == SULFUR_UI_CHECKBOX_CHECKED;
     }
-    keep(demo, sulfur_ui_slider_set_value_display(demo->slider, on[0]));
-    keep(demo, sulfur_ui_slider_set_ticks(demo->slider, on[1] ? 6 : 0, on[1]));
-    keep(demo, sulfur_ui_slider_set_step(demo->slider, on[2] ? 10 : 0));
-    keep(demo, sulfur_ui_slider_set_reversed(demo->slider, on[3]));
-    keep(demo, sulfur_ui_control_set_enabled(sulfur_ui_slider_control(demo->slider),
-        sulfur_ui_switch_get_value(demo->slider_switches[0])));
-    keep(demo, sulfur_ui_slider_set_update_mode(demo->slider, sulfur_ui_switch_get_value(demo->slider_switches[1])
-        ? SULFUR_UI_SLIDER_COMMIT_ON_RELEASE : SULFUR_UI_SLIDER_LIVE));
+    sulfur_ui_slider *sliders[] = {demo->slider, demo->range_slider};
+    for (size_t i = 0; i < 2; ++i) {
+        keep(demo, sulfur_ui_slider_set_value_display(sliders[i], on[0]));
+        keep(demo, sulfur_ui_slider_set_ticks(sliders[i], on[1] ? 6 : 0, on[1]));
+        keep(demo, sulfur_ui_slider_set_step(sliders[i], on[2] ? 10 : 0));
+        keep(demo, sulfur_ui_slider_set_reversed(sliders[i], on[3]));
+        keep(demo, sulfur_ui_slider_set_handle_outline(sliders[i], on[4] ? 1 : 0, NULL));
+        keep(demo, sulfur_ui_control_set_enabled(sulfur_ui_slider_control(sliders[i]),
+            sulfur_ui_switch_get_value(demo->slider_switches[0])));
+        keep(demo, sulfur_ui_slider_set_update_mode(sliders[i], sulfur_ui_switch_get_value(demo->slider_switches[1])
+            ? SULFUR_UI_SLIDER_COMMIT_ON_RELEASE : SULFUR_UI_SLIDER_LIVE));
+    }
+    update_readouts(demo);
 }
 
 static const struct {
@@ -1271,7 +1295,8 @@ static sulfur_event_flow slider_changed(const void *payload, void *user)
     gallery *demo = user;
     if (event->control_id == sulfur_ui_control_id(sulfur_ui_slider_control(demo->progress_value))) {
         if (event->kind == SULFUR_UI_SLIDER_VALUE_CHANGED) set_progress_value(demo, event->value);
-    } else if (event->control_id == sulfur_ui_control_id(sulfur_ui_slider_control(demo->slider)) &&
+    } else if ((event->control_id == sulfur_ui_control_id(sulfur_ui_slider_control(demo->slider)) ||
+        event->control_id == sulfur_ui_control_id(sulfur_ui_slider_control(demo->range_slider))) &&
         (event->kind == SULFUR_UI_SLIDER_VALUE_CHANGED || event->kind == SULFUR_UI_SLIDER_VALUE_COMMITTED)) {
         update_readouts(demo);
     }
