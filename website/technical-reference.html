@@ -2024,6 +2024,26 @@ Hold Shift for larger steps. Use Tab to reach hue, opacity, hex, and the RGBA
 channels. Hex accepts <code>RRGGBB</code> or <code>RRGGBBAA</code> with an optional
 <code>#</code>. Six digits keep the current opacity. Each numeric channel accepts
 0 to 255. Press Enter to confirm a valid edit.</p>
+<h3 id="date-and-time-selectors">Date and time selectors</h3>
+<p>Pass an empty pane and a <code>sulfur_ui_datetime_config</code> to
+<code>sulfur_ui_datetime_selector_create</code>. Use <code>SULFUR_UI_SELECT_DATE</code>,
+<code>SULFUR_UI_SELECT_TIME</code> or <code>SULFUR_UI_SELECT_DATE_TIME</code>.
+Supply the initial Gregorian date (years 1 through 9999), 24-hour time, or both.
+These values have minute precision and carry no time zone. Unused components read back as zero.</p>
+<p>Type <code>YYYY-MM-DD</code> or paste eight digits. Enter or leaving the field commits
+a complete date and restores the previous value for an invalid or incomplete one.
+Open the calendar with its button or <code>sulfur_ui_datetime_selector_open_calendar</code>.
+Arrow keys move by day or week. Page Up and Page Down change months. Click a day
+or press Enter to select it, choose Today for the local date, or press Escape to cancel.</p>
+<p>The hour and minute fields are numeric steppers. Set <code>time_dropdown</code>
+to offer half-hour shortcuts alongside them. Changing the date preserves the time
+and changing the time preserves the date.</p>
+<p>After event dispatch, read the committed value with
+<code>sulfur_ui_datetime_selector_get_value</code>. Match <code>SULFUR_UI_DATETIME_CHANGED</code>
+against the ID of <code>sulfur_ui_datetime_selector_control</code>. Use
+<code>sulfur_ui_datetime_selector_set_value</code> for programmatic changes.
+The caller owns the pane. Destroy the selector with <code>sulfur_ui_datetime_selector_destroy</code>
+or let the UI context release it.</p>
 <h3 id="collections-and-progress">Collections and progress</h3>
 <p><code>sulfur_ui_collection_create</code> builds a list or tree using one viewport and
 scrollbar. Items have stable IDs and own copies of their labels. Artwork,
@@ -2104,7 +2124,7 @@ bazel<span class="w"> </span>run<span class="w"> </span>//benchmarks:ui_benchmar
 </code></pre></div>
 
 <p>The examples open decorated Wayland windows and redraw on interaction and window changes. The combined controls gallery shares one context across standard and SVG controls. It has commands to change the theme, swap overlapping controls, change values, show a hidden control, add or remove a button, and switch between direct and buffered panes. Start in buffered mode with <code>--buffered</code> before the usual window arguments. The headless run exercises touch, dynamic control changes, and Vulkan readback. Each control gallery includes standard and SVG-styled controls. Tab and Shift+Tab move focus. Use Space to activate the focused button or checkbox and the arrow keys to adjust a slider. The slider gallery shows live and committed values and includes a slider with wheel adjustment. Buttons and checkboxes have light and dark themes. The panes example shows overlapping direct and buffered panes alongside a composited virtual pane. The Runtime example shows rendering on demand and displays its frame count. Each example also accepts <code>--headless</code> for a deterministic run.</p>
-<p>The UI showcase has six tabs. Basics covers button styles, radio buttons, a segmented group, a stepper, and checkboxes and switches that reconfigure a slider. Inputs and Menus covers menus with submenus, selects, typeahead, text fields, numeric steppers, formats, masks and a multiline field with colored ranges. Collections covers a filtered list, a tree and a sortable, resizable table. Progress covers determinate and indeterminate bars and spinners in every state. Modals covers tooltips, dialogs, popovers, cards and notifications. Controls demonstrates color selection, file and directory selection, and a custom filter for C files. Start there with <code>bazel run //examples/ui:color_selector</code> or <code>bazel run //examples/ui:file_selector</code>.</p>
+<p>The UI showcase has six tabs. Basics covers button styles, radio buttons, a segmented group, a stepper, and checkboxes and switches that reconfigure a slider. Inputs and Menus covers menus with submenus, selects, typeahead, text fields, numeric steppers, formats, masks and a multiline field with colored ranges. Collections covers a filtered list, a tree and a sortable, resizable table. Progress covers determinate and indeterminate bars and spinners in every state. Modals covers tooltips, dialogs, popovers, cards and notifications. Controls demonstrates date, time, combined date and time, color, file and directory selection. Start there with <code>bazel run //examples/ui:datetime_selector</code>, <code>bazel run //examples/ui:color_selector</code> or <code>bazel run //examples/ui:file_selector</code>.</p>
 <p>Grouped controls can share a native windowed gallery. Include representative behavior and standard and SVG-styled appearances.</p>
 <p>The benchmark measures button creation, preferred-size measurement, hit testing, normalized event handling, optional offscreen rendering, resident-memory change, and idle thread CPU time at 10, 100, 1,000, and 10,000 buttons. GPU results depend on the available Vulkan device and fonts.</p>
 <h2 id="ui-radio-buttons-selection-groups-and-switches">UI radio buttons, selection groups, and switches</h2>

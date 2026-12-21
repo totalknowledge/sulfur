@@ -111,6 +111,8 @@ Run `bazel run //examples/ui:file_selector` to start on Controls. Choose an exis
 
 Run `bazel run //examples/ui:color_selector` to try the Color selector on the same tab. Click the swatch or **Choose color**. Drag in the color area or use the arrow keys to adjust saturation and brightness. Tab to the hue and opacity sliders or enter hex and RGBA values. **Select color** applies the change. Escape keeps the original color.
 
+Run `bazel run //examples/ui:datetime_selector` to try the date, time and combined selectors on Controls. Type a date as `YYYY-MM-DD` or open the calendar. Use the arrow keys to move by day or week and Page Up or Page Down to change months. Choose a day with Enter or click it. The hour and minute steppers use 24-hour time. The **Times** menu offers half-hour shortcuts.
+
 ## Architectural Contract
 
 Applications choose capabilities and supply intent and constraints. Sulfur resolves adapters, devices, execution strategies and synchronization. The [full architectural contract](https://totalknowledge.github.io/sulfur/technical-reference.html#architectural-contract) governs subsystem ownership and dependency boundaries.

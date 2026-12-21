@@ -170,6 +170,7 @@ typedef sulfur_status (*sulfur_ui_text_validate_fn)(const char *text, void *user
 typedef struct sulfur_ui_numeric_config {
     double minimum, maximum, step, value;
     unsigned decimal_places;
+    unsigned minimum_digits; /* Pad the integer part with leading zeros, up to 15 digits. */
 } sulfur_ui_numeric_config;
 
 typedef struct sulfur_ui_text_field_config {

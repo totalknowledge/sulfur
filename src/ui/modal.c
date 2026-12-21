@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 const sulfur_event_type sulfur_ui_modal_event_type = {
     .size = sizeof(sulfur_ui_modal_event),
@@ -50,9 +51,12 @@ static sulfur_status color_open(color_selector *picker);
 static void color_destroy(color_selector *picker);
 static sulfur_status color_edit(color_selector *picker, size_t index);
 
+static sulfur_status calendar_key(sulfur_ui_datetime_selector *picker, uint32_t code, bool *handled);
+
 typedef struct sulfur_ui_modal_variation {
     file_selector *selector;
     color_selector *color;
+    sulfur_ui_datetime_selector *calendar;
     sulfur_ui_modal_variant_config config;
     bool themed_background;
     sulfur_pane *header, *body, *footer, *anchor_pane, *slot;
@@ -992,6 +996,13 @@ sulfur_status sulfur_ui_modal_context_handle_input(sulfur_ui_context *context,
     }
     if (top == NULL) {
         return SULFUR_STATUS_SUCCESS;
+    }
+    if (top->variation != NULL && top->variation->calendar != NULL &&
+        (event->kind == SULFUR_INPUT_KEY_PRESSED || event->kind == SULFUR_INPUT_KEY_REPEATED)) {
+        sulfur_status status = calendar_key(top->variation->calendar, code, handled);
+        if (*handled || status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
     }
     if (event->kind == SULFUR_INPUT_KEY_PRESSED &&
         code == context->config.bindings.escape && top->dismissal.escape) {
@@ -3215,4 +3226,637 @@ sulfur_status sulfur_ui_color_selector_get_color(const sulfur_ui_modal *modal, s
     }
     *color = modal->variation->color->current;
     return SULFUR_STATUS_SUCCESS;
+}
+
+enum { week_length = 7, calendar_weeks = 6, calendar_cells = week_length * calendar_weeks };
+
+struct sulfur_ui_datetime_selector {
+    sulfur_ui_context *context;
+    sulfur_ui_datetime_selector *next;
+    sulfur_ui_datetime_kind kind;
+    sulfur_ui_datetime value, cursor;
+    sulfur_pane *row, *navigation, *weekdays, *weeks[calendar_weeks];
+    sulfur_ui_text_field *date, *hour, *minute;
+    sulfur_ui_control *opener, *colon, *heading, *today, *arrows[4];
+    sulfur_ui_control *labels[week_length], *days[calendar_cells];
+    sulfur_ui_modal *calendar;
+    sulfur_ui_dropdown *times;
+    sulfur_svg *icon;
+    sulfur_event_subscription events, choices;
+    int first;
+};
+
+static int month_length(int year, int month)
+{
+    static const int lengths[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    bool leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    return lengths[month - 1] + (month == 2 && leap);
+}
+
+static bool valid_date(sulfur_ui_datetime date)
+{
+    return date.year >= 1 && date.year <= 9999 && date.month >= 1 && date.month <= 12 &&
+        date.day >= 1 && date.day <= month_length(date.year, date.month);
+}
+
+static bool same_date(sulfur_ui_datetime a, sulfur_ui_datetime b)
+{
+    return a.year == b.year && a.month == b.month && a.day == b.day;
+}
+
+sulfur_ui_control *sulfur_ui_datetime_selector_control(sulfur_ui_datetime_selector *picker)
+{
+    return picker == NULL ? NULL : sulfur_ui_text_field_control(picker->date != NULL ? picker->date : picker->hour);
+}
+
+sulfur_status sulfur_ui_datetime_selector_get_value(const sulfur_ui_datetime_selector *picker,
+    sulfur_ui_datetime *value)
+{
+    if (picker == NULL || value == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *value = picker->value;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status datetime_commit(sulfur_ui_datetime_selector *picker, sulfur_ui_datetime value,
+    sulfur_ui_activation_source source, uint64_t timestamp)
+{
+    if (same_date(value, picker->value) && value.hour == picker->value.hour && value.minute == picker->value.minute) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    picker->value = value;
+    if (picker->times != NULL) {
+        sulfur_ui_dropdown_set_start_item(picker->times, 1 + value.hour * 2 + value.minute / 30);
+    }
+    return sulfur_ui_queue(picker->context, sulfur_ui_datetime_selector_control(picker),
+        SULFUR_UI_DATETIME_CHANGED, source, timestamp);
+}
+
+static sulfur_status write_date(sulfur_ui_datetime_selector *picker, sulfur_ui_datetime date)
+{
+    char text[32];
+    (void)snprintf(text, sizeof text, "%04d-%02d-%02d", date.year, date.month, date.day);
+    return sulfur_ui_text_field_set_text(picker->date, text);
+}
+
+static sulfur_status enter_date(sulfur_ui_datetime_selector *picker, const sulfur_ui_event *event)
+{
+    const char *digits = sulfur_ui_text_field_text(picker->date);
+    sulfur_ui_datetime value = picker->value;
+    if (strlen(digits) != 8 || sscanf(digits, "%4d%2d%2d", &value.year, &value.month, &value.day) != 3 ||
+        !valid_date(value)) {
+        return write_date(picker, picker->value);
+    }
+    return datetime_commit(picker, value, event->source, event->monotonic_ns);
+}
+
+static sulfur_status write_time(sulfur_ui_datetime_selector *picker, sulfur_ui_datetime value)
+{
+    sulfur_status status = sulfur_ui_text_field_set_value(picker->hour, value.hour);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_text_field_set_value(picker->minute, value.minute);
+    }
+    return status;
+}
+
+static sulfur_status normalize_datetime(sulfur_ui_datetime_kind kind, sulfur_ui_datetime *value)
+{
+    if (kind == SULFUR_UI_SELECT_TIME) {
+        value->year = value->month = value->day = 0;
+    } else if (!valid_date(*value)) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    if (kind == SULFUR_UI_SELECT_DATE) {
+        value->hour = value->minute = 0;
+    } else if (value->hour < 0 || value->hour > 23 || value->minute < 0 || value->minute > 59) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_ui_datetime_selector_set_value(sulfur_ui_datetime_selector *picker, sulfur_ui_datetime value)
+{
+    if (picker == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_status status = normalize_datetime(picker->kind, &value);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    sulfur_ui_context *context = picker->context;
+    ++context->operation_depth;
+    if (picker->date != NULL) {
+        status = write_date(picker, value);
+    }
+    if (status == SULFUR_STATUS_SUCCESS && picker->hour != NULL) {
+        status = write_time(picker, value);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = datetime_commit(picker, value, SULFUR_UI_SOURCE_PROGRAMMATIC, 0);
+    }
+    --context->operation_depth;
+    sulfur_ui_notify_dirty(context);
+    return status;
+}
+
+static const int month_steps[] = {-12, -1, 1, 12};
+
+static bool move_month(sulfur_ui_datetime *date, int delta)
+{
+    int index = (date->year - 1) * 12 + date->month - 1 + delta;
+    if (index < 0 || index >= 9999 * 12) {
+        return false;
+    }
+    date->year = index / 12 + 1;
+    date->month = index % 12 + 1;
+    int last = month_length(date->year, date->month);
+    if (date->day > last) {
+        date->day = last;
+    }
+    return true;
+}
+
+static sulfur_status calendar_show(sulfur_ui_datetime_selector *picker, sulfur_ui_datetime date)
+{
+    static const char *const months[] = {"January", "February", "March", "April", "May", "June",
+        "July", "August", "September", "October", "November", "December"};
+    int years = date.year - 1;
+    int elapsed = 365 * years + years / 4 - years / 100 + years / 400;
+    for (int month = 1; month < date.month; ++month) {
+        elapsed += month_length(date.year, month);
+    }
+    picker->first = elapsed % week_length;
+    picker->cursor = date;
+    char title[48];
+    (void)snprintf(title, sizeof title, "%s %04d", months[date.month - 1], date.year);
+    sulfur_status status = sulfur_ui_control_set_text(picker->heading, title);
+    for (size_t i = 0; i < 4 && status == SULFUR_STATUS_SUCCESS; ++i) {
+        sulfur_ui_datetime neighbor = date;
+        status = sulfur_ui_control_set_enabled(picker->arrows[i], move_month(&neighbor, month_steps[i]));
+    }
+    int last = month_length(date.year, date.month);
+    for (int i = 0; i < calendar_cells && status == SULFUR_STATUS_SUCCESS; ++i) {
+        int day = i - picker->first + 1;
+        bool active = day > 0 && day <= last;
+        sulfur_ui_control *cell = picker->days[i];
+        char number[12] = "", name[64] = "";
+        if (active) {
+            (void)snprintf(number, sizeof number, "%d", day);
+            (void)snprintf(name, sizeof name, "%d %s", day, title);
+        }
+        bool selected = date.year == picker->value.year && date.month == picker->value.month &&
+            day == picker->value.day;
+        sulfur_ui_style style;
+        sulfur_ui_style_init(&style, selected ? SULFUR_UI_STYLE_SUGGESTED : SULFUR_UI_STYLE_FLAT);
+        status = sulfur_ui_control_set_style(cell, &style);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_ui_control_set_enabled(cell, active);
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_ui_control_set_text(cell, number);
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_ui_control_set_accessibility(cell, name, selected ? "Selected date" : NULL);
+        }
+    }
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    sulfur_ui_control *focus = picker->days[picker->first + date.day - 1];
+    return sulfur_ui_modal_is_open(picker->calendar) ? sulfur_ui_focus_control(picker->context, focus, true)
+        : sulfur_ui_modal_set_initial_focus(picker->calendar, focus);
+}
+
+static sulfur_status calendar_key(sulfur_ui_datetime_selector *picker, uint32_t code, bool *handled)
+{
+    const sulfur_ui_input_bindings *keys = &picker->context->config.bindings;
+    int delta = (code == keys->right) - (code == keys->left) +
+        week_length * ((code == keys->down) - (code == keys->up));
+    int months = (code == keys->page_down) - (code == keys->page_up);
+    if (delta == 0 && months == 0) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    sulfur_ui_datetime date = picker->cursor;
+    for (int i = 0; i < calendar_cells; ++i) {
+        if (picker->days[i] == picker->context->focused) {
+            date.day = i - picker->first + 1;
+            break;
+        }
+    }
+    *handled = true;
+    if (months != 0) {
+        if (!move_month(&date, months)) {
+            return SULFUR_STATUS_SUCCESS;
+        }
+    } else {
+        int last = month_length(date.year, date.month);
+        date.day += delta;
+        if (date.day < 1) {
+            if (!move_month(&date, -1)) {
+                return SULFUR_STATUS_SUCCESS;
+            }
+            date.day += month_length(date.year, date.month);
+        } else if (date.day > last) {
+            date.day -= last;
+            if (!move_month(&date, 1)) {
+                return SULFUR_STATUS_SUCCESS;
+            }
+        } else {
+            picker->cursor = date;
+            return sulfur_ui_focus_control(picker->context, picker->days[picker->first + date.day - 1], true);
+        }
+    }
+    return calendar_show(picker, date);
+}
+
+sulfur_status sulfur_ui_datetime_selector_open_calendar(sulfur_ui_datetime_selector *picker)
+{
+    if (picker == NULL || picker->calendar == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (sulfur_ui_modal_is_open(picker->calendar)) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    sulfur_ui_context *context = picker->context;
+    ++context->operation_depth;
+    sulfur_status status = sulfur_ui_modal_set_parent(picker->calendar, sulfur_ui_control_modal(picker->opener));
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = enter_date(picker, &(sulfur_ui_event){.source = SULFUR_UI_SOURCE_PROGRAMMATIC});
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = calendar_show(picker, picker->value);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_modal_open(picker->calendar);
+    }
+    --context->operation_depth;
+    sulfur_ui_notify_dirty(context);
+    return status;
+}
+
+static sulfur_status datetime_action(sulfur_ui_datetime_selector *picker, const sulfur_ui_event *event)
+{
+    uint64_t id = event->control_id;
+    if (event->kind == SULFUR_UI_NUMERIC_VALUE_CHANGED && picker->hour != NULL &&
+        (id == picker->hour->control->id || id == picker->minute->control->id)) {
+        sulfur_ui_datetime value = picker->value;
+        value.hour = (int)picker->hour->numeric.value;
+        value.minute = (int)picker->minute->numeric.value;
+        return datetime_commit(picker, value, event->source, event->monotonic_ns);
+    }
+    if (picker->date == NULL) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    if (id == picker->date->control->id &&
+        (event->kind == SULFUR_UI_ACTIVATED || event->kind == SULFUR_UI_FOCUS_LOST)) {
+        return enter_date(picker, event);
+    }
+    if (event->kind != SULFUR_UI_ACTIVATED) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    if (id == picker->opener->id) {
+        return sulfur_ui_datetime_selector_open_calendar(picker);
+    }
+    if (!sulfur_ui_modal_is_open(picker->calendar)) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    sulfur_ui_datetime date = picker->cursor;
+    for (size_t i = 0; i < 4; ++i) {
+        if (id == picker->arrows[i]->id) {
+            return move_month(&date, month_steps[i]) ? calendar_show(picker, date) : SULFUR_STATUS_SUCCESS;
+        }
+    }
+    if (id == picker->today->id) {
+        time_t now = time(NULL);
+        struct tm local;
+#ifdef _WIN32
+        if (localtime_s(&local, &now) != 0) {
+#else
+        if (localtime_r(&now, &local) == NULL) {
+#endif
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+        date.year = local.tm_year + 1900;
+        date.month = local.tm_mon + 1;
+        date.day = local.tm_mday;
+    } else {
+        int i = 0;
+        while (i < calendar_cells && id != picker->days[i]->id) {
+            ++i;
+        }
+        if (i == calendar_cells || !picker->days[i]->enabled) {
+            return SULFUR_STATUS_SUCCESS;
+        }
+        date.day = i - picker->first + 1;
+    }
+    date.hour = picker->value.hour;
+    date.minute = picker->value.minute;
+    sulfur_status status = write_date(picker, date);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = datetime_commit(picker, date, event->source, event->monotonic_ns);
+    }
+    return status == SULFUR_STATUS_SUCCESS ?
+        sulfur_ui_modal_close(picker->calendar, SULFUR_UI_MODAL_CLOSED_ACTION) : status;
+}
+
+static sulfur_event_flow datetime_event(const void *payload, void *user)
+{
+    const sulfur_ui_event *event = payload;
+    sulfur_ui_datetime_selector *picker = user;
+    sulfur_ui_context *context = picker->context;
+    if (event->context_id == context->config.context_id && (event->kind == SULFUR_UI_ACTIVATED ||
+        event->kind == SULFUR_UI_NUMERIC_VALUE_CHANGED || event->kind == SULFUR_UI_FOCUS_LOST)) {
+        ++context->operation_depth;
+        sulfur_status status = datetime_action(picker, event);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            context->last_error = status;
+        }
+        --context->operation_depth;
+        sulfur_ui_notify_dirty(context);
+    }
+    return SULFUR_EVENT_CONTINUE;
+}
+
+static sulfur_event_flow time_choice(const void *payload, void *user)
+{
+    const sulfur_ui_dropdown_event *event = payload;
+    sulfur_ui_datetime_selector *picker = user;
+    sulfur_ui_context *context = picker->context;
+    if (event->context_id == context->config.context_id && event->kind == SULFUR_UI_DROPDOWN_ACTION &&
+        event->control_id == sulfur_ui_control_id(sulfur_ui_dropdown_control(picker->times))) {
+        ++context->operation_depth;
+        sulfur_ui_datetime value = picker->value;
+        value.hour = (int)(event->choice.value / 60);
+        value.minute = (int)(event->choice.value % 60);
+        sulfur_status status = write_time(picker, value);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = datetime_commit(picker, value, event->source, event->monotonic_ns);
+        }
+        if (status != SULFUR_STATUS_SUCCESS) {
+            context->last_error = status;
+        }
+        --context->operation_depth;
+        sulfur_ui_notify_dirty(context);
+    }
+    return SULFUR_EVENT_CONTINUE;
+}
+
+static sulfur_status calendar_controls(sulfur_ui_datetime_selector *picker)
+{
+    sulfur_ui_context *context = picker->context;
+    sulfur_status status = sulfur_ui_modal_create(context, &picker->calendar);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    sulfur_ui_modal *modal = picker->calendar;
+    status = sulfur_ui_modal_configure(modal, &(sulfur_ui_modal_variant_config){
+        .variant = SULFUR_UI_MODAL_DIALOG, .blocking = true, .dim_background = true, .outside_press = true});
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    modal->variation->calendar = picker;
+    sulfur_pane *body = modal->variation->body;
+    status = sulfur_ui_modal_set_fixed_size(modal, 396, 398);
+    const sulfur_layout_size natural = {0};
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = color_pane(body, &picker->navigation, SULFUR_PANE_LAYOUT_ROW, color_fill, natural);
+    }
+    static const char *const arrows[] = {"«", "‹", "›", "»"};
+    static const char *const names[] = {"Previous year", "Previous month", "Next month", "Next year"};
+    for (size_t i = 0; status == SULFUR_STATUS_SUCCESS && i < 4; ++i) {
+        if (i == 2) {
+            status = color_label(context, picker->navigation, "", color_fill, &picker->heading);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                status = sulfur_ui_control_set_alignment(picker->heading, SULFUR_UI_ALIGN_CENTER, SULFUR_UI_ALIGN_CENTER);
+            }
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = selector_button(context, picker->navigation, arrows[i], &picker->arrows[i]);
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_ui_control_set_accessibility(picker->arrows[i], names[i], NULL);
+        }
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = color_pane(body, &picker->weekdays, SULFUR_PANE_LAYOUT_ROW, color_fill, natural);
+    }
+    static const char *const week[] = {"Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"};
+    for (size_t i = 0; status == SULFUR_STATUS_SUCCESS && i < week_length; ++i) {
+        status = color_label(context, picker->weekdays, week[i], color_fill, &picker->labels[i]);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_ui_control_set_alignment(picker->labels[i], SULFUR_UI_ALIGN_CENTER, SULFUR_UI_ALIGN_CENTER);
+        }
+    }
+    for (int i = 0; status == SULFUR_STATUS_SUCCESS && i < calendar_cells; ++i) {
+        sulfur_pane **row = &picker->weeks[i / week_length];
+        if (i % week_length == 0) {
+            status = color_pane(body, row, SULFUR_PANE_LAYOUT_ROW, color_fill, color_fill);
+        }
+        sulfur_ui_button *button = NULL;
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_ui_button_create(context, &button);
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            picker->days[i] = sulfur_ui_button_control(button);
+            status = sulfur_pane_insert_control(*row, picker->days[i], (*row)->child_count,
+                &(sulfur_layout_item){.width = color_fill, .height = color_fill});
+        }
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = selector_button(context, modal->variation->footer, "Today", &picker->today);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_modal_add_action(modal, 1, "Cancel", false, true, true, NULL);
+    }
+    return status;
+}
+
+static sulfur_status datetime_field(sulfur_ui_datetime_selector *picker, sulfur_ui_text_field **field,
+    const char *label, int maximum, int initial)
+{
+    sulfur_status status = sulfur_ui_text_field_create(picker->context, field);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    sulfur_ui_numeric_config number = {.step = 1, .maximum = maximum, .value = initial, .minimum_digits = 2};
+    sulfur_ui_text_field_config config = maximum == 0 ?
+        (sulfur_ui_text_field_config){.digit_format = "####-##-##", .placeholder = "YYYY-MM-DD"} :
+        (sulfur_ui_text_field_config){.numeric = &number, .max_characters = 2};
+    status = sulfur_ui_text_field_configure(*field, &config);
+    sulfur_ui_control *control = sulfur_ui_text_field_control(*field);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_control_set_accessibility(control, label, config.placeholder);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        bool fixed = maximum != 0 && picker->date != NULL;
+        status = sulfur_pane_insert_control(picker->row, control, picker->row->child_count,
+            &(sulfur_layout_item){.width = fixed ? (sulfur_layout_size){SULFUR_LAYOUT_SIZE_FIXED, 64} : color_fill});
+    }
+    return status;
+}
+
+static sulfur_status date_controls(sulfur_ui_datetime_selector *picker)
+{
+    static const char svg[] = "<svg xmlns='http://www.w3.org/2000/svg' width='18' height='18'>"
+        "<path fill='none' stroke='#5899dc' stroke-width='1.7' d='M1 4H17V17H1Z M1 8H17 M5 1V6 M13 1V6'/>"
+        "<path fill='#5899dc' d='M5 10H8V13H5Z M10 10H13V13H10Z'/></svg>";
+    sulfur_status status = datetime_field(picker, &picker->date, "Date", 0, 0);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = write_date(picker, picker->value);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_svg_load_memory(svg, sizeof svg - 1, &picker->icon);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = selector_button(picker->context, picker->row, "Open calendar", &picker->opener);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_control_set_content_layout(picker->opener, SULFUR_UI_CONTENT_IMAGE_ONLY);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_control_set_svg_icon(picker->opener, picker->icon, 18, 18);
+    }
+    return status == SULFUR_STATUS_SUCCESS ? calendar_controls(picker) : status;
+}
+
+static sulfur_status time_controls(sulfur_ui_datetime_selector *picker, bool shortcuts)
+{
+    sulfur_ui_context *context = picker->context;
+    sulfur_status status = datetime_field(picker, &picker->hour, "Hour", 23, picker->value.hour);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = color_label(context, picker->row, ":", (sulfur_layout_size){SULFUR_LAYOUT_SIZE_FIXED, 8},
+            &picker->colon);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        sulfur_ui_style style;
+        sulfur_ui_style_init(&style, SULFUR_UI_STYLE_FLAT);
+        style.states[SULFUR_UI_VISUAL_NORMAL].fields = SULFUR_UI_STYLE_PADDING;
+        status = sulfur_ui_control_set_style(picker->colon, &style);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_control_set_alignment(picker->colon, SULFUR_UI_ALIGN_CENTER, SULFUR_UI_ALIGN_CENTER);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = datetime_field(picker, &picker->minute, "Minute", 59, picker->value.minute);
+    }
+    if (!shortcuts || status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    status = sulfur_ui_dropdown_create(context, SULFUR_UI_DROPDOWN_MENU, "Times", &picker->times);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        sulfur_ui_dropdown_item items[48];
+        char labels[48][6];
+        for (int i = 0; i < 48; ++i) {
+            (void)snprintf(labels[i], sizeof labels[i], "%02d:%02d", i / 2, i % 2 * 30);
+            items[i] = (sulfur_ui_dropdown_item){.id = i + 1, .value = i * 30, .label = labels[i]};
+        }
+        status = sulfur_ui_dropdown_set_items(picker->times, items, 48);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        sulfur_ui_dropdown_set_start_item(picker->times, 1 + picker->value.hour * 2 + picker->value.minute / 30);
+        status = sulfur_ui_dropdown_set_popup_height(picker->times, 248);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_pane_insert_control(picker->row, sulfur_ui_dropdown_control(picker->times),
+            picker->row->child_count, &(sulfur_layout_item){.width = {SULFUR_LAYOUT_SIZE_FIXED, 82}});
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_event_on(context->config.events, &sulfur_ui_dropdown_event_type,
+            context->config.input_priority, time_choice, picker, &picker->choices);
+    }
+    return status;
+}
+
+void sulfur_ui_datetime_selector_destroy(sulfur_ui_datetime_selector *picker)
+{
+    if (picker == NULL) {
+        return;
+    }
+    sulfur_ui_context *context = picker->context;
+    ++context->operation_depth;
+    sulfur_ui_datetime_selector **link = &context->datetime_selectors;
+    while (*link != picker) {
+        link = &(*link)->next;
+    }
+    *link = picker->next;
+    if (picker->events != 0) {
+        (void)sulfur_event_off(context->config.events, picker->events);
+    }
+    if (picker->choices != 0) {
+        (void)sulfur_event_off(context->config.events, picker->choices);
+    }
+    sulfur_ui_dropdown_destroy(picker->times);
+    sulfur_ui_text_field_destroy(picker->minute);
+    sulfur_ui_control_destroy(picker->colon);
+    sulfur_ui_text_field_destroy(picker->hour);
+    sulfur_ui_control_destroy(picker->today);
+    for (int i = 0; i < calendar_cells; ++i) {
+        sulfur_ui_control_destroy(picker->days[i]);
+    }
+    for (int i = 0; i < calendar_weeks; ++i) {
+        sulfur_pane_destroy(picker->weeks[i]);
+    }
+    for (int i = 0; i < week_length; ++i) {
+        sulfur_ui_control_destroy(picker->labels[i]);
+    }
+    sulfur_pane_destroy(picker->weekdays);
+    for (size_t i = 0; i < 4; ++i) {
+        sulfur_ui_control_destroy(picker->arrows[i]);
+    }
+    sulfur_ui_control_destroy(picker->heading);
+    sulfur_pane_destroy(picker->navigation);
+    sulfur_ui_modal_destroy(picker->calendar);
+    sulfur_ui_control_destroy(picker->opener);
+    sulfur_svg_destroy(picker->icon);
+    sulfur_ui_text_field_destroy(picker->date);
+    free(picker);
+    --context->operation_depth;
+    sulfur_ui_notify_dirty(context);
+}
+
+sulfur_status sulfur_ui_datetime_selector_create(sulfur_ui_context *context, sulfur_pane *row,
+    const sulfur_ui_datetime_config *config, sulfur_ui_datetime_selector **selector)
+{
+    if (context == NULL || row == NULL || row->child_count != 0 || config == NULL || selector == NULL ||
+        config->kind < SULFUR_UI_SELECT_DATE || config->kind > SULFUR_UI_SELECT_DATE_TIME) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *selector = NULL;
+    sulfur_ui_datetime value = config->initial;
+    sulfur_status status = normalize_datetime(config->kind, &value);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    sulfur_ui_datetime_selector *picker = calloc(1, sizeof(*picker));
+    if (picker == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    ++context->operation_depth;
+    picker->context = context;
+    picker->next = context->datetime_selectors;
+    context->datetime_selectors = picker;
+    picker->value = value;
+    picker->kind = config->kind;
+    picker->row = row;
+    status = sulfur_pane_set_layout(row, &(sulfur_pane_layout){
+        .mode = SULFUR_PANE_LAYOUT_ROW, .gap = 6, .vertical = SULFUR_LAYOUT_MIDDLE});
+    if (status == SULFUR_STATUS_SUCCESS && config->kind != SULFUR_UI_SELECT_TIME) {
+        status = date_controls(picker);
+    }
+    if (status == SULFUR_STATUS_SUCCESS && config->kind != SULFUR_UI_SELECT_DATE) {
+        status = time_controls(picker, config->time_dropdown);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_event_on(context->config.events, &sulfur_ui_event_type,
+            context->config.input_priority, datetime_event, picker, &picker->events);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        *selector = picker;
+    } else {
+        sulfur_ui_datetime_selector_destroy(picker);
+    }
+    --context->operation_depth;
+    sulfur_ui_notify_dirty(context);
+    return status;
 }

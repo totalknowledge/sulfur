@@ -53,7 +53,7 @@ struct sulfur_ui_dropdown {
 #ifndef _WIN32
     locale_t utf8;
 #endif
-    uint64_t request_id;
+    uint64_t request_id, start_item;
     double max_height;
     const sulfur_svg *popup_svg;
     sulfur_ui_skin_sizing popup_sizing;
@@ -1322,6 +1322,11 @@ sulfur_status sulfur_ui_dropdown_set_item_checked(sulfur_ui_dropdown *dropdown, 
     return SULFUR_STATUS_SUCCESS;
 }
 
+void sulfur_ui_dropdown_set_start_item(sulfur_ui_dropdown *dropdown, uint64_t id)
+{
+    dropdown->start_item = id;
+}
+
 sulfur_status sulfur_ui_dropdown_open(sulfur_ui_dropdown *dropdown)
 {
     if (dropdown == NULL || dropdown->binary.control.destroying ||
@@ -1334,6 +1339,9 @@ sulfur_status sulfur_ui_dropdown_open(sulfur_ui_dropdown *dropdown)
     sulfur_ui_context *context = dropdown->binary.control.context;
     ++context->operation_depth;
     sulfur_status status = request_items(dropdown);
+    if (status == SULFUR_STATUS_SUCCESS && dropdown->start_item != 0) {
+        highlight(&dropdown->items->root, find_row(dropdown->items, dropdown->start_item), false);
+    }
     if (status == SULFUR_STATUS_SUCCESS) {
         status = show_matches(dropdown);
     }
