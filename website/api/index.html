@@ -352,6 +352,28 @@ sulfur_status sulfur_ui_render(sulfur_ui_context *context, sulfur_graphics_targe
     double scale);
 void sulfur_ui_button_destroy(sulfur_ui_button *button);
 void sulfur_ui_context_destroy(sulfur_ui_context *context);</code></pre>
+        <h3>Choose files, colors, dates and ranges</h3>
+        <p>Selectors live in <code>&lt;sulfur/ui/modal.h&gt;</code>. File and color selectors are reusable modals: open them with <code>sulfur_ui_modal_open</code> and read the result when the matching modal reports <code>SULFUR_UI_MODAL_CLOSED</code>. The date and time selector fills a caller-owned pane with fields.</p>
+        <pre class="codehilite"><code>sulfur_status <span id="sulfur_ui_file_selector_create">sulfur_ui_file_selector_create</span>(sulfur_ui_context *context,
+    const sulfur_ui_file_selector_config *config, sulfur_ui_modal **modal);
+const char *sulfur_ui_file_selector_path(const sulfur_ui_modal *modal);
+
+sulfur_status <span id="sulfur_ui_color_selector_create">sulfur_ui_color_selector_create</span>(sulfur_ui_context *context,
+    const sulfur_ui_color_selector_config *config, sulfur_ui_modal **modal);
+sulfur_status sulfur_ui_color_selector_get_color(const sulfur_ui_modal *modal, sulfur_graphics_color *color);
+
+sulfur_status <span id="sulfur_ui_datetime_selector_create">sulfur_ui_datetime_selector_create</span>(sulfur_ui_context *context, sulfur_pane *row,
+    const sulfur_ui_datetime_config *config, sulfur_ui_datetime_selector **selector);
+sulfur_status sulfur_ui_datetime_selector_get_value(const sulfur_ui_datetime_selector *selector,
+    sulfur_ui_datetime *value);
+void sulfur_ui_datetime_selector_destroy(sulfur_ui_datetime_selector *selector);</code></pre>
+        <p>The file path is <code>NULL</code> on cancellation and borrowed until the next open or destruction. A cancelled color dialog keeps the last confirmed color. Date and time selectors report <code>SULFUR_UI_DATETIME_CHANGED</code> on commit.</p>
+        <p>For numbers, set <code>sulfur_ui_text_field_config.numeric</code> and use <code>sulfur_ui_text_field_get_value</code> on <code>SULFUR_UI_NUMERIC_VALUE_CHANGED</code>. Set <code>password</code> or <code>digit_format</code> to mask or format single-line input. For a range, turn on two thumbs in <code>&lt;sulfur/ui/slider.h&gt;</code>:</p>
+        <pre class="codehilite"><code>sulfur_status <span id="sulfur_ui_slider_set_range_mode">sulfur_ui_slider_set_range_mode</span>(sulfur_ui_slider *slider, bool enabled);
+sulfur_status sulfur_ui_slider_set_selection(sulfur_ui_slider *slider, double lower, double upper, bool notify);
+sulfur_status sulfur_ui_slider_get_selection(const sulfur_ui_slider *slider, double *lower, double *upper);</code></pre>
+        <p><a href="../technical-reference.html#text-fields">Text fields and selectors</a> · <a href="../technical-reference.html#date-and-time-selectors">Date and time selectors</a> · <a href="../technical-reference.html#ui-sliders">Sliders</a></p>
+
         <p><a href="../technical-reference.html#windowing">Window lifecycle</a> · <a href="../technical-reference.html#pane-layout">Pane layout</a> · <a href="../technical-reference.html#input">Input and text entry</a></p>
         <details>
           <summary>Public Window, UI, and Input headers</summary>

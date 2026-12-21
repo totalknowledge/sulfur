@@ -14,9 +14,41 @@
 <main id="content" class="layout"><article class="prose"><h1 id="changelog">Changelog</h1>
 <p>Each release lists its changes by capability. Download releases from <a href="https://github.com/totalknowledge/sulfur/releases">GitHub Releases</a>.</p>
 <h2 id="unreleased">Unreleased</h2>
-<h3 id="windows-unreleased">Windows</h3>
+<h2 id="0261221">0.26.1221</h2>
+<p>Released <time datetime="2026-12-21">December 21, 2026</time>. <a href="https://github.com/totalknowledge/sulfur/issues/65">Release issue</a></p>
+<h3 id="ui-1221">UI</h3>
 <ul>
-<li>WebAssembly scripting builds in process on x64 Windows from the same WAMR adapter as Linux. The Windows SDK includes <code>sulfur-embed-webassembly.lib</code>. Isolated language workers still require Linux.</li>
+<li id="file-selector">A file and directory selector dialog. <code>sulfur_ui_file_selector_create</code> opens in <code>SULFUR_UI_SELECT_FILE</code> or <code>SULFUR_UI_SELECT_DIRECTORY</code> mode with an optional starting directory, hidden-file option and file-name filter. On <code>SULFUR_UI_MODAL_CLOSED</code>, <code>sulfur_ui_file_selector_path</code> returns the confirmed absolute path, or <code>NULL</code> on cancel. Large directories load in batches when the UI has an event loop. <a href="https://github.com/totalknowledge/sulfur/issues/53">Issue 53</a></li>
+<li id="color-selector">A color selector dialog. <code>sulfur_ui_color_selector_create</code> offers a saturation and brightness area, hue and opacity sliders, and hex and RGBA entry. <code>sulfur_ui_color_selector_get_color</code> returns the last confirmed color, and Cancel or Escape leaves it unchanged. <a href="https://github.com/totalknowledge/sulfur/issues/55">Issue 55</a></li>
+<li id="numeric-text">Text fields have a numeric stepper mode. Set <code>sulfur_ui_text_field_config.numeric</code> to a <code>sulfur_ui_numeric_config</code> with a range, step, precision and optional zero padding, then read and write the committed value with <code>sulfur_ui_text_field_get_value</code> and <code>sulfur_ui_text_field_set_value</code>. Commits report <code>SULFUR_UI_NUMERIC_VALUE_CHANGED</code>, and the stepper buttons use the new <code>SULFUR_UI_ROLE_SPIN_BUTTON</code> role. <a href="https://github.com/totalknowledge/sulfur/issues/57">Issue 57</a></li>
+<li>Single-line text fields can hide their text with <code>password</code> or format digits with a <code>digit_format</code> pattern such as <code>(###) ###-####</code>, where <code>*</code> masks a digit. <code>sulfur_ui_text_field_display_text</code> returns the formatted display, and <code>sulfur_ui_text_field_text</code> keeps the raw value. Fields with hidden characters disable copy, cut and undo history.</li>
+<li id="datetime-selector">Date, time and combined date-time selectors. <code>sulfur_ui_datetime_selector_create</code> fills a pane with typed <code>YYYY-MM-DD</code> entry, a keyboard-driven calendar popup, 24-hour hour and minute steppers and optional half-hour shortcuts. Commits report <code>SULFUR_UI_DATETIME_CHANGED</code>. <a href="https://github.com/totalknowledge/sulfur/issues/60">Issue 60</a></li>
+<li id="range-slider">Sliders have a two-thumb range mode. <code>sulfur_ui_slider_set_range_mode</code> turns it on, <code>sulfur_ui_slider_set_selection</code> and <code>sulfur_ui_slider_get_selection</code> set and read both endpoints, and slider events name the moving thumb and carry the lower and upper values. Tab moves between thumbs, and each thumb has its own accessibility information. <a href="https://github.com/totalknowledge/sulfur/issues/61">Issue 61</a></li>
+<li>Built-in slider thumbs draw a thin theme-derived outline. <code>sulfur_ui_slider_set_handle_outline</code> changes its width and color, or hides it with a width of zero.</li>
+<li>Set a tab strip's <code>tab_length</code> to <code>SULFUR_UI_TAB_FILL</code> to share the strip equally among its tabs.</li>
+</ul>
+<h3 id="graphics-1221">Graphics</h3>
+<ul>
+<li id="charts">Line, step, scatter and bar charts. <code>sulfur_graphics_draw_chart</code> draws one or more <code>sulfur_graphics_chart_series</code> on shared linear axes inside a rectangle of an active frame, fitting each axis to the data or to fixed limits, with optional numeric labels and a grid. The data is borrowed only for the call. <a href="https://github.com/totalknowledge/sulfur/issues/63">Issue 63</a></li>
+<li><code>SULFUR_GRAPHICS_GRADIENT_BILINEAR</code> fills a rectangle by blending four corner colors.</li>
+</ul>
+<h3 id="windows-1221">Windows</h3>
+<ul>
+<li>WebAssembly scripting builds in process on x64 Windows from the same WAMR adapter as Linux. The Windows SDK includes <code>sulfur-embed-webassembly.lib</code>. Isolated language workers still require Linux. <a href="https://github.com/totalknowledge/sulfur/issues/52">Issue 52</a></li>
+</ul>
+<h3 id="network-1221">Network</h3>
+<ul>
+<li>A WebTransport session whose establishment or graceful shutdown deadline has passed reports the expired deadline even when the QUIC idle close is processed first. Before, a late poll could report a generic "QUIC connection ended".</li>
+<li>The WebTransport establishment deadline starts when the QUIC connection is created, together with the QUIC handshake timeout, so a handshake timeout reports the establishment deadline diagnostic.</li>
+</ul>
+<h3 id="distribution-1221">Distribution</h3>
+<ul>
+<li>Every SDK build is complete. No library is optional: <code>./scripts/distribute</code> and <code>./scripts/package-release</code> build and stage every library, WebTransport included, with no extra flag, and <code>bazel build //...</code> and <code>bazel test //...</code> cover the WebTransport libraries, tests and examples. Libraries stay modular: WebTransport ships as its own libraries in the modular layout and as companions next to <code>libsulfur</code> in the monolithic layout, so applications that do not use it never load OpenSSL. The <code>--complete</code> flag is gone. <a href="https://github.com/totalknowledge/sulfur/issues/42">Issue 42</a></li>
+</ul>
+<h3 id="examples-1221">Examples</h3>
+<ul>
+<li>The UI showcase has six tabs: Basics, Inputs and Menus, Collections, Progress, Modals and a new Controls tab. The former Controls tab is now Basics and adds a range slider and a thumb outline toggle, Inputs and Menus adds numeric steppers, a password field and formatted phone and SSN fields, and Controls holds the file, color and date and time selectors. <code>//examples/ui:numeric_stepper</code>, <code>:file_selector</code>, <code>:color_selector</code> and <code>:datetime_selector</code> open the showcase on the matching tab.</li>
+<li><code>bazel run //examples/graphics:showcase -- --demo charts</code> draws line, bar, scatter and step charts of sample solar readings.</li>
 </ul>
 <h2 id="0261219">0.26.1219</h2>
 <p>Released <time datetime="2026-12-19">December 19, 2026</time>. <a href="https://github.com/totalknowledge/sulfur/issues/40">Release issue</a></p>
@@ -30,10 +62,6 @@
 <li id="windows-sdk">The release includes a Windows x64 SDK, <code>sulfur-windows-x86_64.zip</code>, with clang-cl static libraries for every library that builds on Windows, the monolithic <code>sulfur.lib</code>, headers, the Vulkan loader import library, and the curl, OpenSSL and CPython runtimes. The release build checks that every library links with its declared dependencies. <a href="https://github.com/totalknowledge/sulfur/issues/47">Issue 47</a></li>
 </ul>
 <h3 id="distribution-1219">Distribution</h3>
-<ul>
-<li>Every SDK build is complete. No library is optional: <code>./scripts/distribute</code> and <code>./scripts/package-release</code> build and stage every library, WebTransport included, with no extra flag, and <code>bazel build //...</code> and <code>bazel test //...</code> cover the WebTransport libraries, tests and examples. Libraries stay modular: WebTransport ships as its own libraries in the modular layout and as companions next to <code>libsulfur</code> in the monolithic layout, so applications that do not use it never load OpenSSL. The <code>--complete</code> flag is gone.</li>
-</ul>
-<h3 id="distribution-unreleased">Distribution</h3>
 <ul>
 <li>The release SDK includes the <code>network-webtransport</code> and <code>network-webtransport-audio</code> libraries, headers, pkg-config files and notices in the modular and monolithic layouts. <code>0.26.1218</code> and earlier releases left them out. <a href="https://github.com/totalknowledge/sulfur/issues/37">Issue 37</a></li>
 <li>The release build fails when the packaged archive is missing any library, header, pkg-config file, worker or notice of the complete SDK, before anything is uploaded.</li>
