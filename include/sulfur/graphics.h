@@ -476,6 +476,9 @@ typedef struct sulfur_graphics_path_contour {
 typedef enum sulfur_graphics_gradient_type {
     SULFUR_GRAPHICS_GRADIENT_LINEAR = 0,
     SULFUR_GRAPHICS_GRADIENT_RADIAL = 1,
+    /* Four colors in row order (top left, top right, bottom left, bottom right).
+       p0 and p1 are opposite corners. Uses pad spread and ignores stop offsets. */
+    SULFUR_GRAPHICS_GRADIENT_BILINEAR = 2,
 } sulfur_graphics_gradient_type;
 
 typedef enum sulfur_graphics_spread_mode {

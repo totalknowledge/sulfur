@@ -107,6 +107,8 @@ Run `bazel run //examples/ui:showcase` on Wayland to explore Basics, Inputs and 
 
 Run `bazel run //examples/ui:file_selector` to start on Controls. Choose an existing file, a directory, or a C source or header file. Enter a path or double-click folders to navigate. In directory mode, select a folder or confirm the current directory. Cancel or press Escape to keep your previous selection.
 
+Run `bazel run //examples/ui:color_selector` to try the Color selector on the same tab. Click the swatch or **Choose color**. Drag in the color area or use the arrow keys to adjust saturation and brightness. Tab to the hue and opacity sliders or enter hex and RGBA values. **Select color** applies the change. Escape keeps the original color.
+
 ## Architectural Contract
 
 Applications choose capabilities and supply intent and constraints. Sulfur resolves adapters, devices, execution strategies and synchronization. The [full architectural contract](https://totalknowledge.github.io/sulfur/technical-reference.html#architectural-contract) governs subsystem ownership and dependency boundaries.

@@ -102,6 +102,79 @@ static sulfur_status test_layout_pixels(sulfur_graphics_context *graphics)
     return status;
 }
 
+static sulfur_status test_color_selector(sulfur_graphics_context *graphics, sulfur_event_context *events)
+{
+    enum { width = 620, height = 420 };
+    sulfur_ui_context *ui = NULL;
+    sulfur_ui_modal *modal = NULL;
+    sulfur_graphics_target *target = NULL;
+    sulfur_status status = sulfur_ui_context_create(&(sulfur_ui_config){
+        .graphics = graphics, .events = events, .context_id = 56, .width = width, .height = height,
+    }, &ui);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_offscreen_target_create(graphics, width, height, &target);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_color_selector_create(ui, &(sulfur_ui_color_selector_config){
+            .initial_color = {1, 0, 0, 0.5f}}, &modal);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_modal_open(modal);
+    }
+    sulfur_ui_control *plane = NULL;
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_get_focus(ui, &plane);
+    }
+    for (int pass = 0; pass < 2 && status == SULFUR_STATUS_SUCCESS; ++pass) {
+        status = sulfur_ui_set_theme(ui, pass == 0 ? SULFUR_UI_THEME_LIGHT : SULFUR_UI_THEME_DARK);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_graphics_begin(target, width, height, 1);
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_graphics_set_orthographic(target, 0, width, 0, height);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                status = sulfur_ui_render(ui, target, 1);
+            }
+            sulfur_status end = sulfur_graphics_end(target);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                status = end;
+            }
+        }
+        static uint8_t pixels[height][width][4];
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_graphics_target_read_rgba8(target, &pixels[0][0][0], sizeof pixels);
+        }
+        sulfur_ui_rect b;
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_ui_control_get_bounds(plane, &b);
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            if (b.x < 0 || b.y < 0 || b.x + b.width > width || b.y + b.height > height ||
+                b.width < 160 || b.height < 120) {
+                fprintf(stderr, "Color plane bounds %g %g %g %g\n", b.x, b.y, b.width, b.height);
+                status = SULFUR_STATUS_INITIALIZATION_FAILED;
+                break;
+            }
+            const uint8_t *white = pixels[(size_t)b.y + 20][(size_t)b.x + 20];
+            const uint8_t *red = pixels[(size_t)b.y + 20][(size_t)(b.x + b.width) - 20];
+            const uint8_t *black = pixels[(size_t)(b.y + b.height) - 20][(size_t)b.x + 20];
+            const uint8_t *middle = pixels[(size_t)(b.y + b.height / 2)][(size_t)(b.x + b.width / 2)];
+            if (middle[0] < 124 || middle[0] > 131 || middle[1] < 60 || middle[1] > 68 ||
+                middle[2] < 60 || middle[2] > 68 || white[0] < 210 || white[1] < 210 || white[2] < 210 ||
+                red[0] < 210 || red[1] > 40 || red[2] > 40 ||
+                black[0] > 40 || black[1] > 40 || black[2] > 40) {
+                fprintf(stderr, "Color plane pass %d: white %u %u %u, red %u %u %u, black %u %u %u, center %u %u %u\n",
+                    pass, white[0], white[1], white[2], red[0], red[1], red[2], black[0], black[1], black[2],
+                    middle[0], middle[1], middle[2]);
+                status = SULFUR_STATUS_INITIALIZATION_FAILED;
+            }
+        }
+    }
+    sulfur_ui_context_destroy(ui);
+    sulfur_graphics_target_destroy(target);
+    return status;
+}
+
 int main(void)
 {
     sulfur_graphics_context *graphics = NULL;
@@ -124,6 +197,9 @@ int main(void)
     }
     if (status == SULFUR_STATUS_SUCCESS) status = test_layout_pixels(graphics);
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_event_context_create(NULL, &events);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = test_color_selector(graphics, events);
+    }
     sulfur_ui_config config = {
         .events = events, .graphics = graphics,
         .context_id = 55U, .width = 160.0, .height = 100.0,

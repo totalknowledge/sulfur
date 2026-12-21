@@ -2070,6 +2070,19 @@ float glyph_coverage(vec2 pixel, Primitive primitive, uint clip_head)
     return float(inside) / 16.0;
 }
 
+vec4 gradient_color(vec4 premul, float opacity, bool linear_interp, bool srgb_att)
+{
+    float a = clamp(premul.a, 0.0, 1.0);
+    vec3 st = a > 1e-6 ? clamp(premul.rgb / a, vec3(0.0), vec3(1.0)) : vec3(0.0);
+    if (!linear_interp && srgb_att) {
+        st = sulfur_srgb_to_linear(st);
+    } else if (linear_interp && !srgb_att) {
+        st = sulfur_linear_to_srgb(st);
+    }
+    a *= opacity;
+    return vec4(st, a);
+}
+
 vec4 eval_gradient_paint(vec2 fb_pt, uint grad_head, bool srgb_att)
 {
     uint g = grad_head - 1u;
@@ -2092,6 +2105,12 @@ vec4 eval_gradient_paint(vec2 fb_pt, uint grad_head, bool srgb_att)
     vec2 rel = fb_pt - rads.zw;
     vec2 gp = vec2(dot(row0.xy, rel) + row0.z, dot(row1.xy, rel) + row1.z);
 
+    if (gtype == 2u && stop_count == 4u) {
+        vec2 uv = clamp((gp - pts.xy) / (pts.zw - pts.xy), 0.0, 1.0);
+        vec4 top = mix(aux[g + 5u], aux[g + 7u], uv.x);
+        vec4 bottom = mix(aux[g + 9u], aux[g + 11u], uv.x);
+        return gradient_color(mix(top, bottom, uv.y), opacity, linear_interp, srgb_att);
+    }
     float t = 0.0;
     if (gtype == 0u) {
         vec2 d = pts.zw - pts.xy;
@@ -2161,15 +2180,7 @@ vec4 eval_gradient_paint(vec2 fb_pt, uint grad_head, bool srgb_att)
         }
     }
 
-    float a = clamp(premul.a, 0.0, 1.0);
-    vec3 st = a > 1e-6 ? clamp(premul.rgb / a, vec3(0.0), vec3(1.0)) : vec3(0.0);
-    if (!linear_interp && srgb_att) {
-        st = sulfur_srgb_to_linear(st);
-    } else if (linear_interp && !srgb_att) {
-        st = sulfur_linear_to_srgb(st);
-    }
-    a *= opacity;
-    return vec4(st, a);
+    return gradient_color(premul, opacity, linear_interp, srgb_att);
 }
 
 void main()
