@@ -12,6 +12,7 @@
 #endif
 #include "input/input_codes.h"
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -33,8 +34,25 @@ static void selector_stop(file_selector *selector);
 static void selector_destroy(file_selector *selector);
 static sulfur_status selector_action(file_selector *selector, uint64_t id);
 
+enum { COLOR_HEX, COLOR_RED, COLOR_GREEN, COLOR_BLUE, COLOR_ALPHA, COLOR_FIELDS };
+typedef struct color_selector {
+    sulfur_ui_modal *modal;
+    sulfur_graphics_color current, draft;
+    double hue, saturation, value;
+    sulfur_pane *visual, *values, *tracks[2], *comparison, *rows[COLOR_FIELDS];
+    sulfur_ui_control *plane, *preview, *confirm, *message;
+    sulfur_ui_control *track_labels[2], *preview_labels[2], *labels[COLOR_FIELDS];
+    sulfur_ui_slider *sliders[2];
+    sulfur_ui_text_field *fields[COLOR_FIELDS];
+    sulfur_event_subscription subscription;
+} color_selector;
+static sulfur_status color_open(color_selector *picker);
+static void color_destroy(color_selector *picker);
+static sulfur_status color_edit(color_selector *picker, size_t index);
+
 typedef struct sulfur_ui_modal_variation {
     file_selector *selector;
+    color_selector *color;
     sulfur_ui_modal_variant_config config;
     bool themed_background;
     sulfur_pane *header, *body, *footer, *anchor_pane, *slot;
@@ -393,8 +411,10 @@ static sulfur_status modal_open_now(sulfur_ui_modal *modal)
     if (modal->open) return SULFUR_STATUS_SUCCESS;
     sulfur_ui_context *context = modal->context;
     ++context->operation_depth;
-    if (modal->variation != NULL && modal->variation->selector != NULL) {
-        sulfur_status status = selector_open(modal->variation->selector);
+    if (modal->variation != NULL) {
+        sulfur_ui_modal_variation *v = modal->variation;
+        sulfur_status status = v->color != NULL ? color_open(v->color)
+            : v->selector != NULL ? selector_open(v->selector) : SULFUR_STATUS_SUCCESS;
         if (status != SULFUR_STATUS_SUCCESS) {
             --context->operation_depth;
             sulfur_ui_notify_dirty(context);
@@ -1369,19 +1389,43 @@ static sulfur_event_flow variation_action(const void *payload, void *user)
 {
     const sulfur_ui_event *event = payload;
     sulfur_ui_modal *modal = user;
-    if (event->kind != SULFUR_UI_ACTIVATED || !modal->open ||
-        event->context_id != modal->context->config.context_id) {
+    sulfur_ui_context *context = modal->context;
+    if (!modal->open || event->context_id != context->config.context_id ||
+        (event->kind != SULFUR_UI_ACTIVATED && event->kind != SULFUR_UI_TEXT_CHANGED)) {
         return SULFUR_EVENT_CONTINUE;
     }
     sulfur_ui_modal_variation *v = modal->variation;
+    uint64_t id = event->control_id;
+    if (v->color != NULL) {
+        for (size_t i = 0; i < COLOR_FIELDS; ++i) {
+            if (sulfur_ui_text_field_control(v->color->fields[i])->id != id) {
+                continue;
+            }
+            if (event->kind == SULFUR_UI_TEXT_CHANGED) {
+                ++context->operation_depth;
+                context->last_error = color_edit(v->color, i);
+                --context->operation_depth;
+                sulfur_ui_notify_dirty(context);
+                return SULFUR_EVENT_CONTINUE;
+            }
+            id = v->color->confirm->id;
+            break;
+        }
+    }
+    if (event->kind != SULFUR_UI_ACTIVATED) {
+        return SULFUR_EVENT_CONTINUE;
+    }
     for (size_t i = 0; i < v->action_count; ++i) {
         modal_action action = v->actions[i];
-        if (sulfur_ui_control_id(action.control) == event->control_id) {
-            sulfur_ui_context *context = modal->context;
+        if (sulfur_ui_control_id(action.control) == id && action.control->enabled) {
             ++context->operation_depth;
             context->last_error = modal_result(modal, action.id, SULFUR_UI_MODAL_CLOSED_ACTION);
             if (context->last_error == SULFUR_STATUS_SUCCESS && action.closes) {
                 context->last_error = sulfur_ui_modal_close(modal, SULFUR_UI_MODAL_CLOSED_ACTION);
+                if (context->last_error == SULFUR_STATUS_SUCCESS && v->color != NULL &&
+                    action.control == v->color->confirm) {
+                    v->color->current = v->color->draft;
+                }
             }
             --context->operation_depth;
             sulfur_ui_notify_dirty(context);
@@ -1389,7 +1433,6 @@ static sulfur_event_flow variation_action(const void *payload, void *user)
         }
     }
     if (v->selector != NULL) {
-        sulfur_ui_context *context = modal->context;
         ++context->operation_depth;
         sulfur_status status = selector_action(v->selector, event->control_id);
         if (status != SULFUR_STATUS_SUCCESS) {
@@ -1475,6 +1518,7 @@ static void variation_destroy(sulfur_ui_modal *modal)
     }
     modal->variation = NULL;
     selector_destroy(v->selector);
+    color_destroy(v->color);
     for (size_t i = 0; i < v->action_count; ++i) {
         sulfur_ui_control_destroy(v->actions[i].control);
     }
@@ -2609,4 +2653,566 @@ const char *sulfur_ui_file_selector_path(const sulfur_ui_modal *modal)
 {
     return modal != NULL && modal->variation != NULL && modal->variation->selector != NULL
         ? modal->variation->selector->result : NULL;
+}
+
+static const sulfur_graphics_gradient_stop color_spectrum[] = {
+    {0, {1, 0, 0, 1}}, {1.f / 6, {1, 1, 0, 1}}, {2.f / 6, {0, 1, 0, 1}},
+    {0.5f, {0, 1, 1, 1}}, {4.f / 6, {0, 0, 1, 1}}, {5.f / 6, {1, 0, 1, 1}}, {1, {1, 0, 0, 1}},
+};
+
+static sulfur_graphics_color color_hue(double degrees)
+{
+    double sector = degrees / 60;
+    size_t i = (size_t)fmin(5, sector);
+    float t = (float)(sector - i);
+    sulfur_graphics_color a = color_spectrum[i].color, b = color_spectrum[i + 1].color;
+    return (sulfur_graphics_color){a.red + t * (b.red - a.red), a.green + t * (b.green - a.green),
+        a.blue + t * (b.blue - a.blue), 1};
+}
+
+static void color_to_hsv(color_selector *picker)
+{
+    sulfur_graphics_color c = picker->draft;
+    double high = fmax(c.red, fmax(c.green, c.blue));
+    double range = high - fmin(c.red, fmin(c.green, c.blue));
+    picker->value = high;
+    picker->saturation = high > 0 ? range / high : 0;
+    if (range > 0) {
+        double sector = high == c.red ? (c.green - c.blue) / range :
+            high == c.green ? 2 + (c.blue - c.red) / range : 4 + (c.red - c.green) / range;
+        picker->hue = (sector < 0 ? sector + 6 : sector) * 60;
+    }
+}
+
+static sulfur_status color_sync(color_selector *picker, size_t editing)
+{
+    sulfur_graphics_color c = picker->draft;
+    unsigned rgba[] = {(unsigned)lround(c.red * 255), (unsigned)lround(c.green * 255),
+        (unsigned)lround(c.blue * 255), (unsigned)lround(c.alpha * 255)};
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    for (size_t i = 0; i < COLOR_FIELDS && status == SULFUR_STATUS_SUCCESS; ++i) {
+        if (i == editing) {
+            continue;
+        }
+        char text[10];
+        if (i == COLOR_HEX) {
+            snprintf(text, sizeof text, "#%02X%02X%02X%02X", rgba[0], rgba[1], rgba[2], rgba[3]);
+        } else {
+            snprintf(text, sizeof text, "%u", rgba[i - 1]);
+        }
+        if (strcmp(text, sulfur_ui_text_field_text(picker->fields[i])) != 0) {
+            status = sulfur_ui_text_field_set(picker->fields[i], text, false);
+        }
+    }
+    double values[] = {picker->hue, c.alpha * 255};
+    for (size_t i = 0; i < 2 && status == SULFUR_STATUS_SUCCESS; ++i) {
+        sulfur_ui_slider *slider = picker->sliders[i];
+        if (!slider->dragging && slider->value != values[i]) {
+            status = sulfur_ui_slider_set_value(slider, values[i], false);
+        }
+    }
+    if (status == SULFUR_STATUS_SUCCESS && !picker->confirm->enabled) {
+        status = sulfur_ui_control_set_text(picker->message, "RGBA channels 0–255");
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_ui_control_set_enabled(picker->confirm, true);
+        }
+    }
+    sulfur_ui_control_redraw(picker->plane);
+    sulfur_ui_control_redraw(picker->preview);
+    sulfur_ui_control_redraw(sulfur_ui_slider_control(picker->sliders[1]));
+    return status;
+}
+
+static sulfur_status color_from_hsv(color_selector *picker)
+{
+    sulfur_graphics_color hue = color_hue(picker->hue);
+    double chroma = picker->value * picker->saturation;
+    double base = picker->value - chroma;
+    picker->draft.red = (float)(base + chroma * hue.red);
+    picker->draft.green = (float)(base + chroma * hue.green);
+    picker->draft.blue = (float)(base + chroma * hue.blue);
+    return color_sync(picker, COLOR_FIELDS);
+}
+
+static sulfur_status color_open(color_selector *picker)
+{
+    picker->draft = picker->current;
+    picker->hue = 0;
+    color_to_hsv(picker);
+    return color_sync(picker, COLOR_FIELDS);
+}
+
+static bool color_parse(const char *text, size_t field, sulfur_graphics_color *color)
+{
+    bool hex = field == COLOR_HEX;
+    if (hex && *text == '#') {
+        ++text;
+    }
+    size_t count = strlen(text);
+    if (hex ? count != 6 && count != 8 : count == 0 || count > 3) {
+        return false;
+    }
+    uint32_t value = 0;
+    for (size_t i = 0; i < count; ++i) {
+        char ch = text[i];
+        if (ch >= '0' && ch <= '9') {
+            value = value * (hex ? 16U : 10U) + (ch - '0');
+        } else if (hex && ch >= 'a' && ch <= 'f') {
+            value = value * 16U + (ch - 'a' + 10);
+        } else if (hex && ch >= 'A' && ch <= 'F') {
+            value = value * 16U + (ch - 'A' + 10);
+        } else {
+            return false;
+        }
+    }
+    if (hex) {
+        if (count == 8) {
+            color->alpha = (value & 255U) / 255.f;
+            value >>= 8;
+        }
+        color->red = (value >> 16) / 255.f;
+        color->green = ((value >> 8) & 255U) / 255.f;
+        color->blue = (value & 255U) / 255.f;
+    } else {
+        if (value > 255U) {
+            return false;
+        }
+        float *components[] = {&color->red, &color->green, &color->blue, &color->alpha};
+        *components[field - 1] = value / 255.f;
+    }
+    return true;
+}
+
+static sulfur_status color_edit(color_selector *picker, size_t index)
+{
+    const char *text = sulfur_ui_text_field_text(picker->fields[index]);
+    if (!color_parse(text, index, &picker->draft)) {
+        sulfur_status status = sulfur_ui_control_set_enabled(picker->confirm, false);
+        return status == SULFUR_STATUS_SUCCESS ? sulfur_ui_control_set_text(picker->message,
+            index == COLOR_HEX ? "Use 6 or 8 hex digits" : "Enter 0–255") : status;
+    }
+    if (index != COLOR_ALPHA) {
+        color_to_hsv(picker);
+    }
+    return color_sync(picker, index);
+}
+
+static sulfur_event_flow color_slider_changed(const void *payload, void *user)
+{
+    const sulfur_ui_slider_event *event = payload;
+    color_selector *picker = user;
+    sulfur_ui_context *context = picker->modal->context;
+    if (!picker->modal->open || event->kind != SULFUR_UI_SLIDER_VALUE_CHANGED ||
+        event->context_id != context->config.context_id) {
+        return SULFUR_EVENT_CONTINUE;
+    }
+    for (size_t i = 0; i < 2; ++i) {
+        sulfur_ui_slider *slider = picker->sliders[i];
+        if (slider->control.id != event->control_id || slider->value != event->value) {
+            continue;
+        }
+        ++context->operation_depth;
+        sulfur_status status;
+        if (i == 0) {
+            picker->hue = event->value;
+            status = color_from_hsv(picker);
+        } else {
+            picker->draft.alpha = (float)(event->value / 255);
+            status = color_sync(picker, COLOR_FIELDS);
+        }
+        if (status != SULFUR_STATUS_SUCCESS) {
+            context->last_error = status;
+        }
+        --context->operation_depth;
+        sulfur_ui_notify_dirty(context);
+        break;
+    }
+    return SULFUR_EVENT_CONTINUE;
+}
+
+static sulfur_ui_rect color_plane_bounds(const sulfur_ui_control *control)
+{
+    sulfur_ui_rect b = control->bounds;
+    return (sulfur_ui_rect){b.x + 8, b.y + 8, fmax(0, b.width - 16), fmax(0, b.height - 16)};
+}
+
+static sulfur_status color_interact(sulfur_ui_control *control, const sulfur_ui_interaction *event, bool *handled)
+{
+    *handled = true;
+    if (event->kind == SULFUR_UI_INTERACTION_CANCEL || event->kind == SULFUR_UI_INTERACTION_CONTACT_CANCEL) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    color_selector *picker = sulfur_ui_control_modal(control)->variation->color;
+    sulfur_ui_rect b = color_plane_bounds(control);
+    picker->saturation = sulfur_ui_axis_drag_fraction(event->x, 0, b.x, b.width);
+    picker->value = 1 - sulfur_ui_axis_drag_fraction(event->y, 0, b.y, b.height);
+    return color_from_hsv(picker);
+}
+
+static sulfur_status color_input(sulfur_ui_control *control, const sulfur_input_event *event,
+    sulfur_ui_activation_source source, uint32_t code, bool *handled)
+{
+    if (source != SULFUR_UI_SOURCE_KEYBOARD || (event->kind != SULFUR_INPUT_KEY_PRESSED &&
+        event->kind != SULFUR_INPUT_KEY_REPEATED)) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    const sulfur_ui_input_bindings *keys = &control->context->config.bindings;
+    int dx = (code == keys->right) - (code == keys->left);
+    int dy = (code == keys->up) - (code == keys->down);
+    if (dx == 0 && dy == 0) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    *handled = true;
+    color_selector *picker = sulfur_ui_control_modal(control)->variation->color;
+    double amount = (event->modifiers & SULFUR_INPUT_MOD_SHIFT) ? 0.1 : 0.01;
+    picker->saturation = fmin(1, fmax(0, picker->saturation + dx * amount));
+    picker->value = fmin(1, fmax(0, picker->value + dy * amount));
+    return color_from_hsv(picker);
+}
+
+static sulfur_status color_checker(sulfur_graphics_target *target, sulfur_ui_rect b)
+{
+    sulfur_status status = sulfur_graphics_fill_rect(target, b.x, b.y, b.width, b.height,
+        (sulfur_graphics_color){0.9f, 0.9f, 0.9f, 1});
+    for (double y = 0; y < b.height && status == SULFUR_STATUS_SUCCESS; y += 8) {
+        for (double x = fmod(y, 16); x < b.width && status == SULFUR_STATUS_SUCCESS; x += 16) {
+            status = sulfur_graphics_fill_rect(target, b.x + x, b.y + y, fmin(8, b.width - x),
+                fmin(8, b.height - y), (sulfur_graphics_color){0.65f, 0.65f, 0.65f, 1});
+        }
+    }
+    return status;
+}
+
+static sulfur_status color_track(sulfur_ui_slider *slider, sulfur_graphics_target *target,
+    sulfur_ui_rect bounds, double start, double travel)
+{
+    color_selector *picker = sulfur_ui_control_modal(&slider->control)->variation->color;
+    sulfur_graphics_gradient_desc gradient = {
+        .type = SULFUR_GRAPHICS_GRADIENT_LINEAR, .opacity = 1,
+        .p0 = {start, bounds.y}, .p1 = {start + travel, bounds.y},
+        .gradient_to_geometry = sulfur_mat3d_identity(),
+        .stops = color_spectrum, .stop_count = sizeof color_spectrum / sizeof color_spectrum[0],
+    };
+    sulfur_graphics_gradient_stop opacity[] = {{0, picker->draft}, {1, picker->draft}};
+    if (slider == picker->sliders[1]) {
+        sulfur_status status = color_checker(target, bounds);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+        opacity[0].color.alpha = 0;
+        opacity[1].color.alpha = 1;
+        gradient.stops = opacity;
+        gradient.stop_count = 2;
+    }
+    return sulfur_graphics_fill_rect_gradient(target, bounds.x, bounds.y, bounds.width, bounds.height,
+        0, &gradient);
+}
+
+static sulfur_status color_render(sulfur_ui_control *control, sulfur_graphics_target *target, double scale)
+{
+    (void)scale;
+    color_selector *picker = sulfur_ui_control_modal(control)->variation->color;
+    sulfur_ui_rect b = control == picker->plane ? color_plane_bounds(control) : control->bounds;
+    if (b.width <= 0 || b.height <= 0) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    if (control == picker->preview) {
+        sulfur_graphics_color colors[] = {picker->current, picker->draft};
+        sulfur_status status = SULFUR_STATUS_SUCCESS;
+        b.width = fmax(0, (b.width - 6) / 2);
+        for (size_t i = 0; i < 2 && status == SULFUR_STATUS_SUCCESS; ++i) {
+            if (colors[i].alpha < 1) {
+                status = color_checker(target, b);
+            }
+            if (status == SULFUR_STATUS_SUCCESS) {
+                status = sulfur_graphics_fill_rect(target, b.x, b.y, b.width, b.height, colors[i]);
+            }
+            b.x += b.width + 6;
+        }
+        return status;
+    }
+    sulfur_graphics_gradient_stop corners[] = {
+        {0, {1, 1, 1, 1}}, {1, color_hue(picker->hue)}, {0, {0, 0, 0, 1}}, {1, {0, 0, 0, 1}},
+    };
+    sulfur_graphics_gradient_desc gradient = {
+        .type = SULFUR_GRAPHICS_GRADIENT_BILINEAR, .opacity = 1,
+        .p0 = {b.x, b.y}, .p1 = {b.x + b.width, b.y + b.height},
+        .gradient_to_geometry = sulfur_mat3d_identity(), .stops = corners, .stop_count = 4,
+    };
+    double radius_limit = fmin(4, fmin(b.width, b.height) / 2);
+    sulfur_status status = sulfur_graphics_fill_rect_gradient(target, b.x, b.y, b.width, b.height,
+        radius_limit, &gradient);
+    if (status == SULFUR_STATUS_SUCCESS && control->focus_visible) {
+        sulfur_ui_visual state = sulfur_ui_control_visual(control, false, false);
+        sulfur_ui_style_values style;
+        sulfur_ui_style_resolve(control->context->theme, &(sulfur_ui_style){0}, &state, &style);
+        status = sulfur_ui_draw_focus_ring(target, b, radius_limit, style.focus_width, SULFUR_UI_CORNERS_ALL, style.focus);
+    }
+    float x = (float)(b.x + picker->saturation * b.width);
+    float y = (float)(b.y + (1 - picker->value) * b.height);
+    sulfur_graphics_color marker[] = {{0, 0, 0, 1}, {1, 1, 1, 1}, picker->draft};
+    marker[2].alpha = 1;
+    const float radius[] = {8, 7, 5};
+    for (size_t i = 0; i < 3 && status == SULFUR_STATUS_SUCCESS; ++i) {
+        float r = radius[i];
+        status = sulfur_graphics_fill_ellipse(target, x - r, y - r, r * 2, r * 2, marker[i]);
+    }
+    return status;
+}
+
+static void color_destroy(color_selector *picker)
+{
+    if (picker == NULL) {
+        return;
+    }
+    if (picker->subscription != 0) {
+        (void)sulfur_event_off(picker->modal->context->config.events, picker->subscription);
+    }
+    sulfur_ui_control_destroy(picker->plane);
+    sulfur_ui_control_destroy(picker->preview);
+    sulfur_ui_control_destroy(picker->message);
+    for (size_t i = 0; i < 2; ++i) {
+        sulfur_ui_slider_destroy(picker->sliders[i]);
+        sulfur_ui_control_destroy(picker->track_labels[i]);
+        sulfur_ui_control_destroy(picker->preview_labels[i]);
+        sulfur_pane_destroy(picker->tracks[i]);
+    }
+    for (size_t i = 0; i < COLOR_FIELDS; ++i) {
+        sulfur_ui_text_field_destroy(picker->fields[i]);
+        sulfur_ui_control_destroy(picker->labels[i]);
+        sulfur_pane_destroy(picker->rows[i]);
+    }
+    sulfur_pane_destroy(picker->comparison);
+    sulfur_pane_destroy(picker->visual);
+    sulfur_pane_destroy(picker->values);
+    free(picker);
+}
+
+static const sulfur_layout_size color_fill = {SULFUR_LAYOUT_SIZE_FILL, 1};
+
+static sulfur_status color_pane(sulfur_pane *parent, sulfur_pane **pane, sulfur_pane_layout_mode mode,
+    sulfur_layout_size width, sulfur_layout_size height)
+{
+    sulfur_status status = sulfur_pane_create_detached(pane);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_pane_set_layout(*pane, &(sulfur_pane_layout){
+            .mode = mode, .gap = 6, .vertical = mode == SULFUR_PANE_LAYOUT_ROW ?
+                SULFUR_LAYOUT_MIDDLE : SULFUR_LAYOUT_TOP,
+            .min_width = mode == SULFUR_PANE_LAYOUT_COLUMN ? 200 : 0,
+            .min_height = mode == SULFUR_PANE_LAYOUT_COLUMN ? 296 : 0});
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_pane_insert_pane(parent, *pane, parent->child_count,
+            &(sulfur_layout_item){.width = width, .height = height});
+    }
+    return status;
+}
+
+static sulfur_status color_surface(color_selector *picker, sulfur_pane *pane, bool interactive)
+{
+    static const sulfur_ui_control_ops plane_ops = {
+        .render = color_render, .interact = color_interact, .input = color_input,
+    };
+    static const sulfur_ui_control_ops preview_ops = {.render = color_render};
+    sulfur_ui_control *control = calloc(1, sizeof(*control));
+    if (control == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    sulfur_status status = sulfur_ui_control_register(picker->modal->context, control,
+        interactive ? &plane_ops : &preview_ops, SULFUR_UI_ROLE_GENERIC, (sulfur_ui_rect){0});
+    if (status != SULFUR_STATUS_SUCCESS) {
+        free(control);
+        return status;
+    }
+    if (interactive) {
+        picker->plane = control;
+        status = sulfur_ui_control_set_accessibility(control, "Saturation and brightness",
+            "Left and right adjust saturation. Up and down adjust brightness. Hold Shift for larger steps.");
+    } else {
+        picker->preview = control;
+        status = sulfur_ui_control_set_accessibility(control, "Current and new color", NULL);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_pane_insert_control(pane, control, pane->child_count, &(sulfur_layout_item){
+            .width = color_fill, .height = interactive ? color_fill : (sulfur_layout_size){SULFUR_LAYOUT_SIZE_FIXED, 40}});
+    }
+    return status;
+}
+
+static sulfur_status color_label(sulfur_ui_context *context, sulfur_pane *row, const char *name,
+    sulfur_layout_size width, sulfur_ui_control **label)
+{
+    sulfur_status status = sulfur_ui_label_create(context, label);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_control_set_text(*label, name);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_control_set_alignment(*label, SULFUR_UI_ALIGN_START, SULFUR_UI_ALIGN_CENTER);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_pane_insert_control(row, *label, row->child_count, &(sulfur_layout_item){
+            .width = width, .height = {SULFUR_LAYOUT_SIZE_FIXED, 22}});
+    }
+    return status;
+}
+
+static sulfur_status color_controls(color_selector *picker)
+{
+    sulfur_ui_modal *modal = picker->modal;
+    sulfur_ui_context *context = modal->context;
+    sulfur_pane *body = modal->variation->body;
+    sulfur_status status = sulfur_pane_set_layout(body, &(sulfur_pane_layout){
+        .mode = SULFUR_PANE_LAYOUT_ROW, .gap = 6, .padding = {0, 4, 8, 4}, .overflow = SULFUR_LAYOUT_SCROLL});
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = color_pane(body, &picker->visual, SULFUR_PANE_LAYOUT_COLUMN, color_fill, color_fill);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = color_surface(picker, picker->visual, true);
+    }
+    const sulfur_layout_size auto_size = {0};
+    const sulfur_layout_size caption = {SULFUR_LAYOUT_SIZE_FIXED, 82};
+    static const char handle[] =
+        "<svg xmlns='http://www.w3.org/2000/svg' width='14' height='24'>"
+        "<rect x='1' y='1' width='12' height='22' rx='5' fill='none' stroke='#181b20' stroke-width='2'/>"
+        "<rect x='2.5' y='2.5' width='9' height='19' rx='3.5' fill='none' stroke='white' stroke-width='2'/></svg>";
+    const char *tracks[] = {"Hue", "Opacity"};
+    for (size_t i = 0; i < 2 && status == SULFUR_STATUS_SUCCESS; ++i) {
+        status = color_pane(picker->visual, &picker->tracks[i], SULFUR_PANE_LAYOUT_ROW, color_fill, auto_size);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = color_label(context, picker->tracks[i], tracks[i], caption, &picker->track_labels[i]);
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_ui_slider_create(context, &picker->sliders[i]);
+        }
+        sulfur_ui_slider *slider = picker->sliders[i];
+        if (status == SULFUR_STATUS_SUCCESS) {
+            slider->draw_track = color_track;
+            status = sulfur_ui_slider_set_range(slider, 0, i == 0 ? 360 : 255);
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_ui_slider_set_keyboard_increment(slider, 1);
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_ui_slider_set_geometry(slider, 16, 14, 24);
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_ui_slider_set_skin_memory(slider, SULFUR_UI_SLIDER_HANDLE,
+                SULFUR_UI_VISUAL_NORMAL, handle, sizeof handle - 1, NULL, SULFUR_UI_SKIN_STRETCH,
+                (sulfur_ui_insets){0});
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_ui_control_set_accessibility(&slider->control, tracks[i], NULL);
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_pane_insert_control(picker->tracks[i], &slider->control, 1,
+                &(sulfur_layout_item){.width = color_fill});
+        }
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = color_pane(body, &picker->values, SULFUR_PANE_LAYOUT_COLUMN,
+            (sulfur_layout_size){SULFUR_LAYOUT_SIZE_FIXED, 214}, color_fill);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = color_pane(picker->values, &picker->comparison, SULFUR_PANE_LAYOUT_ROW, color_fill, auto_size);
+    }
+    for (size_t i = 0; i < 2 && status == SULFUR_STATUS_SUCCESS; ++i) {
+        status = color_label(context, picker->comparison, i == 0 ? "Current" : "New", color_fill,
+            &picker->preview_labels[i]);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = color_surface(picker, picker->values, false);
+    }
+    const char *fields[] = {"Hex", "Red", "Green", "Blue", "Alpha"};
+    for (size_t i = 0; i < COLOR_FIELDS && status == SULFUR_STATUS_SUCCESS; ++i) {
+        status = color_pane(picker->values, &picker->rows[i], SULFUR_PANE_LAYOUT_ROW, color_fill, auto_size);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = color_label(context, picker->rows[i], fields[i], caption, &picker->labels[i]);
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_ui_text_field_create(context, &picker->fields[i]);
+        }
+        sulfur_ui_control *control = sulfur_ui_text_field_control(picker->fields[i]);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_ui_control_set_accessibility(control, fields[i],
+                i == COLOR_HEX ? "RRGGBB or RRGGBBAA" : "0 to 255");
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_pane_insert_control(picker->rows[i], control, 1, &(sulfur_layout_item){.width = color_fill});
+        }
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = color_label(context, picker->values, "RGBA channels 0–255", color_fill, &picker->message);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_modal_add_action(modal, 1, "Cancel", false, true, true, NULL);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_modal_add_action(modal, 2, "Select color", true, false, true, &picker->confirm);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        sulfur_ui_style style;
+        sulfur_ui_style_init(&style, SULFUR_UI_STYLE_SUGGESTED);
+        status = sulfur_ui_control_set_style(picker->confirm, &style);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_modal_set_initial_focus(modal, picker->plane);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_event_on(context->config.events, &sulfur_ui_slider_event_type,
+            context->config.input_priority, color_slider_changed, picker, &picker->subscription);
+    }
+    return status;
+}
+
+sulfur_status sulfur_ui_color_selector_create(sulfur_ui_context *context,
+    const sulfur_ui_color_selector_config *config, sulfur_ui_modal **modal)
+{
+    if (context == NULL || config == NULL || modal == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *modal = NULL;
+    sulfur_graphics_color c = config->initial_color;
+    if (!(c.red >= 0 && c.red <= 1 && c.green >= 0 && c.green <= 1 &&
+          c.blue >= 0 && c.blue <= 1 && c.alpha >= 0 && c.alpha <= 1)) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    ++context->operation_depth;
+    sulfur_ui_modal *dialog = NULL;
+    sulfur_status status = sulfur_ui_modal_create(context, &dialog);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_modal_configure(dialog, &(sulfur_ui_modal_variant_config){
+            .variant = SULFUR_UI_MODAL_DIALOG, .title = config->title == NULL ? "Choose color" : config->title,
+            .blocking = true, .dim_background = true});
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_modal_set_fixed_size(dialog, 580, 408);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        color_selector *picker = calloc(1, sizeof(*picker));
+        if (picker == NULL) {
+            status = SULFUR_STATUS_ALLOCATION_FAILED;
+        } else {
+            dialog->variation->color = picker;
+            picker->modal = dialog;
+            picker->current = c;
+            status = color_controls(picker);
+        }
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        *modal = dialog;
+    } else {
+        sulfur_ui_modal_destroy(dialog);
+    }
+    --context->operation_depth;
+    sulfur_ui_notify_dirty(context);
+    return status;
+}
+
+sulfur_status sulfur_ui_color_selector_get_color(const sulfur_ui_modal *modal, sulfur_graphics_color *color)
+{
+    if (modal == NULL || modal->variation == NULL || modal->variation->color == NULL || color == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *color = modal->variation->color->current;
+    return SULFUR_STATUS_SUCCESS;
 }

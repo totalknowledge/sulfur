@@ -7642,6 +7642,9 @@ static sulfur_status graphics_emit_gradient(
 {
     if (target == NULL || desc == NULL || grad_head_out == NULL ||
         desc->stops == NULL || desc->stop_count == 0U || desc->stop_count > 256U ||
+        (desc->type == SULFUR_GRAPHICS_GRADIENT_BILINEAR &&
+            (desc->stop_count != 4U || desc->spread != SULFUR_GRAPHICS_SPREAD_PAD ||
+             desc->p0[0] == desc->p1[0] || desc->p0[1] == desc->p1[1])) ||
         !isfinite(desc->p0[0]) || !isfinite(desc->p0[1]) ||
         !isfinite(desc->p1[0]) || !isfinite(desc->p1[1]) ||
         !isfinite(desc->r0) || !isfinite(desc->r1) || !isfinite(desc->opacity) ||

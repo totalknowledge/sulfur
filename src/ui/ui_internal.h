@@ -222,6 +222,8 @@ struct sulfur_ui_checkbox {
 struct sulfur_ui_slider {
     sulfur_ui_control control;
     sulfur_ui_style style;
+    sulfur_status (*draw_track)(sulfur_ui_slider *slider, sulfur_graphics_target *target,
+        sulfur_ui_rect bounds, double start, double travel);
     double minimum;
     double maximum;
     double value;

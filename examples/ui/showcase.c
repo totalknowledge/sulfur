@@ -22,6 +22,9 @@ typedef struct gallery {
     bool compact_tabs;
     sulfur_ui_modal *selectors[selector_count];
     sulfur_ui_text_field *paths[selector_count];
+    sulfur_ui_modal *color_selector;
+    sulfur_ui_control *swatch;
+    sulfur_ui_text_field *color_hex;
     sulfur_ui_collection *list, *tree;
     sulfur_ui_progress *progress;
     sulfur_ui_slider *slider;
@@ -34,8 +37,8 @@ typedef struct gallery {
     sulfur_svg *select_art;
     int stepper_count;
     sulfur_ui_control *move, *jump, *expand_all, *collapse_all, *advance, *card_button, *toast_button;
-    sulfur_ui_control *collection_readout, *openers[12];
-    sulfur_ui_modal *opened[12];
+    sulfur_ui_control *collection_readout, *openers[13];
+    sulfur_ui_modal *opened[13];
     size_t opener_count;
     sulfur_ui_checkbox *list_options[2], *progress_reversed;
     sulfur_ui_switch *progress_running;
@@ -1044,11 +1047,29 @@ static bool source_file(const char *name, void *user)
     return extension != NULL && (strcmp(extension, ".c") == 0 || strcmp(extension, ".h") == 0);
 }
 
-static void file_controls(gallery *demo)
+static void update_color(gallery *demo)
+{
+    sulfur_graphics_color color = {0};
+    keep(demo, sulfur_ui_color_selector_get_color(demo->color_selector, &color));
+    char hex[10];
+    snprintf(hex, sizeof hex, "#%02X%02X%02X%02X", (unsigned)lround(color.red * 255),
+        (unsigned)lround(color.green * 255), (unsigned)lround(color.blue * 255), (unsigned)lround(color.alpha * 255));
+    keep(demo, sulfur_ui_text_field_set_text(demo->color_hex, hex));
+    sulfur_ui_style style;
+    sulfur_ui_style_init(&style, SULFUR_UI_STYLE_STANDARD);
+    for (size_t i = 0; i < SULFUR_UI_VISUAL_STATE_COUNT; ++i) {
+        style.states[i] = (sulfur_ui_style_override){
+            .fields = SULFUR_UI_STYLE_BACKGROUND, .values.background = color,
+        };
+    }
+    keep(demo, sulfur_ui_control_set_style(demo->swatch, &style));
+}
+
+static void selector_controls(gallery *demo)
 {
     sulfur_pane *page = demo->pages[5];
     keep(demo, sulfur_pane_set_layout(page, &(sulfur_pane_layout){
-        .mode = SULFUR_PANE_LAYOUT_COLUMN, .gap = 16, .padding = {24, 24, 24, 24}, .overflow = SULFUR_LAYOUT_CLIP,
+        .mode = SULFUR_PANE_LAYOUT_COLUMN, .gap = 12, .padding = {24, 16, 24, 16}, .overflow = SULFUR_LAYOUT_SCROLL,
     }));
     caption(demo, page, "File system selector", 22);
     const char *titles[] = {"File", "Directory", "C source or header (.c, .h)"};
@@ -1069,6 +1090,23 @@ static void file_controls(gallery *demo)
         keep(demo, sulfur_ui_control_set_size_limits(choose, 156, 0, 0, 0));
     }
     caption(demo, page, "Double-click a folder to browse. Press Esc to keep your previous selection.", 13);
+
+    caption(demo, page, "Color selector", 22);
+    sulfur_pane *group = section(demo, page, SULFUR_PANE_LAYOUT_ROW, NULL, fill, (sulfur_layout_size){0});
+    keep(demo, sulfur_ui_color_selector_create(demo->ui, &(sulfur_ui_color_selector_config){
+        .initial_color = {0.22f, 0.57f, 0.91f, 1},
+    }, &demo->color_selector));
+    demo->swatch = opener(demo, group, "", demo->color_selector);
+    keep(demo, sulfur_ui_control_set_size_limits(demo->swatch, 58, 34, 58, 34));
+    keep(demo, sulfur_ui_control_set_accessibility(demo->swatch, "Choose color", "Open the color selector"));
+    keep(demo, sulfur_ui_text_field_create(demo->ui, &demo->color_hex));
+    keep(demo, sulfur_ui_text_field_configure(demo->color_hex, &(sulfur_ui_text_field_config){.read_only = true}));
+    sulfur_ui_control *hex = sulfur_ui_text_field_control(demo->color_hex);
+    keep(demo, sulfur_ui_control_set_accessibility(hex, "Selected color", "Hexadecimal RGBA"));
+    put(demo, group, hex, fill, (sulfur_layout_size){0});
+    sulfur_ui_control *choose = opener(demo, group, "Choose color", demo->color_selector);
+    keep(demo, sulfur_ui_control_set_size_limits(choose, 156, 0, 0, 0));
+    update_color(demo);
 }
 
 static sulfur_event_flow selector_closed(const void *payload, void *user)
@@ -1076,6 +1114,9 @@ static sulfur_event_flow selector_closed(const void *payload, void *user)
     const sulfur_ui_modal_event *event = payload;
     gallery *demo = user;
     if (event->kind == SULFUR_UI_MODAL_CLOSED) {
+        if (event->modal_id == sulfur_ui_modal_id(demo->color_selector)) {
+            update_color(demo);
+        }
         for (size_t i = 0; i < selector_count; ++i) {
             if (event->modal_id == sulfur_ui_modal_id(demo->selectors[i])) {
                 const char *path = sulfur_ui_file_selector_path(demo->selectors[i]);
@@ -1153,7 +1194,8 @@ static sulfur_event_flow slider_changed(const void *payload, void *user)
     gallery *demo = user;
     if (event->control_id == sulfur_ui_control_id(sulfur_ui_slider_control(demo->progress_value))) {
         if (event->kind == SULFUR_UI_SLIDER_VALUE_CHANGED) set_progress_value(demo, event->value);
-    } else if (event->kind == SULFUR_UI_SLIDER_VALUE_CHANGED || event->kind == SULFUR_UI_SLIDER_VALUE_COMMITTED) {
+    } else if (event->control_id == sulfur_ui_control_id(sulfur_ui_slider_control(demo->slider)) &&
+        (event->kind == SULFUR_UI_SLIDER_VALUE_CHANGED || event->kind == SULFUR_UI_SLIDER_VALUE_COMMITTED)) {
         update_readouts(demo);
     }
     return SULFUR_EVENT_CONTINUE;
@@ -1263,7 +1305,7 @@ static void setup(gallery *demo, sulfur_graphics_context *graphics)
     collection_controls(demo);
     progress_controls(demo);
     modal_controls(demo);
-    file_controls(demo);
+    selector_controls(demo);
     keep(demo, sulfur_ui_tabs_select(demo->tabs, sulfur_pane_id(demo->pages[SULFUR_UI_START_PAGE])));
 }
 
@@ -1300,7 +1342,8 @@ static sulfur_status frame(gallery *demo, sulfur_graphics_target *target, sulfur
     return demo->status;
 }
 
-static void headless(gallery *demo, sulfur_graphics_target *target, sulfur_window_info info)
+static void headless(gallery *demo, sulfur_graphics_target *target, sulfur_window_info info,
+    sulfur_event_context *events)
 {
     bool presented;
     keep(demo, sulfur_pane_arrange(demo->root, (sulfur_layout_rect){0, 0, width, height}));
@@ -1314,6 +1357,13 @@ static void headless(gallery *demo, sulfur_graphics_target *target, sulfur_windo
                 keep(demo, sulfur_ui_modal_close(demo->notifications[n], SULFUR_UI_MODAL_CLOSED_PROGRAMMATIC));
             }
             keep(demo, sulfur_ui_modal_open(demo->selectors[0]));
+            keep(demo, frame(demo, target, info, &presented));
+            keep(demo, sulfur_ui_modal_close(demo->selectors[0], SULFUR_UI_MODAL_CLOSED_PROGRAMMATIC));
+            keep(demo, sulfur_ui_control_activate(demo->swatch));
+            keep(demo, sulfur_event_dispatch(events, SIZE_MAX, NULL));
+            if (!sulfur_ui_modal_is_open(demo->color_selector)) {
+                keep(demo, SULFUR_STATUS_INITIALIZATION_FAILED);
+            }
         }
         if (i == 4) {
             keep(demo, sulfur_ui_modal_open(demo->dialog));
@@ -1391,7 +1441,7 @@ int main(int argc, char **argv)
     keep(&demo, sulfur_event_on(events, &sulfur_ui_switch_event_type, 0, slider_option_changed, &demo, &subscription));
     keep(&demo, sulfur_event_on(events, &sulfur_ui_slider_event_type, 0, slider_changed, &demo, &subscription));
     if (demo.status == SULFUR_STATUS_SUCCESS) apply_slider_options(&demo);
-    if (offscreen && demo.status == SULFUR_STATUS_SUCCESS) headless(&demo, target, info);
+    if (offscreen && demo.status == SULFUR_STATUS_SUCCESS) headless(&demo, target, info, events);
     uint32_t frames = 0;
     bool retry_frame = false;
     while (!offscreen && demo.status == SULFUR_STATUS_SUCCESS && !sulfur_window_should_close(demo.window)) {
@@ -1433,6 +1483,6 @@ int main(int argc, char **argv)
         fprintf(stderr, "Showcase failed: %s\n", sulfur_status_string(demo.status));
         return 1;
     }
-    printf("Sulfur UI showcase rendered %u %s frames\n", offscreen ? page_count + 1U : frames, offscreen ? "offscreen" : "window");
+    printf("Sulfur UI showcase rendered %u %s frames\n", offscreen ? page_count + 2U : frames, offscreen ? "offscreen" : "window");
     return 0;
 }

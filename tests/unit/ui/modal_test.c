@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <setjmp.h>
 #include <cmocka.h>
+#include <math.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
@@ -472,12 +473,136 @@ static void selector_batched_loading(void **state)
     assert_int_equal(rmdir(root), 0);
 }
 
+static void color_edit(sulfur_event_context *events, sulfur_pane *values, size_t channel, const char *text)
+{
+    sulfur_ui_control *field = selector_child(selector_child(values, channel + 2).pane, 1).control;
+    assert_int_equal(sulfur_ui_control_set_text(field, text), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_event_dispatch(events, 0, NULL), SULFUR_STATUS_SUCCESS);
+}
+
+static void color_result(sulfur_ui_modal *modal, float red, float green, float blue, float alpha)
+{
+    sulfur_graphics_color c;
+    assert_int_equal(sulfur_ui_color_selector_get_color(modal, &c), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(c.red, red, 0.00001f);
+    assert_float_equal(c.green, green, 0.00001f);
+    assert_float_equal(c.blue, blue, 0.00001f);
+    assert_float_equal(c.alpha, alpha, 0.00001f);
+}
+
+static void color_edits_and_cancellation(void **state)
+{
+    (void)state;
+    sulfur_event_context *events = NULL;
+    sulfur_ui_context *ui = NULL;
+    assert_int_equal(sulfur_event_context_create(NULL, &events), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_context_create(&(sulfur_ui_config){
+        .events = events, .context_id = 111, .width = 620, .height = 420,
+    }, &ui), SULFUR_STATUS_SUCCESS);
+    sulfur_ui_modal *modal = NULL;
+    sulfur_ui_color_selector_config config = {.initial_color = {NAN, 0, 0, 1}};
+    assert_int_equal(sulfur_ui_color_selector_create(ui, NULL, &modal), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_ui_color_selector_create(ui, &config, &modal), SULFUR_STATUS_INVALID_RANGE);
+    assert_int_equal(sulfur_ui_color_selector_get_color(NULL, NULL), SULFUR_STATUS_INVALID_ARGUMENT);
+    config.initial_color = (sulfur_graphics_color){0, 1, 0, 0.5f};
+    assert_int_equal(sulfur_ui_color_selector_create(ui, &config, &modal), SULFUR_STATUS_SUCCESS);
+    color_result(modal, 0, 1, 0, 0.5f);
+    sulfur_pane *body = NULL, *footer = NULL;
+    assert_int_equal(sulfur_ui_modal_get_regions(modal, NULL, &body, &footer), SULFUR_STATUS_SUCCESS);
+    sulfur_pane *values = selector_child(body, 1).pane;
+    sulfur_ui_control *hex = selector_child(selector_child(values, 2).pane, 1).control;
+    sulfur_ui_control *confirm = selector_child(footer, 1).control;
+    assert_int_equal(sulfur_ui_modal_open(modal), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_focus_control(ui, hex, true), SULFUR_STATUS_SUCCESS);
+    color_edit(events, values, 0, "#12345Z");
+    assert_int_equal(sulfur_ui_control_activate(confirm), SULFUR_STATUS_INVALID_ARGUMENT);
+    selector_key(ui, events, KEY_ENTER);
+    assert_true(sulfur_ui_modal_is_open(modal));
+    color_edit(events, values, 0, "#FF00aa80");
+    color_result(modal, 0, 1, 0, 0.5f);
+    selector_key(ui, events, KEY_ENTER);
+    assert_false(sulfur_ui_modal_is_open(modal));
+    color_result(modal, 1, 0, 170.f / 255, 128.f / 255);
+    assert_int_equal(sulfur_ui_modal_open(modal), SULFUR_STATUS_SUCCESS);
+    color_edit(events, values, 0, "123456");
+    color_edit(events, values, 2, "256");
+    assert_int_equal(sulfur_ui_control_activate(confirm), SULFUR_STATUS_INVALID_ARGUMENT);
+    color_edit(events, values, 2, "");
+    assert_int_equal(sulfur_ui_control_activate(confirm), SULFUR_STATUS_INVALID_ARGUMENT);
+    color_edit(events, values, 2, "99");
+    selector_press(ui, events, confirm);
+    color_result(modal, 18.f / 255, 99.f / 255, 86.f / 255, 128.f / 255);
+    assert_int_equal(sulfur_ui_modal_open(modal), SULFUR_STATUS_SUCCESS);
+    color_edit(events, values, 0, "#000000");
+    selector_press(ui, events, selector_child(footer, 0).control);
+    color_result(modal, 18.f / 255, 99.f / 255, 86.f / 255, 128.f / 255);
+    assert_int_equal(sulfur_ui_modal_open(modal), SULFUR_STATUS_SUCCESS);
+    color_edit(events, values, 0, "ffa");
+    selector_key(ui, events, KEY_ESC);
+    assert_false(sulfur_ui_modal_is_open(modal));
+    assert_int_equal(sulfur_ui_modal_open(modal), SULFUR_STATUS_SUCCESS);
+    color_edit(events, values, 4, "0");
+    selector_press(ui, events, confirm);
+    color_result(modal, 18.f / 255, 99.f / 255, 86.f / 255, 0);
+    sulfur_ui_modal_destroy(modal);
+    sulfur_ui_context_destroy(ui);
+    sulfur_event_context_destroy(events);
+}
+
+static void color_drag_and_keyboard(void **state)
+{
+    (void)state;
+    sulfur_event_context *events = NULL;
+    sulfur_ui_context *ui = NULL;
+    assert_int_equal(sulfur_event_context_create(NULL, &events), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_context_create(&(sulfur_ui_config){
+        .events = events, .context_id = 112, .width = 620, .height = 420,
+    }, &ui), SULFUR_STATUS_SUCCESS);
+    sulfur_ui_modal *modal = NULL;
+    assert_int_equal(sulfur_ui_color_selector_create(ui, &(sulfur_ui_color_selector_config){
+        .initial_color = {0, 0, 1, 1}}, &modal), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_modal_open(modal), SULFUR_STATUS_SUCCESS);
+    sulfur_ui_control *plane = NULL;
+    sulfur_ui_rect b;
+    assert_int_equal(sulfur_ui_get_focus(ui, &plane), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_control_get_bounds(plane, &b), SULFUR_STATUS_SUCCESS);
+    assert_true(b.width > 150 && b.height > 100);
+    sulfur_input_event drag[] = {
+        {.kind = SULFUR_INPUT_POINTER_MOVED, .x = b.x + 5, .y = b.y + 5},
+        {.kind = SULFUR_INPUT_BUTTON_PRESSED, .control_index = BTN_LEFT},
+        {.kind = SULFUR_INPUT_POINTER_MOVED, .x = b.x + b.width / 2, .y = b.y + 8 + (b.height - 16) / 4},
+        {.kind = SULFUR_INPUT_BUTTON_RELEASED, .control_index = BTN_LEFT},
+    };
+    for (size_t i = 0; i < sizeof drag / sizeof drag[0]; ++i) {
+        bool handled = false;
+        assert_int_equal(sulfur_ui_handle_input(ui, &drag[i], &handled), SULFUR_STATUS_SUCCESS);
+        assert_true(handled);
+        assert_int_equal(sulfur_event_dispatch(events, 0, NULL), SULFUR_STATUS_SUCCESS);
+    }
+    selector_key(ui, events, KEY_ENTER);
+    color_result(modal, 0.375f, 0.375f, 0.75f, 1);
+    assert_int_equal(sulfur_ui_modal_open(modal), SULFUR_STATUS_SUCCESS);
+    selector_key(ui, events, KEY_RIGHT);
+    selector_key(ui, events, KEY_DOWN);
+    selector_key(ui, events, KEY_TAB);
+    selector_key(ui, events, KEY_HOME);
+    selector_key(ui, events, KEY_TAB);
+    selector_key(ui, events, KEY_LEFT);
+    selector_key(ui, events, KEY_ENTER);
+    color_result(modal, 0.74f, 0.74f * 0.49f, 0.74f * 0.49f, 254.f / 255);
+    assert_int_equal(sulfur_ui_modal_open(modal), SULFUR_STATUS_SUCCESS);
+    sulfur_ui_context_destroy(ui);
+    sulfur_event_context_destroy(events);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(lifecycle),
         cmocka_unit_test(selector_navigation_and_confirmation),
         cmocka_unit_test(selector_batched_loading),
+        cmocka_unit_test(color_edits_and_cancellation),
+        cmocka_unit_test(color_drag_and_keyboard),
         cmocka_unit_test(parent_child),
         cmocka_unit_test(anchored),
         cmocka_unit_test(modal_control_focus),

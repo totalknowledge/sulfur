@@ -810,7 +810,10 @@ static sulfur_status slider_render(sulfur_ui_control *control,
     sulfur_graphics_color clear = {0};
     status = slider_artwork(slider, SULFUR_UI_SLIDER_BACKGROUND, target, bounds, scale,
                             tint, clear, 0.0);
-    if (status == SULFUR_STATUS_SUCCESS) {
+    if (status == SULFUR_STATUS_SUCCESS && slider->draw_track != NULL) {
+        status = slider->draw_track(slider, target, track_bounds, start, travel);
+        has_fill = false;
+    } else if (status == SULFUR_STATUS_SUCCESS) {
         status = slider_artwork(slider, SULFUR_UI_SLIDER_TRACK, target, track_bounds, scale,
                                 tint, track, thickness * 0.5);
     }

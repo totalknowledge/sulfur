@@ -165,6 +165,19 @@ sulfur_status sulfur_ui_file_selector_create(sulfur_ui_context *context,
    for cancellation. The path is borrowed until the next open or destruction. */
 const char *sulfur_ui_file_selector_path(const sulfur_ui_modal *modal);
 
+typedef struct sulfur_ui_color_selector_config {
+    const char *title;
+    sulfur_graphics_color initial_color;
+} sulfur_ui_color_selector_config;
+
+/* Creates a reusable color dialog. Supply finite RGBA components from 0 to 1.
+   Open and destroy it with the usual modal functions. */
+sulfur_status sulfur_ui_color_selector_create(sulfur_ui_context *context,
+    const sulfur_ui_color_selector_config *config, sulfur_ui_modal **modal);
+/* Returns the initial or most recently confirmed color. Dismissing the dialog
+   leaves it unchanged. Read it on SULFUR_UI_MODAL_CLOSED for the matching ID. */
+sulfur_status sulfur_ui_color_selector_get_color(const sulfur_ui_modal *modal, sulfur_graphics_color *color);
+
 sulfur_status sulfur_ui_modal_configure(sulfur_ui_modal *modal, const sulfur_ui_modal_variant_config *config);
 void sulfur_ui_modal_dialog_config_default(sulfur_ui_modal_tone tone, sulfur_ui_modal_variant_config *config);
 sulfur_status sulfur_ui_modal_get_regions(sulfur_ui_modal *modal,
