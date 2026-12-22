@@ -50,6 +50,13 @@ cc_test(
 )
 
 cc_test(
+    name = "animation_test",
+    srcs = ["animation_test.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_ui", "@cmocka//:cmocka"],
+)
+
+cc_test(
     name = "collection_progress_test",
     srcs = ["collection_progress_test.c"],
     deps = ["//:sulfur_ui", "@cmocka//:cmocka"],

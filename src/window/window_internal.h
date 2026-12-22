@@ -15,6 +15,13 @@ typedef struct sulfur_pane_lifetime {
     void *user;
 } sulfur_pane_lifetime;
 
+typedef struct sulfur_pane_visual {
+    double offset_x, offset_y, scale_x, scale_y, rotation, pivot_x, pivot_y, opacity;
+    sulfur_graphics_color tint;
+    sulfur_layout_insets clip;
+    bool active;
+} sulfur_pane_visual;
+
 typedef struct sulfur_pane_layout_metrics {
     double width, height;
     double min_width, min_height, max_width, max_height;
@@ -147,6 +154,7 @@ struct sulfur_pane {
     struct sulfur_graphics_texture_watcher *watchers;
     struct sulfur_graphics_pane_cache *direct_cache;
     sulfur_layout_rect cached_layout_clip;
+    sulfur_pane_visual visual;
 };
 
 struct sulfur_window {

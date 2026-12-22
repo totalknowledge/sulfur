@@ -6722,12 +6722,53 @@ sulfur_status sulfur_graphics_pane_end(sulfur_graphics_target *target,
     return SULFUR_STATUS_SUCCESS;
 }
 
+void sulfur_graphics_set_modulation(sulfur_graphics_target *target, float red, float green, float blue,
+    float alpha)
+{
+    if (target == NULL) {
+        return;
+    }
+    target->modulate[0] = red;
+    target->modulate[1] = green;
+    target->modulate[2] = blue;
+    target->modulate[3] = alpha;
+    target->modulate_enabled = true;
+}
+
+void sulfur_graphics_get_modulation(const sulfur_graphics_target *target, float modulate[4])
+{
+    if (target == NULL || modulate == NULL) {
+        return;
+    }
+    if (!target->modulate_enabled) {
+        modulate[0] = 1.0f;
+        modulate[1] = 1.0f;
+        modulate[2] = 1.0f;
+        modulate[3] = 1.0f;
+        return;
+    }
+    memcpy(modulate, target->modulate, sizeof(target->modulate));
+}
+
+static void graphics_modulate_primitive(const sulfur_graphics_target *target,
+    struct sulfur_graphics_primitive *primitive)
+{
+    if (!target->modulate_enabled) {
+        return;
+    }
+    primitive->color[0] *= target->modulate[0];
+    primitive->color[1] *= target->modulate[1];
+    primitive->color[2] *= target->modulate[2];
+    primitive->color[3] *= target->modulate[3];
+}
+
 sulfur_status sulfur_graphics_add_primitive(sulfur_graphics_target *target,
                                             struct sulfur_graphics_primitive primitive)
 {
     if (target == NULL || target->primitive_count == UINT32_MAX) {
         return SULFUR_STATUS_INVALID_RANGE;
     }
+    graphics_modulate_primitive(target, &primitive);
     sulfur_status status = graphics_reserve((void **)&target->primitives,
                                             &target->primitive_capacity,
                                             target->primitive_count + 1U,
@@ -6794,6 +6835,12 @@ sulfur_status sulfur_graphics_draw(sulfur_graphics_target *target,
         return status;
     }
     struct sulfur_graphics_draw *draw = &target->draws[target->draw_count++];
+    if (target->modulate_enabled) {
+        color.red *= target->modulate[0];
+        color.green *= target->modulate[1];
+        color.blue *= target->modulate[2];
+        color.alpha *= target->modulate[3];
+    }
     *draw = (struct sulfur_graphics_draw){
         .geometry = geometry,
         .topology = geometry->topology,
@@ -7257,6 +7304,8 @@ sulfur_status sulfur_graphics_push_state(sulfur_graphics_target *target)
     };
     memcpy(state->clip, target->clip, sizeof(state->clip));
     memcpy(state->clip_path_stack, target->clip_path_stack, sizeof(state->clip_path_stack));
+    memcpy(state->modulate, target->modulate, sizeof(state->modulate));
+    state->modulate_enabled = target->modulate_enabled;
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -7278,6 +7327,8 @@ static sulfur_status graphics_pop_state(sulfur_graphics_target *target, bool dis
     target->clip_path_head = state->clip_path_head;
     target->clip_path_depth = state->clip_path_depth;
     memcpy(target->clip_path_stack, state->clip_path_stack, sizeof(target->clip_path_stack));
+    memcpy(target->modulate, state->modulate, sizeof(target->modulate));
+    target->modulate_enabled = state->modulate_enabled;
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -7459,6 +7510,11 @@ sulfur_status sulfur_graphics_begin(sulfur_graphics_target *target,
     target->clip[1] = 0.0f;
     target->clip[2] = (float)width * scale;
     target->clip[3] = (float)height * scale;
+    target->modulate[0] = 1.0f;
+    target->modulate[1] = 1.0f;
+    target->modulate[2] = 1.0f;
+    target->modulate[3] = 1.0f;
+    target->modulate_enabled = false;
     target->post_projection_valid = false;
     target->frame_active = true;
     return SULFUR_STATUS_SUCCESS;
@@ -7749,6 +7805,10 @@ static bool graphics_color_valid(sulfur_graphics_color color)
         color.blue >= 0 && color.blue <= 1 && color.alpha >= 0 && color.alpha <= 1;
 }
 
+static sulfur_status graphics_fill_path_ex(sulfur_graphics_target *target,
+    const sulfur_graphics_path_contour *contours, size_t contour_count,
+    sulfur_graphics_fill_rule rule, sulfur_graphics_color color, uint32_t grad_head);
+
 static sulfur_status graphics_shape_ex(sulfur_graphics_target *target, uint32_t kind,
                                        float a, float b, float c, float d, float detail,
                                        sulfur_graphics_color color, uint32_t grad_head)
@@ -7757,9 +7817,54 @@ static sulfur_status graphics_shape_ex(sulfur_graphics_target *target, uint32_t 
         !isfinite(d) || !isfinite(detail) || !graphics_color_valid(color)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    /* Shapes follow an axis-aligned mapping, as paths, text and images do. */
+    /* Axis-aligned mappings scale and translate shapes in place. Rotated mappings
+       rebuild the shape as a transformed path so UI animation can rotate controls. */
     const sulfur_mat4f *m = &target->mapping;
-    if (m->m[1] == 0.0f && m->m[4] == 0.0f && m->m[0] != 0.0f && m->m[5] != 0.0f &&
+    if ((m->m[1] != 0.0f || m->m[4] != 0.0f) && kind != 2U) {
+        float points[64];
+        uint32_t count = 0U;
+        if (kind == 4U) {
+            for (uint32_t i = 0U; i < 24U; ++i) {
+                float angle = (float)i * 6.28318530718f / 24.0f;
+                points[count * 2U] = a + c * 0.5f + cosf(angle) * c * 0.5f;
+                points[count * 2U + 1U] = b + d * 0.5f + sinf(angle) * d * 0.5f;
+                ++count;
+            }
+        } else if (kind == 1U && detail > 0.0f) {
+            float radius = fminf(detail, fminf(c, d) * 0.5f);
+            const float corners[4][2] = {{a + c - radius, b + radius}, {a + c - radius, b + d - radius},
+                {a + radius, b + d - radius}, {a + radius, b + radius}};
+            const float starts[4] = {-1.57079632679f, 0.0f, 1.57079632679f, 3.14159265359f};
+            for (uint32_t corner = 0U; corner < 4U; ++corner) {
+                for (uint32_t step = 0U; step <= 4U; ++step) {
+                    float angle = starts[corner] + (float)step * 1.57079632679f / 4.0f;
+                    points[count * 2U] = corners[corner][0] + cosf(angle) * radius;
+                    points[count * 2U + 1U] = corners[corner][1] + sinf(angle) * radius;
+                    ++count;
+                }
+            }
+        } else {
+            points[0] = a; points[1] = b;
+            points[2] = a + c; points[3] = b;
+            points[4] = a + c; points[5] = b + d;
+            points[6] = a; points[7] = b + d;
+            count = 4U;
+        }
+        sulfur_graphics_path_contour contour = {points, count};
+        return graphics_fill_path_ex(target, &contour, 1U, SULFUR_GRAPHICS_FILL_NONZERO, color, grad_head);
+    }
+    if (kind == 2U && (m->m[1] != 0.0f || m->m[4] != 0.0f)) {
+        sulfur_vec3f first = {0}, last = {0};
+        sulfur_status mapped = sulfur_transform_point_f32(*m, (sulfur_vec3f){a, b, 0.0f}, &first);
+        if (mapped == SULFUR_STATUS_SUCCESS) {
+            mapped = sulfur_transform_point_f32(*m, (sulfur_vec3f){c, d, 0.0f}, &last);
+        }
+        if (mapped != SULFUR_STATUS_SUCCESS) {
+            return mapped;
+        }
+        a = first.x; b = first.y; c = last.x; d = last.y;
+        detail *= sqrtf(fabsf(m->m[0] * m->m[5] - m->m[1] * m->m[4]));
+    } else if (m->m[1] == 0.0f && m->m[4] == 0.0f && m->m[0] != 0.0f && m->m[5] != 0.0f &&
         (m->m[0] != 1.0f || m->m[5] != 1.0f || m->m[3] != 0.0f || m->m[7] != 0.0f)) {
         if (kind == 2U) {
             a = m->m[0] * a + m->m[3];

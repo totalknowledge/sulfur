@@ -276,12 +276,22 @@ sulfur_status sulfur_ui_render_control_offset(sulfur_ui_control *control, sulfur
         control->ops->render == NULL) {
         return SULFUR_STATUS_SUCCESS;
     }
-    if (control->layout_parent == NULL && control->layout_border_color.alpha <= 0.0f) {
-        return control->ops->render(control, target, scale);
+    sulfur_ui_animation_pose pose;
+    sulfur_ui_animation_accumulate_control(control, &pose);
+    sulfur_ui_animation_draw_state animation_state;
+    sulfur_status animated = sulfur_ui_animation_begin_control_draw(target, control, &animation_state);
+    if (animated != SULFUR_STATUS_SUCCESS) {
+        return animated;
+    }
+    if ((control->layout_parent == NULL && control->layout_border_color.alpha <= 0.0f) || pose.rotation != 0.0) {
+        sulfur_status drawn = control->ops->render(control, target, scale);
+        sulfur_status ended = sulfur_ui_animation_end_draw(target, &animation_state);
+        return drawn == SULFUR_STATUS_SUCCESS ? ended : drawn;
     }
     float old[4];
     sulfur_status status = sulfur_graphics_get_clip_mapped(target, old, old + 1, old + 2, old + 3);
     if (status != SULFUR_STATUS_SUCCESS) {
+        (void)sulfur_ui_animation_end_draw(target, &animation_state);
         return status;
     }
     if (control->layout_parent != NULL) {
@@ -292,6 +302,7 @@ sulfur_status sulfur_ui_render_control_offset(sulfur_ui_control *control, sulfur
         double right = fmin(old[0] + old[2], clip.x + clip.width);
         double bottom = fmin(old[1] + old[3], clip.y + clip.height);
         if (right <= left || bottom <= top) {
+            (void)sulfur_ui_animation_end_draw(target, &animation_state);
             return SULFUR_STATUS_SUCCESS;
         }
         status = sulfur_graphics_set_clip_mapped(target, (float)left, (float)top, (float)(right - left),
@@ -322,7 +333,11 @@ sulfur_status sulfur_ui_render_control_offset(sulfur_ui_control *control, sulfur
         }
     }
     sulfur_status restored = sulfur_graphics_set_clip_mapped(target, old[0], old[1], old[2], old[3]);
-    return status == SULFUR_STATUS_SUCCESS ? restored : status;
+    sulfur_status ended = sulfur_ui_animation_end_draw(target, &animation_state);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = restored;
+    }
+    return status == SULFUR_STATUS_SUCCESS ? ended : status;
 }
 
 void sulfur_ui_control_redraw(sulfur_ui_control *control)
@@ -858,6 +873,16 @@ sulfur_status sulfur_ui_hit_control(sulfur_ui_control *control,
     *inside = false;
     sulfur_layout_rect clip = control_clip(control);
     double x = local_x + control->bounds.x, y = local_y + control->bounds.y;
+    sulfur_ui_animation_pose pose;
+    sulfur_ui_animation_accumulate_control(control, &pose);
+    if ((pose.clip.left != 0.0 || pose.clip.right != 0.0 || pose.clip.top != 0.0 ||
+            pose.clip.bottom != 0.0) &&
+        (x < control->bounds.x + pose.clip.left - control->hit_slop_x ||
+            y < control->bounds.y + pose.clip.top - control->hit_slop_y ||
+            x >= control->bounds.x + control->bounds.width - pose.clip.right + control->hit_slop_x ||
+            y >= control->bounds.y + control->bounds.height - pose.clip.bottom + control->hit_slop_y)) {
+        return SULFUR_STATUS_SUCCESS;
+    }
     if (!sulfur_ui_control_visible(control) || (control->viewport_owner != NULL && !control->viewport_owner->enabled) ||
         x < clip.x || y < clip.y ||
         x >= clip.x + clip.width || y >= clip.y + clip.height) {

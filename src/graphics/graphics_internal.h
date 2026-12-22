@@ -419,6 +419,8 @@ struct sulfur_graphics_state {
     uint32_t clip_path_stack[32];
     size_t primitive_count, edge_count, aux_count, draw_count;
     sulfur_graphics_texture *deferred_textures;
+    float modulate[4];
+    bool modulate_enabled;
 };
 
 struct sulfur_graphics_recording_info {
@@ -554,6 +556,8 @@ struct sulfur_graphics_target {
     uint32_t height;
     uint32_t scale;
     float clip[4];
+    float modulate[4];
+    bool modulate_enabled;
     struct sulfur_graphics_text_cache text_cache;
     struct sulfur_graphics_retired_swapchain *retired;
     sulfur_status failure_status;
@@ -566,6 +570,9 @@ struct sulfur_graphics_target {
 
 sulfur_status sulfur_graphics_add_primitive(sulfur_graphics_target *target,
                                             struct sulfur_graphics_primitive primitive);
+void sulfur_graphics_set_modulation(sulfur_graphics_target *target, float red, float green, float blue,
+    float alpha);
+void sulfur_graphics_get_modulation(const sulfur_graphics_target *target, float modulate[4]);
 sulfur_status sulfur_graphics_polygon_triangulate(
     const sulfur_graphics_polygon_desc *desc, uint32_t **indices,
     uint32_t *index_count);
