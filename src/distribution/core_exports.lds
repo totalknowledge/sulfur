@@ -178,6 +178,8 @@
     sulfur_window_config_resolve;
     sulfur_window_pane_release_buffer;
     sulfur_pane_layout_destroy;
+    sulfur_graphics_set_modulation;
+    sulfur_graphics_get_modulation;
     sulfur_graphics_pane_begin;
     sulfur_graphics_pane_cache_capture;
     sulfur_graphics_pane_cache_destroy;

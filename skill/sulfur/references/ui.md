@@ -6,7 +6,7 @@ Prefer Sulfur's declarative pane layout (`sulfur_pane`) and built-in Vulkan UI c
 
 | Capability | Bazel Target | SDK Package | Public Headers |
 | --- | --- | --- | --- |
-| UI Context, Controls, Modals, Collections, Decorations | `//:sulfur_ui` | `sulfur-ui` | `<sulfur/ui.h>`, `<sulfur/ui/{control,style,theme,button,checkbox,selection_group,radio_button,switch,slider,dropdown,modal,pane_decorations,collection,progress}.h>` |
+| UI Context, Controls, Modals, Collections, Decorations | `//:sulfur_ui` | `sulfur-ui` | `<sulfur/ui.h>`, `<sulfur/ui/{control,style,theme,button,checkbox,selection_group,radio_button,switch,slider,dropdown,modal,pane_decorations,collection,progress,animation}.h>` |
 | Virtual Panes, Row/Column Layout & Scrolling (no Wayland) | `//:sulfur_pane` | `sulfur-pane` | `<sulfur/window.h>` *(pane APIs live in `<sulfur/window.h>`; there is no separate `<sulfur/pane.h>` header)* |
 | Native Wayland Window Presentation (optional) | `//:sulfur_window` | `sulfur-window` | `<sulfur/window.h>` |
 
@@ -57,6 +57,7 @@ Attach chrome directly to layout panes; events publish on `sulfur_ui_pane_event_
 ## 2. Built-In Controls, Artwork, Themes, and Accessibility
 
 All controls expose a base `sulfur_ui_control *` (`sulfur_ui_<kind>_control(c)`), sharing bounds, sizing (`measure`, `set_size_limits`, `set_padding`, `set_margin`), visibility/enabled/focus/stacking/navigation order, `sulfur_ui_control_set_style`, accessibility (`sulfur_ui_control_{set,get}_accessibility`), and generic artwork:
+- **Visual animation (`<sulfur/ui/animation.h>`)**: Create tracks with `sulfur_ui_animation_track_create_control` or `sulfur_ui_animation_track_create_pane`. Animate offset, scale, rotation, pivot, opacity, tint, and clip insets without changing layout. Play, reverse, pause, seek, stop, and reset tracks or groups. Advance with the UI event loop or `sulfur_ui_animation_advance`. Hit-testing follows the accumulated pose.
 - **Themes & Styles (`<sulfur/ui/theme.h>`, `<sulfur/ui/style.h>`)**: `sulfur_ui_set_theme(ui, SULFUR_UI_THEME_{LIGHT,DARK})`, `sulfur_ui_set_animations_enabled`. Per-control overrides via `sulfur_ui_style_init(&style, SULFUR_UI_STYLE_{STANDARD,SUGGESTED,DESTRUCTIVE,FLAT,PILL,CIRCULAR})` + `SULFUR_UI_STYLE_*` field bitmasks per `sulfur_ui_visual_state`. Without focus artwork, focus rings follow the resolved corner radius inside the control bounds (square where connected buttons join, white on Suggested/Destructive); variant modals follow the current theme's background until you set their appearance.
 - **Text shadows**: Set `SULFUR_UI_STYLE_TEXT_SHADOW` with `values.text_shadow` (`sulfur_graphics_text_shadow`: straight-alpha color, logical offsets and Gaussian blur radius). Labels, buttons, text fields and slider labels draw it behind their text with the control opacity, and it follows alignment, clipping and the UI scale mode.
 - **Generic Raster & SVG Artwork (`<sulfur/ui/control.h>`)**:

@@ -15,6 +15,7 @@
 #include <sulfur/ui/pane_decorations.h>
 #include <sulfur/ui/collection.h>
 #include <sulfur/ui/progress.h>
+#include <sulfur/ui/animation.h>
 
 #ifdef __cplusplus
 extern "C" {

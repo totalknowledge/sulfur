@@ -945,9 +945,11 @@ cc_library(
         "src/ui/pane_decorations.c",
         "src/ui/collection.c",
         "src/ui/progress.c",
+        "src/ui/animation.c",
     ],
     hdrs = [
         "include/sulfur/ui.h",
+        "include/sulfur/ui/animation.h",
         "include/sulfur/ui/control.h",
         "include/sulfur/ui/style.h",
         "include/sulfur/ui/theme.h",

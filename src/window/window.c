@@ -1945,7 +1945,118 @@ sulfur_status sulfur_pane_route_input(sulfur_pane *root, const sulfur_input_even
     return status;
 }
 
+static bool pane_visual_chain_active(const sulfur_pane *pane)
+{
+    for (const sulfur_pane *cursor = pane; cursor != NULL; cursor = cursor->parent) {
+        if (cursor->visual.active) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void pane_compose_visual(sulfur_pane_visual *out, sulfur_pane_visual local)
+{
+    if (!local.active) {
+        return;
+    }
+    out->offset_x += local.offset_x;
+    out->offset_y += local.offset_y;
+    out->scale_x *= local.scale_x;
+    out->scale_y *= local.scale_y;
+    out->rotation += local.rotation;
+    out->opacity *= local.opacity;
+    out->tint.red *= local.tint.red;
+    out->tint.green *= local.tint.green;
+    out->tint.blue *= local.tint.blue;
+    out->tint.alpha *= local.tint.alpha;
+    out->clip.left += local.clip.left;
+    out->clip.right += local.clip.right;
+    out->clip.top += local.clip.top;
+    out->clip.bottom += local.clip.bottom;
+    out->pivot_x = local.pivot_x;
+    out->pivot_y = local.pivot_y;
+    out->active = true;
+}
+
+static sulfur_pane_visual pane_accumulated_visual(const sulfur_pane *pane)
+{
+    sulfur_pane_visual visual = {
+        .scale_x = 1.0, .scale_y = 1.0, .pivot_x = 0.5, .pivot_y = 0.5, .opacity = 1.0,
+        .tint = {1.0f, 1.0f, 1.0f, 1.0f},
+    };
+    const sulfur_pane *chain[64];
+    size_t count = 0U;
+    for (const sulfur_pane *cursor = pane; cursor != NULL && count < 64U; cursor = cursor->parent) {
+        chain[count++] = cursor;
+    }
+    while (count > 0U) {
+        pane_compose_visual(&visual, chain[--count]->visual);
+    }
+    return visual;
+}
+
+static sulfur_status pane_render_layout_body(sulfur_pane *pane, sulfur_graphics_target *target,
+    bool local, bool apply_content_clip);
+
 sulfur_status sulfur_pane_render_layout(sulfur_pane *pane, sulfur_graphics_target *target,
+    bool local, bool apply_content_clip)
+{
+    if (!pane_visual_chain_active(pane)) {
+        return pane_render_layout_body(pane, target, local, apply_content_clip);
+    }
+    sulfur_pane_visual visual = pane_accumulated_visual(pane);
+    sulfur_mat4f previous;
+    float modulate[4];
+    sulfur_status status = sulfur_graphics_get_mapping(target, &previous);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    sulfur_graphics_get_modulation(target, modulate);
+    status = sulfur_graphics_push_state(target);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    sulfur_mat4f transform = sulfur_mat4f_identity();
+    const sulfur_pane *chain[64];
+    size_t count = 0U;
+    for (const sulfur_pane *cursor = pane; cursor != NULL && count < 64U; cursor = cursor->parent) {
+        chain[count++] = cursor;
+    }
+    while (count > 0U) {
+        const sulfur_pane *node = chain[--count];
+        if (!node->visual.active) {
+            continue;
+        }
+        sulfur_layout_rect outer = node->layout_outer;
+        double px = outer.x + node->visual.pivot_x * outer.width;
+        double py = outer.y + node->visual.pivot_y * outer.height;
+        sulfur_mat4f local = sulfur_transform_translation_f32(
+            (sulfur_vec3f){(float)(px + node->visual.offset_x), (float)(py + node->visual.offset_y), 0.0f});
+        if (node->visual.rotation != 0.0) {
+            sulfur_mat4f rotation;
+            (void)sulfur_transform_rotate_axis_f32((sulfur_vec3f){0.0f, 0.0f, 1.0f},
+                (float)node->visual.rotation, &rotation);
+            local = sulfur_transform_compose_f32(local, rotation);
+        }
+        local = sulfur_transform_compose_f32(local, sulfur_transform_scale_f32(
+            (sulfur_vec3f){(float)node->visual.scale_x, (float)node->visual.scale_y, 1.0f}));
+        local = sulfur_transform_compose_f32(local,
+            sulfur_transform_translation_f32((sulfur_vec3f){(float)-px, (float)-py, 0.0f}));
+        transform = sulfur_transform_compose_f32(transform, local);
+    }
+    status = sulfur_graphics_set_mapping(target, sulfur_transform_compose_f32(previous, transform));
+    if (status == SULFUR_STATUS_SUCCESS) {
+        sulfur_graphics_set_modulation(target, modulate[0] * visual.tint.red, modulate[1] * visual.tint.green,
+            modulate[2] * visual.tint.blue, modulate[3] * (float)visual.opacity * visual.tint.alpha);
+        status = pane_render_layout_body(pane, target, local, apply_content_clip);
+    }
+    sulfur_graphics_set_modulation(target, modulate[0], modulate[1], modulate[2], modulate[3]);
+    sulfur_status popped = sulfur_graphics_pop_state(target);
+    return status == SULFUR_STATUS_SUCCESS ? popped : status;
+}
+
+static sulfur_status pane_render_layout_body(sulfur_pane *pane, sulfur_graphics_target *target,
     bool local, bool apply_content_clip)
 {
     if (!pane->has_layout) {
@@ -1954,8 +2065,12 @@ sulfur_status sulfur_pane_render_layout(sulfur_pane *pane, sulfur_graphics_targe
     float previous[4];
     sulfur_status status = sulfur_graphics_get_clip_mapped(target, &previous[0], &previous[1],
         &previous[2], &previous[3]);
-    if (status != SULFUR_STATUS_SUCCESS) {
-        return status;
+    bool mapped_clip = status == SULFUR_STATUS_SUCCESS;
+    if (!mapped_clip) {
+        status = sulfur_graphics_get_clip(target, &previous[0], &previous[1], &previous[2], &previous[3]);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
     }
     sulfur_layout_rect outer = pane->layout_outer;
     double offset_x = local ? pane->bounds.x : 0.0;
@@ -1973,8 +2088,8 @@ sulfur_status sulfur_pane_render_layout(sulfur_pane *pane, sulfur_graphics_targe
             bottom = top;
         }
     }
-    status = sulfur_graphics_set_clip_mapped(target, (float)left, (float)top,
-        (float)fmax(0.0, right - left), (float)fmax(0.0, bottom - top));
+    status = mapped_clip ? sulfur_graphics_set_clip_mapped(target, (float)left, (float)top,
+        (float)fmax(0.0, right - left), (float)fmax(0.0, bottom - top)) : SULFUR_STATUS_SUCCESS;
     if (status == SULFUR_STATUS_SUCCESS &&
         (pane->has_appearance || (pane->decoration_ops != NULL && pane->decoration_ops->render_background != NULL)) &&
         outer.width > 0 && outer.height > 0 && right > left && bottom > top) {
@@ -2026,10 +2141,11 @@ sulfur_status sulfur_pane_render_layout(sulfur_pane *pane, sulfur_graphics_targe
             right = fmin(right, content.x + content.width - offset_x);
             bottom = fmin(bottom, content.y + content.height - offset_y);
         }
-        return sulfur_graphics_set_clip_mapped(target, (float)left, (float)top,
-            (float)fmax(0.0, right - left), (float)fmax(0.0, bottom - top));
+        return mapped_clip ? sulfur_graphics_set_clip_mapped(target, (float)left, (float)top,
+            (float)fmax(0.0, right - left), (float)fmax(0.0, bottom - top)) : SULFUR_STATUS_SUCCESS;
     }
-    sulfur_status restored = sulfur_graphics_set_clip_mapped(target, previous[0], previous[1], previous[2], previous[3]);
+    sulfur_status restored = mapped_clip ? sulfur_graphics_set_clip_mapped(target, previous[0], previous[1],
+        previous[2], previous[3]) : SULFUR_STATUS_SUCCESS;
     return status == SULFUR_STATUS_SUCCESS ? restored : status;
 }
 

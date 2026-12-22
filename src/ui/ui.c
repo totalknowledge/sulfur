@@ -143,6 +143,7 @@ sulfur_status sulfur_ui_control_register(sulfur_ui_context *context, sulfur_ui_c
         .focusable = interactive,
         .hit_testable = interactive,
         .accepts_input = interactive,
+        .animation = sulfur_ui_animation_pose_identity(),
     };
     size_t position = context->control_count;
     while (position > 0U && context->controls[position - 1U]->stacking > control->stacking) {
@@ -173,6 +174,7 @@ void sulfur_ui_control_destroy(sulfur_ui_control *control)
     }
     sulfur_ui_selection_unlink(control);
     sulfur_pane_detach_control(control->layout_parent, control);
+    sulfur_ui_animation_control_destroyed(control);
     sulfur_ui_modal_control_destroyed(context, control);
     for (size_t i = context->control_count; i > 0U; --i) {
         if (context->controls[i - 1U] == control) {
@@ -310,6 +312,7 @@ sulfur_status sulfur_ui_context_create(const sulfur_ui_config *config,
     created->config = *config;
     created->theme = SULFUR_UI_THEME_LIGHT;
     created->animations_enabled = true;
+    created->animation_time_scale = 1.0;
     created->next_control_id = 1U;
     created->next_group_id = 1U;
     created->next_modal_id = 1U;
@@ -371,6 +374,7 @@ void sulfur_ui_context_destroy(sulfur_ui_context *context)
         sulfur_ui_control_destroy(control);
     }
     free(context->controls);
+    sulfur_ui_animation_context_destroy(context);
     sulfur_graphics_geometry_release(context->quad);
     free(context);
 }
@@ -465,14 +469,19 @@ sulfur_status sulfur_ui_hit_test_group(sulfur_ui_context *context, const sulfur_
     uint64_t revision = context->control_revision;
     for (size_t i = context->control_count; i > 0U; --i) {
         sulfur_ui_control *candidate = context->controls[i - 1U];
-        if (x < candidate->bounds.x - candidate->hit_slop_x ||
-            y < candidate->bounds.y - candidate->hit_slop_y ||
+        double local_x = x, local_y = y;
+        sulfur_status mapped = sulfur_ui_animation_unmap_point(candidate, x, y, &local_x, &local_y);
+        if (mapped != SULFUR_STATUS_SUCCESS) {
+            return mapped;
+        }
+        if (local_x < candidate->bounds.x - candidate->hit_slop_x ||
+            local_y < candidate->bounds.y - candidate->hit_slop_y ||
             sulfur_ui_control_modal(candidate) != modal || (input_only && !candidate->accepts_input)) {
             continue;
         }
         bool inside = false;
         sulfur_status status = sulfur_ui_hit_control(candidate,
-            x - candidate->bounds.x, y - candidate->bounds.y, &inside);
+            local_x - candidate->bounds.x, local_y - candidate->bounds.y, &inside);
         if (status != SULFUR_STATUS_SUCCESS) {
             return status;
         }
@@ -529,11 +538,23 @@ static sulfur_status resolve_control_layout(sulfur_ui_context *context)
     return SULFUR_STATUS_SUCCESS;
 }
 
+static sulfur_status localize_interaction(sulfur_ui_control *control, sulfur_ui_interaction *interaction)
+{
+    double x = interaction->x, y = interaction->y;
+    sulfur_status status = sulfur_ui_animation_unmap_point(control, interaction->x, interaction->y, &x, &y);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        interaction->x = x;
+        interaction->y = y;
+    }
+    return status;
+}
+
 static sulfur_status find_hit(sulfur_ui_context *context, double x, double y,
     bool input_only, sulfur_ui_control **control)
 {
     *control = NULL;
-    if (x < 0.0 || y < 0.0 || x >= context->config.width || y >= context->config.height) {
+    if ((x < 0.0 || y < 0.0 || x >= context->config.width || y >= context->config.height) &&
+        context->animation_track_count == 0U) {
         return SULFUR_STATUS_SUCCESS;
     }
     if (context->modal_count != 0U) {
@@ -548,8 +569,12 @@ static sulfur_status find_hit(sulfur_ui_context *context, double x, double y,
                     sulfur_ui_modal_allows_focus(context, modal->owner)) {
                     sulfur_ui_control *owner = modal->owner;
                     bool inside = false;
-                    sulfur_status status = sulfur_ui_hit_control(owner, x - owner->bounds.x,
-                        y - owner->bounds.y, &inside);
+                    double local_x = x, local_y = y;
+                    sulfur_status status = sulfur_ui_animation_unmap_point(owner, x, y, &local_x, &local_y);
+                    if (status == SULFUR_STATUS_SUCCESS) {
+                        status = sulfur_ui_hit_control(owner, local_x - owner->bounds.x,
+                            local_y - owner->bounds.y, &inside);
+                    }
                     if (status == SULFUR_STATUS_SUCCESS && inside) {
                         *control = owner;
                     }
@@ -800,7 +825,11 @@ static sulfur_status begin_capture(sulfur_ui_context *context, sulfur_ui_control
     context->capture_device = event->device_id;
     context->capture_window = event->window_id;
     context->capture_contact_id = event->contact_id;
-    sulfur_status status = control->ops->interact(control, interaction, handled);
+    sulfur_ui_interaction local = *interaction;
+    sulfur_status status = localize_interaction(control, &local);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = control->ops->interact(control, &local, handled);
+    }
     if (status != SULFUR_STATUS_SUCCESS) {
         (void)sulfur_ui_control_cancel(control, interaction->timestamp);
     } else if (!*handled) {
@@ -864,18 +893,28 @@ static sulfur_status pointer_event(sulfur_ui_context *context,
         }
         status = set_hover(context, hit, event->monotonic_ns);
         if (status == SULFUR_STATUS_SUCCESS && hit != NULL && hit->ops->pointer_moved != NULL) {
-            hit->ops->pointer_moved(hit, interaction.x, interaction.y);
+            double local_x = interaction.x, local_y = interaction.y;
+            status = sulfur_ui_animation_unmap_point(hit, interaction.x, interaction.y, &local_x, &local_y);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                hit->ops->pointer_moved(hit, local_x, local_y);
+            }
         }
         *handled = hit != NULL;
         if (status == SULFUR_STATUS_SUCCESS && captured_pointer && context->capture == capture) {
             interaction.kind = SULFUR_UI_INTERACTION_MOVE;
-            status = capture->ops->interact(capture, &interaction, handled);
+            status = localize_interaction(capture, &interaction);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                status = capture->ops->interact(capture, &interaction, handled);
+            }
         }
         return status;
     }
     if (captured_pointer && event->kind == SULFUR_INPUT_BUTTON_RELEASED) {
         interaction.kind = SULFUR_UI_INTERACTION_RELEASE;
-        sulfur_status status = capture->ops->interact(capture, &interaction, handled);
+        sulfur_status status = localize_interaction(capture, &interaction);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = capture->ops->interact(capture, &interaction, handled);
+        }
         context->capture = NULL;
         return status;
     }
@@ -1027,7 +1066,10 @@ static sulfur_status touch_event(sulfur_ui_context *context,
         context->last_touch_x = interaction.x;
         context->last_touch_y = interaction.y;
     }
-    sulfur_status status = control->ops->interact(control, &interaction, handled);
+    sulfur_status status = localize_interaction(control, &interaction);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = control->ops->interact(control, &interaction, handled);
+    }
     if (interaction.kind != SULFUR_UI_INTERACTION_MOVE) {
         context->capture = NULL;
     }

@@ -5,6 +5,7 @@
 #include <sulfur/format.h>
 #include "window/window_internal.h"
 
+
 typedef struct sulfur_ui_skin {
     const sulfur_svg *document;
     sulfur_svg *owned_document;
@@ -191,6 +192,8 @@ struct sulfur_ui_control {
     uint32_t hit_mask_width;
     uint32_t hit_mask_height;
     uint64_t hit_mask_revision;
+    sulfur_ui_animation_pose animation;
+    bool animation_active;
 };
 
 struct sulfur_ui_binary {
@@ -400,6 +403,15 @@ struct sulfur_ui_context {
     struct sulfur_ui_pane_decorations *pane_decorations;
     sulfur_ui_transition *transitions;
     sulfur_event_timer transition_timer;
+    sulfur_ui_animation_track **animation_tracks;
+    size_t animation_track_count;
+    size_t animation_track_capacity;
+    sulfur_ui_animation_group **animation_groups;
+    size_t animation_group_count;
+    size_t animation_group_capacity;
+    sulfur_event_timer animation_timer;
+    uint64_t animation_last_ns;
+    double animation_time_scale;
     bool animations_enabled;
     uint64_t next_group_id;
     uint64_t next_control_id;
@@ -614,5 +626,27 @@ sulfur_status sulfur_ui_style_set(sulfur_ui_control *control,
 void sulfur_ui_style_resolve(sulfur_ui_theme theme,
     const sulfur_ui_style *style, const sulfur_ui_visual *state,
     sulfur_ui_style_values *values);
+
+typedef struct sulfur_ui_animation_draw_state {
+    sulfur_mat4f mapping;
+    float clip[4];
+    float modulate[4];
+    bool pushed;
+} sulfur_ui_animation_draw_state;
+void sulfur_ui_animation_control_destroyed(sulfur_ui_control *control);
+void sulfur_ui_animation_context_destroy(sulfur_ui_context *context);
+void sulfur_ui_animation_accumulate_pane(const sulfur_pane *pane, sulfur_ui_animation_pose *pose);
+void sulfur_ui_animation_accumulate_control(const sulfur_ui_control *control, sulfur_ui_animation_pose *pose);
+bool sulfur_ui_animation_pose_is_identity(sulfur_ui_animation_pose pose);
+sulfur_status sulfur_ui_animation_unmap_point(const sulfur_ui_control *control, double x, double y,
+    double *local_x, double *local_y);
+sulfur_status sulfur_ui_animation_begin_draw(sulfur_graphics_target *target, sulfur_ui_animation_pose pose,
+    sulfur_ui_rect bounds, sulfur_ui_animation_draw_state *state);
+sulfur_status sulfur_ui_animation_begin_control_draw(sulfur_graphics_target *target,
+    const sulfur_ui_control *control, sulfur_ui_animation_draw_state *state);
+sulfur_status sulfur_ui_animation_end_draw(sulfur_graphics_target *target, sulfur_ui_animation_draw_state *state);
+double sulfur_ui_animation_ease_value(sulfur_ui_animation_ease ease, double t,
+    double x1, double y1, double x2, double y2, double stiffness, double damping, double mass,
+    double duration_s);
 
 #endif
