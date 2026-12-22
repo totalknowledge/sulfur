@@ -116,6 +116,17 @@ typedef struct sulfur_ui_presentation {
     double offset_x;
     double offset_y;
 } sulfur_ui_presentation;
+/* Authoring/preview mode options. Passing NULL to sulfur_ui_set_preview_options
+   clears preview mode. When show_hidden is true, hidden controls participate in
+   layout, render with hidden_opacity (0 selects the default 0.35), and can be
+   returned by sulfur_ui_hit_test without mutating semantic visibility or live
+   input routing. When hit_test_disabled is true, sulfur_ui_hit_test can also
+   return disabled controls that remain hit-testable. */
+typedef struct sulfur_ui_preview_options {
+    bool show_hidden;
+    bool hit_test_disabled;
+    float hidden_opacity;
+} sulfur_ui_preview_options;
 sulfur_status sulfur_ui_context_create(const sulfur_ui_config *config,
                                         sulfur_ui_context **context);
 void sulfur_ui_context_destroy(sulfur_ui_context *context);
@@ -124,6 +135,10 @@ sulfur_status sulfur_ui_set_region(sulfur_ui_context *context,
 sulfur_status sulfur_ui_set_scaling(sulfur_ui_context *context, const sulfur_ui_scaling *scaling);
 sulfur_status sulfur_ui_get_presentation(const sulfur_ui_context *context,
     sulfur_ui_presentation *presentation);
+sulfur_status sulfur_ui_set_preview_options(sulfur_ui_context *context,
+    const sulfur_ui_preview_options *options);
+sulfur_status sulfur_ui_get_preview_options(const sulfur_ui_context *context,
+    sulfur_ui_preview_options *options);
 sulfur_status sulfur_ui_to_logical(const sulfur_ui_context *context, double x, double y,
     double *logical_x, double *logical_y);
 sulfur_status sulfur_ui_set_theme(sulfur_ui_context *context, sulfur_ui_theme theme);

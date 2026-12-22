@@ -241,6 +241,12 @@ sulfur_status sulfur_ui_control_set_content_layout(sulfur_ui_control *control, s
 sulfur_status sulfur_ui_control_set_alignment(sulfur_ui_control *control,
     sulfur_ui_alignment horizontal, sulfur_ui_alignment vertical);
 sulfur_status sulfur_ui_control_set_style(sulfur_ui_control *control, const sulfur_ui_style *style);
+/* Forces the control's rendered visual state for authoring previews using real
+   theme and skin resolution without mutating semantic state or live input. */
+sulfur_status sulfur_ui_control_set_visual_state_override(sulfur_ui_control *control,
+    bool enabled, sulfur_ui_visual_state state);
+sulfur_status sulfur_ui_control_get_visual_state_override(const sulfur_ui_control *control,
+    bool *enabled, sulfur_ui_visual_state *state);
 sulfur_status sulfur_ui_control_set_indicator_placement(sulfur_ui_control *control,
     sulfur_ui_indicator_placement placement);
 sulfur_status sulfur_ui_control_set_skin(sulfur_ui_control *control,

@@ -296,6 +296,65 @@ sulfur_status sulfur_ui_to_logical(const sulfur_ui_context *context, double x, d
     return SULFUR_STATUS_SUCCESS;
 }
 
+static const float default_hidden_opacity = 0.35f;
+
+sulfur_status sulfur_ui_set_preview_options(sulfur_ui_context *context,
+    const sulfur_ui_preview_options *options)
+{
+    if (context == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_ui_preview_options next = {
+        .hidden_opacity = default_hidden_opacity,
+    };
+    if (options != NULL) {
+        if (!isfinite(options->hidden_opacity) ||
+            options->hidden_opacity < 0.0f || options->hidden_opacity > 1.0f) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        next.show_hidden = options->show_hidden;
+        next.hit_test_disabled = options->hit_test_disabled;
+        next.hidden_opacity = options->hidden_opacity == 0.0f
+            ? default_hidden_opacity : options->hidden_opacity;
+    }
+    bool visibility_changed = context->preview.show_hidden != next.show_hidden;
+    bool opacity_changed = context->preview.hidden_opacity != next.hidden_opacity;
+    if (!visibility_changed && !opacity_changed &&
+        context->preview.hit_test_disabled == next.hit_test_disabled) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    context->preview = next;
+    if (visibility_changed) {
+        for (size_t i = 0U; i < context->modal_count; ++i) {
+            if (context->modals[i]->open && context->modals[i]->layout_pane != NULL) {
+                sulfur_pane_layout_dirty(context->modals[i]->layout_pane);
+            }
+        }
+        for (size_t i = 0U; i < context->control_count; ++i) {
+            sulfur_ui_control *control = context->controls[i];
+            control->layout_measure_valid = false;
+            if (control->layout_parent != NULL) {
+                sulfur_pane_layout_dirty(control->layout_parent);
+            }
+        }
+    }
+    if (visibility_changed || (context->preview.show_hidden && opacity_changed)) {
+        sulfur_ui_mark_dirty(context);
+        sulfur_ui_notify_dirty(context);
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_ui_get_preview_options(const sulfur_ui_context *context,
+    sulfur_ui_preview_options *options)
+{
+    if (context == NULL || options == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *options = context->preview;
+    return SULFUR_STATUS_SUCCESS;
+}
+
 sulfur_status sulfur_ui_context_create(const sulfur_ui_config *config,
                                         sulfur_ui_context **context)
 {
@@ -313,6 +372,7 @@ sulfur_status sulfur_ui_context_create(const sulfur_ui_config *config,
     created->theme = SULFUR_UI_THEME_LIGHT;
     created->animations_enabled = true;
     created->animation_time_scale = 1.0;
+    created->preview.hidden_opacity = default_hidden_opacity;
     created->next_control_id = 1U;
     created->next_group_id = 1U;
     created->next_modal_id = 1U;
@@ -480,8 +540,11 @@ sulfur_status sulfur_ui_hit_test_group(sulfur_ui_context *context, const sulfur_
             continue;
         }
         bool inside = false;
+        bool allow_hidden = !input_only && context->preview.show_hidden;
+        bool allow_disabled = !input_only && context->preview.hit_test_disabled;
         sulfur_status status = sulfur_ui_hit_control(candidate,
-            local_x - candidate->bounds.x, local_y - candidate->bounds.y, &inside);
+            local_x - candidate->bounds.x, local_y - candidate->bounds.y,
+            allow_hidden, allow_disabled, &inside);
         if (status != SULFUR_STATUS_SUCCESS) {
             return status;
         }
@@ -512,7 +575,7 @@ static sulfur_status resolve_control_layout(sulfur_ui_context *context)
     }
     for (size_t i = 0U; i < context->control_count; ++i) {
         sulfur_ui_control *control = context->controls[i];
-        if (control->ops->prepare_layout != NULL && sulfur_ui_control_visible(control)) {
+        if (control->ops->prepare_layout != NULL && sulfur_ui_control_preview_visible(control)) {
             uint64_t revision = context->control_revision;
             sulfur_status status = control->ops->prepare_layout(control);
             if (status != SULFUR_STATUS_SUCCESS) return status;
@@ -572,8 +635,10 @@ static sulfur_status find_hit(sulfur_ui_context *context, double x, double y,
                     double local_x = x, local_y = y;
                     sulfur_status status = sulfur_ui_animation_unmap_point(owner, x, y, &local_x, &local_y);
                     if (status == SULFUR_STATUS_SUCCESS) {
+                        bool allow_hidden = !input_only && context->preview.show_hidden;
+                        bool allow_disabled = !input_only && context->preview.hit_test_disabled;
                         status = sulfur_ui_hit_control(owner, local_x - owner->bounds.x,
-                            local_y - owner->bounds.y, &inside);
+                            local_y - owner->bounds.y, allow_hidden, allow_disabled, &inside);
                     }
                     if (status == SULFUR_STATUS_SUCCESS && inside) {
                         *control = owner;

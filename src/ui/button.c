@@ -202,8 +202,10 @@ void sulfur_ui_button_arrange(sulfur_ui_button *button, sulfur_layout_rect bound
     const sulfur_pane *pane = button->control.layout_parent;
     button->joined_before = false;
     button->joined_after = false;
-    if (!pane->buttons_connected || !button->control.visible || bounds.width <= 0.0 ||
-        bounds.height <= 0.0 || previous == NULL || previous->role != SULFUR_UI_ROLE_BUTTON ||
+    if (!pane->buttons_connected ||
+        (!button->control.visible && !button->control.context->preview.show_hidden) ||
+        bounds.width <= 0.0 || bounds.height <= 0.0 || previous == NULL ||
+        previous->role != SULFUR_UI_ROLE_BUTTON ||
         previous->context != button->control.context || previous->bounds.width <= 0.0 ||
         previous->bounds.height <= 0.0) {
         return;
