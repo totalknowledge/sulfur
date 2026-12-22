@@ -78,17 +78,17 @@ sulfur_status sulfur_ui_layer_skin_set(sulfur_ui_control *control, sulfur_ui_lay
 static sulfur_status set_artwork(sulfur_ui_control *control, const sulfur_ui_artwork *artwork,
     sulfur_ui_skin replacement)
 {
-    if (control == NULL || control->binary == NULL || artwork == NULL ||
+    if (control == NULL || control->skins == NULL || artwork == NULL ||
         (replacement.document == NULL && replacement.image == NULL) ||
         artwork->layer < SULFUR_UI_ARTWORK_BACKGROUND || artwork->layer > SULFUR_UI_ARTWORK_INCREMENT ||
-        (control->binary->artwork_layers & (1U << artwork->layer)) == 0U ||
+        (control->artwork_layers & (1U << artwork->layer)) == 0U ||
         artwork->appearance < SULFUR_UI_ARTWORK_NORMAL || artwork->appearance > SULFUR_UI_ARTWORK_DISABLED) {
         sulfur_ui_skin_release(&replacement);
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     replacement.sizing = artwork->sizing;
     replacement.nine_slice = artwork->nine_slice;
-    return set_layer_skin(control, &control->binary->skins, artwork->layer,
+    return set_layer_skin(control, control->skins, artwork->layer,
         artwork->selected, artwork->appearance, replacement, artwork->element_id);
 }
 
@@ -133,29 +133,28 @@ sulfur_status sulfur_ui_control_set_skin_file(sulfur_ui_control *control,
 
 sulfur_status sulfur_ui_control_invalidate_skins(sulfur_ui_control *control)
 {
-    if (control == NULL || control->binary == NULL) {
+    if (control == NULL || control->skins == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    sulfur_ui_layer_skins_release(&control->binary->skins, false);
+    sulfur_ui_layer_skins_release(control->skins, false);
     sulfur_ui_control_redraw(control);
     sulfur_ui_notify_dirty(control->context);
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_ui_artwork_draw(sulfur_ui_binary *binary, sulfur_ui_artwork_layer layer,
-    const sulfur_ui_visual *visual, sulfur_ui_rect bounds, sulfur_graphics_target *target,
-    double scale, double opacity, bool *drawn)
+sulfur_status sulfur_ui_layer_skins_draw(sulfur_ui_context *context, sulfur_ui_layer_skins *skins,
+    sulfur_ui_artwork_layer layer, const sulfur_ui_visual *visual, sulfur_ui_rect bounds,
+    sulfur_graphics_target *target, double scale, double opacity, bool *drawn)
 {
     if (drawn != NULL) {
         *drawn = false;
     }
-    if (bounds.width <= 0.0 || bounds.height <= 0.0) {
+    if (skins == NULL || bounds.width <= 0.0 || bounds.height <= 0.0) {
         return SULFUR_STATUS_SUCCESS;
     }
     sulfur_ui_artwork_appearance appearance = !visual->enabled ? SULFUR_UI_ARTWORK_DISABLED
         : visual->pressed ? SULFUR_UI_ARTWORK_PRESSED
         : visual->hovered ? SULFUR_UI_ARTWORK_HOVERED : SULFUR_UI_ARTWORK_NORMAL;
-    sulfur_ui_layer_skins *skins = &binary->skins;
     sulfur_ui_layer_skin *entry = sulfur_ui_layer_skin_find(skins, layer, visual->selected, appearance);
     if (entry == NULL && appearance != SULFUR_UI_ARTWORK_NORMAL) {
         entry = sulfur_ui_layer_skin_find(skins, layer, visual->selected, SULFUR_UI_ARTWORK_NORMAL);
@@ -173,8 +172,16 @@ sulfur_status sulfur_ui_artwork_draw(sulfur_ui_binary *binary, sulfur_ui_artwork
     if (drawn != NULL) {
         *drawn = true;
     }
-    return sulfur_ui_skin_draw(binary->control.context, &entry->skin, bounds, target, scale,
+    return sulfur_ui_skin_draw(context, &entry->skin, bounds, target, scale,
         (sulfur_graphics_color){1, 1, 1, (float)opacity});
+}
+
+sulfur_status sulfur_ui_artwork_draw(sulfur_ui_binary *binary, sulfur_ui_artwork_layer layer,
+    const sulfur_ui_visual *visual, sulfur_ui_rect bounds, sulfur_graphics_target *target,
+    double scale, double opacity, bool *drawn)
+{
+    return sulfur_ui_layer_skins_draw(binary->control.context, &binary->skins, layer,
+        visual, bounds, target, scale, opacity, drawn);
 }
 
 sulfur_status sulfur_ui_indicator_measure(const sulfur_ui_control *control, const sulfur_ui_content *content,
@@ -340,10 +347,11 @@ sulfur_status sulfur_ui_binary_init(sulfur_ui_context *context, sulfur_ui_binary
     binary->control.binary = binary;
     binary->control.content = &binary->content;
     binary->control.style = &binary->style;
+    binary->control.skins = &binary->skins;
+    binary->control.artwork_layers = artwork_layers | (1U << SULFUR_UI_ARTWORK_BACKGROUND) |
+        (1U << SULFUR_UI_ARTWORK_OVERLAY) | (1U << SULFUR_UI_ARTWORK_FOCUS);
     binary->content.vertical_alignment = SULFUR_UI_ALIGN_CENTER;
     binary->indicator = indicator;
-    binary->artwork_layers = artwork_layers | (1U << SULFUR_UI_ARTWORK_BACKGROUND) |
-        (1U << SULFUR_UI_ARTWORK_OVERLAY) | (1U << SULFUR_UI_ARTWORK_FOCUS);
     sulfur_ui_style_init(&binary->style, SULFUR_UI_STYLE_STANDARD);
     binary->style.states[SULFUR_UI_VISUAL_NORMAL] = (sulfur_ui_style_override){
         .fields = SULFUR_UI_STYLE_PADDING | SULFUR_UI_STYLE_MIN_SIZE | SULFUR_UI_STYLE_BORDER,

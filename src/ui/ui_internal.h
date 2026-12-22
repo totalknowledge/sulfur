@@ -151,6 +151,8 @@ struct sulfur_ui_control {
     bool standalone_selected;
     sulfur_ui_content *content;
     sulfur_ui_style *style;
+    sulfur_ui_layer_skins *skins;
+    unsigned artwork_layers;
     sulfur_ui_binary *binary;
     sulfur_ui_insets layout_border;
     sulfur_graphics_color layout_border_color;
@@ -203,7 +205,6 @@ struct sulfur_ui_binary {
     sulfur_ui_press press;
     sulfur_ui_indicator indicator;
     sulfur_ui_layer_skins skins;
-    unsigned artwork_layers;
 };
 
 struct sulfur_ui_checkbox {
@@ -502,6 +503,9 @@ sulfur_ui_layer_skin *sulfur_ui_layer_skin_find(sulfur_ui_layer_skins *skins,
 sulfur_status sulfur_ui_layer_skin_set(sulfur_ui_control *control, sulfur_ui_layer_skins *skins,
     unsigned layer, unsigned value, unsigned appearance, const sulfur_svg *document,
     sulfur_svg *owned, const char *element_id, sulfur_ui_skin_sizing sizing, sulfur_ui_insets nine_slice);
+sulfur_status sulfur_ui_layer_skins_draw(sulfur_ui_context *context, sulfur_ui_layer_skins *skins,
+    sulfur_ui_artwork_layer layer, const sulfur_ui_visual *visual, sulfur_ui_rect bounds,
+    sulfur_graphics_target *target, double scale, double opacity, bool *drawn);
 sulfur_status sulfur_ui_artwork_draw(sulfur_ui_binary *binary, sulfur_ui_artwork_layer layer,
     const sulfur_ui_visual *visual, sulfur_ui_rect bounds, sulfur_graphics_target *target,
     double scale, double opacity, bool *drawn);

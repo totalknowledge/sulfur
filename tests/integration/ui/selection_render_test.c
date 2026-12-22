@@ -361,10 +361,133 @@ static void connected_button_pixels(void **state)
     assert_int_equal(sulfur_graphics_context_destroy(graphics), SULFUR_STATUS_SUCCESS);
 }
 
+static void label_background_skin_pixels(void **state)
+{
+    (void)state;
+    sulfur_graphics_context *graphics = NULL;
+    sulfur_graphics_target *target = NULL;
+    sulfur_status status = sulfur_graphics_context_create(&graphics);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_offscreen_target_create(graphics, width, height, &target);
+    }
+    if (status == SULFUR_STATUS_NO_VULKAN_IMPLEMENTATION ||
+        status == SULFUR_STATUS_NO_PHYSICAL_DEVICES || status == SULFUR_STATUS_UNSUPPORTED_VULKAN_VERSION) {
+        if (graphics != NULL) {
+            assert_int_equal(sulfur_graphics_context_destroy(graphics), SULFUR_STATUS_SUCCESS);
+        }
+        skip();
+    }
+    assert_int_equal(status, SULFUR_STATUS_SUCCESS);
+    sulfur_event_context *events = NULL;
+    sulfur_ui_context *ui = NULL;
+    assert_int_equal(sulfur_event_context_create(NULL, &events), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_context_create(&(sulfur_ui_config){
+        .events = events, .graphics = graphics, .context_id = 44U, .width = width, .height = height,
+    }, &ui), SULFUR_STATUS_SUCCESS);
+
+    /* 4x2 wide image: red outer columns, green inner columns. */
+    static const char wide_ppm[] = "P6\n4 2\n255\n"
+        "\xff\x00\x00" "\x00\xff\x00" "\x00\xff\x00" "\xff\x00\x00"
+        "\xff\x00\x00" "\x00\xff\x00" "\x00\xff\x00" "\xff\x00\x00";
+    static const char wide_svg[] = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 40 20\">"
+        "<rect x=\"0\" y=\"0\" width=\"10\" height=\"20\" fill=\"#ff0000\"/>"
+        "<rect x=\"10\" y=\"0\" width=\"20\" height=\"20\" fill=\"#00ff00\"/>"
+        "<rect x=\"30\" y=\"0\" width=\"10\" height=\"20\" fill=\"#ff0000\"/></svg>";
+    sulfur_visual *raster = NULL;
+    sulfur_visual *vector = NULL;
+    assert_int_equal(sulfur_visual_load_memory(wide_ppm, sizeof wide_ppm - 1U, NULL, &raster), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_visual_load_memory(wide_svg, sizeof wide_svg - 1U, NULL, &vector), SULFUR_STATUS_SUCCESS);
+
+    const sulfur_ui_artwork cover = {
+        .layer = SULFUR_UI_ARTWORK_BACKGROUND,
+        .appearance = SULFUR_UI_ARTWORK_NORMAL,
+        .sizing = SULFUR_UI_SKIN_COVER,
+    };
+    const sulfur_ui_artwork contain = {
+        .layer = SULFUR_UI_ARTWORK_BACKGROUND,
+        .appearance = SULFUR_UI_ARTWORK_NORMAL,
+        .sizing = SULFUR_UI_SKIN_CONTAIN,
+    };
+
+    sulfur_ui_control *raster_cover = NULL;
+    sulfur_ui_control *raster_contain = NULL;
+    sulfur_ui_control *svg_cover = NULL;
+    sulfur_ui_control *svg_contain = NULL;
+    assert_int_equal(sulfur_ui_label_create(ui, &raster_cover), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_label_create(ui, &raster_contain), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_label_create(ui, &svg_cover), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_label_create(ui, &svg_contain), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_control_set_bounds(raster_cover, (sulfur_ui_rect){16, 12, 40, 40}),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_control_set_bounds(raster_contain, (sulfur_ui_rect){76, 12, 40, 40}),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_control_set_bounds(svg_cover, (sulfur_ui_rect){16, 76, 40, 40}),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_control_set_bounds(svg_contain, (sulfur_ui_rect){76, 76, 40, 40}),
+        SULFUR_STATUS_SUCCESS);
+
+    assert_int_equal(sulfur_ui_control_set_skin(raster_cover, &cover, raster), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_control_set_skin(raster_contain, &contain, raster), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_control_set_skin(svg_cover, &cover, vector), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_control_set_skin(svg_contain, &contain, vector), SULFUR_STATUS_SUCCESS);
+
+    uint8_t pixels[width * height * 4U];
+    render(ui, target, 1.0, pixels);
+
+    /* Cover on square 40x40 clips red outer quarters; corners and center are green, outside stays black. */
+    assert_true(pixel(pixels, raster_cover, 20, 20)[1] > 230 && pixel(pixels, raster_cover, 20, 20)[0] < 20);
+    assert_true(pixel(pixels, raster_cover, 2, 2)[1] > 230 && pixel(pixels, raster_cover, 2, 2)[0] < 20);
+    assert_true(pixel(pixels, raster_cover, 38, 38)[1] > 230 && pixel(pixels, raster_cover, 38, 38)[0] < 20);
+    assert_true(pixel(pixels, raster_cover, -2, 20)[0] < 10 && pixel(pixels, raster_cover, -2, 20)[1] < 10);
+    assert_true(pixel(pixels, raster_cover, 42, 20)[0] < 10 && pixel(pixels, raster_cover, 42, 20)[1] < 10);
+
+    assert_true(pixel(pixels, svg_cover, 20, 20)[1] > 230 && pixel(pixels, svg_cover, 20, 20)[0] < 20);
+    assert_true(pixel(pixels, svg_cover, 2, 2)[1] > 230 && pixel(pixels, svg_cover, 2, 2)[0] < 20);
+    assert_true(pixel(pixels, svg_cover, -2, 20)[0] < 10 && pixel(pixels, svg_cover, -2, 20)[1] < 10);
+    assert_true(pixel(pixels, svg_cover, 42, 20)[0] < 10 && pixel(pixels, svg_cover, 42, 20)[1] < 10);
+
+    /* Contain on square 40x40 letterboxes vertically (black top/bottom) and preserves red outer edges. */
+    assert_true(pixel(pixels, raster_contain, 20, 2)[0] < 10 && pixel(pixels, raster_contain, 20, 2)[1] < 10);
+    assert_true(pixel(pixels, raster_contain, 20, 38)[0] < 10 && pixel(pixels, raster_contain, 20, 38)[1] < 10);
+    assert_true(pixel(pixels, raster_contain, 2, 20)[0] > 230 && pixel(pixels, raster_contain, 2, 20)[1] < 20);
+    assert_true(pixel(pixels, raster_contain, 20, 20)[1] > 230 && pixel(pixels, raster_contain, 20, 20)[0] < 20);
+
+    assert_true(pixel(pixels, svg_contain, 20, 2)[0] < 10 && pixel(pixels, svg_contain, 20, 2)[1] < 10);
+    assert_true(pixel(pixels, svg_contain, 20, 38)[0] < 10 && pixel(pixels, svg_contain, 20, 38)[1] < 10);
+    assert_true(pixel(pixels, svg_contain, 2, 20)[0] > 230 && pixel(pixels, svg_contain, 2, 20)[1] < 20);
+    assert_true(pixel(pixels, svg_contain, 20, 20)[1] > 230 && pixel(pixels, svg_contain, 20, 20)[0] < 20);
+
+    /* Resizing cover labels updates crop/raster without re-setting skin and preserves raster GPU texture. */
+    sulfur_ui_layer_skin *entry = sulfur_ui_layer_skin_find(raster_cover->skins,
+        SULFUR_UI_ARTWORK_BACKGROUND, false, SULFUR_UI_ARTWORK_NORMAL);
+    assert_non_null(entry);
+    sulfur_graphics_texture *cached_texture = entry->skin.texture;
+    assert_non_null(cached_texture);
+    assert_int_equal(sulfur_ui_control_set_bounds(raster_cover, (sulfur_ui_rect){16, 12, 48, 24}),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_control_set_bounds(svg_cover, (sulfur_ui_rect){16, 76, 48, 24}),
+        SULFUR_STATUS_SUCCESS);
+    render(ui, target, 1.0, pixels);
+    assert_ptr_equal(entry->skin.texture, cached_texture);
+    assert_true(pixel(pixels, raster_cover, 2, 12)[0] > 230 && pixel(pixels, raster_cover, 2, 12)[1] < 20);
+    assert_true(pixel(pixels, raster_cover, 24, 12)[1] > 230 && pixel(pixels, raster_cover, 24, 12)[0] < 20);
+    assert_true(pixel(pixels, svg_cover, 2, 12)[0] > 230 && pixel(pixels, svg_cover, 2, 12)[1] < 20);
+    assert_true(pixel(pixels, svg_cover, 24, 12)[1] > 230 && pixel(pixels, svg_cover, 24, 12)[0] < 20);
+
+    sulfur_ui_context_destroy(ui);
+    sulfur_visual_destroy(raster);
+    sulfur_visual_destroy(vector);
+    sulfur_event_context_destroy(events);
+    sulfur_graphics_target_destroy(target);
+    assert_int_equal(sulfur_graphics_context_destroy(graphics), SULFUR_STATUS_SUCCESS);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
-        cmocka_unit_test(selection_pixels), cmocka_unit_test(connected_button_pixels),
+        cmocka_unit_test(selection_pixels),
+        cmocka_unit_test(connected_button_pixels),
+        cmocka_unit_test(label_background_skin_pixels),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }
