@@ -43,7 +43,7 @@ static int setup(void **state)
     fixture *test = calloc(1U, sizeof(*test));
     if (test == NULL) return -1;
     sulfur_status status = sulfur_event_context_create(NULL, &test->events);
-    sulfur_ui_config config = {
+    sulfur_ui_configuration config = {
         .events = test->events, .context_id = 63U,
         .width = 300.0, .height = 160.0,
     };

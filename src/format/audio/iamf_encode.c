@@ -45,7 +45,7 @@ typedef struct element_plan {
 } element_plan;
 
 typedef struct encode_job {
-    const sulfur_iamf_encoder_desc *desc;
+    const sulfur_iamf_encoder_description *desc;
     uint32_t sample_rate;
     uint32_t frame_length;
     uint32_t bit_depth;
@@ -191,7 +191,7 @@ static sulfur_status downmix(element_plan *plan, size_t frames)
     return SULFUR_STATUS_SUCCESS;
 }
 
-static sulfur_status plan_layers(encode_job *job, element_plan *plan, const sulfur_iamf_element_desc *desc,
+static sulfur_status plan_layers(encode_job *job, element_plan *plan, const sulfur_iamf_element_description *desc,
                                  const sulfur_audio_buffer_view *planar)
 {
     sulfur_iamf_audio_element *element = &plan->element;
@@ -239,7 +239,7 @@ static sulfur_status plan_layers(encode_job *job, element_plan *plan, const sulf
     return status;
 }
 
-static sulfur_status plan_element(encode_job *job, element_plan *plan, const sulfur_iamf_element_desc *desc,
+static sulfur_status plan_element(encode_job *job, element_plan *plan, const sulfur_iamf_element_description *desc,
                                   const sulfur_audio_buffer_view *planar)
 {
     sulfur_iamf_audio_element *element = &plan->element;
@@ -651,7 +651,7 @@ static bool sound_system(const sulfur_audio_layout *layout, uint32_t *system)
 static void write_mix_presentation(encode_job *job, const sulfur_audio_layout *layouts, const uint32_t *systems,
                                    const sulfur_audio_loudness *measured, size_t layout_count, iamf_writer *payload)
 {
-    const sulfur_iamf_encoder_desc *desc = job->desc;
+    const sulfur_iamf_encoder_description *desc = job->desc;
     iamf_write_leb128(payload, 0U);
     bool labelled = desc->annotation != NULL;
     iamf_write_leb128(payload, labelled ? 1U : 0U);
@@ -992,7 +992,7 @@ static sulfur_status measure(const iamf_writer *stream, const sulfur_audio_layou
 
 static sulfur_status prepare(encode_job *job, sulfur_audio_buffer **converted)
 {
-    const sulfur_iamf_encoder_desc *desc = job->desc;
+    const sulfur_iamf_encoder_description *desc = job->desc;
     sulfur_status status = SULFUR_STATUS_SUCCESS;
     for (size_t index = 0U; index < desc->element_count && status == SULFUR_STATUS_SUCCESS; index++) {
         const sulfur_audio_buffer_view *samples = desc->elements[index].samples;
@@ -1029,7 +1029,7 @@ static sulfur_status prepare(encode_job *job, sulfur_audio_buffer **converted)
 
 static sulfur_status configure(encode_job *job)
 {
-    const sulfur_iamf_encoder_desc *desc = job->desc;
+    const sulfur_iamf_encoder_description *desc = job->desc;
     job->frame_length = desc->samples_per_frame;
     switch (desc->codec) {
     case SULFUR_IAMF_CODEC_OPUS:
@@ -1112,7 +1112,7 @@ static sulfur_status encode_substreams(encode_job *job)
 static sulfur_status loudness_layouts(const encode_job *job, sulfur_audio_layout *layouts, uint32_t *systems,
                                       size_t *count)
 {
-    const sulfur_iamf_encoder_desc *desc = job->desc;
+    const sulfur_iamf_encoder_description *desc = job->desc;
     *count = desc->loudness_layout_count;
     if (*count == 0U) {
         *count = 1U;
@@ -1145,7 +1145,7 @@ static sulfur_status loudness_layouts(const encode_job *job, sulfur_audio_layout
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_iamf_encode(const sulfur_iamf_encoder_desc *desc, void **data, size_t *size)
+sulfur_status sulfur_iamf_encode(const sulfur_iamf_encoder_description *desc, void **data, size_t *size)
 {
     if (data != NULL) {
         *data = NULL;
@@ -1185,7 +1185,7 @@ sulfur_status sulfur_iamf_encode(const sulfur_iamf_encoder_desc *desc, void **da
     iamf_writer draft = {0};
     if (status == SULFUR_STATUS_SUCCESS) {
         bool mp4 = desc->mp4;
-        sulfur_iamf_encoder_desc raw = *desc;
+        sulfur_iamf_encoder_description raw = *desc;
         raw.mp4 = false;
         job->desc = &raw;
         status = assemble_stream(job, layouts, systems, measured, layout_count, &draft);

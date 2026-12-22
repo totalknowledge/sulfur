@@ -596,11 +596,11 @@ int main(int argc, char **argv)
 
     sulfur_device_context *context = NULL;
     sulfur_compute_program *program = NULL;
-    const sulfur_compute_binding_desc binding_descs[2] = {
+    const sulfur_compute_binding_description binding_descs[2] = {
         {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
         {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_WRITE},
     };
-    const sulfur_compute_program_desc program_desc = {
+    const sulfur_compute_program_description program_desc = {
         .spirv = data.options.fp64 ? (const void *)sulfur_rotation_fp64_spirv :
                                   (const void *)sulfur_rotation_fp32_spirv,
         .spirv_size = data.options.fp64 ? sizeof(sulfur_rotation_fp64_spirv) :
@@ -622,7 +622,7 @@ int main(int argc, char **argv)
     printf("Program initialization: %.6f s\n", rotation_now() - program_started);
     if (data.options.selected_device == ROTATION_AUTOMATIC_DEVICE) {
         rotation_device automatic = {.name = "Automatic placement"};
-        const sulfur_buffer_desc desc = {.size = data.bytes, .usage = SULFUR_BUFFER_STORAGE,
+        const sulfur_buffer_description desc = {.size = data.bytes, .usage = SULFUR_BUFFER_STORAGE,
             .preference = SULFUR_MEMORY_DEVICE};
         const double initialized_at = rotation_now();
         status = sulfur_compute_prepare(program, &automatic.pipeline);
@@ -675,7 +675,7 @@ int main(int argc, char **argv)
         if (data.options.selected_device >= 0 && i != (size_t)data.options.selected_device) {
             continue;
         }
-        sulfur_device_info info;
+        sulfur_device_information info;
         status = sulfur_device_get(context, i, &info);
         if (status != SULFUR_STATUS_SUCCESS) {
             passed = false;
@@ -714,7 +714,7 @@ int main(int argc, char **argv)
         if (status == SULFUR_STATUS_SUCCESS) {
             status = sulfur_compute_prepare_on_device(program, current->device, &current->pipeline);
         }
-        const sulfur_buffer_desc buffer_desc = {
+        const sulfur_buffer_description buffer_desc = {
             .size = data.bytes,
             .usage = SULFUR_BUFFER_STORAGE,
             .preference = SULFUR_MEMORY_DEVICE,

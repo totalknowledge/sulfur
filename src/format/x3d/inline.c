@@ -32,7 +32,7 @@ static sulfur_status resolve_composed_model_asset(const char *source, const char
     sulfur_asset_resource *resource, sulfur_asset_location *location)
 {
     struct composition *composition = user;
-    const sulfur_x3d_config *config = composition->config;
+    const sulfur_x3d_configuration *config = composition->config;
     sulfur_status status = x3d_internal_composition_status(composition);
     if (status != SULFUR_STATUS_SUCCESS) return status;
     status = sulfur_asset_transfer_scope_begin(&composition->transfer,limit,&limit);
@@ -54,14 +54,14 @@ uint32_t x3d_internal_inline_definition_slots(const sulfur_scene_asset *asset)
 }
 
 static sulfur_status prepare_model_inline(const sulfur_asset_resource *resource, const char *source,
-    sulfur_scene_document_format format, const sulfur_x3d_config *config, size_t retained_limit,
+    sulfur_scene_document_format format, const sulfur_x3d_configuration *config, size_t retained_limit,
     sulfur_x3d_document_diagnostic *diagnostic, sulfur_x3d **out)
 {
     if (retained_limit == 0) {
         return SULFUR_STATUS_INVALID_RANGE;
     }
-    sulfur_x3d_config defaults;
-    sulfur_x3d_config_default(&defaults);
+    sulfur_x3d_configuration defaults;
+    sulfur_x3d_configuration_default(&defaults);
     const size_t source_limit = config->limits.max_bytes != 0 ?
         config->limits.max_bytes : defaults.limits.max_bytes;
     const size_t transfer_limit = config->composition.max_transfer_bytes != 0 ?
@@ -70,16 +70,16 @@ static sulfur_status prepare_model_inline(const sulfur_asset_resource *resource,
         config->composition.max_image_bytes : defaults.composition.max_image_bytes;
     const uint32_t request_limit = config->composition.max_requests != 0 ?
         config->composition.max_requests : defaults.composition.max_requests;
-    sulfur_gltf_config gltf;
-    sulfur_gltf_config_default(&gltf);
+    sulfur_gltf_configuration gltf;
+    sulfur_gltf_configuration_default(&gltf);
     gltf.limits.max_retained_bytes = retained_limit;
     gltf.limits.max_source_bytes = source_limit;
     gltf.limits.max_duration_ms = config->composition.max_duration_ms;
     gltf.limits.max_external_bytes = transfer_limit;
     gltf.limits.max_external_requests = request_limit;
     gltf.max_decoded_image_bytes = image_limit;
-    sulfur_obj_config obj;
-    sulfur_obj_config_default(&obj);
+    sulfur_obj_configuration obj;
+    sulfur_obj_configuration_default(&obj);
     sulfur_obj_profile obj_profile = {0};
     obj.profile = &obj_profile;
     obj.max_retained_bytes = retained_limit;
@@ -87,8 +87,8 @@ static sulfur_status prepare_model_inline(const sulfur_asset_resource *resource,
     obj.max_external_bytes = transfer_limit;
     obj.max_references = request_limit;
     obj.max_decoded_bytes = image_limit;
-    sulfur_fbx_config fbx;
-    sulfur_fbx_config_default(&fbx);
+    sulfur_fbx_configuration fbx;
+    sulfur_fbx_configuration_default(&fbx);
     sulfur_fbx_profile fbx_profile = {0};
     fbx.profile = &fbx_profile;
     fbx.max_retained_bytes = retained_limit;
@@ -97,8 +97,8 @@ static sulfur_status prepare_model_inline(const sulfur_asset_resource *resource,
     fbx.max_external_bytes = transfer_limit;
     fbx.max_external_resources = request_limit;
     fbx.max_decoded_bytes = image_limit;
-    const sulfur_model_config adapters = {.gltf = &gltf, .obj = &obj, .fbx = &fbx};
-    const sulfur_scene_document_config options = {
+    const sulfur_model_configuration adapters = {.gltf = &gltf, .obj = &obj, .fbx = &fbx};
+    const sulfur_scene_document_configuration options = {
         .format = format, .model = &adapters,
         .resolver = {.relative = config->resolve_relative, .path = config->resolve, .user = config->resolve_user},
         .cancelled = config->cancelled, .cancel_user = config->cancel_user,
@@ -190,7 +190,7 @@ static sulfur_status prepare_inline_candidate(struct conversion *conversion, con
             "Unsupported Inline encoding" : "Unrecognized Inline scene data");
         return status;
     }
-    sulfur_x3d_config config = *composition->config;
+    sulfur_x3d_configuration config = *composition->config;
     if (format != SULFUR_SCENE_DOCUMENT_X3D) {
         config.resolve_relative = resolve_composed_model_asset;
         config.resolve_user = composition;
@@ -227,7 +227,7 @@ static sulfur_status prepare_inline_candidate(struct conversion *conversion, con
         return status;
     }
     ++composition->documents;
-    const sulfur_x3d_info *parsed_info = sulfur_x3d_get_info(parsed);
+    const sulfur_x3d_information *parsed_info = sulfur_x3d_get_information(parsed);
     composition->nodes += parsed_info->node_count;
     composition->parsed_bytes += parsed_info->retained_bytes;
     const uint32_t image_count = composition->image_count;
@@ -538,7 +538,7 @@ uint32_t sulfur_x3d_runtime_inline_count(const sulfur_x3d_runtime *runtime)
     return count;
 }
 
-sulfur_status sulfur_x3d_runtime_get_inline(const sulfur_x3d_runtime *runtime,uint32_t index,sulfur_x3d_inline_info *out)
+sulfur_status sulfur_x3d_runtime_get_inline(const sulfur_x3d_runtime *runtime,uint32_t index,sulfur_x3d_inline_information *out)
 {
     if (out == NULL || runtime == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
     if (index >= runtime->inline_count) {
@@ -554,7 +554,7 @@ sulfur_status sulfur_x3d_runtime_get_inline(const sulfur_x3d_runtime *runtime,ui
     const uint32_t id = runtime->inline_nodes[index];
     const struct x3d_route_node *node = &runtime->model->route_nodes[id];
     const struct x3d_runtime_inline *state = runtime->nodes[id].inline_state;
-    *out = (sulfur_x3d_inline_info){.node = {runtime->scope_base+node->scope,node->source},.load = state->load,.loaded = state->loaded,
+    *out = (sulfur_x3d_inline_information){.node = {runtime->scope_base+node->scope,node->source},.load = state->load,.loaded = state->loaded,
         .loading = state->job != NULL,
         .pending = state->pending || state->job != NULL,.status = state->status};
     if (state->mounted != NULL && state->mounted->model->info.unsupported_count != 0)
@@ -708,7 +708,7 @@ sulfur_status x3d_internal_resolve_runtime_inline(const char *source,const char 
 {
     struct runtime_inline_resolution *resolution = data;
     if (x3d_internal_runtime_inline_cancelled(resolution)) return SULFUR_STATUS_RESOURCE_BUSY;
-    const sulfur_x3d_config *host = &resolution->host;
+    const sulfur_x3d_configuration *host = &resolution->host;
     const sulfur_asset_resolver resolver = {host->resolve_relative,host->resolve,host->resolve_user};
     sulfur_status status = sulfur_asset_transfer_resolve(resolution->job->budget->transfer,&resolution->transfer,
         &resolver,source,reference,limit,true,resource,location);
@@ -756,13 +756,13 @@ void x3d_internal_report_job_diagnostics(sulfur_x3d_runtime *runtime, sulfur_x3d
     if (job->alternative_omitted != 0) ++root->diagnostic_revision;
 }
 
-sulfur_status sulfur_x3d_inline_job_load(sulfur_x3d_inline_job *job,const sulfur_x3d_config *config)
+sulfur_status sulfur_x3d_inline_job_load(sulfur_x3d_inline_job *job,const sulfur_x3d_configuration *config)
 {
     if (job == NULL || config == NULL || job->finished) return SULFUR_STATUS_INVALID_ARGUMENT;
     struct runtime_inline_resolution resolution = {.job = job,.host = *config,.transfer.limit = {
         config->composition.max_requests != 0 ? config->composition.max_requests : job->budget->max_requests,
         config->composition.max_transfer_bytes != 0 ? config->composition.max_transfer_bytes : job->budget->max_transfer}};
-    sulfur_x3d_config effective = *config;
+    sulfur_x3d_configuration effective = *config;
     effective.resolve_relative = x3d_internal_resolve_runtime_inline;
     effective.resolve_user = &resolution;
     effective.cancelled = x3d_internal_runtime_inline_cancelled;
@@ -820,8 +820,8 @@ sulfur_status sulfur_x3d_inline_job_load(sulfur_x3d_inline_job *job,const sulfur
                 }
                 sulfur_x3d_document_destroy(document);
             } else if (status == SULFUR_STATUS_SUCCESS) {
-                sulfur_x3d_config defaults;
-                sulfur_x3d_config_default(&defaults);
+                sulfur_x3d_configuration defaults;
+                sulfur_x3d_configuration_default(&defaults);
                 const size_t retained = effective.composition.max_geometry_bytes != 0 ?
                     effective.composition.max_geometry_bytes : defaults.composition.max_geometry_bytes;
                 status = prepare_model_inline(&resource, source, format, &effective, retained, &job->diagnostic, &job->model);

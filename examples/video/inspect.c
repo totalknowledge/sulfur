@@ -8,7 +8,7 @@
 
 static void print_device_capabilities(sulfur_device_context *context, size_t index)
 {
-    sulfur_device_info info;
+    sulfur_device_information info;
     sulfur_vulkan_video_queues queues;
     if (sulfur_device_get(context, index, &info) != SULFUR_STATUS_SUCCESS ||
         sulfur_vulkan_video_discover(context, index, &queues) != SULFUR_STATUS_SUCCESS) {
@@ -51,7 +51,7 @@ int main(int argc, char **argv)
             fprintf(stderr, "%s: %s\n", argv[1], sulfur_status_string(status));
             return EXIT_FAILURE;
         }
-        const sulfur_webm_info *info = sulfur_webm_reader_info(reader);
+        const sulfur_webm_information *info = sulfur_webm_reader_information(reader);
         printf("%zu tracks, duration %" PRIu64 " ns, timestamp scale %" PRIu64 " ns\n",
             info->track_count, info->duration_ns, info->timestamp_scale_ns);
         for (size_t i = 0; i < info->track_count; ++i) {
@@ -91,8 +91,8 @@ int main(int argc, char **argv)
         sulfur_video_context_destroy(video);
         return EXIT_FAILURE;
     }
-    sulfur_video_codec_config config;
-    sulfur_video_codec_config_default(&config);
+    sulfur_video_codec_configuration config;
+    sulfur_video_codec_configuration_default(&config);
     sulfur_video_decoder *decoder;
     status = sulfur_video_decoder_create(video, &config, NULL, true, &decoder);
     if (status == SULFUR_STATUS_SUCCESS) {

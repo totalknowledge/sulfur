@@ -340,7 +340,7 @@ void sulfur_ui_text_field_focus(sulfur_ui_text_field *field, bool focused)
     sulfur_input_context *input = context->config.input;
     if (focused && input != NULL && !field->config.read_only && field->session == 0U &&
         context->config.window_id != 0U) {
-        sulfur_input_text_config config = {.purpose = field_purpose(field)};
+        sulfur_input_text_configuration config = {.purpose = field_purpose(field)};
         sulfur_status status = sulfur_input_text_session_start(input, context->config.window_id,
             &config, &field->session);
         if (status == SULFUR_STATUS_SUCCESS) {
@@ -917,7 +917,7 @@ static void update_session(sulfur_ui_text_field *field)
         }
     }
     if (field->session != 0U) {
-        sulfur_input_text_config config = {
+        sulfur_input_text_configuration config = {
             .purpose = field_purpose(field),
             .surrounding_text = field->sensitive ? NULL : field->text,
             .caret_offset = field->sensitive ? 0 : field->caret,
@@ -1083,10 +1083,10 @@ static void numeric_format(const sulfur_ui_numeric *number, int64_t ticks, char 
     }
 }
 
-static sulfur_status numeric_prepare(const sulfur_ui_text_field_config *config,
+static sulfur_status numeric_prepare(const sulfur_ui_text_field_configuration *config,
     sulfur_ui_numeric *number, char **initial)
 {
-    const sulfur_ui_numeric_config *c = config->numeric;
+    const sulfur_ui_numeric_configuration *c = config->numeric;
     if (config->multiline || config->validate != NULL || c->decimal_places > 9 || c->minimum_digits > 15) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
@@ -1786,7 +1786,7 @@ static void numeric_repeat(void *user)
         return;
     }
     ++context->operation_depth;
-    set_edit_context(field, context->capture_source, sulfur_event_loop_now_ns(context->config.loop));
+    set_edit_context(field, context->capture_source, sulfur_event_loop_now_nanoseconds(context->config.loop));
     context->last_error = numeric_commit(field, field->numeric.pressed, false);
     if (context->last_error != SULFUR_STATUS_SUCCESS) {
         numeric_stop(field);
@@ -1985,7 +1985,7 @@ static void text_field_pointer_moved(sulfur_ui_control *control, double x, doubl
 
 static void text_field_accessibility(const sulfur_ui_control *control, sulfur_ui_accessibility *info)
 {
-    const sulfur_ui_numeric_config *number = get_field(control)->config.numeric;
+    const sulfur_ui_numeric_configuration *number = get_field(control)->config.numeric;
     if (number != NULL) {
         info->role = SULFUR_UI_ROLE_SPIN_BUTTON;
         info->has_numeric_value = true;
@@ -2091,9 +2091,9 @@ static const sulfur_ui_control_ops text_field_ops = {
     .interact = text_field_interact, .focus_changed = text_field_on_focus, .hidden = text_field_hidden,
 };
 
-static sulfur_ui_scrollbar_config text_bar_config(bool visible)
+static sulfur_ui_scrollbar_configuration text_bar_config(bool visible)
 {
-    return (sulfur_ui_scrollbar_config){.visibility = visible ? SULFUR_UI_SCROLLBAR_AUTO : SULFUR_UI_SCROLLBAR_HIDDEN,
+    return (sulfur_ui_scrollbar_configuration){.visibility = visible ? SULFUR_UI_SCROLLBAR_AUTO : SULFUR_UI_SCROLLBAR_HIDDEN,
         .thickness = 13, .minimum_thumb = 16, .thumb_inset = 2, .step = 26};
 }
 
@@ -2124,7 +2124,7 @@ sulfur_status sulfur_ui_text_field_create(sulfur_ui_context *context, sulfur_ui_
     edit->goal_x = NAN;
     edit->text = strdup("");
     status = edit->text == NULL ? SULFUR_STATUS_ALLOCATION_FAILED : sulfur_pane_create_detached(&edit->viewport);
-    sulfur_ui_scrollbar_config bar = text_bar_config(false);
+    sulfur_ui_scrollbar_configuration bar = text_bar_config(false);
     for (unsigned i = 0; i < 2U && status == SULFUR_STATUS_SUCCESS; ++i) {
         sulfur_ui_scrollbar **slot = i == 0U ? &edit->horizontal_bar : &edit->vertical_bar;
         status = sulfur_ui_scrollbar_create(context, edit->viewport, i != 0U, &bar, slot);
@@ -2159,7 +2159,7 @@ sulfur_ui_control *sulfur_ui_text_field_control(sulfur_ui_text_field *field)
     return field == NULL ? NULL : field->control;
 }
 
-sulfur_status sulfur_ui_text_field_configure(sulfur_ui_text_field *field, const sulfur_ui_text_field_config *config)
+sulfur_status sulfur_ui_text_field_configure(sulfur_ui_text_field *field, const sulfur_ui_text_field_configuration *config)
 {
     if (field == NULL || config == NULL || config->wrap < SULFUR_UI_TEXT_WRAP_WORD ||
         config->wrap > SULFUR_UI_TEXT_WRAP_NONE || (config->max_lines > 0 && config->min_lines > config->max_lines) ||
@@ -2211,7 +2211,7 @@ sulfur_status sulfur_ui_text_field_configure(sulfur_ui_text_field *field, const 
     }
     sulfur_ui_context *context = field->control->context;
     ++context->operation_depth;
-    sulfur_ui_scrollbar_config bar = text_bar_config(config->multiline);
+    sulfur_ui_scrollbar_configuration bar = text_bar_config(config->multiline);
     sulfur_status status = sulfur_ui_scrollbar_configure(field->vertical_bar, &bar);
     if (status == SULFUR_STATUS_SUCCESS) {
         bar = text_bar_config(config->multiline && config->wrap == SULFUR_UI_TEXT_WRAP_NONE);

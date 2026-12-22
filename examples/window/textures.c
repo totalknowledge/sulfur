@@ -91,7 +91,7 @@ static sulfur_status open_demo(const showcase_frame *frame, unsigned mode, void 
     const float quad_uv[] = {0.0f, 0.0f, 1.0f, 0.0f,
                              1.0f, 1.0f, 0.0f, 1.0f};
     const uint32_t quad_indices[] = {0U, 1U, 2U, 0U, 2U, 3U};
-    const sulfur_graphics_geometry_desc quad_desc = {
+    const sulfur_graphics_geometry_description quad_desc = {
         .positions = quad_positions,
         .position_components = 2U,
         .vertex_count = 4U,
@@ -106,7 +106,7 @@ static sulfur_status open_demo(const showcase_frame *frame, unsigned mode, void 
     const float triangle_positions[] = {0.0f, 170.0f, 90.0f, 0.0f,
                                         180.0f, 170.0f};
     const float triangle_uv[] = {0.0f, 1.0f, 0.5f, 0.0f, 1.0f, 1.0f};
-    const sulfur_graphics_geometry_desc triangle_desc = {
+    const sulfur_graphics_geometry_description triangle_desc = {
         .positions = triangle_positions,
         .position_components = 2U,
         .vertex_count = 3U,

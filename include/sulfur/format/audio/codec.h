@@ -13,16 +13,16 @@ typedef struct sulfur_audio_encoder sulfur_audio_encoder;
 
 #define SULFUR_AUDIO_UNKNOWN_FRAME_COUNT UINT64_MAX
 
-typedef struct sulfur_audio_decoder_info {
+typedef struct sulfur_audio_decoder_information {
     const sulfur_audio_codec *codec;
     sulfur_audio_format format;
     uint64_t frame_count;
-} sulfur_audio_decoder_info;
+} sulfur_audio_decoder_information;
 
 sulfur_status sulfur_audio_decoder_open(const sulfur_audio_codec *const *codecs, size_t codec_count,
                                         const void *data, size_t size, sulfur_audio_decoder **decoder);
 void sulfur_audio_decoder_destroy(sulfur_audio_decoder *decoder);
-sulfur_status sulfur_audio_decoder_get_info(const sulfur_audio_decoder *decoder, sulfur_audio_decoder_info *info);
+sulfur_status sulfur_audio_decoder_get_information(const sulfur_audio_decoder *decoder, sulfur_audio_decoder_information *info);
 
 sulfur_status sulfur_audio_decoder_read(sulfur_audio_decoder *decoder, const sulfur_audio_buffer_view *destination,
                                         size_t *frames_read);

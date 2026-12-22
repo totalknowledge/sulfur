@@ -40,7 +40,7 @@ void geom_resolve_external_path(const char *input, char *out, size_t capacity)
 sulfur_status geom_upload_primitive_view(sulfur_graphics_context *graphics,
     const sulfur_geometry_view *geometry, sulfur_graphics_geometry **out)
 {
-    const sulfur_graphics_geometry_desc desc = {
+    const sulfur_graphics_geometry_description desc = {
         .positions = (const float *)geometry->positions,
         .position_components = 3U,
         .vertex_count = geometry->vertex_count,
@@ -103,7 +103,7 @@ static sulfur_status create_shared_shapes(sulfur_graphics_context *graphics, geo
     }
 
     if (status == SULFUR_STATUS_SUCCESS) {
-        const sulfur_primitive_box_desc box = {1.35f, 1.35f, 1.35f, 2U, 2U, 2U, SULFUR_BOX_ALL_FACES};
+        const sulfur_primitive_box_description box = {1.35f, 1.35f, 1.35f, 2U, 2U, 2U, SULFUR_BOX_ALL_FACES};
         status = sulfur_primitive_box(&box, NULL, &mesh);
         if (status == SULFUR_STATUS_SUCCESS) {
             status = geom_upload_primitive_view(graphics, &mesh->geometry, &shared->shapes[2]);
@@ -113,7 +113,7 @@ static sulfur_status create_shared_shapes(sulfur_graphics_context *graphics, geo
     }
 
     if (status == SULFUR_STATUS_SUCCESS) {
-        const sulfur_primitive_disk_desc disk_desc = {
+        const sulfur_primitive_disk_description disk_desc = {
             .outer_radius = 1.f,
             .radial_segments = 1U,
             .angular_segments = 32U,
@@ -131,7 +131,7 @@ static sulfur_status create_shared_shapes(sulfur_graphics_context *graphics, geo
         static const float normals[] = {0.f, 0.f, 1.f, 0.f, 0.f, 1.f, 0.f, 0.f, 1.f, 0.f, 0.f, 1.f};
         static const float uv[] = {0.f, 0.f, 1.f, 0.f, 1.f, 1.f, 0.f, 1.f};
         static const uint32_t indices[] = {0U, 1U, 2U, 0U, 2U, 3U};
-        const sulfur_graphics_geometry_desc recv_desc = {
+        const sulfur_graphics_geometry_description recv_desc = {
             .positions = recv_pos,
             .position_components = 2U,
             .vertex_count = 4U,
@@ -153,7 +153,7 @@ static sulfur_status create_shared_shapes(sulfur_graphics_context *graphics, geo
         };
         static const float uv[] = {0.f, 0.f, 1.f, 0.f, 1.f, 1.f, 0.f, 1.f};
         static const uint32_t indices[] = {0U, 1U, 2U, 0U, 2U, 3U};
-        const sulfur_graphics_geometry_desc plane_desc = {
+        const sulfur_graphics_geometry_description plane_desc = {
             .positions = plane_pos,
             .position_components = 3U,
             .vertex_count = 4U,
@@ -168,7 +168,7 @@ static sulfur_status create_shared_shapes(sulfur_graphics_context *graphics, geo
     if (status == SULFUR_STATUS_SUCCESS) {
         static const float quad_uv[] = {0.f, 0.f, 1.f, 0.f, 1.f, 1.f, 0.f, 1.f};
         static const uint32_t indices[] = {0U, 1U, 2U, 0U, 2U, 3U};
-        const sulfur_graphics_geometry_desc quad_desc = {
+        const sulfur_graphics_geometry_description quad_desc = {
             .positions = quad_uv,
             .position_components = 2U,
             .vertex_count = 4U,
@@ -211,7 +211,7 @@ static sulfur_status create_shared_shapes(sulfur_graphics_context *graphics, geo
                 cube_normals[vertex][2] = n.z;
             }
         }
-        const sulfur_graphics_geometry_desc cube_desc = {
+        const sulfur_graphics_geometry_description cube_desc = {
             .positions = cube[0],
             .normals = cube_normals[0],
             .position_components = 3U,

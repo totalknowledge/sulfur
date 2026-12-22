@@ -10,7 +10,7 @@ struct prepare_script_cascade {
 void x3d_internal_routes_destroy(sulfur_x3d *model)
 {
     for (uint32_t i = 0; i < model->route_count; ++i) {
-        const sulfur_x3d_route_info *info = &model->routes[i].info;
+        const sulfur_x3d_route_information *info = &model->routes[i].info;
         free((void *)info->from_node);
         free((void *)info->from_field);
         free((void *)info->to_node);
@@ -263,7 +263,7 @@ sulfur_status x3d_internal_prepare_route_field(struct conversion *conversion, co
             .generated_mesh_index = UINT32_MAX,
             .definition = binding->published.definition == UINT32_MAX ? UINT32_MAX : scope->definitions[binding->published.definition],
             .first_field = UINT32_MAX,.interpolator = UINT32_MAX,.angle_unit = conversion->angle_unit,
-            .binding = binding,.major = (unsigned)strtoul(sulfur_x3d_get_info(scope->document)->version,NULL,10),.texture = binding->uv_transform,.visible = true};
+            .binding = binding,.major = (unsigned)strtoul(sulfur_x3d_get_information(scope->document)->version,NULL,10),.texture = binding->uv_transform,.visible = true};
         record->node_type = strdup(source->type);
         if (record->node_type == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
         if (kind == ROUTE_SCRIPT && conversion->composition->config->enable_scripts) {
@@ -332,7 +332,7 @@ sulfur_status x3d_internal_prepare_route_field(struct conversion *conversion, co
             if (record->inline_source == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
             record->inline_depth = scope->depth+x3d_document_dependency_depth(scope->document,source->id);
             for (const struct inline_instance *ancestor = scope; ancestor != NULL; ancestor = ancestor->parent) {
-                const char *source = sulfur_x3d_get_info(ancestor->document)->source;
+                const char *source = sulfur_x3d_get_information(ancestor->document)->source;
                 if (source != NULL && *source != '\0') {
                     const size_t bytes = strlen(source)+1;
                     if (bytes > URL_LIST_LIMIT-record->inline_ancestor_bytes) return SULFUR_STATUS_INVALID_RANGE;
@@ -512,7 +512,7 @@ bool x3d_internal_scene_statement(const sulfur_x3d_document *document,const sulf
 uint32_t x3d_internal_find_name(const sulfur_x3d *model,uint32_t scope,uint32_t name_scope,const char *name,bool imported)
 {
     for (uint32_t i = 0; i < model->name_count; ++i) {
-        const sulfur_x3d_name_info *entry = &model->names[i].info;
+        const sulfur_x3d_name_information *entry = &model->names[i].info;
         if (entry->scope == scope && model->names[i].name_scope == name_scope &&
             (entry->inline_name != NULL) == imported && strcmp(entry->name,name) == 0) return i;
     }
@@ -592,7 +592,7 @@ static const sulfur_x3d_node *route_def(const sulfur_x3d_document *document, uin
 sulfur_status x3d_internal_prepare_routes(struct composition *composition, const struct inline_instance *scope)
 {
     sulfur_x3d *root = composition->root;
-    const sulfur_x3d_info *document = sulfur_x3d_get_info(scope->document);
+    const sulfur_x3d_information *document = sulfur_x3d_get_information(scope->document);
     struct conversion conversion = {.composition = composition,.model = root,.document = scope->document,.angle_unit = 1};
     for (size_t i = 0; i < document->metadata_count; ++i) {
         const sulfur_x3d_metadata *metadata = sulfur_x3d_get_metadata(scope->document,i);
@@ -1109,7 +1109,7 @@ uint32_t sulfur_x3d_route_count(const sulfur_x3d *model)
     return model != NULL ? model->route_count : 0;
 }
 
-const sulfur_x3d_route_info *sulfur_x3d_get_route(const sulfur_x3d *model,uint32_t index)
+const sulfur_x3d_route_information *sulfur_x3d_get_route(const sulfur_x3d *model,uint32_t index)
 {
     return index < sulfur_x3d_route_count(model) ? &model->routes[index].info : NULL;
 }
@@ -1129,7 +1129,7 @@ sulfur_status x3d_internal_route_endpoint(sulfur_x3d_runtime *runtime,uint32_t i
             return SULFUR_STATUS_INVALID_ARGUMENT;
         field->runtime = runtime;
         field->index = index;
-        status = sulfur_event_endpoint_add(runtime->events,&(const sulfur_event_endpoint_desc){
+        status = sulfur_event_endpoint_add(runtime->events,&(const sulfur_event_endpoint_description){
             &x3d_internal_route_payload_types[definition->type],output ? SULFUR_EVENT_OUTPUT : SULFUR_EVENT_INPUT,
             output ? NULL : x3d_internal_receive_route,field},endpoint);
     }
@@ -1154,7 +1154,7 @@ uint32_t x3d_internal_runtime_route_field(const sulfur_x3d_runtime *runtime,cons
     return alias;
 }
 
-const sulfur_x3d_route_info *sulfur_x3d_runtime_route(const sulfur_x3d_runtime *runtime,uint32_t index)
+const sulfur_x3d_route_information *sulfur_x3d_runtime_route(const sulfur_x3d_runtime *runtime,uint32_t index)
 {
     return runtime != NULL && index < runtime->model->route_count ? &runtime->routes[index].info : NULL;
 }

@@ -155,7 +155,7 @@ static bool valid_location(const char *location)
 }
 
 sulfur_status asset_resolve(const char *source, const char *reference, size_t limit, bool allow_empty,
-    sulfur_asset_resolve_relative_fn relative, sulfur_asset_resolve_fn legacy, void *user,
+    sulfur_asset_resolve_relative_function relative, sulfur_asset_resolve_function legacy, void *user,
     sulfur_asset_resource *resource, sulfur_asset_location *location, sulfur_asset_diagnostic *diagnostic)
 {
     *resource = (sulfur_asset_resource){0};
@@ -322,7 +322,7 @@ sulfur_status sulfur_asset_transfer_resolve(sulfur_asset_transfer_budget *budget
 
 typedef struct asset_provider {
     struct asset_provider *next;
-    sulfur_asset_resolve_relative_fn load;
+    sulfur_asset_resolve_relative_function load;
     void *user;
     size_t active;
     uint64_t generation;
@@ -443,7 +443,7 @@ static bool builtin_scheme(const char *scheme)
         strcasecmp(scheme, "http") == 0 || strcasecmp(scheme, "https") == 0;
 }
 
-sulfur_status sulfur_asset_provider_register(const char *scheme, sulfur_asset_resolve_relative_fn load, void *user)
+sulfur_status sulfur_asset_provider_register(const char *scheme, sulfur_asset_resolve_relative_function load, void *user)
 {
     const size_t length = scheme_length(scheme);
     if (length == 0 || scheme[length] != '\0' || builtin_scheme(scheme) || load == NULL) {
@@ -642,13 +642,13 @@ static bool image_case_candidate(const char *url, char *out, size_t capacity)
 }
 
 static sulfur_status read_http(const char *url, size_t limit, const asset_deadline *deadline,
-    const sulfur_http_config *requested, asset_record *record, sulfur_asset_location *failure)
+    const sulfur_http_configuration *requested, asset_record *record, sulfur_asset_location *failure)
 {
     if (limit == 0) {
         return SULFUR_STATUS_INVALID_RANGE;
     }
-    sulfur_http_config config;
-    sulfur_http_config_default(&config);
+    sulfur_http_configuration config;
+    sulfur_http_configuration_default(&config);
     if (requested != NULL) {
         config = *requested;
     }
@@ -727,7 +727,7 @@ static sulfur_status read_http(const char *url, size_t limit, const asset_deadli
 }
 
 static sulfur_status read_record(asset_record *record, const char *source, size_t limit,
-    const asset_deadline *deadline, const sulfur_http_config *http, sulfur_asset_location *failure)
+    const asset_deadline *deadline, const sulfur_http_configuration *http, sulfur_asset_location *failure)
 {
     sulfur_status status = asset_deadline_status(deadline);
     if (status != SULFUR_STATUS_SUCCESS) {
@@ -911,7 +911,7 @@ static sulfur_status derived_value_destroy(void *user, void *object)
 static sulfur_status create_shared_store(sulfur_asset_cache *cache, sulfur_cache **out,
     uint32_t *class_id, uint32_t *derived_class_id)
 {
-    const sulfur_cache_desc desc = {.budget_bytes = cache->budget};
+    const sulfur_cache_description desc = {.budget_bytes = cache->budget};
     sulfur_status status = sulfur_cache_create(&desc, out);
     if (status == SULFUR_STATUS_SUCCESS) {
         const sulfur_cache_class cls = {.name = "asset bytes", .load = shared_record_load,
@@ -974,7 +974,7 @@ bool asset_scope_allows_network(void)
     return load_scope != NULL && load_scope->network_references;
 }
 
-sulfur_status sulfur_asset_cache_run(sulfur_asset_cache *cache, sulfur_asset_cache_operation_fn operation, void *user)
+sulfur_status sulfur_asset_cache_run(sulfur_asset_cache *cache, sulfur_asset_cache_operation_function operation, void *user)
 {
     if (cache == NULL || operation == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -1056,7 +1056,7 @@ void asset_scope_end(asset_load_scope *scope, bool owner)
 }
 
 static sulfur_status read_uncached_record(const char *key, const char *source, size_t limit,
-    const asset_deadline *deadline, const sulfur_http_config *http, sulfur_asset_location *location, asset_record **result)
+    const asset_deadline *deadline, const sulfur_http_configuration *http, sulfur_asset_location *location, asset_record **result)
 {
     asset_record *record = create_record(key);
     if (record == NULL) {
@@ -1071,7 +1071,7 @@ static sulfur_status read_uncached_record(const char *key, const char *source, s
     return status;
 }
 
-static char *shared_record_key(uint64_t provider, const char *source, const char *url, const sulfur_http_config *http)
+static char *shared_record_key(uint64_t provider, const char *source, const char *url, const sulfur_http_configuration *http)
 {
     if (provider == 0) {
         if (http == NULL) {
@@ -1519,7 +1519,7 @@ done:
 }
 
 static sulfur_status acquire_shared_record(sulfur_asset_cache *cache, const char *url, const char *source,
-    size_t limit, const asset_deadline *deadline, const sulfur_http_config *http, sulfur_asset_location *location,
+    size_t limit, const asset_deadline *deadline, const sulfur_http_configuration *http, sulfur_asset_location *location,
     asset_record **result)
 {
     uint64_t provider_id;
@@ -1599,7 +1599,7 @@ static sulfur_status acquire_shared_record(sulfur_asset_cache *cache, const char
 }
 
 static sulfur_status acquire_record(const char *key, const char *source, size_t limit,
-    const asset_deadline *deadline, const sulfur_http_config *http, sulfur_asset_location *location, asset_record **result)
+    const asset_deadline *deadline, const sulfur_http_configuration *http, sulfur_asset_location *location, asset_record **result)
 {
     asset_load_scope *scope = load_scope;
     if (http != NULL && http->no_cache) {
@@ -1614,7 +1614,7 @@ static sulfur_status acquire_record(const char *key, const char *source, size_t 
     }
     if (scope->cache == NULL) {
         scope->cache_http = http;
-        const sulfur_cache_desc desc = {.budget_bytes = 64U << 20};
+        const sulfur_cache_description desc = {.budget_bytes = 64U << 20};
         const sulfur_cache_class cls = {.name = "asset bytes", .load = cache_record_load,
             .destroy = cache_record_destroy, .user = scope};
         sulfur_status status = sulfur_cache_create(&desc, &scope->cache);
@@ -1729,7 +1729,7 @@ static sulfur_status load_embedded_location(const char *reference, size_t limit,
 }
 
 static sulfur_status load_location(const char *source, const char *reference, size_t max_bytes,
-    const asset_deadline *deadline, const sulfur_http_config *http, sulfur_asset_resource *resource,
+    const asset_deadline *deadline, const sulfur_http_configuration *http, sulfur_asset_resource *resource,
     sulfur_asset_location *location)
 {
     *resource = (sulfur_asset_resource){0};

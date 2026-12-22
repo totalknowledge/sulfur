@@ -19,7 +19,7 @@ sulfur_status sulfur_vec2f_div_scalar(sulfur_vec2f v, float s, sulfur_vec2f *out
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_vec2f sulfur_vec2f_mul(sulfur_vec2f a, sulfur_vec2f b) { return (sulfur_vec2f){a.x * b.x, a.y * b.y}; }
+sulfur_vec2f sulfur_vec2f_multiply(sulfur_vec2f a, sulfur_vec2f b) { return (sulfur_vec2f){a.x * b.x, a.y * b.y}; }
 
 sulfur_status sulfur_vec2f_div(sulfur_vec2f a, sulfur_vec2f b, sulfur_vec2f *out)
 {
@@ -114,7 +114,7 @@ sulfur_status sulfur_vec2d_div_scalar(sulfur_vec2d v, double s, sulfur_vec2d *ou
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_vec2d sulfur_vec2d_mul(sulfur_vec2d a, sulfur_vec2d b) { return (sulfur_vec2d){a.x * b.x, a.y * b.y}; }
+sulfur_vec2d sulfur_vec2d_multiply(sulfur_vec2d a, sulfur_vec2d b) { return (sulfur_vec2d){a.x * b.x, a.y * b.y}; }
 
 sulfur_status sulfur_vec2d_div(sulfur_vec2d a, sulfur_vec2d b, sulfur_vec2d *out)
 {
@@ -209,7 +209,7 @@ sulfur_status sulfur_vec3f_div_scalar(sulfur_vec3f v, float s, sulfur_vec3f *out
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_vec3f sulfur_vec3f_mul(sulfur_vec3f a, sulfur_vec3f b) { return (sulfur_vec3f){a.x * b.x, a.y * b.y, a.z * b.z}; }
+sulfur_vec3f sulfur_vec3f_multiply(sulfur_vec3f a, sulfur_vec3f b) { return (sulfur_vec3f){a.x * b.x, a.y * b.y, a.z * b.z}; }
 
 sulfur_status sulfur_vec3f_div(sulfur_vec3f a, sulfur_vec3f b, sulfur_vec3f *out)
 {
@@ -319,7 +319,7 @@ sulfur_status sulfur_vec3d_div_scalar(sulfur_vec3d v, double s, sulfur_vec3d *ou
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_vec3d sulfur_vec3d_mul(sulfur_vec3d a, sulfur_vec3d b) { return (sulfur_vec3d){a.x * b.x, a.y * b.y, a.z * b.z}; }
+sulfur_vec3d sulfur_vec3d_multiply(sulfur_vec3d a, sulfur_vec3d b) { return (sulfur_vec3d){a.x * b.x, a.y * b.y, a.z * b.z}; }
 
 sulfur_status sulfur_vec3d_div(sulfur_vec3d a, sulfur_vec3d b, sulfur_vec3d *out)
 {
@@ -429,7 +429,7 @@ sulfur_status sulfur_vec4f_div_scalar(sulfur_vec4f v, float s, sulfur_vec4f *out
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_vec4f sulfur_vec4f_mul(sulfur_vec4f a, sulfur_vec4f b) { return (sulfur_vec4f){a.x * b.x, a.y * b.y, a.z * b.z, a.w * b.w}; }
+sulfur_vec4f sulfur_vec4f_multiply(sulfur_vec4f a, sulfur_vec4f b) { return (sulfur_vec4f){a.x * b.x, a.y * b.y, a.z * b.z, a.w * b.w}; }
 
 sulfur_status sulfur_vec4f_div(sulfur_vec4f a, sulfur_vec4f b, sulfur_vec4f *out)
 {
@@ -531,7 +531,7 @@ sulfur_status sulfur_vec4d_div_scalar(sulfur_vec4d v, double s, sulfur_vec4d *ou
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_vec4d sulfur_vec4d_mul(sulfur_vec4d a, sulfur_vec4d b) { return (sulfur_vec4d){a.x * b.x, a.y * b.y, a.z * b.z, a.w * b.w}; }
+sulfur_vec4d sulfur_vec4d_multiply(sulfur_vec4d a, sulfur_vec4d b) { return (sulfur_vec4d){a.x * b.x, a.y * b.y, a.z * b.z, a.w * b.w}; }
 
 sulfur_status sulfur_vec4d_div(sulfur_vec4d a, sulfur_vec4d b, sulfur_vec4d *out)
 {

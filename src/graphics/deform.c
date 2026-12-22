@@ -36,7 +36,7 @@ struct sulfur_graphics_mesh_deformer {
 
 static sulfur_status make_buffer(sulfur_device *device, uint64_t bytes, uint32_t usage, sulfur_buffer **buffer)
 {
-    const sulfur_buffer_desc desc = {.size = bytes != 0U ? bytes : sizeof(float), .usage = usage,
+    const sulfur_buffer_description desc = {.size = bytes != 0U ? bytes : sizeof(float), .usage = usage,
         .preference = SULFUR_MEMORY_HOST, .required = {.host_visible = true}, .preferred = {.host_coherent = true}};
     return sulfur_buffer_create_on_device(device, &desc, buffer);
 }
@@ -115,7 +115,7 @@ sulfur_status sulfur_graphics_mesh_deformer_create(sulfur_graphics_mesh *mesh,
     deformer->gpu_threshold = threshold;
     deformer->shape_count = shapes;
     deformer->joint_count = source->skin != NULL ? source->skin->joint_count : 0U;
-    status = sulfur_graphics_buffer_create(mesh->context, &(sulfur_buffer_desc){
+    status = sulfur_graphics_buffer_create(mesh->context, &(sulfur_buffer_description){
         .size = (uint64_t)count * deformer->stride, .usage = SULFUR_BUFFER_VERTEX | SULFUR_BUFFER_STORAGE,
         .preference = SULFUR_MEMORY_HOST, .required = {.host_visible = true}, .preferred = {.host_coherent = true},
     }, &deformer->geometry.vertices);
@@ -257,14 +257,14 @@ static sulfur_status prepare_gpu(sulfur_graphics_mesh_deformer *deformer)
         if (deformer->palette == NULL || deformer->normal_palette == NULL) status = SULFUR_STATUS_ALLOCATION_FAILED;
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        const sulfur_compute_binding_desc bindings[] = {
+        const sulfur_compute_binding_description bindings[] = {
             {0,SULFUR_COMPUTE_STORAGE_BUFFER,SULFUR_COMPUTE_READ}, {1,SULFUR_COMPUTE_STORAGE_BUFFER,SULFUR_COMPUTE_READ},
             {2,SULFUR_COMPUTE_STORAGE_BUFFER,SULFUR_COMPUTE_READ}, {3,SULFUR_COMPUTE_STORAGE_BUFFER,SULFUR_COMPUTE_WRITE},
             {4,SULFUR_COMPUTE_STORAGE_BUFFER,SULFUR_COMPUTE_READ}, {5,SULFUR_COMPUTE_STORAGE_BUFFER,SULFUR_COMPUTE_READ},
             {6,SULFUR_COMPUTE_STORAGE_BUFFER,SULFUR_COMPUTE_WRITE},
             {7,SULFUR_COMPUTE_STORAGE_BUFFER,SULFUR_COMPUTE_WRITE},
         };
-        const sulfur_compute_program_desc desc = {.spirv = sulfur_graphics_deform_spirv,
+        const sulfur_compute_program_description desc = {.spirv = sulfur_graphics_deform_spirv,
             .spirv_size = sizeof(sulfur_graphics_deform_spirv), .entry_point = "main", .bindings = bindings,
             .binding_count = 8U, .push_constant_size = 7U * sizeof(uint32_t), .local_size = {64U,1U,1U}};
         status = sulfur_compute_program_create(&desc, &deformer->program);

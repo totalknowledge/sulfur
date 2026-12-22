@@ -12,7 +12,7 @@ static bool unavailable(sulfur_status status)
 static sulfur_status draw_frame(sulfur_ui_context *ui,
     sulfur_graphics_target *target, uint32_t scale)
 {
-    sulfur_status status = sulfur_graphics_begin(target, 200U, 200U, scale);
+    sulfur_status status = sulfur_graphics_begin(target, 200U, 200U, (float)scale);
     bool active = status == SULFUR_STATUS_SUCCESS;
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_graphics_set_orthographic(target,
@@ -23,7 +23,7 @@ static sulfur_status draw_frame(sulfur_ui_context *ui,
             (sulfur_graphics_color){1.0f, 1.0f, 1.0f, 1.0f});
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_ui_render(ui, target, (double)scale);
+        status = sulfur_ui_render(ui, target, (float)scale);
     }
     if (active) {
         sulfur_status end = sulfur_graphics_end(target);
@@ -129,7 +129,7 @@ int main(void)
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_event_context_create(NULL, &events);
     }
-    sulfur_ui_config config = {
+    sulfur_ui_configuration config = {
         .events = events, .graphics = graphics,
         .context_id = 81U, .width = 200.0, .height = 200.0,
     };

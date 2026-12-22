@@ -51,7 +51,7 @@ static void expect(sulfur_embed_context *context, sulfur_status status)
     assert_int_equal(status, SULFUR_STATUS_SUCCESS);
 }
 
-static sulfur_embed_context *open_context(const sulfur_embed_adapter *adapter, const sulfur_embed_config *config)
+static sulfur_embed_context *open_context(const sulfur_embed_adapter *adapter, const sulfur_embed_configuration *config)
 {
     sulfur_embed_context *context = NULL;
     sulfur_embed_diagnostic diagnostic = {0};
@@ -190,7 +190,7 @@ static void release_buffer(void *user)
 
 static void test_language(const sulfur_embed_adapter *adapter, bool python)
 {
-    const sulfur_embed_config config = {
+    const sulfur_embed_configuration config = {
         .time_limit_ns = UINT64_C(2000000000), .require_isolated_context = true,
         .require_concurrent_contexts = true,
     };
@@ -388,7 +388,7 @@ static void test_value_budgets(void **unused)
     for (size_t i = 0; i < sizeof(adapters) / sizeof(adapters[0]); ++i) {
         sulfur_embed_value_limits limits;
         assert_int_equal(sulfur_embed_value_limits_default(&limits), SULFUR_STATUS_SUCCESS);
-        const sulfur_embed_config config = {.value_limits = &limits};
+        const sulfur_embed_configuration config = {.value_limits = &limits};
         sulfur_embed_context *context = open_context(adapters[i], &config);
         sulfur_embed_value value = {0};
         expect(context, evaluate(context, large[i], true, &value));
@@ -511,14 +511,14 @@ static void test_execution_controls(void **unused)
     (void)unused;
     const sulfur_embed_adapter *adapters[] = {sulfur_embed_python_adapter(), sulfur_embed_javascript_adapter()};
     for (size_t i = 0U; i < 2U; ++i) {
-        sulfur_embed_config config = {.time_limit_ns = UINT64_C(10000000)};
+        sulfur_embed_configuration config = {.time_limit_ns = UINT64_C(10000000)};
         sulfur_embed_context *context = open_context(adapters[i], &config);
         assert_int_equal(evaluate(context, i == 0U ? "while True:\n    pass\n" : "while (true) {}", false, NULL),
             SULFUR_STATUS_INVALID_PROGRAM);
         assert_int_equal(sulfur_embed_last_diagnostic(context)->kind, SULFUR_EMBED_ERROR_TIME_LIMIT);
         assert_int_equal(sulfur_embed_context_destroy(context), SULFUR_STATUS_SUCCESS);
     }
-    sulfur_embed_config config = {.allow_module = allow_module};
+    sulfur_embed_configuration config = {.allow_module = allow_module};
     sulfur_embed_context *context = open_context(adapters[1], &config);
     const char *source = "import 'denied';";
     const sulfur_embed_request module = {
@@ -568,7 +568,7 @@ static void test_generic_load(void **unused)
     assert_int_equal(sulfur_asset_provider_register("embed-test", resolve_module, &resolved), SULFUR_STATUS_SUCCESS);
     const char *location = "embed-test://scripts/main.mjs?version=1";
     const sulfur_execution_policy restricted = {.mode = SULFUR_EXECUTION_RESTRICTED};
-    const sulfur_embed_config config = {.execution_policy = &restricted};
+    const sulfur_embed_configuration config = {.execution_policy = &restricted};
     assert_int_equal(sulfur_embed_load(location, &config, &context, &diagnostic), SULFUR_STATUS_UNSUPPORTED);
     assert_int_equal(diagnostic.kind, SULFUR_EMBED_ERROR_POLICY);
     assert_int_equal(resolved, 0);

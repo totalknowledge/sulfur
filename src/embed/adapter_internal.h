@@ -11,10 +11,10 @@ sulfur_status sulfur_embed_read_source(const char *path, char **source, size_t *
                                         sulfur_embed_diagnostic *diagnostic);
 char *sulfur_embed_copy_source(const char *source, size_t size);
 uint64_t sulfur_embed_monotonic_ns(void);
-bool sulfur_embed_module_policy_active(const sulfur_embed_config *config);
-bool sulfur_embed_module_allowed(const sulfur_embed_config *config, const char *name);
+bool sulfur_embed_module_policy_active(const sulfur_embed_configuration *config);
+bool sulfur_embed_module_allowed(const sulfur_embed_configuration *config, const char *name);
 sulfur_status sulfur_embed_value_own_context(sulfur_embed_context *context,
-    sulfur_embed_value *value, sulfur_embed_release_fn release, void *user);
+    sulfur_embed_value *value, sulfur_embed_release_function release, void *user);
 /* A running budget for one structured value operation, such as a language adapter converting a
  * value tree. Charge each node before allocating for it: depth is the node's nesting level,
  * items the child slots it allocates and bytes the storage it holds. INVALID_RANGE on excess. */
@@ -31,6 +31,6 @@ sulfur_status sulfur_embed_value_budget_items(sulfur_embed_value_budget *budget,
  * free *frames afterwards when it no longer equals inline_frames. */
 bool sulfur_embed_value_frames_grow(void **frames, size_t *capacity, size_t frame_size, void *inline_frames);
 void *sulfur_embed_value_owner_data(const sulfur_embed_value *value, sulfur_embed_context *context,
-                                     sulfur_embed_release_fn release);
+                                     sulfur_embed_release_function release);
 
 #endif

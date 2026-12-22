@@ -300,17 +300,17 @@ sulfur_status images_external_load(const char *path, images_external_asset *asse
             snprintf(asset->format_name, sizeof(asset->format_name), "SVG");
             asset->preferred_demo = IMAGES_DEMO_SVG;
         } else {
-            sulfur_image_info info;
-            status = sulfur_image_get_info(asset->image, &info);
+            sulfur_image_information info;
+            status = sulfur_image_get_information(asset->image, &info);
             if (status == SULFUR_STATUS_SUCCESS && info.pixel_format != SULFUR_IMAGE_RGBA8)
                 status = SULFUR_STATUS_UNSUPPORTED;
             if (status == SULFUR_STATUS_SUCCESS) {
-                sulfur_image_jpeg_info jpeg;
-                sulfur_image_png_info png;
-                if (sulfur_image_get_jpeg_info(asset->image, &jpeg) == SULFUR_STATUS_SUCCESS) {
+                sulfur_image_jpeg_information jpeg;
+                sulfur_image_png_information png;
+                if (sulfur_image_get_jpeg_information(asset->image, &jpeg) == SULFUR_STATUS_SUCCESS) {
                     snprintf(asset->format_name, sizeof(asset->format_name), "JPEG");
                     asset->preferred_demo = IMAGES_DEMO_JPEG;
-                } else if (sulfur_image_get_png_info(asset->image, &png) == SULFUR_STATUS_SUCCESS) {
+                } else if (sulfur_image_get_png_information(asset->image, &png) == SULFUR_STATUS_SUCCESS) {
                     snprintf(asset->format_name, sizeof(asset->format_name), "PNG");
                     asset->preferred_demo = IMAGES_DEMO_PNG;
                 } else {
@@ -348,7 +348,7 @@ sulfur_status images_create_unit_quad(sulfur_graphics_context *graphics,
 {
     static const float positions[8] = {0.f, 0.f, 1.f, 0.f, 1.f, 1.f, 0.f, 1.f};
     static const uint32_t indices[6] = {0U, 1U, 2U, 0U, 2U, 3U};
-    const sulfur_graphics_geometry_desc desc = {
+    const sulfur_graphics_geometry_description desc = {
         .positions = positions,
         .position_components = 2U,
         .vertex_count = 4U,
@@ -775,7 +775,7 @@ static sulfur_status draw_gallery(images_gallery *gallery, sulfur_graphics_targe
         status = sulfur_graphics_set_orthographic(target, 0.f, w, 0.f, h);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_ui_render(gallery->ui, target, (double)gallery->view.display_scale);
+        status = sulfur_ui_render(gallery->ui, target, (float)gallery->view.display_scale);
     }
     return status;
 }
@@ -829,8 +829,8 @@ sulfur_status images_gallery_init(images_gallery *gallery, const images_options 
                     IMAGES_DEFAULT_WIDTH, IMAGES_DEFAULT_HEIGHT, &gallery->offscreen);
             }
         } else {
-            sulfur_window_config window_cfg;
-            sulfur_window_config_default(&window_cfg);
+            sulfur_window_configuration window_cfg;
+            sulfur_window_configuration_default(&window_cfg);
             window_cfg.title = "Sulfur Image Gallery";
             window_cfg.width = IMAGES_DEFAULT_WIDTH;
             window_cfg.height = IMAGES_DEFAULT_HEIGHT;
@@ -850,8 +850,8 @@ sulfur_status images_gallery_init(images_gallery *gallery, const images_options 
                 status = sulfur_window_context_get_graphics(gallery->windows, &gallery->graphics);
             }
             if (status == SULFUR_STATUS_SUCCESS) {
-                sulfur_window_info info;
-                status = sulfur_window_get_info(gallery->window, &info);
+                sulfur_window_information info;
+                status = sulfur_window_get_information(gallery->window, &info);
                 if (status == SULFUR_STATUS_SUCCESS) {
                     gallery->window_id = info.id;
                     gallery->view.width = (float)info.logical_width;
@@ -864,7 +864,7 @@ sulfur_status images_gallery_init(images_gallery *gallery, const images_options 
     }
 
     if (status == SULFUR_STATUS_SUCCESS) {
-        const sulfur_ui_config ui_cfg = {
+        const sulfur_ui_configuration ui_cfg = {
             .events = gallery->events,
             .input = gallery->input,
             .loop = gallery->loop,
@@ -1002,7 +1002,7 @@ sulfur_status images_gallery_render_frame(images_gallery *gallery)
     } else if (gallery->selected == IMAGES_DEMO_WEBP && gallery->png.animation != NULL) {
         const uint64_t now = gallery->headless ?
             (gallery->png.animation_started ? gallery->png.last_tick_ns + 16666667U : 0U) :
-            sulfur_event_loop_now_ns(gallery->loop);
+            sulfur_event_loop_now_nanoseconds(gallery->loop);
         status = images_png_sync(&gallery->png, now);
     }
     if (status != SULFUR_STATUS_SUCCESS) {
@@ -1156,11 +1156,11 @@ int images_run(int argc, char **argv)
             status = verify_headless_readback(gallery.offscreen);
         }
     } else {
-        sulfur_window_info info = {0};
-        status = sulfur_window_get_info(gallery.window, &info);
+        sulfur_window_information info = {0};
+        status = sulfur_window_get_information(gallery.window, &info);
         while (status == SULFUR_STATUS_SUCCESS && !sulfur_window_should_close(gallery.window)) {
-            const sulfur_window_info previous = info;
-            status = sulfur_window_get_info(gallery.window, &info);
+            const sulfur_window_information previous = info;
+            status = sulfur_window_get_information(gallery.window, &info);
             if (status != SULFUR_STATUS_SUCCESS) {
                 break;
             }

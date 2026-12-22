@@ -8,7 +8,7 @@ sulfur_quatf sulfur_quatf_add(sulfur_quatf a, sulfur_quatf b) { return (sulfur_q
 sulfur_quatf sulfur_quatf_sub(sulfur_quatf a, sulfur_quatf b) { return (sulfur_quatf){a.x - b.x, a.y - b.y, a.z - b.z, a.w - b.w}; }
 sulfur_quatf sulfur_quatf_scale(sulfur_quatf q, float s) { return (sulfur_quatf){q.x * s, q.y * s, q.z * s, q.w * s}; }
 
-sulfur_quatf sulfur_quatf_mul(sulfur_quatf a, sulfur_quatf b)
+sulfur_quatf sulfur_quatf_multiply(sulfur_quatf a, sulfur_quatf b)
 {
     return (sulfur_quatf){
         a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
@@ -262,7 +262,7 @@ sulfur_quatd sulfur_quatd_add(sulfur_quatd a, sulfur_quatd b) { return (sulfur_q
 sulfur_quatd sulfur_quatd_sub(sulfur_quatd a, sulfur_quatd b) { return (sulfur_quatd){a.x - b.x, a.y - b.y, a.z - b.z, a.w - b.w}; }
 sulfur_quatd sulfur_quatd_scale(sulfur_quatd q, double s) { return (sulfur_quatd){q.x * s, q.y * s, q.z * s, q.w * s}; }
 
-sulfur_quatd sulfur_quatd_mul(sulfur_quatd a, sulfur_quatd b)
+sulfur_quatd sulfur_quatd_multiply(sulfur_quatd a, sulfur_quatd b)
 {
     return (sulfur_quatd){
         a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,

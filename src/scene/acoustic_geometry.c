@@ -269,9 +269,9 @@ sulfur_status sulfur_scene_acoustic_geometry_transmission(const sulfur_scene_aco
     return status;
 }
 
-sulfur_scene_acoustic_occlusion_desc sulfur_scene_acoustic_occlusion_desc_default(void)
+sulfur_scene_acoustic_occlusion_description sulfur_scene_acoustic_occlusion_description_default(void)
 {
-    return (sulfur_scene_acoustic_occlusion_desc){
+    return (sulfur_scene_acoustic_occlusion_description){
         .probe_count = 8U,
         .probe_radius = 1.0,
         .detour_gain = {1.0f, 0.8f, 0.6f, 0.45f, 0.3f, 0.2f},
@@ -285,7 +285,7 @@ static void perpendicular_basis(sulfur_vec3d axis, sulfur_vec3d *first, sulfur_v
     *second = sulfur_vec3d_cross(axis, *first);
 }
 
-static bool valid_occlusion_desc(const sulfur_scene_acoustic_occlusion_desc *desc)
+static bool valid_occlusion_desc(const sulfur_scene_acoustic_occlusion_description *desc)
 {
     if (desc->probe_count == 0U || desc->probe_count > SULFUR_SCENE_ACOUSTIC_MAX_PROBES ||
         !isfinite(desc->probe_radius) || desc->probe_radius <= 0.0) {
@@ -301,7 +301,7 @@ static bool valid_occlusion_desc(const sulfur_scene_acoustic_occlusion_desc *des
 
 sulfur_status sulfur_scene_acoustic_geometry_occlusion(const sulfur_scene_acoustic_geometry *geometry,
                                                        sulfur_vec3d source, sulfur_vec3d listener,
-                                                       const sulfur_scene_acoustic_occlusion_desc *desc,
+                                                       const sulfur_scene_acoustic_occlusion_description *desc,
                                                        sulfur_scene_acoustic_occlusion *occlusion)
 {
     if (geometry == NULL || desc == NULL || occlusion == NULL || !valid_occlusion_desc(desc)) {
@@ -347,9 +347,9 @@ sulfur_status sulfur_scene_acoustic_geometry_occlusion(const sulfur_scene_acoust
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_scene_acoustic_ray_desc sulfur_scene_acoustic_ray_desc_default(void)
+sulfur_scene_acoustic_ray_description sulfur_scene_acoustic_ray_description_default(void)
 {
-    return (sulfur_scene_acoustic_ray_desc){.ray_count = 4096U,
+    return (sulfur_scene_acoustic_ray_description){.ray_count = 4096U,
                                             .max_order = 32U,
                                             .listener_radius = 0.5,
                                             .speed_of_sound = 343.0,
@@ -357,7 +357,7 @@ sulfur_scene_acoustic_ray_desc sulfur_scene_acoustic_ray_desc_default(void)
                                             .bin_count = 200U};
 }
 
-static bool valid_ray_desc(const sulfur_scene_acoustic_ray_desc *desc)
+static bool valid_ray_desc(const sulfur_scene_acoustic_ray_description *desc)
 {
     return desc->ray_count > 0U && isfinite(desc->listener_radius) && desc->listener_radius > 0.0 &&
            isfinite(desc->speed_of_sound) && desc->speed_of_sound > 0.0 && isfinite(desc->bin_seconds) &&
@@ -367,7 +367,7 @@ static bool valid_ray_desc(const sulfur_scene_acoustic_ray_desc *desc)
 
 typedef struct energy_trace {
     const sulfur_scene_acoustic_geometry *geometry;
-    const sulfur_scene_acoustic_ray_desc *desc;
+    const sulfur_scene_acoustic_ray_description *desc;
     sulfur_vec3d source;
     sulfur_vec3d listener;
     double radius;
@@ -397,7 +397,7 @@ typedef struct acoustic_ray_state {
 
 static acoustic_ray_state start_ray(const energy_trace *trace, uint32_t ray)
 {
-    const sulfur_scene_acoustic_ray_desc *desc = trace->desc;
+    const sulfur_scene_acoustic_ray_description *desc = trace->desc;
     double golden_angle = SULFUR_MATH_PI_F64 * (3.0 - sqrt(5.0));
     double height = 1.0 - 2.0 * ((double)ray + 0.5) / (double)desc->ray_count;
     double ring = sqrt(fmax(0.0, 1.0 - height * height));
@@ -646,7 +646,7 @@ cleanup:
 
 static sulfur_status trace_energy(const sulfur_scene_acoustic_geometry *geometry,
     const sulfur_math_executor *executor, sulfur_vec3d source, sulfur_vec3d listener,
-    const sulfur_scene_acoustic_ray_desc *desc, float *energies, bool reflections_only)
+    const sulfur_scene_acoustic_ray_description *desc, float *energies, bool reflections_only)
 {
     if (geometry == NULL || desc == NULL || energies == NULL || !valid_ray_desc(desc) || !finite_point(source) ||
         !finite_point(listener) || !sulfur_scene_instance_is_evaluated(geometry->instance)) {
@@ -689,21 +689,21 @@ static sulfur_status trace_energy(const sulfur_scene_acoustic_geometry *geometry
 sulfur_status sulfur_scene_acoustic_geometry_trace_energy_accelerated(const sulfur_scene_acoustic_geometry *geometry,
                                                                      const sulfur_math_executor *executor,
                                                                      sulfur_vec3d source, sulfur_vec3d listener,
-                                                                     const sulfur_scene_acoustic_ray_desc *desc,
+                                                                     const sulfur_scene_acoustic_ray_description *desc,
                                                                      float *energies)
 {
     return trace_energy(geometry,executor,source,listener,desc,energies,false);
 }
 
 sulfur_status sulfur_scene_acoustic_geometry_trace_reflections(const sulfur_scene_acoustic_geometry *geometry,
-    sulfur_vec3d source, sulfur_vec3d listener, const sulfur_scene_acoustic_ray_desc *desc, float *energies)
+    sulfur_vec3d source, sulfur_vec3d listener, const sulfur_scene_acoustic_ray_description *desc, float *energies)
 {
     return trace_energy(geometry,NULL,source,listener,desc,energies,true);
 }
 
 sulfur_status sulfur_scene_acoustic_geometry_trace_energy(const sulfur_scene_acoustic_geometry *geometry,
                                                           sulfur_vec3d source, sulfur_vec3d listener,
-                                                          const sulfur_scene_acoustic_ray_desc *desc,
+                                                          const sulfur_scene_acoustic_ray_description *desc,
                                                           float *energies)
 {
     return sulfur_scene_acoustic_geometry_trace_energy_accelerated(geometry, NULL, source, listener, desc, energies);

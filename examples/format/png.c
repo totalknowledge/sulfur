@@ -30,13 +30,13 @@ int main(int argc, char **argv)
         sulfur_image_destroy(image);
         return 1;
     }
-    sulfur_image_info decoded;
-    sulfur_image_png_info png;
+    sulfur_image_information decoded;
+    sulfur_image_png_information png;
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_image_get_png_info(image, &png);
+        status = sulfur_image_get_png_information(image, &png);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_image_get_info(image, &decoded);
+        status = sulfur_image_get_information(image, &decoded);
     }
     sulfur_image_destroy(image);
     if (status != SULFUR_STATUS_SUCCESS) {

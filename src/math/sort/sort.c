@@ -184,7 +184,7 @@ static sulfur_status radix_sort_device_impl(sulfur_math_context *context, void *
                                         scan0_bytes * 2U + scan1_bytes * 2U;
     const uint64_t largest_buffer = data_bytes > hist_bytes ? data_bytes : hist_bytes;
 
-    const sulfur_compute_binding_desc bindings[5] = {
+    const sulfur_compute_binding_description bindings[5] = {
         {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
         {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_WRITE},
         {.binding = 2U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER,
@@ -253,7 +253,7 @@ static sulfur_status radix_sort_device_impl(sulfur_math_context *context, void *
                 : (wide ? SULFUR_MATH_PROG_RADIX4_U64 : SULFUR_MATH_PROG_RADIX4_U32);
             pipe_idx = (try_sg ? 4U : 0U) + (wide ? 3U : 2U);
         }
-        const sulfur_compute_program_desc description = {
+        const sulfur_compute_program_description description = {
             .spirv = spirv,
             .spirv_size = spirv_size,
             .entry_point = "main",
@@ -286,7 +286,7 @@ static sulfur_status radix_sort_device_impl(sulfur_math_context *context, void *
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
-    const sulfur_device_info *dinfo = &context->scheduler->devices[device_index].info;
+    const sulfur_device_information *dinfo = &context->scheduler->devices[device_index].info;
     if (blocks > dinfo->limits.max_workgroup_count[0] ||
         g0 > dinfo->limits.max_workgroup_count[0]) {
         return SULFUR_STATUS_UNSUPPORTED;
@@ -319,7 +319,7 @@ static sulfur_status radix_sort_device_impl(sulfur_math_context *context, void *
         destroy_sort_buffers(context);
         const uint64_t main_sizes[4] = {data_bytes, data_bytes, hist_bytes, hist_bytes};
         for (size_t i = 0U; i < 4U; ++i) {
-            const sulfur_buffer_desc desc = {
+            const sulfur_buffer_description desc = {
                 .size = main_sizes[i],
                 .usage = SULFUR_BUFFER_STORAGE | SULFUR_BUFFER_TRANSFER_SOURCE |
                          SULFUR_BUFFER_TRANSFER_DESTINATION,
@@ -339,7 +339,7 @@ static sulfur_status radix_sort_device_impl(sulfur_math_context *context, void *
         }
         const uint64_t scan_sizes[4] = {scan0_bytes, scan0_bytes, scan1_bytes, scan1_bytes};
         for (size_t i = 0U; i < 4U; ++i) {
-            const sulfur_buffer_desc desc = {
+            const sulfur_buffer_description desc = {
                 .size = scan_sizes[i],
                 .usage = SULFUR_BUFFER_STORAGE | SULFUR_BUFFER_TRANSFER_SOURCE |
                          SULFUR_BUFFER_TRANSFER_DESTINATION,
@@ -353,17 +353,17 @@ static sulfur_status radix_sort_device_impl(sulfur_math_context *context, void *
             }
             ++buffer_allocations;
         }
-        sulfur_buffer_info binfo = {0};
-        if (sulfur_buffer_get_info(context->sort_buffers[0], &binfo) == SULFUR_STATUS_SUCCESS &&
+        sulfur_buffer_information binfo = {0};
+        if (sulfur_buffer_get_information(context->sort_buffers[0], &binfo) == SULFUR_STATUS_SUCCESS &&
             !binfo.memory.host_visible) {
             const uint64_t stg_bytes = data_bytes < (64ULL * 1024ULL * 1024ULL)
                 ? data_bytes : (64ULL * 1024ULL * 1024ULL);
-            const sulfur_buffer_desc up_desc = {
+            const sulfur_buffer_description up_desc = {
                 .size = stg_bytes,
                 .usage = SULFUR_BUFFER_TRANSFER_SOURCE,
                 .preference = SULFUR_MEMORY_UPLOAD,
             };
-            const sulfur_buffer_desc dn_desc = {
+            const sulfur_buffer_description dn_desc = {
                 .size = stg_bytes,
                 .usage = SULFUR_BUFFER_TRANSFER_DESTINATION,
                 .preference = SULFUR_MEMORY_READBACK,
@@ -381,7 +381,7 @@ static sulfur_status radix_sort_device_impl(sulfur_math_context *context, void *
                 context->sort_readback_staging = NULL;
             }
         }
-        const sulfur_buffer_desc flag_desc = {
+        const sulfur_buffer_description flag_desc = {
             .size = sizeof(uint32_t),
             .usage = SULFUR_BUFFER_STORAGE | SULFUR_BUFFER_TRANSFER_SOURCE |
                      SULFUR_BUFFER_TRANSFER_DESTINATION,
@@ -995,11 +995,11 @@ static sulfur_status sort_u32_core(sulfur_math_context *context, void *values,
 
     if (!is_float && count <= UINT32_MAX && context != NULL &&
         sulfur_math_should_schedule(context, SULFUR_MATH_CLASS_SORT, false, work_ops, xfer)) {
-        const sulfur_compute_binding_desc descs[1] = {
+        const sulfur_compute_binding_description descs[1] = {
             {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER,
              .access = SULFUR_COMPUTE_READ | SULFUR_COMPUTE_WRITE},
         };
-        const sulfur_compute_program_desc prog_desc = {
+        const sulfur_compute_program_description prog_desc = {
             .spirv = (const void *)sulfur_math_bitonic_block_u32_spirv,
             .spirv_size = sizeof(sulfur_math_bitonic_block_u32_spirv),
             .entry_point = "main",

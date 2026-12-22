@@ -336,7 +336,7 @@ uint32_t polygon_ear_clip(const double *positions, uint32_t *ring, uint32_t ring
     return written;
 }
 
-sulfur_status sulfur_polygon_triangulate_f32(const sulfur_polygon_desc *desc,
+sulfur_status sulfur_polygon_triangulate_f32(const sulfur_polygon_description *desc,
     uint32_t **indices, uint32_t *index_count)
 {
     if (indices == NULL || index_count == NULL) {

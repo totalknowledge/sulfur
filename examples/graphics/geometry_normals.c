@@ -122,7 +122,7 @@ static sulfur_status upload_normal_surface(sulfur_graphics_context *graphics,
     sulfur_surface_normals generated = {0};
     sulfur_status status = SULFUR_STATUS_SUCCESS;
     if (!analytic) {
-        const sulfur_surface_normal_desc desc = {
+        const sulfur_surface_normal_description desc = {
             .positions = mesh->positions,
             .vertex_count = mesh->vertex_count,
             .indices = mesh->indices,
@@ -150,7 +150,7 @@ static sulfur_status upload_normal_surface(sulfur_graphics_context *graphics,
             pack_vec3(normals + i * 3U, generated.normals[i]);
         }
     }
-    const sulfur_graphics_geometry_desc desc = {
+    const sulfur_graphics_geometry_description desc = {
         .positions = positions,
         .position_components = 3U,
         .vertex_count = count,
@@ -188,7 +188,7 @@ static sulfur_status upload_face_vectors(sulfur_graphics_context *graphics,
         pack_vec3(positions + start, sulfur_vec3f_add(center, sulfur_vec3f_scale(normal, .015f)));
         pack_vec3(positions + start + 3U, sulfur_vec3f_add(center, sulfur_vec3f_scale(normal, .39f)));
     }
-    const sulfur_graphics_geometry_desc desc = {
+    const sulfur_graphics_geometry_description desc = {
         .positions = positions,
         .position_components = 3U,
         .vertex_count = 12U,
@@ -230,7 +230,7 @@ sulfur_status geom_normals_resize(sulfur_window *window, uint32_t width, uint32_
         if (window != NULL) {
             sulfur_status status;
             if (demo->panels[i].pane == NULL) {
-                const sulfur_pane_config cfg = {
+                const sulfur_pane_configuration cfg = {
                     .bounds = rects[i],
                     .stacking_order = (int32_t)i + 1,
                     .visible = true,

@@ -275,11 +275,11 @@ static bool integer_init(void *raw, bench_backend_id kind, void **pointer,
                 goto fail;
             }
         } else {
-            sulfur_device_info device;
+            sulfur_device_information device;
             if (!sulfur_bench_compute_create_features(bench->cfg.gpu_index, false, wide,
                                                       &be->compute, &device,
                                                       reason, reason_size)) goto fail;
-            const sulfur_compute_binding_desc bindings[2] = {
+            const sulfur_compute_binding_description bindings[2] = {
                 {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER,
                  .access = SULFUR_COMPUTE_READ},
                 {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER,

@@ -134,7 +134,7 @@ void graph_mix_to_mono(const sulfur_audio_graph *graph, const graph_port *source
 void graph_gather_input(sulfur_audio_node *node, graph_port *port)
 {
     sulfur_audio_graph *graph = node->graph;
-    const sulfur_audio_channel_config *config = &node->channels;
+    const sulfur_audio_channel_configuration *config = &node->channels;
     uint32_t channel_count = 1U;
     if (config->mode == SULFUR_AUDIO_CHANNELS_EXPLICIT) {
         channel_count = config->channel_count;
@@ -167,7 +167,7 @@ void graph_node_lock_channels(sulfur_audio_node *node, uint32_t channel_count, s
     node->channel_locks = locks;
 }
 
-sulfur_status sulfur_audio_node_set_channel_config(sulfur_audio_node *node, const sulfur_audio_channel_config *config)
+sulfur_status sulfur_audio_node_set_channel_configuration(sulfur_audio_node *node, const sulfur_audio_channel_configuration *config)
 {
     if (node == NULL || config == NULL || node->destroyed || config->channel_count == 0U ||
         config->channel_count > node->graph->channel_capacity ||
@@ -177,7 +177,7 @@ sulfur_status sulfur_audio_node_set_channel_config(sulfur_audio_node *node, cons
          config->interpretation != SULFUR_AUDIO_INTERPRETATION_DISCRETE)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    const sulfur_audio_channel_config *current = &node->control_channels;
+    const sulfur_audio_channel_configuration *current = &node->control_channels;
     if (((node->channel_locks & GRAPH_LOCK_COUNT) != 0U && config->channel_count != current->channel_count) ||
         ((node->channel_locks & GRAPH_LOCK_MODE) != 0U && config->mode != current->mode) ||
         ((node->channel_locks & GRAPH_LOCK_INTERPRETATION) != 0U &&
@@ -195,7 +195,7 @@ sulfur_status sulfur_audio_node_set_channel_config(sulfur_audio_node *node, cons
     return status;
 }
 
-sulfur_status sulfur_audio_node_get_channel_config(const sulfur_audio_node *node, sulfur_audio_channel_config *config)
+sulfur_status sulfur_audio_node_get_channel_configuration(const sulfur_audio_node *node, sulfur_audio_channel_configuration *config)
 {
     if (node == NULL || config == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;

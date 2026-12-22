@@ -7,7 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-sulfur_status extrusion_frames(const sulfur_primitive_extrusion_desc *desc, struct extrusion_frame *frames,
+sulfur_status extrusion_frames(const sulfur_primitive_extrusion_description *desc, struct extrusion_frame *frames,
     uint32_t *ring_frame, uint32_t *frame_count)
 {
     const sulfur_vec3d *spine = desc->spine;
@@ -82,7 +82,7 @@ sulfur_status extrusion_frames(const sulfur_primitive_extrusion_desc *desc, stru
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status extrusion_ring(const sulfur_primitive_extrusion_desc *desc, const struct extrusion_frame *frame,
+sulfur_status extrusion_ring(const sulfur_primitive_extrusion_description *desc, const struct extrusion_frame *frame,
     uint32_t spine_index, uint32_t profile_count, uint32_t stride, const double *u, float v,
     sulfur_primitive_mesh *surface, sulfur_vec3d *precise)
 {

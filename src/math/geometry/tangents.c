@@ -117,7 +117,7 @@ static void merge_tangent_edges(tangent_edge *edges, uint32_t count, const tange
     }
 }
 
-sulfur_status sulfur_surface_tangents_generate(const sulfur_surface_tangent_desc *surface,
+sulfur_status sulfur_surface_tangents_generate(const sulfur_surface_tangent_description *surface,
     sulfur_vec4f *corner_tangents)
 {
     if (surface == NULL || surface->positions == NULL || surface->normals == NULL ||

@@ -26,8 +26,8 @@ static void test_dimensions_and_nodes(void **state)
     sulfur_svg *svg = NULL;
     assert_int_equal(sulfur_svg_load_memory(markup, sizeof(markup) - 1U,
         &svg), SULFUR_STATUS_SUCCESS);
-    sulfur_svg_info info = {0};
-    assert_int_equal(sulfur_svg_get_info(svg, &info), SULFUR_STATUS_SUCCESS);
+    sulfur_svg_information info = {0};
+    assert_int_equal(sulfur_svg_get_information(svg, &info), SULFUR_STATUS_SUCCESS);
     assert_true(info.has_intrinsic_pixels);
     assert_true(info.intrinsic_pixel_width == 192.0);
     assert_true(info.intrinsic_pixel_height == 96.0);
@@ -68,10 +68,10 @@ static void test_image_decoders(void **state)
     const uint8_t palette_pixels[] = {255, 0, 0, 0, 0, 255, 0, 128};
     sulfur_image *image = NULL;
     const uint8_t *pixels = NULL;
-    sulfur_image_info info;
+    sulfur_image_information info;
     assert_int_equal(sulfur_image_decode_memory(png, sizeof(png), 2, 2, &image),
         SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_image_get_info(image, &info), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_image_get_information(image, &info), SULFUR_STATUS_SUCCESS);
     assert_int_equal(info.byte_count, sizeof(palette_pixels));
     assert_int_equal(info.alpha_mode, SULFUR_IMAGE_ALPHA_STRAIGHT);
     assert_int_equal(sulfur_image_get_pixels(image, &pixels), SULFUR_STATUS_SUCCESS);
@@ -237,18 +237,18 @@ static void test_security_and_limits(void **state)
     assert_null(svg);
     const char nested[] = "<svg xmlns='http://www.w3.org/2000/svg'>"
         "<g><rect id='shape' width='1' height='1'/></g></svg>";
-    sulfur_svg_config config;
-    sulfur_svg_config_default(&config);
+    sulfur_svg_configuration config;
+    sulfur_svg_configuration_default(&config);
     config.max_xml_depth = 2U;
-    assert_int_equal(sulfur_svg_load_memory_config(nested,
+    assert_int_equal(sulfur_svg_load_memory_configuration(nested,
         sizeof(nested) - 1U, &config, &svg), SULFUR_STATUS_INVALID_RANGE);
     assert_null(svg);
     config.max_xml_depth = 3U;
-    assert_int_equal(sulfur_svg_load_memory_config(nested,
+    assert_int_equal(sulfur_svg_load_memory_configuration(nested,
         sizeof(nested) - 1U, &config, &svg), SULFUR_STATUS_SUCCESS);
     sulfur_svg_destroy(svg);
     config.max_source_bytes = 4U;
-    assert_int_equal(sulfur_svg_load_memory_config(nested,
+    assert_int_equal(sulfur_svg_load_memory_configuration(nested,
         sizeof(nested) - 1U, &config, &svg), SULFUR_STATUS_INVALID_RANGE);
     assert_null(svg);
 }
@@ -291,13 +291,13 @@ static void test_bounds_styles_and_output_limits(void **state)
         "<rect id='left' width='20' height='100'/>"
         "<rect id='right' class='themed' x='80' width='20' "
         "height='100' fill='blue'/></svg>";
-    sulfur_svg_config config;
-    sulfur_svg_config_default(&config);
+    sulfur_svg_configuration config;
+    sulfur_svg_configuration_default(&config);
     config.max_output_dimension = 8U;
     config.max_output_pixels = 16U;
     config.max_output_bytes = 64U;
     sulfur_svg *svg = NULL;
-    assert_int_equal(sulfur_svg_load_memory_config(markup,
+    assert_int_equal(sulfur_svg_load_memory_configuration(markup,
         sizeof(markup) - 1U, &config, &svg), SULFUR_STATUS_SUCCESS);
     sulfur_svg_rect bounds = {0};
     assert_int_equal(sulfur_svg_get_bounds(svg, "right",

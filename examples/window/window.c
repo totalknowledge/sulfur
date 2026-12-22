@@ -23,7 +23,7 @@ static const char *policy_name(sulfur_window_decoration_mode mode)
     return "Unknown";
 }
 
-static const char *provider_name(const sulfur_window_info *info)
+static const char *provider_name(const sulfur_window_information *info)
 {
     switch (info->decoration_provider) {
     case SULFUR_WINDOW_DECORATION_PROVIDER_NONE: return "Borderless";
@@ -41,10 +41,10 @@ static sulfur_event_flow command(const void *payload, void *user)
 {
     const sulfur_input_event *event = payload;
     window_example *example = user;
-    sulfur_window_info info;
+    sulfur_window_information info;
     if (event->kind != SULFUR_INPUT_TEXT_COMMITTED || event->text == NULL ||
         event->text[0] == '\0' || event->text[1] != '\0' ||
-        sulfur_window_get_info(example->window, &info) != SULFUR_STATUS_SUCCESS ||
+        sulfur_window_get_information(example->window, &info) != SULFUR_STATUS_SUCCESS ||
         event->window_id != info.id) {
         return SULFUR_EVENT_CONTINUE;
     }
@@ -63,7 +63,7 @@ static sulfur_event_flow command(const void *payload, void *user)
 static sulfur_status draw_demo(void *state, const showcase_frame *frame)
 {
     const window_example *example = state;
-    const sulfur_window_info *info = &frame->window_info;
+    const sulfur_window_information *info = &frame->window_info;
     sulfur_graphics_target *target = frame->target;
     const float width = (float)frame->width, height = (float)frame->height;
     sulfur_status status;

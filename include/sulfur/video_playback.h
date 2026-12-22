@@ -19,7 +19,7 @@ typedef enum sulfur_video_playback_state {
     SULFUR_VIDEO_ENDED,
 } sulfur_video_playback_state;
 
-typedef sulfur_status (*sulfur_video_playback_seek_fn)(uint64_t position_ns, void *user);
+typedef sulfur_status (*sulfur_video_playback_seek_function)(uint64_t position_nanoseconds, void *user);
 
 typedef struct sulfur_video_playback_source {
     sulfur_status (*read_video)(void *user, sulfur_video_frame **frame, bool *eof);
@@ -27,14 +27,14 @@ typedef struct sulfur_video_playback_source {
     void (*destroy)(void *user);
 } sulfur_video_playback_source;
 
-typedef struct sulfur_video_playback_config {
+typedef struct sulfur_video_playback_configuration {
     size_t queue_frames, preload_frames;
     uint64_t duration_ns, default_frame_duration_ns;
-    sulfur_video_playback_seek_fn seek;
+    sulfur_video_playback_seek_function seek;
     void *user;
     sulfur_event_context *events;
     uint64_t event_id;
-} sulfur_video_playback_config;
+} sulfur_video_playback_configuration;
 
 typedef struct sulfur_video_load_options {
     sulfur_audio_context *audio;
@@ -56,20 +56,20 @@ typedef struct sulfur_video_playback_event {
 } sulfur_video_playback_event;
 
 const sulfur_event_type *sulfur_video_playback_event_type(void);
-sulfur_status sulfur_video_playback_create(const sulfur_video_playback_config *config, sulfur_video_playback **playback);
-sulfur_status sulfur_video_playback_create_with_source(const sulfur_video_playback_config *config,
+sulfur_status sulfur_video_playback_create(const sulfur_video_playback_configuration *config, sulfur_video_playback **playback);
+sulfur_status sulfur_video_playback_create_with_source(const sulfur_video_playback_configuration *config,
     const sulfur_video_playback_source *source, sulfur_audio_context *audio, sulfur_video_playback **playback);
 void sulfur_video_playback_destroy(sulfur_video_playback *playback);
 sulfur_status sulfur_video_playback_queue(sulfur_video_playback *playback, sulfur_video_frame *frame);
 void sulfur_video_playback_end_input(sulfur_video_playback *playback);
-sulfur_status sulfur_video_playback_play(sulfur_video_playback *playback, uint64_t now_ns);
+sulfur_status sulfur_video_playback_play(sulfur_video_playback *playback, uint64_t now_nanoseconds);
 sulfur_status sulfur_video_playback_pause(sulfur_video_playback *playback);
 sulfur_status sulfur_video_playback_stop(sulfur_video_playback *playback);
-sulfur_status sulfur_video_playback_seek(sulfur_video_playback *playback, uint64_t position_ns);
+sulfur_status sulfur_video_playback_seek(sulfur_video_playback *playback, uint64_t position_nanoseconds);
 sulfur_status sulfur_video_playback_speed(sulfur_video_playback *playback, double speed);
-sulfur_status sulfur_video_playback_loop(sulfur_video_playback *playback, bool enabled, uint64_t start_ns, uint64_t end_ns);
+sulfur_status sulfur_video_playback_loop(sulfur_video_playback *playback, bool enabled, uint64_t start_nanoseconds, uint64_t end_nanoseconds);
 sulfur_status sulfur_video_playback_step(sulfur_video_playback *playback, sulfur_video_frame **frame);
-sulfur_status sulfur_video_playback_update(sulfur_video_playback *playback, uint64_t now_ns,
+sulfur_status sulfur_video_playback_update(sulfur_video_playback *playback, uint64_t now_nanoseconds,
     const sulfur_audio_clock *active_audio, sulfur_video_frame **frame);
 bool sulfur_video_playback_has_audio(const sulfur_video_playback *playback);
 sulfur_status sulfur_video_playback_set_audio_gain(sulfur_video_playback *playback, float gain);

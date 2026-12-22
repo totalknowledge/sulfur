@@ -332,7 +332,7 @@ static int server_stop(void **state)
     return 0;
 }
 
-static sulfur_http_request *get(const server *local, const char *path, const sulfur_http_config *config)
+static sulfur_http_request *get(const server *local, const char *path, const sulfur_http_configuration *config)
 {
     char url[128];
     snprintf(url, sizeof(url), "http://127.0.0.1:%u/%s", local->port, path);
@@ -342,7 +342,7 @@ static sulfur_http_request *get(const server *local, const char *path, const sul
 }
 
 static sulfur_status submit(const server *local, const char *path, sulfur_http_client *client,
-    const sulfur_http_request_desc *desc, sulfur_http_request **request)
+    const sulfur_http_request_description *desc, sulfur_http_request **request)
 {
     char url[128];
     snprintf(url, sizeof(url), "http://127.0.0.1:%u/%s", local->port, path);
@@ -396,7 +396,7 @@ static void test_request_methods(void **state)
 {
     const char *const methods[] = {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"};
     for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]); ++i) {
-        const sulfur_http_request_desc desc = {.method = (sulfur_http_method)i};
+        const sulfur_http_request_description desc = {.method = (sulfur_http_method)i};
         sulfur_http_request *request;
         assert_int_equal(submit(*state, "method", NULL, &desc, &request), SULFUR_STATUS_SUCCESS);
         sulfur_http_response response = poll_complete(request);
@@ -421,12 +421,12 @@ static void test_request_methods(void **state)
         sulfur_http_request_destroy(request);
     }
     const sulfur_http_header invalid = {"X-Test", "line\r\nbreak"};
-    const sulfur_http_request_desc desc = {.headers = &invalid, .header_count = 1};
+    const sulfur_http_request_description desc = {.headers = &invalid, .header_count = 1};
     sulfur_http_request *request;
     assert_int_equal(submit(*state, "method", NULL, &desc, &request), SULFUR_STATUS_INVALID_ARGUMENT);
     assert_null(request);
     const sulfur_http_header custom = {"X-Request", "custom"};
-    const sulfur_http_request_desc cross_origin = {.headers = &custom, .header_count = 1};
+    const sulfur_http_request_description cross_origin = {.headers = &custom, .header_count = 1};
     assert_int_equal(submit(*state, "forbidden", NULL, &cross_origin, &request), SULFUR_STATUS_SUCCESS);
     sulfur_http_response response = completed(request);
     assert_int_equal(response.result, SULFUR_HTTP_URL_REJECTED);
@@ -478,7 +478,7 @@ static void test_transfer_bodies(void **state)
     const sulfur_http_header header = {"X-Request", "custom"};
     unsigned char body[sizeof(payload)];
     memcpy(body, payload, sizeof(body));
-    sulfur_http_request_desc desc = {.method = SULFUR_HTTP_PATCH, .headers = &header, .header_count = 1,
+    sulfur_http_request_description desc = {.method = SULFUR_HTTP_PATCH, .headers = &header, .header_count = 1,
         .body = body, .body_size = sizeof(body)};
     sulfur_http_request *request;
     assert_int_equal(submit(*state, "preserve", NULL, &desc, &request), SULFUR_STATUS_SUCCESS);
@@ -525,7 +525,7 @@ static void test_transfer_bodies(void **state)
     sulfur_http_response_destroy(&response);
 
     data = (transfer_data){0};
-    desc = (sulfur_http_request_desc){.download = download, .user = &data};
+    desc = (sulfur_http_request_description){.download = download, .user = &data};
     assert_int_equal(submit(*state, "method", NULL, &desc, &request), SULFUR_STATUS_SUCCESS);
     response = completed(request);
     assert_int_equal(response.result, SULFUR_HTTP_COMPLETE);
@@ -533,8 +533,8 @@ static void test_transfer_bodies(void **state)
     assert_memory_equal(data.bytes, "GET", 3);
     sulfur_http_response_destroy(&response);
 
-    sulfur_http_config config;
-    sulfur_http_config_default(&config);
+    sulfur_http_configuration config;
+    sulfur_http_configuration_default(&config);
     config.max_response_bytes = 10;
     char url[128];
     snprintf(url, sizeof(url), "http://127.0.0.1:%u/large", ((server *)*state)->port);
@@ -563,7 +563,7 @@ static void test_connection_reuse(void **state)
     }
     pthread_mutex_t gate = PTHREAD_MUTEX_INITIALIZER;
     pthread_mutex_lock(&gate);
-    const sulfur_http_request_desc desc = {.method = SULFUR_HTTP_POST, .upload = upload_after_release,
+    const sulfur_http_request_description desc = {.method = SULFUR_HTTP_POST, .upload = upload_after_release,
         .body_size = 1, .user = &gate};
     sulfur_http_request *active, *extra;
     const sulfur_status submitted = submit(*state, "method", client, &desc, &active);
@@ -625,8 +625,8 @@ static void test_event_completion(void **state)
 
 static void test_limits(void **state)
 {
-    sulfur_http_config config;
-    sulfur_http_config_default(&config);
+    sulfur_http_configuration config;
+    sulfur_http_configuration_default(&config);
     config.max_response_bytes = 10;
     sulfur_http_response response = completed(get(*state, "large", &config));
     assert_int_equal(response.result, SULFUR_HTTP_RESPONSE_LIMIT);
@@ -658,8 +658,8 @@ static void test_cancel(void **state)
 
 static void test_redirects(void **state)
 {
-    sulfur_http_config config;
-    sulfur_http_config_default(&config);
+    sulfur_http_configuration config;
+    sulfur_http_configuration_default(&config);
     const char *hosts[] = {"127.0.0.1"};
     config.allowed_hosts = hosts;
     config.allowed_host_count = 1;
@@ -693,7 +693,7 @@ static void test_redirects(void **state)
 
 struct asset_http_read {
     const char *url;
-    const sulfur_http_config *policy;
+    const sulfur_http_configuration *policy;
     sulfur_asset_resource resource;
 };
 
@@ -712,8 +712,8 @@ static void test_asset_http_cache(void **state)
     snprintf(url, sizeof(url), "http://127.0.0.1:%u/redirect", fixture->port);
     snprintf(effective, sizeof(effective), "http://127.0.0.1:%u/good", fixture->port);
     snprintf(ephemeral, sizeof(ephemeral), "http://127.0.0.1:%u/no-store", fixture->port);
-    sulfur_http_config policy;
-    sulfur_http_config_default(&policy);
+    sulfur_http_configuration policy;
+    sulfur_http_configuration_default(&policy);
     policy.allowed_hosts = (const char *const[]){"127.0.0.1"};
     policy.allowed_host_count = 1U;
     sulfur_asset_cache *cache;
@@ -746,8 +746,8 @@ static void test_asset_http_cache(void **state)
 static void test_url_resolution(void **state)
 {
     (void)state;
-    sulfur_http_config config;
-    sulfur_http_config_default(&config);
+    sulfur_http_configuration config;
+    sulfur_http_configuration_default(&config);
     const char *hosts[] = {"www.web3d.org"};
     config.require_https = true;
     config.allowed_hosts = hosts;
@@ -807,8 +807,8 @@ static void test_unicode_url_resolution(void **state)
         free(url);
     }
 
-    sulfur_http_config http;
-    sulfur_http_config_default(&http);
+    sulfur_http_configuration http;
+    sulfur_http_configuration_default(&http);
     const sulfur_asset_load_options options = {.http = &http};
     const char expected_data[] = "❤♻?&+";
     sulfur_asset_resource resource;
@@ -838,8 +838,8 @@ static void test_image_case_retry_keeps_query(void **state)
     const server *local = *state;
     char url[192];
     snprintf(url, sizeof(url), "http://127.0.0.1:%u/textures/blueRockfishPatch.jpg?format=raw", local->port);
-    sulfur_http_config http;
-    sulfur_http_config_default(&http);
+    sulfur_http_configuration http;
+    sulfur_http_configuration_default(&http);
     http.require_https = false;
     http.no_cache = true;
     const char *hosts[] = {"127.0.0.1"};
@@ -864,15 +864,15 @@ static void test_x3d_remote(void **state)
     scene.http.allowed_host_count = 1;
 
     assert_int_equal(open_local_scene(&scene, *state, "scene"), SULFUR_STATUS_SUCCESS);
-    assert_non_null(strstr(sulfur_x3d_get_info(sulfur_x3d_get_source_document(sulfur_scene_document_get_x3d(scene.document)))->source, "/archive/root.x3d"));
-    assert_int_equal(sulfur_x3d_get_scene_info(sulfur_scene_document_get_x3d(scene.document))->document_count, 2);
-    assert_int_equal(sulfur_x3d_get_scene_info(sulfur_scene_document_get_x3d(scene.document))->unsupported_count, 0);
+    assert_non_null(strstr(sulfur_x3d_get_information(sulfur_x3d_get_source_document(sulfur_scene_document_get_x3d(scene.document)))->source, "/archive/root.x3d"));
+    assert_int_equal(sulfur_x3d_get_scene_information(sulfur_scene_document_get_x3d(scene.document))->document_count, 2);
+    assert_int_equal(sulfur_x3d_get_scene_information(sulfur_scene_document_get_x3d(scene.document))->unsupported_count, 0);
     const sulfur_scene_asset *asset = sulfur_x3d_get_scene(sulfur_scene_document_get_x3d(scene.document));
     assert_int_equal(asset->mesh_count, 1);
     assert_int_equal(asset->material_image_count, 1);
     const server *local = *state;
     assert_int_equal(atomic_load(&local->requests), 7);
-    const sulfur_x3d_scene_info *loaded = sulfur_x3d_get_scene_info(sulfur_scene_document_get_x3d(scene.document));
+    const sulfur_x3d_scene_information *loaded = sulfur_x3d_get_scene_information(sulfur_scene_document_get_x3d(scene.document));
     assert_int_equal(loaded->diagnostic_count, 2);
     assert_true(loaded->diagnostics[0].recovered);
     assert_string_equal(loaded->diagnostics[0].reason, "HTTP 404");
@@ -884,7 +884,7 @@ static void test_x3d_remote(void **state)
     assert_null(scene.document);
 
     assert_int_equal(open_local_scene(&scene, *state, "sphere.x3d"), SULFUR_STATUS_SUCCESS);
-    const sulfur_x3d_scene_info *info = sulfur_x3d_get_scene_info(sulfur_scene_document_get_x3d(scene.document));
+    const sulfur_x3d_scene_information *info = sulfur_x3d_get_scene_information(sulfur_scene_document_get_x3d(scene.document));
     assert_int_equal(info->document_count, 1);
     assert_int_equal(info->inline_failure_count, 1);
     assert_non_null(strstr(info->first_inline_failure.reason, "missing.x3d"));
@@ -921,8 +921,8 @@ static void test_x3d_remote_reload(void **state)
     for (unsigned i = 0; i < sizeof(titles)/sizeof(titles[0]); ++i) {
         assert_int_equal(open_local_scene(&scene, *state, "scene"), SULFUR_STATUS_SUCCESS);
         assert_string_equal(scene.label, "remote XML");
-        assert_string_equal(sulfur_x3d_get_info(sulfur_x3d_get_source_document(sulfur_scene_document_get_x3d(scene.document)))->title, titles[i]);
-        assert_int_equal(sulfur_x3d_get_scene_info(sulfur_scene_document_get_x3d(scene.document))->document_count, 2);
+        assert_string_equal(sulfur_x3d_get_information(sulfur_x3d_get_source_document(sulfur_scene_document_get_x3d(scene.document)))->title, titles[i]);
+        assert_int_equal(sulfur_x3d_get_scene_information(sulfur_scene_document_get_x3d(scene.document))->document_count, 2);
         const sulfur_scene_asset *asset = sulfur_x3d_get_scene(sulfur_scene_document_get_x3d(scene.document));
         assert_int_equal(asset->material_image_count, 1);
         assert_int_equal(asset->mesh_count, 1);
@@ -960,7 +960,7 @@ static void test_gltf_catalog_unicode(void **state)
 static void test_gltf_remote(void **state)
 {
     const server *local = *state;
-    sulfur_http_config http;
+    sulfur_http_configuration http;
     gltf_remote_http_config(&http);
     http.require_https = false;
     const char *hosts[] = {"127.0.0.1"};

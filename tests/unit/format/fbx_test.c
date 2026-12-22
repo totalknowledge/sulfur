@@ -38,12 +38,12 @@ static sulfur_status resolve_texture(const char *path, size_t limit, void *user,
     return SULFUR_STATUS_SUCCESS;
 }
 
-static sulfur_fbx *load(const char *file, const sulfur_fbx_config *config)
+static sulfur_fbx *load(const char *file, const sulfur_fbx_configuration *config)
 {
     sulfur_fbx *asset = NULL;
     sulfur_fbx_diagnostic diagnostic;
-    sulfur_fbx_config options;
-    if (config == NULL) sulfur_fbx_config_default(&options);
+    sulfur_fbx_configuration options;
+    if (config == NULL) sulfur_fbx_configuration_default(&options);
     else options = *config;
     options.resolve = resolve_texture;
     sulfur_status status = sulfur_fbx_load_file(file, &options, &diagnostic, &asset);
@@ -128,8 +128,8 @@ static void test_binary_scene(void **state)
 static void test_motion_binding(void **state)
 {
     (void)state;
-    sulfur_fbx_config config;
-    sulfur_fbx_config_default(&config);
+    sulfur_fbx_configuration config;
+    sulfur_fbx_configuration_default(&config);
     config.load_geometry = false;
     config.load_textures = false;
     sulfur_fbx *motion = load(MOTION, &config);
@@ -223,8 +223,8 @@ static void test_ufbx_reference(void **state)
 static void test_units_and_load_options(void **state)
 {
     (void)state;
-    sulfur_fbx_config config;
-    sulfur_fbx_config_default(&config);
+    sulfur_fbx_configuration config;
+    sulfur_fbx_configuration_default(&config);
     config.target_unit_meters = .1;
     config.target_axes = (sulfur_fbx_axes){SULFUR_FBX_AXIS_POSITIVE_X, SULFUR_FBX_AXIS_POSITIVE_Y, SULFUR_FBX_AXIS_NEGATIVE_Z};
     config.load_animation = false;
@@ -273,8 +273,8 @@ static void test_animation_runtime(void **state)
 static void test_limits_and_dispatch(void **state)
 {
     (void)state;
-    sulfur_fbx_config config;
-    sulfur_fbx_config_default(&config);
+    sulfur_fbx_configuration config;
+    sulfur_fbx_configuration_default(&config);
     config.max_nodes = 2U;
     sulfur_fbx *asset = NULL;
     sulfur_fbx_diagnostic diagnostic;
@@ -284,7 +284,7 @@ static void test_limits_and_dispatch(void **state)
     assert_int_equal(sulfur_fbx_load_memory("Kaydara FBX Binary  \0\x1a", 23, "cut.fbx", NULL, &diagnostic, &asset),
         SULFUR_STATUS_INVALID_ARGUMENT);
     assert_null(asset);
-    sulfur_fbx_config_default(&config);
+    sulfur_fbx_configuration_default(&config);
     config.max_parser_allocations = 1;
     assert_int_equal(sulfur_fbx_load_file(GALLERY, &config, &diagnostic, &asset), SULFUR_STATUS_INVALID_RANGE);
     assert_null(asset);
@@ -297,7 +297,7 @@ static void test_limits_and_dispatch(void **state)
     sulfur_model_destroy(model);
     assert_int_equal(sulfur_scene_node_mesh(instance,0)->geometry.index_count,3);
     sulfur_scene_instance_destroy(instance);
-    const sulfur_model_config model_config = {.format = SULFUR_MODEL_FBX};
+    const sulfur_model_configuration model_config = {.format = SULFUR_MODEL_FBX};
     assert_int_equal(sulfur_model_load_file(GALLERY,&model_config,NULL,&model),SULFUR_STATUS_SUCCESS);
     assert_true(sulfur_model_get_scene(model)->mesh_count > 0);
     sulfur_model_destroy(model);

@@ -30,17 +30,17 @@ typedef enum sulfur_animation_interpolator_mode {
     SULFUR_ANIMATION_INTERPOLATE_EASE,
 } sulfur_animation_interpolator_mode;
 
-typedef struct sulfur_animation_interpolator_desc {
+typedef struct sulfur_animation_interpolator_description {
     sulfur_animation_interpolator_mode mode;
     const double *keys, *values, *velocities;
     uint32_t key_count, value_count, velocity_count;
     unsigned components;
     bool closed, normalize_velocity;
-} sulfur_animation_interpolator_desc;
+} sulfur_animation_interpolator_description;
 
-sulfur_status sulfur_animation_interpolator_create(const sulfur_animation_interpolator_desc *description,
+sulfur_status sulfur_animation_interpolator_create(const sulfur_animation_interpolator_description *description,
     sulfur_animation_interpolator **out);
-sulfur_status sulfur_animation_interpolator_create_axis_angle(const sulfur_animation_interpolator_desc *description,
+sulfur_status sulfur_animation_interpolator_create_axis_angle(const sulfur_animation_interpolator_description *description,
     double radians_per_unit, sulfur_animation_interpolator **out);
 void sulfur_animation_interpolator_destroy(sulfur_animation_interpolator *interpolator);
 size_t sulfur_animation_interpolator_output_size(const sulfur_animation_interpolator *interpolator);
@@ -309,19 +309,19 @@ typedef enum sulfur_animation_coordinates {
     SULFUR_ANIMATION_COORDINATES_CUSTOM,
 } sulfur_animation_coordinates;
 
-typedef sulfur_status (*sulfur_animation_coordinate_fn)(sulfur_vec3d first, sulfur_vec3d second,
+typedef sulfur_status (*sulfur_animation_coordinate_function)(sulfur_vec3d first, sulfur_vec3d second,
     double fraction, sulfur_vec3d *result, void *user);
 
 sulfur_status sulfur_animation_interpolate_position(const sulfur_coordinate_system *system,
     sulfur_animation_coordinates policy, sulfur_vec3d first, sulfur_vec3d second, double fraction,
-    sulfur_animation_coordinate_fn custom, void *user, sulfur_vec3d *result);
+    sulfur_animation_coordinate_function custom, void *user, sulfur_vec3d *result);
 
 sulfur_status sulfur_animation_apply_position(sulfur_scene_instance *instance, uint32_t node,
     sulfur_animation_coordinates policy, sulfur_vec3d first, sulfur_vec3d second, double fraction,
-    sulfur_animation_coordinate_fn custom, void *user);
+    sulfur_animation_coordinate_function custom, void *user);
 sulfur_status sulfur_animation_apply_definition_position(sulfur_scene_instance *instance, uint32_t definition,
     sulfur_animation_coordinates policy, sulfur_vec3d first, sulfur_vec3d second, double fraction,
-    sulfur_animation_coordinate_fn custom, void *user);
+    sulfur_animation_coordinate_function custom, void *user);
 
 sulfur_status sulfur_animation_track_sample(const sulfur_animation_track *track, double time, sulfur_vec4f *value);
 sulfur_status sulfur_animation_apply_appearance(sulfur_scene_instance *instance,

@@ -36,8 +36,8 @@ struct sulfur_scheduler_native_job {
     pthread_cond_t completed;
     atomic_uint references;
     atomic_bool cancelled;
-    sulfur_scheduler_native_job_fn execute;
-    sulfur_scheduler_native_complete_fn complete;
+    sulfur_scheduler_native_job_function execute;
+    sulfur_scheduler_native_complete_function complete;
     void *user;
     sulfur_scheduler_native_result result;
     bool finishing, done;
@@ -351,15 +351,15 @@ sulfur_native_pool *sulfur_scheduler_native_shared_pool(void)
 }
 
 uint32_t sulfur_scheduler_run_native(uint64_t elements, double work_estimate,
-    sulfur_scheduler_native_range_fn execute, void *user)
+    sulfur_scheduler_native_range_function execute, void *user)
 {
     sulfur_native_pool *pool = elements > 1 && work_estimate > 16384.0 && execute != NULL
         ? sulfur_scheduler_native_shared_pool() : NULL;
     return sulfur_scheduler_native_for(pool, elements, work_estimate, execute, user);
 }
 
-sulfur_status sulfur_scheduler_submit_native(sulfur_scheduler_native_job_fn execute, void *user,
-    sulfur_scheduler_native_complete_fn complete, sulfur_scheduler_native_job **output)
+sulfur_status sulfur_scheduler_submit_native(sulfur_scheduler_native_job_function execute, void *user,
+    sulfur_scheduler_native_complete_function complete, sulfur_scheduler_native_job **output)
 {
     if (output == NULL || execute == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;

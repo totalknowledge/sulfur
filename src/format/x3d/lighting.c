@@ -18,7 +18,7 @@ sulfur_status x3d_internal_light_from_document(struct conversion *conversion, co
     const sulfur_x3d_field *global = sulfur_x3d_find_field(conversion->document, node->id, "global");
     const sulfur_x3d_field *shadows = sulfur_x3d_find_field(conversion->document, node->id, "shadows");
     const sulfur_x3d_field *shadow_intensity = sulfur_x3d_find_field(conversion->document, node->id, "shadowIntensity");
-    if (global != NULL && strcmp(sulfur_x3d_get_info(conversion->document)->version, "3.0") == 0) {
+    if (global != NULL && strcmp(sulfur_x3d_get_information(conversion->document)->version, "3.0") == 0) {
         return x3d_internal_invalid_field(conversion, node, "global", "Light global scope requires X3D 3.1 or newer");
     }
     if (!four && (shadows != NULL || shadow_intensity != NULL)) {

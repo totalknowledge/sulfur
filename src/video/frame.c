@@ -6,12 +6,12 @@
 #include <string.h>
 
 struct sulfur_video_frame {
-    sulfur_video_frame_desc desc;
+    sulfur_video_frame_description desc;
     sulfur_video_plane planes[3];
     size_t plane_count;
     atomic_uint references;
     void *native;
-    sulfur_video_native_release_fn release;
+    sulfur_video_native_release_function release;
     size_t (*read_planes)(void *, sulfur_video_plane[3]);
     sulfur_status (*transfer)(void *, void *);
     bool pooled;
@@ -23,7 +23,7 @@ struct sulfur_video_frame_pool {
     unsigned char *storage;
 };
 
-sulfur_status sulfur_video_frame_layout(const sulfur_video_frame_desc *desc, sulfur_video_plane planes[3],
+sulfur_status sulfur_video_frame_layout(const sulfur_video_frame_description *desc, sulfur_video_plane planes[3],
     size_t *plane_count, size_t *bytes)
 {
     if (!desc || !planes || !plane_count || !bytes || !desc->width || !desc->height ||
@@ -68,7 +68,7 @@ sulfur_status sulfur_video_frame_layout(const sulfur_video_frame_desc *desc, sul
     return SULFUR_STATUS_SUCCESS;
 }
 
-static void bind_frame(sulfur_video_frame *frame, const sulfur_video_frame_desc *desc,
+static void bind_frame(sulfur_video_frame *frame, const sulfur_video_frame_description *desc,
     sulfur_video_plane planes[3], size_t count, unsigned char *storage)
 {
     frame->desc = *desc;
@@ -80,7 +80,7 @@ static void bind_frame(sulfur_video_frame *frame, const sulfur_video_frame_desc 
     }
 }
 
-sulfur_status sulfur_video_frame_create(const sulfur_video_frame_desc *desc, size_t max_bytes,
+sulfur_status sulfur_video_frame_create(const sulfur_video_frame_description *desc, size_t max_bytes,
     sulfur_video_frame **frame)
 {
     if (!frame) {
@@ -106,8 +106,8 @@ sulfur_status sulfur_video_frame_create(const sulfur_video_frame_desc *desc, siz
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_video_frame_wrap_native(const sulfur_video_frame_desc *desc, void *native,
-    sulfur_video_native_release_fn release, sulfur_video_frame **frame)
+sulfur_status sulfur_video_frame_wrap_native(const sulfur_video_frame_description *desc, void *native,
+    sulfur_video_native_release_function release, sulfur_video_frame **frame)
 {
     if (!native || !release || !frame) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -145,8 +145,8 @@ bool sulfur_video_frame_retain(sulfur_video_frame *frame)
     return false;
 }
 
-sulfur_status sulfur_video_frame_wrap_storage(const sulfur_video_frame_desc *desc, void *native,
-    sulfur_video_native_release_fn release, size_t (*read)(void *, sulfur_video_plane[3]),
+sulfur_status sulfur_video_frame_wrap_storage(const sulfur_video_frame_description *desc, void *native,
+    sulfur_video_native_release_function release, size_t (*read)(void *, sulfur_video_plane[3]),
     sulfur_status (*transfer)(void *, void *), sulfur_video_frame **frame)
 {
     const sulfur_status status = sulfur_video_frame_wrap_native(desc, native, release, frame);
@@ -175,7 +175,7 @@ void sulfur_video_frame_release(sulfur_video_frame *frame)
     }
 }
 
-const sulfur_video_frame_desc *sulfur_video_frame_description(const sulfur_video_frame *frame)
+const sulfur_video_frame_description *sulfur_video_frame_get_description(const sulfur_video_frame *frame)
 {
     return frame ? &frame->desc : NULL;
 }
@@ -225,7 +225,7 @@ sulfur_status sulfur_video_frame_pool_create(size_t capacity, size_t max_bytes, 
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_video_frame_pool_acquire(sulfur_video_frame_pool *pool, const sulfur_video_frame_desc *desc,
+sulfur_status sulfur_video_frame_pool_acquire(sulfur_video_frame_pool *pool, const sulfur_video_frame_description *desc,
     sulfur_video_frame **frame)
 {
     if (!pool || !frame) {

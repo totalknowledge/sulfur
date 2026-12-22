@@ -116,7 +116,7 @@ static uint32_t fbx_texture_image(fbx_import *import, uint32_t file_id)
         }
         return UINT32_MAX;
     }
-    sulfur_image_info info;
+    sulfur_image_information info;
     bool transparent;
     if (asset_image_info(image,&info,&transparent) != SULFUR_STATUS_SUCCESS) {
         sulfur_image_destroy(image);

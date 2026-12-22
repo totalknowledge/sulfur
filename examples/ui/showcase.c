@@ -462,7 +462,7 @@ static sulfur_ui_control *input_caption(gallery *demo, sulfur_pane *pane, const 
 }
 
 static sulfur_ui_text_field *input(gallery *demo, sulfur_pane *pane, const char *heading,
-    sulfur_ui_text_field_config config, const char *text)
+    sulfur_ui_text_field_configuration config, const char *text)
 {
     input_caption(demo, pane, heading);
     sulfur_ui_text_field *field = NULL;
@@ -581,13 +581,13 @@ static void edit_controls(gallery *demo)
         .mode = SULFUR_PANE_LAYOUT_COLUMN, .gap = 2, .overflow = SULFUR_LAYOUT_CLIP,
     }));
     (void)input(demo, fields, "Placeholder · Enter submits",
-        (sulfur_ui_text_field_config){.placeholder = "Your name"}, NULL);
+        (sulfur_ui_text_field_configuration){.placeholder = "Your name"}, NULL);
     (void)input(demo, fields, "Digits only · at most 6",
-        (sulfur_ui_text_field_config){.max_characters = 6, .validate = digits_only, .placeholder = "123456"}, "2026");
+        (sulfur_ui_text_field_configuration){.max_characters = 6, .validate = digits_only, .placeholder = "123456"}, "2026");
     (void)input(demo, fields, "Read-only · select and copy",
-        (sulfur_ui_text_field_config){.read_only = true}, "build 0.26.1218");
+        (sulfur_ui_text_field_configuration){.read_only = true}, "build 0.26.1218");
     sulfur_ui_text_field *off = input(demo, fields, "Disabled",
-        (sulfur_ui_text_field_config){.placeholder = "Unavailable"}, NULL);
+        (sulfur_ui_text_field_configuration){.placeholder = "Unavailable"}, NULL);
     keep(demo, sulfur_ui_control_set_enabled(sulfur_ui_text_field_control(off), false));
 
     sulfur_ui_control *extended = caption_sized(demo, page, "Extended text input", 15, fill);
@@ -597,7 +597,7 @@ static void edit_controls(gallery *demo)
     keep(demo, sulfur_pane_set_layout(numbers, &(sulfur_pane_layout){
         .mode = SULFUR_PANE_LAYOUT_ROW, .gap = 24, .vertical = SULFUR_LAYOUT_MIDDLE,
     }));
-    const sulfur_ui_numeric_config settings[] = {
+    const sulfur_ui_numeric_configuration settings[] = {
         {.minimum = 0, .maximum = 100, .step = 1, .value = 5},
         {.minimum = -10, .maximum = 10, .step = 0.25, .value = 1.25, .decimal_places = 2},
     };
@@ -605,7 +605,7 @@ static void edit_controls(gallery *demo)
     for (size_t i = 0; i < 2; ++i) {
         sulfur_pane *column = section(demo, numbers, SULFUR_PANE_LAYOUT_COLUMN, NULL, fill, content);
         sulfur_ui_text_field *field = input(demo, column, labels[i],
-            (sulfur_ui_text_field_config){.numeric = &settings[i]}, NULL);
+            (sulfur_ui_text_field_configuration){.numeric = &settings[i]}, NULL);
         keep(demo, sulfur_ui_control_set_accessibility(sulfur_ui_text_field_control(field),
             i == 0 ? "Quantity" : "Offset", "Use Up and Down to step. Press Escape to undo an edit."));
     }
@@ -627,7 +627,7 @@ static void edit_controls(gallery *demo)
     };
     for (size_t i = 0; i < sizeof examples / sizeof examples[0]; ++i) {
         sulfur_pane *column = section(demo, formats, SULFUR_PANE_LAYOUT_COLUMN, NULL, fill, content);
-        sulfur_ui_text_field *field = input(demo, column, examples[i].label, (sulfur_ui_text_field_config){
+        sulfur_ui_text_field *field = input(demo, column, examples[i].label, (sulfur_ui_text_field_configuration){
             .password = examples[i].pattern == NULL, .digit_format = examples[i].pattern,
         }, examples[i].example);
         keep(demo, sulfur_ui_control_set_accessibility(sulfur_ui_text_field_control(field), examples[i].label, NULL));
@@ -650,7 +650,7 @@ static void edit_controls(gallery *demo)
     put_pane(demo, split, below, fill, fill);
     input_caption(demo, notes, "Multiline notes · 10 lines, 3 shown · drag the bar below to resize");
     keep(demo, sulfur_ui_text_field_create(demo->ui, &demo->notes));
-    keep(demo, sulfur_ui_text_field_configure(demo->notes, &(sulfur_ui_text_field_config){
+    keep(demo, sulfur_ui_text_field_configure(demo->notes, &(sulfur_ui_text_field_configuration){
         .multiline = true, .min_lines = 3, .wrap = SULFUR_UI_TEXT_WRAP_NONE,
     }));
     keep(demo, sulfur_ui_control_set_alignment(sulfur_ui_text_field_control(demo->notes),
@@ -659,7 +659,7 @@ static void edit_controls(gallery *demo)
     keep(demo, sulfur_ui_text_field_set_selection(demo->notes, 0, 0));
     put(demo, notes, sulfur_ui_text_field_control(demo->notes), fill, fill);
     sulfur_ui_splitter *resize = NULL;
-    keep(demo, sulfur_ui_splitter_create(demo->ui, notes, below, &(sulfur_ui_splitter_config){
+    keep(demo, sulfur_ui_splitter_create(demo->ui, notes, below, &(sulfur_ui_splitter_configuration){
         .thickness = 6, .hit_size = 10, .keyboard_step = 18, .resettable = true}, &resize));
     keep(demo, sulfur_ui_control_set_accessibility(sulfur_ui_splitter_control(resize), "Resize notes", NULL));
     demo->input_readout = input_caption(demo, below, "Choose a menu action, a city or a color");
@@ -767,7 +767,7 @@ static void collection_controls(gallery *demo)
 
     caption(demo, page, "Horizontal strip · separators, icons, images and a checkbox", 13);
     sulfur_ui_collection *horizontal = NULL;
-    keep(demo, sulfur_ui_collection_create(demo->ui, &(sulfur_ui_collection_config){
+    keep(demo, sulfur_ui_collection_create(demo->ui, &(sulfur_ui_collection_configuration){
         .horizontal = true, .separators = true, .item_extent = 128,
     }, &horizontal));
     keep(demo, sulfur_ui_collection_set_model(horizontal, 10, list_item, demo));
@@ -780,7 +780,7 @@ static void collection_controls(gallery *demo)
     sulfur_ui_splitter *divider = NULL;
     keep(demo, sulfur_ui_splitter_create(demo->ui, left, middle, NULL, &divider));
     keep(demo, sulfur_ui_splitter_create(demo->ui, middle, right, NULL, &divider));
-    keep(demo, sulfur_ui_collection_create(demo->ui, &(sulfur_ui_collection_config){
+    keep(demo, sulfur_ui_collection_create(demo->ui, &(sulfur_ui_collection_configuration){
         .multiple = true, .allow_empty = true, .alternating = true, .separators = true,
         .activation = SULFUR_UI_COLLECTION_DOUBLE_CLICK, .drag_reorder = true, .empty_text = "No results",
     }, &demo->list));
@@ -793,7 +793,7 @@ static void collection_controls(gallery *demo)
         .id = 3, .value = 3, .text = "Custom row", .content = demo->custom_row,
     }));
 
-    keep(demo, sulfur_ui_collection_create(demo->ui, &(sulfur_ui_collection_config){
+    keep(demo, sulfur_ui_collection_create(demo->ui, &(sulfur_ui_collection_configuration){
         .tree = true, .connectors = true, .drag_reorder = true, .branch_icon = demo->icon,
     }, &demo->tree));
     const sulfur_ui_collection_item tree[] = {
@@ -814,7 +814,7 @@ static void collection_controls(gallery *demo)
     keep(demo, sulfur_ui_collection_expand(demo->tree, 7, true));
     put(demo, middle, sulfur_ui_collection_control(demo->tree), fill, fill);
 
-    keep(demo, sulfur_ui_table_create(demo->ui, &(sulfur_ui_table_config){
+    keep(demo, sulfur_ui_table_create(demo->ui, &(sulfur_ui_table_configuration){
         .style = {.fields = SULFUR_UI_TABLE_CELL_LAYOUT,
             .layout = {.padding = {6, 2, 6, 2}, .vertical = SULFUR_LAYOUT_MIDDLE}},
         .selection = SULFUR_UI_TABLE_SELECT_ROW, .multiple = true, .alternating_rows = true, .separators = true,
@@ -841,7 +841,7 @@ static void collection_controls(gallery *demo)
     demo->collection_readout = caption(demo, page, "Select, double-click, check, expand or drag an item", 13);
 }
 
-static sulfur_ui_progress *progress(gallery *demo, sulfur_pane *pane, sulfur_ui_progress_config config,
+static sulfur_ui_progress *progress(gallery *demo, sulfur_pane *pane, sulfur_ui_progress_configuration config,
     const char *text, sulfur_layout_size width_size, sulfur_layout_size height_size)
 {
     sulfur_ui_progress *bar = NULL;
@@ -868,15 +868,15 @@ static void apply_progress_options(gallery *demo)
     sulfur_ui_checkbox_value reversed = SULFUR_UI_CHECKBOX_UNCHECKED;
     keep(demo, sulfur_ui_checkbox_get_value(demo->progress_reversed, &reversed));
     for (size_t i = 0; i < sizeof demo->activity / sizeof demo->activity[0]; ++i) {
-        sulfur_ui_progress_config config;
-        keep(demo, sulfur_ui_progress_get_config(demo->activity[i], &config));
+        sulfur_ui_progress_configuration config;
+        keep(demo, sulfur_ui_progress_get_configuration(demo->activity[i], &config));
         config.running = running;
         config.state = running ? SULFUR_UI_PROGRESS_NORMAL : SULFUR_UI_PROGRESS_PAUSED;
         keep(demo, sulfur_ui_progress_configure(demo->activity[i], &config));
     }
     for (size_t i = 0; i < sizeof demo->determinate / sizeof demo->determinate[0]; ++i) {
-        sulfur_ui_progress_config config;
-        keep(demo, sulfur_ui_progress_get_config(demo->determinate[i], &config));
+        sulfur_ui_progress_configuration config;
+        keep(demo, sulfur_ui_progress_get_configuration(demo->determinate[i], &config));
         config.reversed = reversed == SULFUR_UI_CHECKBOX_CHECKED;
         keep(demo, sulfur_ui_progress_configure(demo->determinate[i], &config));
     }
@@ -905,7 +905,7 @@ static void progress_controls(gallery *demo)
     sulfur_pane *looks = row(demo, page, 24, content);
     sulfur_pane *plain = section(demo, looks, SULFUR_PANE_LAYOUT_COLUMN, "Determinate · default look", fill, content);
     sulfur_pane *skinned = section(demo, looks, SULFUR_PANE_LAYOUT_COLUMN, "Determinate · SVG override", fill, content);
-    const sulfur_ui_progress_config bar = {.maximum = 100, .value = 38, .label = SULFUR_UI_PROGRESS_PERCENT,
+    const sulfur_ui_progress_configuration bar = {.maximum = 100, .value = 38, .label = SULFUR_UI_PROGRESS_PERCENT,
         .thickness = 22, .transition_ns = UINT64_C(240000000)};
     demo->determinate[0] = progress(demo, plain, bar, NULL, fill, content);
     demo->determinate[1] = progress(demo, skinned, bar, NULL, fill, content);
@@ -917,20 +917,20 @@ static void progress_controls(gallery *demo)
     sulfur_pane *labels = row(demo, page, 24, content);
     sulfur_pane *number = section(demo, labels, SULFUR_PANE_LAYOUT_COLUMN, "Label · number", fill, content);
     sulfur_pane *text = section(demo, labels, SULFUR_PANE_LAYOUT_COLUMN, "Label · custom text", fill, content);
-    demo->determinate[2] = progress(demo, number, (sulfur_ui_progress_config){.maximum = 100, .value = 38,
+    demo->determinate[2] = progress(demo, number, (sulfur_ui_progress_configuration){.maximum = 100, .value = 38,
         .label = SULFUR_UI_PROGRESS_NUMBER, .thickness = 22, .transition_ns = UINT64_C(240000000)}, NULL, fill, content);
-    demo->determinate[3] = progress(demo, text, (sulfur_ui_progress_config){.maximum = 100, .value = 38,
+    demo->determinate[3] = progress(demo, text, (sulfur_ui_progress_configuration){.maximum = 100, .value = 38,
         .label = SULFUR_UI_PROGRESS_TEXT, .thickness = 22, .transition_ns = UINT64_C(240000000)}, NULL, fill, content);
 
     sulfur_pane *activity = row(demo, page, 24, content);
     sulfur_pane *busy = section(demo, activity, SULFUR_PANE_LAYOUT_COLUMN, "Indeterminate", fill, content);
     sulfur_pane *spinners = section(demo, activity, SULFUR_PANE_LAYOUT_ROW, "Spinners · small and large", fill, content);
-    demo->activity[0] = progress(demo, busy, (sulfur_ui_progress_config){.maximum = 100,
+    demo->activity[0] = progress(demo, busy, (sulfur_ui_progress_configuration){.maximum = 100,
         .mode = SULFUR_UI_PROGRESS_INDETERMINATE, .running = true, .thickness = 22}, "Working", fill, content);
-    demo->activity[1] = progress(demo, spinners, (sulfur_ui_progress_config){.maximum = 100,
+    demo->activity[1] = progress(demo, spinners, (sulfur_ui_progress_configuration){.maximum = 100,
         .mode = SULFUR_UI_PROGRESS_SPINNER, .running = true, .thickness = 20}, "Syncing",
         (sulfur_layout_size){SULFUR_LAYOUT_SIZE_FIXED, 120}, content);
-    demo->activity[2] = progress(demo, spinners, (sulfur_ui_progress_config){.maximum = 100,
+    demo->activity[2] = progress(demo, spinners, (sulfur_ui_progress_configuration){.maximum = 100,
         .mode = SULFUR_UI_PROGRESS_SPINNER, .running = true, .thickness = 36}, "Rendering",
         (sulfur_layout_size){SULFUR_LAYOUT_SIZE_FIXED, 150}, content);
 
@@ -947,7 +947,7 @@ static void progress_controls(gallery *demo)
     };
     for (size_t i = 0; i < sizeof kinds / sizeof kinds[0]; ++i) {
         sulfur_pane *state = column_pane(demo, states, kinds[i].name);
-        sulfur_ui_progress *bar = progress(demo, state, (sulfur_ui_progress_config){.maximum = 100,
+        sulfur_ui_progress *bar = progress(demo, state, (sulfur_ui_progress_configuration){.maximum = 100,
             .value = kinds[i].value, .vertical = true, .state = kinds[i].state, .thickness = 44,
             .label = SULFUR_UI_PROGRESS_PERCENT}, NULL, (sulfur_layout_size){SULFUR_LAYOUT_SIZE_FIXED, 96}, fill);
         keep(demo, sulfur_ui_control_set_alignment(sulfur_ui_progress_control(bar), SULFUR_UI_ALIGN_CENTER,
@@ -956,7 +956,7 @@ static void progress_controls(gallery *demo)
     set_progress_value(demo, 38);
 }
 
-static sulfur_ui_modal *variant(gallery *demo, sulfur_ui_modal_variant_config config)
+static sulfur_ui_modal *variant(gallery *demo, sulfur_ui_modal_variant_configuration config)
 {
     sulfur_ui_modal *modal = NULL;
     keep(demo, sulfur_ui_modal_create(demo->ui, &modal));
@@ -1015,19 +1015,19 @@ static void modal_controls(gallery *demo)
         SULFUR_UI_MODAL_LEFT, SULFUR_UI_MODAL_RIGHT};
     for (unsigned i = 0; i < 4; ++i) {
         sulfur_ui_control *tip = sulfur_ui_button_control(action(demo, tips, sides[i]));
-        sulfur_ui_modal *tooltip = variant(demo, (sulfur_ui_modal_variant_config){.variant = SULFUR_UI_MODAL_TOOLTIP,
+        sulfur_ui_modal *tooltip = variant(demo, (sulfur_ui_modal_variant_configuration){.variant = SULFUR_UI_MODAL_TOOLTIP,
             .text = "Tooltips are passive", .icon = i == 0 ? demo->icon : NULL, .open_delay_ns = UINT64_C(300000000)});
         keep(demo, sulfur_ui_modal_set_anchor(tooltip, tip, placements[i], SULFUR_UI_MODAL_ALIGN_CENTER, 6, 0, 0));
         if (i == 0) demo->tooltip = tooltip;
     }
     sulfur_ui_control *follow = sulfur_ui_button_control(action(demo, tips, "Follows the pointer"));
-    sulfur_ui_modal *pointer_tip = variant(demo, (sulfur_ui_modal_variant_config){.variant = SULFUR_UI_MODAL_TOOLTIP,
+    sulfur_ui_modal *pointer_tip = variant(demo, (sulfur_ui_modal_variant_configuration){.variant = SULFUR_UI_MODAL_TOOLTIP,
         .text = "I follow the pointer", .follow_pointer = true, .open_delay_ns = UINT64_C(150000000)});
     keep(demo, sulfur_ui_modal_set_anchor(pointer_tip, follow, SULFUR_UI_MODAL_BELOW, SULFUR_UI_MODAL_ALIGN_START, 12, 0, 0));
 
     caption(demo, page, "Dialogs · blocking, modeless, and tones", 13);
     sulfur_pane *dialogs = row(demo, page, 8, content);
-    demo->dialog = variant(demo, (sulfur_ui_modal_variant_config){.variant = SULFUR_UI_MODAL_DIALOG,
+    demo->dialog = variant(demo, (sulfur_ui_modal_variant_configuration){.variant = SULFUR_UI_MODAL_DIALOG,
         .tone = SULFUR_UI_MODAL_CONFIRMATION, .title = "Apply changes?", .text = "This dialog blocks the page and dims it.",
         .blocking = true, .dim_background = true, .draggable = true, .resizable = true});
     keep(demo, sulfur_ui_modal_set_size_limits(demo->dialog, 300, 175, 600, 410));
@@ -1037,14 +1037,14 @@ static void modal_controls(gallery *demo)
     sulfur_pane *dialog_body = NULL;
     keep(demo, sulfur_ui_modal_get_regions(demo->dialog, NULL, &dialog_body, NULL));
     sulfur_ui_control *detail = button(demo, dialog_body, "Details popover", false);
-    demo->nested = variant(demo, (sulfur_ui_modal_variant_config){.variant = SULFUR_UI_MODAL_POPOVER,
+    demo->nested = variant(demo, (sulfur_ui_modal_variant_configuration){.variant = SULFUR_UI_MODAL_POPOVER,
         .text = "This popover belongs to the dialog.", .activation = SULFUR_UI_MODAL_ON_CLICK,
         .outside_press = true, .anchor_indicator = true});
     keep(demo, sulfur_ui_modal_set_parent(demo->nested, demo->dialog));
     keep(demo, sulfur_ui_modal_set_anchor(demo->nested, detail, SULFUR_UI_MODAL_RIGHT,
         SULFUR_UI_MODAL_ALIGN_START, 8, 0, 0));
     opener(demo, dialogs, "Confirmation", demo->dialog);
-    sulfur_ui_modal *modeless = variant(demo, (sulfur_ui_modal_variant_config){.variant = SULFUR_UI_MODAL_DIALOG,
+    sulfur_ui_modal *modeless = variant(demo, (sulfur_ui_modal_variant_configuration){.variant = SULFUR_UI_MODAL_DIALOG,
         .tone = SULFUR_UI_MODAL_INFORMATION, .title = "Inspector", .text = "Modeless: drag me, resize me, keep using the page.",
         .draggable = true, .resizable = true, .close_button = true});
     keep(demo, sulfur_ui_modal_set_size_limits(modeless, 260, 140, 520, 360));
@@ -1058,8 +1058,8 @@ static void modal_controls(gallery *demo)
         {SULFUR_UI_MODAL_ERROR, "Error", "Export failed", "The disk is full."},
     };
     for (size_t i = 0; i < 2; ++i) {
-        sulfur_ui_modal_variant_config config;
-        sulfur_ui_modal_dialog_config_default(tones[i].tone, &config);
+        sulfur_ui_modal_variant_configuration config;
+        sulfur_ui_modal_dialog_configuration_default(tones[i].tone, &config);
         config.title = tones[i].title;
         config.text = tones[i].text;
         sulfur_ui_modal *dialog = variant(demo, config);
@@ -1074,11 +1074,11 @@ static void modal_controls(gallery *demo)
     demo->card_button = sulfur_ui_button_control(action(demo, popovers, "Floating card"));
     sulfur_ui_control *pop = sulfur_ui_button_control(action(demo, popovers, "Popover · click"));
     sulfur_ui_control *hover = sulfur_ui_button_control(action(demo, popovers, "Hover card"));
-    demo->floating_card = variant(demo, (sulfur_ui_modal_variant_config){.variant = SULFUR_UI_MODAL_CARD,
+    demo->floating_card = variant(demo, (sulfur_ui_modal_variant_configuration){.variant = SULFUR_UI_MODAL_CARD,
         .title = "Floating card", .text = "The same header, body and footer layout.", .close_button = true,
         .outside_press = true});
     keep(demo, sulfur_ui_modal_set_size_limits(demo->floating_card, 285, 118, 400, 200));
-    demo->popover = variant(demo, (sulfur_ui_modal_variant_config){.variant = SULFUR_UI_MODAL_POPOVER,
+    demo->popover = variant(demo, (sulfur_ui_modal_variant_configuration){.variant = SULFUR_UI_MODAL_POPOVER,
         .title = "Quick edit", .activation = SULFUR_UI_MODAL_ON_CLICK,
         .anchor_indicator = true, .outside_press = true, .acquire_focus = true});
     keep(demo, sulfur_ui_modal_set_anchor(demo->popover, pop, SULFUR_UI_MODAL_BELOW, SULFUR_UI_MODAL_ALIGN_CENTER, 8, 0, 0));
@@ -1089,7 +1089,7 @@ static void modal_controls(gallery *demo)
     keep(demo, sulfur_ui_text_field_create(demo->ui, &entry));
     keep(demo, sulfur_ui_text_field_set_text(entry, "Editable popover"));
     put(demo, body, sulfur_ui_text_field_control(entry), fill, (sulfur_layout_size){0});
-    demo->hover_card = variant(demo, (sulfur_ui_modal_variant_config){.variant = SULFUR_UI_MODAL_POPOVER,
+    demo->hover_card = variant(demo, (sulfur_ui_modal_variant_configuration){.variant = SULFUR_UI_MODAL_POPOVER,
         .title = "Rich preview", .text = "Move the pointer into this card.", .icon = demo->icon,
         .activation = SULFUR_UI_MODAL_ON_HOVER, .anchor_indicator = true,
         .open_delay_ns = UINT64_C(180000000), .close_delay_ns = UINT64_C(125000000)});
@@ -1108,7 +1108,7 @@ static void modal_controls(gallery *demo)
         {SULFUR_UI_MODAL_INFORMATION, "Information", "3 people are viewing this"},
     };
     for (size_t i = 0; i < 4; ++i) {
-        demo->notifications[i] = variant(demo, (sulfur_ui_modal_variant_config){.variant = SULFUR_UI_MODAL_NOTIFICATION,
+        demo->notifications[i] = variant(demo, (sulfur_ui_modal_variant_configuration){.variant = SULFUR_UI_MODAL_NOTIFICATION,
             .tone = notes[i].tone, .text = notes[i].text,
             .icon = demo->icon, .timeout_ns = UINT64_C(5500000000), .close_button = true, .pause_on_hover = true,
             .stack_notifications = true, .animation_ns = UINT64_C(160000000)});
@@ -1160,12 +1160,12 @@ static void selector_controls(gallery *demo)
     const char *start = demo->window == NULL ? "." : getenv("BUILD_WORKSPACE_DIRECTORY");
     for (size_t i = 0; i < selector_count; ++i) {
         sulfur_pane *group = section(demo, page, SULFUR_PANE_LAYOUT_ROW, titles[i], fill, (sulfur_layout_size){0});
-        keep(demo, sulfur_ui_file_selector_create(demo->ui, &(sulfur_ui_file_selector_config){
+        keep(demo, sulfur_ui_file_selector_create(demo->ui, &(sulfur_ui_file_selector_configuration){
             .mode = i == 1 ? SULFUR_UI_SELECT_DIRECTORY : SULFUR_UI_SELECT_FILE,
             .initial_directory = start, .title = actions[i], .accept_file = i == 2 ? source_file : NULL,
         }, &demo->selectors[i]));
         keep(demo, sulfur_ui_text_field_create(demo->ui, &demo->paths[i]));
-        keep(demo, sulfur_ui_text_field_configure(demo->paths[i], &(sulfur_ui_text_field_config){
+        keep(demo, sulfur_ui_text_field_configure(demo->paths[i], &(sulfur_ui_text_field_configuration){
             .read_only = true, .placeholder = "No selection",
         }));
         put(demo, group, sulfur_ui_text_field_control(demo->paths[i]), fill, (sulfur_layout_size){0});
@@ -1176,14 +1176,14 @@ static void selector_controls(gallery *demo)
 
     caption(demo, page, "Color selector", 22);
     sulfur_pane *group = section(demo, page, SULFUR_PANE_LAYOUT_ROW, NULL, fill, (sulfur_layout_size){0});
-    keep(demo, sulfur_ui_color_selector_create(demo->ui, &(sulfur_ui_color_selector_config){
+    keep(demo, sulfur_ui_color_selector_create(demo->ui, &(sulfur_ui_color_selector_configuration){
         .initial_color = {0.22f, 0.57f, 0.91f, 1},
     }, &demo->color_selector));
     demo->swatch = opener(demo, group, "", demo->color_selector);
     keep(demo, sulfur_ui_control_set_size_limits(demo->swatch, 58, 34, 58, 34));
     keep(demo, sulfur_ui_control_set_accessibility(demo->swatch, "Choose color", "Open the color selector"));
     keep(demo, sulfur_ui_text_field_create(demo->ui, &demo->color_hex));
-    keep(demo, sulfur_ui_text_field_configure(demo->color_hex, &(sulfur_ui_text_field_config){.read_only = true}));
+    keep(demo, sulfur_ui_text_field_configure(demo->color_hex, &(sulfur_ui_text_field_configuration){.read_only = true}));
     sulfur_ui_control *hex = sulfur_ui_text_field_control(demo->color_hex);
     keep(demo, sulfur_ui_control_set_accessibility(hex, "Selected color", "Hexadecimal RGBA"));
     put(demo, group, hex, fill, (sulfur_layout_size){0});
@@ -1197,7 +1197,7 @@ static void selector_controls(gallery *demo)
         .mode = SULFUR_PANE_LAYOUT_ROW, .gap = 20}));
     put_pane(demo, page, demo->date_row, fill, (sulfur_layout_size){0});
     const char *labels[] = {"Date selector", "Time selector", "Date and time selector"};
-    const sulfur_ui_datetime_config dates[] = {
+    const sulfur_ui_datetime_configuration dates[] = {
         {.kind = SULFUR_UI_SELECT_DATE, .initial = {2026, 12, 20, 0, 0}},
         {.kind = SULFUR_UI_SELECT_TIME, .initial = {.hour = 9, .minute = 30}, .time_dropdown = true},
         {.kind = SULFUR_UI_SELECT_DATE_TIME, .initial = {2027, 1, 4, 14, 5}, .time_dropdown = true},
@@ -1249,8 +1249,8 @@ static sulfur_event_flow gallery_input(const void *payload, void *user)
     } else if (id == sulfur_ui_control_id(demo->expand_all) || id == sulfur_ui_control_id(demo->collapse_all)) {
         keep(demo, sulfur_ui_collection_expand_all(demo->tree, id == sulfur_ui_control_id(demo->expand_all)));
     } else if (id == sulfur_ui_control_id(demo->advance)) {
-        sulfur_ui_progress_config config;
-        keep(demo, sulfur_ui_progress_get_config(demo->progress, &config));
+        sulfur_ui_progress_configuration config;
+        keep(demo, sulfur_ui_progress_get_configuration(demo->progress, &config));
         double next = config.value >= 100 ? 0 : fmin(100, config.value + 17);
         keep(demo, sulfur_ui_slider_set_value(demo->progress_value, next, false));
         set_progress_value(demo, next);
@@ -1391,14 +1391,14 @@ static void setup(gallery *demo, sulfur_graphics_context *graphics)
     keep(demo, sulfur_svg_load_memory(select_svg, sizeof select_svg - 1U, &demo->select_art));
     keep(demo, sulfur_svg_load_memory(card_svg, sizeof card_svg - 1U, &demo->card_art));
     keep(demo, sulfur_ui_set_theme(demo->ui, SULFUR_UI_THEME_DARK));
-    keep(demo, sulfur_ui_tabs_create(demo->ui, demo->root, &(sulfur_ui_tabs_config){
+    keep(demo, sulfur_ui_tabs_create(demo->ui, demo->root, &(sulfur_ui_tabs_configuration){
         .edge = SULFUR_UI_PANE_TOP, .strip_size = 42, .tab_length = SULFUR_UI_TAB_FILL, .drag_reorder = true,
     }, &demo->tabs));
     const char *names[] = {"Basics", "Inputs and Menus", "Collections", "Progress", "Modals", "Controls"};
     for (size_t i = 0; i < page_count; ++i) {
         demo->pages[i] = make_pane(demo, SULFUR_PANE_LAYOUT_COLUMN);
         keep(demo, sulfur_ui_tabs_insert(demo->tabs, demo->pages[i], i,
-            &(sulfur_ui_tab_config){.label = names[i], .icon = demo->icon}));
+            &(sulfur_ui_tab_configuration){.label = names[i], .icon = demo->icon}));
         sulfur_ui_control *tab = sulfur_ui_tabs_control(demo->tabs, sulfur_pane_id(demo->pages[i]));
         keep(demo, sulfur_ui_control_set_alignment(tab, SULFUR_UI_ALIGN_CENTER, SULFUR_UI_ALIGN_CENTER));
     }
@@ -1411,7 +1411,7 @@ static void setup(gallery *demo, sulfur_graphics_context *graphics)
     keep(demo, sulfur_ui_tabs_select(demo->tabs, sulfur_pane_id(demo->pages[SULFUR_UI_START_PAGE])));
 }
 
-static sulfur_status frame(gallery *demo, sulfur_graphics_target *target, sulfur_window_info info,
+static sulfur_status frame(gallery *demo, sulfur_graphics_target *target, sulfur_window_information info,
     bool *presented)
 {
     bool compact = info.logical_width < 930;
@@ -1446,7 +1446,7 @@ static sulfur_status frame(gallery *demo, sulfur_graphics_target *target, sulfur
     return demo->status;
 }
 
-static void headless(gallery *demo, sulfur_graphics_target *target, sulfur_window_info info,
+static void headless(gallery *demo, sulfur_graphics_target *target, sulfur_window_information info,
     sulfur_event_context *events)
 {
     bool presented;
@@ -1512,7 +1512,7 @@ int main(int argc, char **argv)
     sulfur_window_context *windows = NULL;
     sulfur_graphics_context *graphics = NULL;
     sulfur_graphics_target *target = NULL;
-    sulfur_window_info info = {.logical_width = width, .logical_height = height, .display_scale = 1};
+    sulfur_window_information info = {.logical_width = width, .logical_height = height, .display_scale = 1};
     keep(&demo, sulfur_event_context_create(NULL, &events));
     keep(&demo, sulfur_event_loop_create(events, NULL, &loop));
     if (offscreen) {
@@ -1523,18 +1523,18 @@ int main(int argc, char **argv)
         keep(&demo, sulfur_window_context_create(&windows));
         keep(&demo, sulfur_window_attach_event_loop(windows, loop));
         keep(&demo, sulfur_window_attach_input(windows, input));
-        sulfur_window_config config;
-        sulfur_window_config_default(&config);
+        sulfur_window_configuration config;
+        sulfur_window_configuration_default(&config);
         config.title = "Sulfur UI Showcase";
         config.width = width;
         config.height = height;
         config.min_width = 620;
         config.min_height = 420;
         keep(&demo, sulfur_window_create(windows, &config, &demo.window));
-        keep(&demo, sulfur_window_get_info(demo.window, &info));
+        keep(&demo, sulfur_window_get_information(demo.window, &info));
         keep(&demo, sulfur_window_context_get_graphics(windows, &graphics));
     }
-    keep(&demo, sulfur_ui_context_create(&(sulfur_ui_config){.events = events, .loop = loop, .graphics = graphics,
+    keep(&demo, sulfur_ui_context_create(&(sulfur_ui_configuration){.events = events, .loop = loop, .graphics = graphics,
         .input = input, .context_id = 1, .window_id = info.id, .width = info.logical_width,
         .height = info.logical_height}, &demo.ui));
     if (demo.status == SULFUR_STATUS_SUCCESS) setup(&demo, graphics);
@@ -1554,7 +1554,7 @@ int main(int argc, char **argv)
     uint32_t frames = 0;
     bool retry_frame = false;
     while (!offscreen && demo.status == SULFUR_STATUS_SUCCESS && !sulfur_window_should_close(demo.window)) {
-        keep(&demo, sulfur_window_get_info(demo.window, &info));
+        keep(&demo, sulfur_window_get_information(demo.window, &info));
         if (!info.minimized && (retry_frame || demo.dirty || sulfur_ui_is_dirty(demo.ui) || limit != 0)) {
             if (demo.dirty) {
                 keep(&demo, sulfur_ui_set_region(demo.ui, info.id, 0, 0, info.logical_width, info.logical_height));

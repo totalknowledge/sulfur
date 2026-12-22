@@ -283,7 +283,7 @@ static sulfur_status reduce_run(sulfur_math_context *context, uint32_t opcode, b
         context, strat_key, work_ops, bytes, count > 1U, true, reason, sizeof(reason));
     const char *excl = NULL;
     if (strat == SULFUR_MATH_STRATEGY_SCHEDULED) {
-        const sulfur_compute_binding_desc descs[2] = {
+        const sulfur_compute_binding_description descs[2] = {
             {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
             {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_WRITE},
         };
@@ -297,7 +297,7 @@ static sulfur_status reduce_run(sulfur_math_context *context, uint32_t opcode, b
         const uint32_t order[2] = {preferred, preferred == 1U ? 0U : 1U};
         for (uint32_t attempt = 0U; attempt < 2U; ++attempt) {
             const bool use_sg = order[attempt] != 0U;
-            const sulfur_compute_program_desc prog_desc = {
+            const sulfur_compute_program_description prog_desc = {
                 .spirv = use_sg
                     ? (fp64 ? (const void *)sulfur_math_reduce_op_sg_fp64_spirv
                             : (const void *)sulfur_math_reduce_op_sg_fp32_spirv)
@@ -424,7 +424,7 @@ static sulfur_status reduce_dot_run(sulfur_math_context *context, bool fp64,
         context, strat_key, work_ops, bytes * 2U, count > 1U, true, reason, sizeof(reason));
     const char *excl = NULL;
     if (strat == SULFUR_MATH_STRATEGY_SCHEDULED) {
-        const sulfur_compute_binding_desc descs[3] = {
+        const sulfur_compute_binding_description descs[3] = {
             {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
             {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
             {.binding = 2U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_WRITE},
@@ -438,7 +438,7 @@ static sulfur_status reduce_dot_run(sulfur_math_context *context, bool fp64,
         const uint32_t order[2] = {preferred, preferred == 1U ? 0U : 1U};
         for (uint32_t attempt = 0U; attempt < 2U; ++attempt) {
             const bool use_sg = order[attempt] != 0U;
-            const sulfur_compute_program_desc prog_desc = {
+            const sulfur_compute_program_description prog_desc = {
                 .spirv = use_sg
                     ? (fp64 ? (const void *)sulfur_math_reduce_dot_sg_fp64_spirv
                             : (const void *)sulfur_math_reduce_dot_sg_fp32_spirv)
@@ -1164,7 +1164,7 @@ static sulfur_status integrate_run(sulfur_math_context *context, sulfur_math_int
 
     if (sulfur_math_should_schedule(context, SULFUR_MATH_CLASS_REDUCTION, fp64,
                                     work_ops, partial_bytes)) {
-        const sulfur_compute_binding_desc descs[1] = {
+        const sulfur_compute_binding_description descs[1] = {
             {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_WRITE},
         };
         const uint64_t size_bucket = intervals < 1000000U ? 0U :
@@ -1176,7 +1176,7 @@ static sulfur_status integrate_run(sulfur_math_context *context, sulfur_math_int
         const uint32_t order[2] = {preferred, preferred == 1U ? 0U : 1U};
         for (uint32_t attempt = 0U; attempt < 2U; ++attempt) {
             const bool use_sg = order[attempt] != 0U;
-            const sulfur_compute_program_desc prog_desc = {
+            const sulfur_compute_program_description prog_desc = {
                 .spirv = use_sg
                     ? (fp64 ? (const void *)sulfur_math_integrate_midpoint_sg_fp64_spirv
                             : (const void *)sulfur_math_integrate_midpoint_sg_fp32_spirv)

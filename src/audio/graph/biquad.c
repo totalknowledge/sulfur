@@ -97,7 +97,7 @@ sulfur_status sulfur_audio_graph_create_biquad(sulfur_audio_graph *graph, sulfur
     float detune_limit = 1200.0f * log2f(FLT_MAX);
     const sulfur_audio_param names[] = {SULFUR_AUDIO_PARAM_FREQUENCY, SULFUR_AUDIO_PARAM_DETUNE, SULFUR_AUDIO_PARAM_Q,
                                         SULFUR_AUDIO_PARAM_GAIN};
-    const sulfur_audio_param_info infos[] = {
+    const sulfur_audio_param_information infos[] = {
         {.default_value = 350.0f, .minimum = 0.0f, .maximum = nyquist, .audio_rate = true},
         {.default_value = 0.0f, .minimum = -detune_limit, .maximum = detune_limit, .audio_rate = true},
         {.default_value = 1.0f, .minimum = -FLT_MAX, .maximum = FLT_MAX, .audio_rate = true},

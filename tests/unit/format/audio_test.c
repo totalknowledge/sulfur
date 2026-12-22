@@ -94,8 +94,8 @@ static void test_audio_load_location(void **state)
     sulfur_audio_decoder *decoder = NULL;
     assert_int_equal(sulfur_audio_load("data:audio/wav;base64,UklGRiYAAABXQVZFZm10IBAAAAABAAEAgLsAAAB3AQACABAAZGF0YQIAAAAAQA==", &decoder),
         SULFUR_STATUS_SUCCESS);
-    sulfur_audio_decoder_info info;
-    assert_int_equal(sulfur_audio_decoder_get_info(decoder, &info), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_decoder_information info;
+    assert_int_equal(sulfur_audio_decoder_get_information(decoder, &info), SULFUR_STATUS_SUCCESS);
     assert_int_equal(info.frame_count, 1U);
     assert_int_equal(info.format.sample_rate, 48000U);
     assert_ptr_equal(info.codec, sulfur_audio_wav_codec());
@@ -147,8 +147,8 @@ static void test_wav_round_trip_converts(void **state)
     sulfur_audio_decoder *decoder = NULL;
     assert_int_equal(sulfur_audio_load_memory(data, size, &decoder), SULFUR_STATUS_SUCCESS);
     sulfur_audio_encoder_destroy(encoder);
-    sulfur_audio_decoder_info info;
-    assert_int_equal(sulfur_audio_decoder_get_info(decoder, &info), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_decoder_information info;
+    assert_int_equal(sulfur_audio_decoder_get_information(decoder, &info), SULFUR_STATUS_SUCCESS);
     assert_ptr_equal(info.codec, sulfur_audio_wav_codec());
     assert_true(sulfur_audio_format_equal(&info.format, &stored));
     assert_int_equal(info.frame_count, 3U);
@@ -184,7 +184,7 @@ static void test_wav_round_trip_converts(void **state)
     assert_int_equal(sulfur_audio_decoder_read(NULL, &destination, &frames), SULFUR_STATUS_INVALID_ARGUMENT);
     assert_int_equal(sulfur_audio_decoder_read(decoder, NULL, &frames), SULFUR_STATUS_INVALID_ARGUMENT);
     assert_int_equal(sulfur_audio_decoder_read(decoder, &destination, NULL), SULFUR_STATUS_INVALID_ARGUMENT);
-    assert_int_equal(sulfur_audio_decoder_get_info(NULL, &info), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_decoder_get_information(NULL, &info), SULFUR_STATUS_INVALID_ARGUMENT);
     sulfur_audio_decoder_destroy(decoder);
 }
 
@@ -218,8 +218,8 @@ static void test_wav_sample_types(void **state)
         assert_int_equal(read_u16(bytes + 20), expected_tags[index]);
         sulfur_audio_decoder *decoder = NULL;
         assert_int_equal(sulfur_audio_decoder_open(wav_only(), 1U, data, size, &decoder), SULFUR_STATUS_SUCCESS);
-        sulfur_audio_decoder_info info;
-        assert_int_equal(sulfur_audio_decoder_get_info(decoder, &info), SULFUR_STATUS_SUCCESS);
+        sulfur_audio_decoder_information info;
+        assert_int_equal(sulfur_audio_decoder_get_information(decoder, &info), SULFUR_STATUS_SUCCESS);
         assert_true(sulfur_audio_format_equal(&info.format, &stored));
         assert_int_equal(info.frame_count, 3U);
         double decoded[3] = {0};
@@ -260,8 +260,8 @@ static void test_wav_channel_masks(void **state)
     assert_int_equal(read_u32(bytes + 64), 8U);
     sulfur_audio_decoder *decoder = NULL;
     assert_int_equal(sulfur_audio_decoder_open(wav_only(), 1U, data, size, &decoder), SULFUR_STATUS_SUCCESS);
-    sulfur_audio_decoder_info info;
-    assert_int_equal(sulfur_audio_decoder_get_info(decoder, &info), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_decoder_information info;
+    assert_int_equal(sulfur_audio_decoder_get_information(decoder, &info), SULFUR_STATUS_SUCCESS);
     assert_true(sulfur_audio_format_equal(&info.format, &stored));
     sulfur_audio_decoder_destroy(decoder);
     sulfur_audio_encoder_destroy(encoder);
@@ -275,7 +275,7 @@ static void test_wav_channel_masks(void **state)
     assert_int_equal(read_u32(bytes + 40), 0U);
     assert_int_equal(read_u32(bytes + 64), 0U);
     assert_int_equal(sulfur_audio_decoder_open(wav_only(), 1U, data, size, &decoder), SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_audio_decoder_get_info(decoder, &info), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_decoder_get_information(decoder, &info), SULFUR_STATUS_SUCCESS);
     assert_true(sulfur_audio_format_equal(&info.format, &stored));
     assert_int_equal(info.frame_count, 0U);
     sulfur_audio_decoder_destroy(decoder);
@@ -345,8 +345,8 @@ static void test_wav_decoder_parsing(void **state)
     size_t size = offset + 4U + 3U;
     sulfur_audio_decoder *decoder = NULL;
     assert_int_equal(sulfur_audio_decoder_open(wav_only(), 1U, bytes, size, &decoder), SULFUR_STATUS_SUCCESS);
-    sulfur_audio_decoder_info info;
-    assert_int_equal(sulfur_audio_decoder_get_info(decoder, &info), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_decoder_information info;
+    assert_int_equal(sulfur_audio_decoder_get_information(decoder, &info), SULFUR_STATUS_SUCCESS);
     assert_int_equal(info.format.sample_rate, 44100U);
     assert_int_equal(info.format.channels[0], SULFUR_AUDIO_CHANNEL_FRONT_LEFT);
     assert_int_equal(info.format.channels[1], SULFUR_AUDIO_CHANNEL_FRONT_RIGHT);
@@ -366,7 +366,7 @@ static void test_wav_decoder_parsing(void **state)
     memcpy(bytes + offset, "data", 4);
     put_u32(bytes + offset + 4, 0U);
     assert_int_equal(sulfur_audio_decoder_open(wav_only(), 1U, bytes, offset + 8U, &decoder), SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_audio_decoder_get_info(decoder, &info), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_decoder_get_information(decoder, &info), SULFUR_STATUS_SUCCESS);
     for (uint32_t channel = 0U; channel < 3U; channel++) {
         assert_int_equal(info.format.channels[channel], SULFUR_AUDIO_CHANNEL_UNPOSITIONED);
     }
@@ -583,8 +583,8 @@ static void test_midi_sequence(void **state)
     sulfur_audio_midi_sequence *sequence = NULL;
     assert_int_equal(sulfur_audio_midi_sequence_create(two_track_midi, sizeof(two_track_midi), &sequence),
                      SULFUR_STATUS_SUCCESS);
-    sulfur_audio_midi_info info;
-    assert_int_equal(sulfur_audio_midi_sequence_get_info(sequence, &info), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_midi_information info;
+    assert_int_equal(sulfur_audio_midi_sequence_get_information(sequence, &info), SULFUR_STATUS_SUCCESS);
     assert_int_equal(info.format, 1U);
     assert_int_equal(info.track_count, 2U);
     assert_int_equal(info.division, 480U);
@@ -616,7 +616,7 @@ static void test_midi_sequence(void **state)
     assert_int_equal(sulfur_audio_midi_sequence_get_event(sequence, 9U, &event), SULFUR_STATUS_INVALID_RANGE);
     assert_int_equal(sulfur_audio_midi_sequence_get_event(NULL, 0U, &event), SULFUR_STATUS_INVALID_ARGUMENT);
     assert_int_equal(sulfur_audio_midi_sequence_get_event(sequence, 0U, NULL), SULFUR_STATUS_INVALID_ARGUMENT);
-    assert_int_equal(sulfur_audio_midi_sequence_get_info(NULL, &info), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_midi_sequence_get_information(NULL, &info), SULFUR_STATUS_INVALID_ARGUMENT);
     sulfur_audio_midi_sequence_destroy(sequence);
     sulfur_audio_midi_sequence_destroy(NULL);
 
@@ -687,8 +687,8 @@ static void test_midi_decoding(void **state)
     sulfur_audio_decoder *decoder = NULL;
     assert_int_equal(sulfur_audio_decoder_open(codecs, codec_count, two_track_midi, sizeof(two_track_midi), &decoder),
                      SULFUR_STATUS_SUCCESS);
-    sulfur_audio_decoder_info info;
-    assert_int_equal(sulfur_audio_decoder_get_info(decoder, &info), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_decoder_information info;
+    assert_int_equal(sulfur_audio_decoder_get_information(decoder, &info), SULFUR_STATUS_SUCCESS);
     assert_ptr_equal(info.codec, sulfur_audio_midi_codec());
     assert_int_equal(info.format.sample_rate, 48000U);
     assert_int_equal(info.format.channel_count, 2U);
@@ -822,8 +822,8 @@ static void check_round_trip(const round_trip *trip, const void **encoded, size_
     const sulfur_audio_codec *const *codecs = sulfur_format_audio_codecs(&codec_count);
     sulfur_audio_decoder *decoder = NULL;
     assert_int_equal(sulfur_audio_decoder_open(codecs, codec_count, copy, size, &decoder), SULFUR_STATUS_SUCCESS);
-    sulfur_audio_decoder_info info;
-    assert_int_equal(sulfur_audio_decoder_get_info(decoder, &info), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_decoder_information info;
+    assert_int_equal(sulfur_audio_decoder_get_information(decoder, &info), SULFUR_STATUS_SUCCESS);
     assert_ptr_equal(info.codec, trip->codec);
     assert_int_equal(info.format.sample_rate, trip->decoded_rate);
     assert_int_equal(info.format.channel_count, trip->channel_count);
@@ -1023,8 +1023,8 @@ static void flac_exact(sulfur_audio_sample_type sample_type, uint32_t channel_co
     const sulfur_audio_codec *const *codecs = sulfur_format_audio_codecs(&codec_count);
     sulfur_audio_decoder *decoder = NULL;
     assert_int_equal(sulfur_audio_decoder_open(codecs, codec_count, data, size, &decoder), SULFUR_STATUS_SUCCESS);
-    sulfur_audio_decoder_info info;
-    sulfur_audio_decoder_get_info(decoder, &info);
+    sulfur_audio_decoder_information info;
+    sulfur_audio_decoder_get_information(decoder, &info);
     assert_ptr_equal(info.codec, sulfur_audio_flac_codec());
     assert_int_equal(info.frame_count, frames);
     assert_memory_equal(info.format.channels, channels, channel_count * sizeof(channels[0]));
@@ -1291,8 +1291,8 @@ static void test_aac_round_trip(void **state)
     unsigned char *mp4 = adts_to_mp4(encoded, encoded_size, 1024U, 44100U, &mp4_size);
     sulfur_audio_decoder *decoder = NULL;
     assert_int_equal(sulfur_audio_decoder_open(codecs, codec_count, mp4, mp4_size, &decoder), SULFUR_STATUS_SUCCESS);
-    sulfur_audio_decoder_info info;
-    sulfur_audio_decoder_get_info(decoder, &info);
+    sulfur_audio_decoder_information info;
+    sulfur_audio_decoder_get_information(decoder, &info);
     assert_ptr_equal(info.codec, sulfur_audio_aac_codec());
     assert_int_equal(info.format.sample_rate, 44100U);
     assert_int_equal(info.format.channel_count, 2U);
@@ -1445,7 +1445,7 @@ static void iamf_compare(const sulfur_audio_buffer_view *expected, const sulfur_
     }
 }
 
-static sulfur_iamf_document *iamf_encode_parse(const sulfur_iamf_encoder_desc *desc)
+static sulfur_iamf_document *iamf_encode_parse(const sulfur_iamf_encoder_description *desc)
 {
     void *data = NULL;
     size_t size = 0U;
@@ -1462,12 +1462,12 @@ static void test_iamf_lpcm_document(void **state)
     (void)state;
     sulfur_audio_buffer_view input;
     sulfur_audio_buffer *buffer = iamf_tones(SULFUR_AUDIO_LAYOUT_7_1_4, 48000U, 24000U, &input);
-    sulfur_iamf_element_desc element = {.samples = &input, .type = SULFUR_IAMF_ELEMENT_CHANNEL_BASED};
+    sulfur_iamf_element_description element = {.samples = &input, .type = SULFUR_IAMF_ELEMENT_CHANNEL_BASED};
     sulfur_audio_layout layouts[2];
     sulfur_audio_layout_get_standard(SULFUR_AUDIO_LAYOUT_7_1_4, &layouts[0]);
     sulfur_audio_layout_get_standard(SULFUR_AUDIO_LAYOUT_STEREO, &layouts[1]);
     for (uint32_t container = 0U; container < 2U; container++) {
-        sulfur_iamf_encoder_desc desc = {
+        sulfur_iamf_encoder_description desc = {
             .codec = SULFUR_IAMF_CODEC_LPCM,
             .elements = &element,
             .element_count = 1U,
@@ -1477,16 +1477,16 @@ static void test_iamf_lpcm_document(void **state)
             .mp4 = container == 1U,
         };
         sulfur_iamf_document *document = iamf_encode_parse(&desc);
-        sulfur_iamf_info info;
-        assert_int_equal(sulfur_iamf_document_get_info(document, &info), SULFUR_STATUS_SUCCESS);
+        sulfur_iamf_information info;
+        assert_int_equal(sulfur_iamf_document_get_information(document, &info), SULFUR_STATUS_SUCCESS);
         assert_int_equal(info.codec_config_count, 1U);
         assert_int_equal(info.audio_element_count, 1U);
         assert_int_equal(info.mix_presentation_count, 1U);
         assert_int_equal(info.sample_rate, 48000U);
         assert_int_equal(info.frame_count, 24000U);
         assert_int_equal(info.temporal_unit_count, 24U);
-        sulfur_iamf_codec_config config;
-        sulfur_iamf_document_get_codec_config(document, 0U, &config);
+        sulfur_iamf_codec_configuration config;
+        sulfur_iamf_document_get_codec_configuration(document, 0U, &config);
         assert_int_equal(config.codec, SULFUR_IAMF_CODEC_LPCM);
         assert_int_equal(config.bit_depth, 24U);
         assert_int_equal(config.samples_per_frame, 1024U);
@@ -1544,13 +1544,13 @@ static void test_iamf_scalable_layers(void **state)
     for (size_t chain = 0U; chain < 2U; chain++) {
         sulfur_audio_buffer_view input;
         sulfur_audio_buffer *buffer = iamf_tones(chains[chain][counts[chain] - 1U], 48000U, 5000U, &input);
-        sulfur_iamf_element_desc element = {
+        sulfur_iamf_element_description element = {
             .samples = &input,
             .type = SULFUR_IAMF_ELEMENT_CHANNEL_BASED,
             .layers = chains[chain],
             .layer_count = counts[chain],
         };
-        sulfur_iamf_encoder_desc desc = {.codec = SULFUR_IAMF_CODEC_LPCM, .elements = &element, .element_count = 1U};
+        sulfur_iamf_encoder_description desc = {.codec = SULFUR_IAMF_CODEC_LPCM, .elements = &element, .element_count = 1U};
         sulfur_iamf_document *document = iamf_encode_parse(&desc);
         sulfur_iamf_audio_element parsed;
         sulfur_iamf_document_get_audio_element(document, 0U, &parsed);
@@ -1588,16 +1588,16 @@ static void test_iamf_codecs(void **state)
     for (size_t index = 0U; index < sizeof(cases) / sizeof(cases[0]); index++) {
         sulfur_audio_buffer_view input;
         sulfur_audio_buffer *buffer = iamf_tones(cases[index].layout, cases[index].rate, 24000U, &input);
-        sulfur_iamf_element_desc element = {.samples = &input, .type = SULFUR_IAMF_ELEMENT_CHANNEL_BASED};
-        sulfur_iamf_encoder_desc desc = {
+        sulfur_iamf_element_description element = {.samples = &input, .type = SULFUR_IAMF_ELEMENT_CHANNEL_BASED};
+        sulfur_iamf_encoder_description desc = {
             .codec = cases[index].codec,
             .elements = &element,
             .element_count = 1U,
             .options = {.bitrate = 96000U},
         };
         sulfur_iamf_document *document = iamf_encode_parse(&desc);
-        sulfur_iamf_info info;
-        sulfur_iamf_document_get_info(document, &info);
+        sulfur_iamf_information info;
+        sulfur_iamf_document_get_information(document, &info);
         assert_int_equal(info.frame_count, 24000U);
         sulfur_audio_resource *decoded = NULL;
         assert_int_equal(sulfur_iamf_decode_audio_element(document, 0U, &decoded), SULFUR_STATUS_SUCCESS);
@@ -1831,11 +1831,11 @@ static void test_iamf_mix_and_scene(void **state)
         ((float *)scene.planes[0])[frame] = value;
         ((float *)scene.planes[1])[frame] = value;
     }
-    sulfur_iamf_element_desc elements[2] = {
+    sulfur_iamf_element_description elements[2] = {
         {.samples = &bed, .type = SULFUR_IAMF_ELEMENT_CHANNEL_BASED, .mix_gain_db = -6.0206f},
         {.samples = &scene, .type = SULFUR_IAMF_ELEMENT_SCENE_BASED},
     };
-    sulfur_iamf_encoder_desc desc = {.codec = SULFUR_IAMF_CODEC_LPCM, .elements = elements, .element_count = 2U};
+    sulfur_iamf_encoder_description desc = {.codec = SULFUR_IAMF_CODEC_LPCM, .elements = elements, .element_count = 2U};
     sulfur_iamf_document *document = iamf_encode_parse(&desc);
     sulfur_iamf_audio_element parsed;
     sulfur_iamf_document_get_audio_element(document, 1U, &parsed);
@@ -1899,8 +1899,8 @@ static void test_iamf_mix_and_scene(void **state)
     const sulfur_audio_codec *const *codecs = sulfur_format_audio_codecs(&codec_count);
     sulfur_audio_decoder *decoder = NULL;
     assert_int_equal(sulfur_audio_decoder_open(codecs, codec_count, data, size, &decoder), SULFUR_STATUS_SUCCESS);
-    sulfur_audio_decoder_info info;
-    sulfur_audio_decoder_get_info(decoder, &info);
+    sulfur_audio_decoder_information info;
+    sulfur_audio_decoder_get_information(decoder, &info);
     assert_ptr_equal(info.codec, sulfur_audio_iamf_codec());
     assert_int_equal(info.format.channel_count, 2U);
     assert_int_equal(info.frame_count, 4800U);
@@ -1937,8 +1937,8 @@ static void test_mp3_silent_frames(void **state)
         sulfur_audio_decoder *decoder = NULL;
         assert_int_equal(sulfur_audio_decoder_open(codecs, codec_count, file + offset, sizeof(file) - offset, &decoder),
                          SULFUR_STATUS_SUCCESS);
-        sulfur_audio_decoder_info info;
-        sulfur_audio_decoder_get_info(decoder, &info);
+        sulfur_audio_decoder_information info;
+        sulfur_audio_decoder_get_information(decoder, &info);
         assert_ptr_equal(info.codec, sulfur_audio_mp3_codec());
         assert_int_equal(info.format.sample_rate, 44100U);
         assert_int_equal(info.format.channel_count, 1U);
@@ -1984,7 +1984,7 @@ static void test_capture_recording(void **state)
     sulfur_audio_context *context;
     assert_int_equal(sulfur_audio_context_create(&context), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_audio_backend_initialize(context, sulfur_audio_offline_backend()), SULFUR_STATUS_SUCCESS);
-    sulfur_audio_capture_desc desc = {.format = pcm, .queue_frames = FRAMES};
+    sulfur_audio_capture_description desc = {.format = pcm, .queue_frames = FRAMES};
     sulfur_audio_stream *capture;
     assert_int_equal(sulfur_audio_capture_create(context, &desc, &capture), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_audio_stream_start(capture), SULFUR_STATUS_SUCCESS);
@@ -2032,7 +2032,7 @@ static void test_remote_opus_voice(void **state)
     const sulfur_audio_channel mono[] = {SULFUR_AUDIO_CHANNEL_FRONT_CENTER};
     sulfur_audio_format pcm = make_format(SULFUR_AUDIO_SAMPLE_F32, SULFUR_AUDIO_INTERLEAVED, 1U, mono);
     sulfur_audio_format output = make_format(SULFUR_AUDIO_SAMPLE_F32, SULFUR_AUDIO_PLANAR, 2U, stereo);
-    sulfur_audio_opus_stream_desc desc = {.stream_id = 42U, .channel_count = 1U, .packet_frames = FRAMES,
+    sulfur_audio_opus_stream_description desc = {.stream_id = 42U, .channel_count = 1U, .packet_frames = FRAMES,
                                            .positional = true};
     sulfur_audio_opus_sender_options opts = {.bitrate = 16000U, .voice = true, .expected_loss_percent = 25U};
     sulfur_audio_opus_sender *sender;
@@ -2046,7 +2046,7 @@ static void test_remote_opus_voice(void **state)
     sulfur_audio_stream *capture;
     assert_int_equal(sulfur_audio_context_create(&context), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_audio_backend_initialize(context, sulfur_audio_offline_backend()), SULFUR_STATUS_SUCCESS);
-    sulfur_audio_capture_desc capture_desc = {.format = pcm, .queue_frames = FRAMES};
+    sulfur_audio_capture_description capture_desc = {.format = pcm, .queue_frames = FRAMES};
     assert_int_equal(sulfur_audio_capture_create(context, &capture_desc, &capture), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_audio_stream_start(capture), SULFUR_STATUS_SUCCESS);
     unsigned char packets[PACKETS][DATAGRAM_BYTES];
@@ -2171,7 +2171,7 @@ static void test_remote_opus_stereo(void **state)
 {
     (void)state;
     enum { FRAMES = 480 };
-    sulfur_audio_opus_stream_desc desc = {.channel_count = 2U, .packet_frames = FRAMES};
+    sulfur_audio_opus_stream_description desc = {.channel_count = 2U, .packet_frames = FRAMES};
     sulfur_audio_opus_sender *sender;
     sulfur_audio_opus_receiver *receiver;
     assert_int_equal(sulfur_audio_opus_sender_create(&desc, NULL, &sender), SULFUR_STATUS_SUCCESS);

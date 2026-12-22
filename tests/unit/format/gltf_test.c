@@ -62,7 +62,7 @@ static bool cancelled(void *user)
     return f->cancel && f->requests != 0;
 }
 
-static sulfur_status load(const char *json, const sulfur_gltf_config *config, sulfur_gltf_diagnostic *diag,
+static sulfur_status load(const char *json, const sulfur_gltf_configuration *config, sulfur_gltf_diagnostic *diag,
     sulfur_gltf_document **document)
 {
     return sulfur_gltf_document_load_memory(json, strlen(json), "source.gltf", config, diag, document);
@@ -136,14 +136,14 @@ static void test_resolver(void **state)
     const uint8_t values[] = {0, 1, 2, 3};
     fixture f = {.data = values, .size = sizeof(values), .expected_source = "source.gltf",
         .expected_reference = "values.bin"};
-    sulfur_gltf_config cfg;
-    sulfur_gltf_config_default(&cfg);
+    sulfur_gltf_configuration cfg;
+    sulfur_gltf_configuration_default(&cfg);
     cfg.resolve_relative = resolve;
     cfg.resolve_user = &f;
     sulfur_gltf_document *document;
     sulfur_gltf_diagnostic diag;
     assert_int_equal(load(buffer_json, &cfg, &diag, &document), SUCCESS);
-    sulfur_gltf_buffer_info buffer;
+    sulfur_gltf_buffer_information buffer;
     assert_int_equal(sulfur_gltf_get_buffer(document, 1, &buffer), SUCCESS);
     assert_int_equal(buffer.size, 2);
     assert_string_equal(buffer.effective, "https://example.invalid/effective");
@@ -225,8 +225,8 @@ static void test_filesystem(void **state)
         assert_true((status == SUCCESS) == (i == 0));
         sulfur_gltf_document_destroy(document);
     }
-    sulfur_gltf_config cfg;
-    sulfur_gltf_config_default(&cfg);
+    sulfur_gltf_configuration cfg;
+    sulfur_gltf_configuration_default(&cfg);
     cfg.asset_root = "/dev";
     write_file(path, buffer_json, strlen(buffer_json));
     assert_int_equal(sulfur_gltf_document_load_file(path, &cfg, &diag, &document), SULFUR_STATUS_INVALID_ARGUMENT);
@@ -249,14 +249,14 @@ static void test_json(void **state)
         "\"nodes\":[{\"name\":\"n\",\"extras\":{\"value\":7}}],\"scenes\":[{\"nodes\":[0]}],\"scene\":0,"
         "\"extensionsUsed\":[\"EXT_unknown\"],\"extensionsRequired\":[\"EXT_unknown\"]}";
     assert_int_equal(load(valid, NULL, &diag, &document), SUCCESS);
-    const sulfur_gltf_info *info = sulfur_gltf_get_info(document);
+    const sulfur_gltf_information *info = sulfur_gltf_get_information(document);
     assert_int_equal(info->counts[SULFUR_GLTF_NODE], 1);
     assert_int_equal(info->default_scene, 0);
     assert_string_equal(info->generator, "unit");
     assert_string_equal(sulfur_gltf_get_extension(document, true, 0), "EXT_unknown");
     assert_int_equal(sulfur_gltf_document_validate(document, &diag), SULFUR_STATUS_UNSUPPORTED);
     assert_int_equal(diag.kind, SULFUR_GLTF_DIAGNOSTIC_EXTENSION);
-    sulfur_gltf_object_info object;
+    sulfur_gltf_object_information object;
     assert_int_equal(sulfur_gltf_get_object(document, SULFUR_GLTF_NODE, 0, &object), SUCCESS);
     assert_string_equal(object.extras, "{\"value\":7}");
     sulfur_gltf_document_destroy(document);
@@ -274,10 +274,10 @@ static void test_json(void **state)
         &document), SULFUR_STATUS_UNSUPPORTED);
     assert_int_equal(load("{\"ass\\u0065t\":{\"version\":\"2.0\",\"generator\":\"\\ud83d\\ude80\"}}",
         NULL, &diag, &document), SUCCESS);
-    assert_string_equal(sulfur_gltf_get_info(document)->generator, "\xf0\x9f\x9a\x80");
+    assert_string_equal(sulfur_gltf_get_information(document)->generator, "\xf0\x9f\x9a\x80");
     sulfur_gltf_document_destroy(document);
-    sulfur_gltf_config cfg;
-    sulfur_gltf_config_default(&cfg);
+    sulfur_gltf_configuration cfg;
+    sulfur_gltf_configuration_default(&cfg);
     cfg.limits.max_temporary_bytes = 1;
     assert_int_equal(load(valid, &cfg, &diag, &document), SULFUR_STATUS_INVALID_RANGE);
     assert_int_equal(diag.asset.kind, SULFUR_ASSET_AGGREGATE_LIMIT);
@@ -318,8 +318,8 @@ static void test_accessors(void **state)
         "{\"componentType\":5126,\"count\":1,\"type\":\"VEC2\"},"
         "{\"componentType\":5126,\"count\":1,\"type\":\"VEC4\"}]}";
     fixture f = {.data = bytes, .size = sizeof(bytes)};
-    sulfur_gltf_config cfg;
-    sulfur_gltf_config_default(&cfg);
+    sulfur_gltf_configuration cfg;
+    sulfur_gltf_configuration_default(&cfg);
     cfg.resolve_relative = resolve;
     cfg.resolve_user = &f;
     sulfur_gltf_document *document;
@@ -396,7 +396,7 @@ static void test_tight_sparse_matrix(void **state)
         "\"sparse\":{\"count\":1,\"indices\":{\"bufferView\":1,\"componentType\":5121},"
         "\"values\":{\"bufferView\":2}}}]}";
     fixture f = {.data = bytes, .size = sizeof(bytes), .expected_reference = "relative/mat.bin"};
-    sulfur_gltf_config cfg = {.resolve_relative = resolve, .resolve_user = &f};
+    sulfur_gltf_configuration cfg = {.resolve_relative = resolve, .resolve_user = &f};
     sulfur_gltf_document *document;
     sulfur_gltf_diagnostic diag;
     assert_int_equal(load(json, &cfg, &diag, &document), SUCCESS);
@@ -430,7 +430,7 @@ static void test_glb(void **state)
     sulfur_gltf_document *document;
     sulfur_gltf_diagnostic diag;
     assert_int_equal(sulfur_gltf_document_load_memory(glb, length, NULL, NULL, &diag, &document), SUCCESS);
-    sulfur_gltf_buffer_info buffer;
+    sulfur_gltf_buffer_information buffer;
     assert_int_equal(sulfur_gltf_get_buffer(document, 0, &buffer), SUCCESS);
     bin[8] = 41;
     assert_int_equal(*(const uint8_t *)buffer.data, 42);
@@ -511,7 +511,7 @@ static void test_mesh_conversion(void **state)
             memcpy(glb + 28 + padded, bytes, sizeof(bytes));
             assert_int_equal(sulfur_gltf_document_load_memory(glb, padded + 28U + sizeof(bytes), NULL, NULL, &diag,
                 &document), SUCCESS);
-            const sulfur_model_config model_config = {.format = SULFUR_MODEL_GLB};
+            const sulfur_model_configuration model_config = {.format = SULFUR_MODEL_GLB};
             sulfur_model *model;
             assert_int_equal(sulfur_model_load_memory(glb, padded + 28U + sizeof(bytes), NULL, &model_config,
                 NULL, &model), SUCCESS);
@@ -520,8 +520,8 @@ static void test_mesh_conversion(void **state)
             assert_int_equal(scene->mesh_count, 1);
             sulfur_model_destroy(model);
         } else {
-            sulfur_gltf_config config;
-            sulfur_gltf_config_default(&config);
+            sulfur_gltf_configuration config;
+            sulfur_gltf_configuration_default(&config);
             config.resolve_relative = resolve;
             config.resolve_user = &f;
             assert_int_equal(load(json, &config, &diag, &document), SUCCESS);
@@ -530,7 +530,7 @@ static void test_mesh_conversion(void **state)
                 &limited), SULFUR_STATUS_INVALID_RANGE);
             assert_null(limited);
             assert_int_equal(diag.kind, SULFUR_GLTF_DIAGNOSTIC_CONVERSION);
-            const sulfur_model_config model_config = {.gltf = &config};
+            const sulfur_model_configuration model_config = {.gltf = &config};
             sulfur_model *model;
             assert_int_equal(sulfur_model_load_memory(json, (size_t)size, NULL, &model_config, NULL, &model), SUCCESS);
             assert_int_equal(sulfur_model_get_scene(model)->mesh_count, 1);
@@ -631,7 +631,7 @@ static void test_scene_selection_and_transforms(void **state)
     sulfur_model *model;
     assert_int_equal(sulfur_model_load_memory(json, strlen(json), NULL, NULL, NULL, &model), SUCCESS);
     sulfur_model *selected;
-    const sulfur_model_config opts = {.format = SULFUR_MODEL_GLTF, .gltf_scene_selection = 1};
+    const sulfur_model_configuration opts = {.format = SULFUR_MODEL_GLTF, .gltf_scene_selection = 1};
     assert_int_equal(sulfur_model_load_memory(json, strlen(json), NULL, &opts, NULL, &selected), SUCCESS);
     assert_string_equal(sulfur_model_get_scene(selected)->nodes[0].name, "other");
     sulfur_model_destroy(selected);
@@ -794,13 +794,13 @@ static void test_image_resources(void **state)
     sulfur_gltf_document *document;
     sulfur_gltf_diagnostic diagnostic;
     assert_int_equal(load(json, NULL, &diagnostic, &document), SUCCESS);
-    sulfur_gltf_image_info source;
-    sulfur_image_info info;
+    sulfur_gltf_image_information source;
+    sulfur_image_information info;
     const uint8_t *pixels, *numeric;
     assert_int_equal(sulfur_gltf_get_image(document, 0, &source), SUCCESS);
     assert_string_equal(source.uri, png);
     assert_int_equal(source.buffer_view, SULFUR_GLTF_NO_INDEX);
-    assert_int_equal(sulfur_image_get_info(source.image, &info), SUCCESS);
+    assert_int_equal(sulfur_image_get_information(source.image, &info), SUCCESS);
     assert_int_equal(info.width, 3);
     assert_int_equal(info.height, 5);
     assert_int_equal(sulfur_image_get_pixels(source.image, &pixels), SUCCESS);
@@ -810,7 +810,7 @@ static void test_image_resources(void **state)
     assert_int_equal(pixels[3], 64);
     assert_int_equal(sulfur_gltf_get_image(document, 1, &source), SUCCESS);
     assert_string_equal(source.uri, jpeg);
-    assert_int_equal(sulfur_image_get_info(source.image, &info), SUCCESS);
+    assert_int_equal(sulfur_image_get_information(source.image, &info), SUCCESS);
     assert_int_equal(info.width, 1);
     assert_int_equal(sulfur_image_get_pixels(source.image, &pixels), SUCCESS);
     assert_int_equal(pixels[0], 128);
@@ -818,7 +818,7 @@ static void test_image_resources(void **state)
     assert_int_equal(sulfur_gltf_get_image(document, 2, &source), SULFUR_STATUS_INVALID_RANGE);
     sulfur_gltf_document_destroy(document);
 
-    const sulfur_gltf_config limits[] = {
+    const sulfur_gltf_configuration limits[] = {
         {.max_images = 1}, {.max_image_source_bytes = 97}, {.max_image_decoded_bytes = 59},
         {.max_decoded_image_bytes = 63}, {.max_image_dimension = 4},
     };
@@ -835,7 +835,7 @@ static void test_image_resources(void **state)
     char media[64];
     assert_int_equal(sulfur_asset_data_uri_decode(png, 1024, media, &encoded), SUCCESS);
     fixture external = {.data = encoded.data, .size = encoded.size, .expected_reference = "pixels.bin"};
-    sulfur_gltf_config config = {.resolve_relative = resolve, .resolve_user = &external,
+    sulfur_gltf_configuration config = {.resolve_relative = resolve, .resolve_user = &external,
         .cancelled = cancelled, .cancel_user = &external};
     snprintf(json, sizeof(json), "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"uri\":\"pixels.bin\","
         "\"byteLength\":%zu}],\"bufferViews\":[{\"buffer\":0,\"byteLength\":%zu}],"
@@ -857,7 +857,7 @@ static void test_image_resources(void **state)
     assert_int_equal(sulfur_gltf_get_image(document, 0, &source), SUCCESS);
     assert_string_equal(source.resolved, "https://example.invalid/buffer");
     assert_string_equal(source.effective, "https://example.invalid/effective");
-    sulfur_gltf_image_info embedded;
+    sulfur_gltf_image_information embedded;
     assert_int_equal(sulfur_gltf_get_image(document, 1, &embedded), SUCCESS);
     assert_string_equal(embedded.name, "Embedded map");
     assert_string_equal(embedded.uri, png);
@@ -903,7 +903,7 @@ static void test_webp_texture_sources(void **state)
     char json[1024];
     sulfur_gltf_document *document;
     sulfur_gltf_diagnostic diagnostic;
-    sulfur_gltf_image_info core, alternate;
+    sulfur_gltf_image_information core, alternate;
 
     snprintf(json, sizeof(json), format, "", "unused.png", webp);
     assert_int_equal(load(json, NULL, &diagnostic, &document), SUCCESS);
@@ -945,7 +945,7 @@ static void test_basis_texture_sources(void **state)
     char json[1024];
     sulfur_gltf_document *document;
     sulfur_gltf_diagnostic diagnostic;
-    sulfur_gltf_image_info core, basis;
+    sulfur_gltf_image_information core, basis;
     snprintf(json, sizeof(json), format, required, "unused.png", valid, "\"source\":0,");
     assert_int_equal(load(json, NULL, &diagnostic, &document), SUCCESS);
     assert_int_equal(sulfur_gltf_document_validate(document, &diagnostic), SUCCESS);
@@ -1044,7 +1044,7 @@ static void test_material_variants(void **state)
     assert_null(document);
     snprintf(json, sizeof(json), format, 1U);
     assert_int_equal(load(json, NULL, &diagnostic, &document), SUCCESS);
-    sulfur_gltf_object_info variant;
+    sulfur_gltf_object_information variant;
     assert_int_equal(sulfur_gltf_get_object(document, SULFUR_GLTF_MATERIAL_VARIANT, 1, &variant), SUCCESS);
     assert_string_equal(variant.name, "Blue");
     sulfur_scene *scene;
@@ -1558,7 +1558,7 @@ static void test_animation_pointers(void **state)
     assert_true(used < 32768);
 
     fixture buffer = {.data = binary, .size = bin_size};
-    sulfur_gltf_config config = {.resolve_relative = resolve, .resolve_user = &buffer};
+    sulfur_gltf_configuration config = {.resolve_relative = resolve, .resolve_user = &buffer};
     sulfur_gltf_diagnostic diagnostic;
     sulfur_gltf_document *document = NULL;
     assert_int_equal(load(json, &config, &diagnostic, &document), SUCCESS);
@@ -1684,7 +1684,7 @@ static void test_animation_pointer_validation(void **state)
     (void)state;
     const float data[] = {0.f, 1.f, .5f, .5f, 0.f, 1.f, 2.f, 0.f, 1.f, 2.f};
     fixture buffer = {.data = (const uint8_t *)data, .size = sizeof(data)};
-    sulfur_gltf_config config = {.resolve_relative = resolve, .resolve_user = &buffer};
+    sulfur_gltf_configuration config = {.resolve_relative = resolve, .resolve_user = &buffer};
     const char template[] =
         "{\"asset\":{\"version\":\"2.0\"},"
         "\"extensionsUsed\":[\"KHR_animation_pointer\",\"KHR_lights_punctual\",\"KHR_materials_unlit\",\"KHR_texture_transform\"],"
@@ -1737,7 +1737,7 @@ static void test_animation_pointer_validation(void **state)
 
     const float bad_keys[] = {0.f, 1.f, .5f, 1.5f};
     fixture bad_buf = {.data = (const uint8_t *)bad_keys, .size = sizeof(bad_keys)};
-    sulfur_gltf_config bad_cfg = {.resolve_relative = resolve, .resolve_user = &bad_buf};
+    sulfur_gltf_configuration bad_cfg = {.resolve_relative = resolve, .resolve_user = &bad_buf};
     const char bad_json[] =
         "{\"asset\":{\"version\":\"2.0\"},\"extensionsUsed\":[\"KHR_animation_pointer\"],"
         "\"buffers\":[{\"uri\":\"b.bin\",\"byteLength\":16}],"

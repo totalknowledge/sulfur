@@ -19,7 +19,7 @@ static void lifecycle(void **state)
     (void)state;
     sulfur_event_context *events = NULL;
     assert_int_equal(sulfur_event_context_create(NULL, &events), SULFUR_STATUS_SUCCESS);
-    sulfur_ui_config config = {.events = events, .context_id = 71U, .width = 400.0, .height = 300.0};
+    sulfur_ui_configuration config = {.events = events, .context_id = 71U, .width = 400.0, .height = 300.0};
     sulfur_ui_context *ui = NULL;
     assert_int_equal(sulfur_ui_context_create(&config, &ui), SULFUR_STATUS_SUCCESS);
     sulfur_ui_modal *modal = NULL;
@@ -48,7 +48,7 @@ static void parent_child(void **state)
     sulfur_event_context *events = NULL;
     sulfur_ui_context *ui = NULL;
     assert_int_equal(sulfur_event_context_create(NULL, &events), SULFUR_STATUS_SUCCESS);
-    sulfur_ui_config config = {.events = events, .context_id = 72U, .width = 400.0, .height = 300.0};
+    sulfur_ui_configuration config = {.events = events, .context_id = 72U, .width = 400.0, .height = 300.0};
     assert_int_equal(sulfur_ui_context_create(&config, &ui), SULFUR_STATUS_SUCCESS);
     sulfur_ui_modal *parent = NULL;
     sulfur_ui_modal *child = NULL;
@@ -72,7 +72,7 @@ static void anchored(void **state)
     sulfur_event_context *events = NULL;
     sulfur_ui_context *ui = NULL;
     assert_int_equal(sulfur_event_context_create(NULL, &events), SULFUR_STATUS_SUCCESS);
-    sulfur_ui_config config = {.events = events, .context_id = 73U, .width = 200.0, .height = 120.0};
+    sulfur_ui_configuration config = {.events = events, .context_id = 73U, .width = 200.0, .height = 120.0};
     assert_int_equal(sulfur_ui_context_create(&config, &ui), SULFUR_STATUS_SUCCESS);
     sulfur_ui_button *button = NULL;
     sulfur_ui_modal *modal = NULL;
@@ -99,7 +99,7 @@ static void modal_control_focus(void **state)
     sulfur_event_context *events = NULL;
     sulfur_ui_context *ui = NULL;
     assert_int_equal(sulfur_event_context_create(NULL, &events), SULFUR_STATUS_SUCCESS);
-    sulfur_ui_config config = {.events = events, .context_id = 74U, .width = 300, .height = 200};
+    sulfur_ui_configuration config = {.events = events, .context_id = 74U, .width = 300, .height = 200};
     assert_int_equal(sulfur_ui_context_create(&config, &ui), SULFUR_STATUS_SUCCESS);
 
     sulfur_ui_button *outside = NULL;
@@ -166,8 +166,8 @@ static void variant_timing_focus_and_ownership(void **state)
     sulfur_ui_context *ui = NULL;
     assert_int_equal(sulfur_event_context_create(NULL, &events), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_event_loop_create(events,
-        &(sulfur_event_loop_config){.clock = fake_time, .clock_user = &now}, &loop), SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_ui_context_create(&(sulfur_ui_config){
+        &(sulfur_event_loop_configuration){.clock = fake_time, .clock_user = &now}, &loop), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_context_create(&(sulfur_ui_configuration){
         .events = events, .loop = loop, .context_id = 83, .width = 400, .height = 260,
     }, &ui), SULFUR_STATUS_SUCCESS);
     sulfur_ui_button *button = NULL;
@@ -176,7 +176,7 @@ static void variant_timing_focus_and_ownership(void **state)
     assert_int_equal(sulfur_ui_control_set_bounds(anchor, (sulfur_ui_rect){340, 221, 50, 25}), SULFUR_STATUS_SUCCESS);
     sulfur_ui_modal *tooltip = NULL;
     assert_int_equal(sulfur_ui_modal_create(ui, &tooltip), SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_ui_modal_configure(tooltip, &(sulfur_ui_modal_variant_config){
+    assert_int_equal(sulfur_ui_modal_configure(tooltip, &(sulfur_ui_modal_variant_configuration){
         .variant = SULFUR_UI_MODAL_TOOLTIP, .text = "Description", .open_delay_ns = 60, .close_delay_ns = 20,
     }), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_ui_modal_set_anchor(tooltip, anchor, SULFUR_UI_MODAL_BELOW,
@@ -203,7 +203,7 @@ static void variant_timing_focus_and_ownership(void **state)
 
     sulfur_ui_modal *dialog = NULL;
     assert_int_equal(sulfur_ui_modal_create(ui, &dialog), SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_ui_modal_configure(dialog, &(sulfur_ui_modal_variant_config){
+    assert_int_equal(sulfur_ui_modal_configure(dialog, &(sulfur_ui_modal_variant_configuration){
         .variant = SULFUR_UI_MODAL_DIALOG, .tone = SULFUR_UI_MODAL_CONFIRMATION, .blocking = true,
     }), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_ui_modal_set_fixed_size(dialog, 230, 140), SULFUR_STATUS_SUCCESS);
@@ -234,7 +234,7 @@ static void variant_timing_focus_and_ownership(void **state)
     assert_int_equal(sulfur_pane_create_detached(&host), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_pane_arrange(host, (sulfur_layout_rect){10, 10, 112, 34}), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_ui_modal_create(ui, &toast), SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_ui_modal_configure(toast, &(sulfur_ui_modal_variant_config){
+    assert_int_equal(sulfur_ui_modal_configure(toast, &(sulfur_ui_modal_variant_configuration){
         .variant = SULFUR_UI_MODAL_NOTIFICATION, .text = "Saved", .timeout_ns = 50,
     }), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_ui_modal_set_anchor_pane(toast, host, SULFUR_UI_MODAL_BELOW,
@@ -304,10 +304,10 @@ static void selector_navigation_and_confirmation(void **state)
     sulfur_event_context *events = NULL;
     sulfur_ui_context *ui = NULL;
     assert_int_equal(sulfur_event_context_create(NULL, &events), SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_ui_context_create(&(sulfur_ui_config){
+    assert_int_equal(sulfur_ui_context_create(&(sulfur_ui_configuration){
         .events = events, .context_id = 91, .width = 620, .height = 420,
     }, &ui), SULFUR_STATUS_SUCCESS);
-    sulfur_ui_file_selector_config config = {.initial_directory = root, .mode = SULFUR_UI_SELECT_FILE,
+    sulfur_ui_file_selector_configuration config = {.initial_directory = root, .mode = SULFUR_UI_SELECT_FILE,
         .accept_file = accept_text, .user = ".txt"};
     sulfur_ui_modal *modal = NULL;
     assert_int_equal(sulfur_ui_file_selector_create(ui, NULL, &modal), SULFUR_STATUS_INVALID_ARGUMENT);
@@ -428,11 +428,11 @@ static void selector_batched_loading(void **state)
     sulfur_ui_modal *modal = NULL;
     assert_int_equal(sulfur_event_context_create(NULL, &events), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_event_loop_create(events,
-        &(sulfur_event_loop_config){.clock = fake_time, .clock_user = &now}, &loop), SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_ui_context_create(&(sulfur_ui_config){
+        &(sulfur_event_loop_configuration){.clock = fake_time, .clock_user = &now}, &loop), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_context_create(&(sulfur_ui_configuration){
         .events = events, .loop = loop, .context_id = 92, .width = 960, .height = 660,
     }, &ui), SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_ui_file_selector_create(ui, &(sulfur_ui_file_selector_config){
+    assert_int_equal(sulfur_ui_file_selector_create(ui, &(sulfur_ui_file_selector_configuration){
         .initial_directory = root,
     }, &modal), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_ui_modal_open(modal), SULFUR_STATUS_SUCCESS);
@@ -496,11 +496,11 @@ static void color_edits_and_cancellation(void **state)
     sulfur_event_context *events = NULL;
     sulfur_ui_context *ui = NULL;
     assert_int_equal(sulfur_event_context_create(NULL, &events), SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_ui_context_create(&(sulfur_ui_config){
+    assert_int_equal(sulfur_ui_context_create(&(sulfur_ui_configuration){
         .events = events, .context_id = 111, .width = 620, .height = 420,
     }, &ui), SULFUR_STATUS_SUCCESS);
     sulfur_ui_modal *modal = NULL;
-    sulfur_ui_color_selector_config config = {.initial_color = {NAN, 0, 0, 1}};
+    sulfur_ui_color_selector_configuration config = {.initial_color = {NAN, 0, 0, 1}};
     assert_int_equal(sulfur_ui_color_selector_create(ui, NULL, &modal), SULFUR_STATUS_INVALID_ARGUMENT);
     assert_int_equal(sulfur_ui_color_selector_create(ui, &config, &modal), SULFUR_STATUS_INVALID_RANGE);
     assert_int_equal(sulfur_ui_color_selector_get_color(NULL, NULL), SULFUR_STATUS_INVALID_ARGUMENT);
@@ -555,11 +555,11 @@ static void color_drag_and_keyboard(void **state)
     sulfur_event_context *events = NULL;
     sulfur_ui_context *ui = NULL;
     assert_int_equal(sulfur_event_context_create(NULL, &events), SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_ui_context_create(&(sulfur_ui_config){
+    assert_int_equal(sulfur_ui_context_create(&(sulfur_ui_configuration){
         .events = events, .context_id = 112, .width = 620, .height = 420,
     }, &ui), SULFUR_STATUS_SUCCESS);
     sulfur_ui_modal *modal = NULL;
-    assert_int_equal(sulfur_ui_color_selector_create(ui, &(sulfur_ui_color_selector_config){
+    assert_int_equal(sulfur_ui_color_selector_create(ui, &(sulfur_ui_color_selector_configuration){
         .initial_color = {0, 0, 1, 1}}, &modal), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_ui_modal_open(modal), SULFUR_STATUS_SUCCESS);
     sulfur_ui_control *plane = NULL;
@@ -624,14 +624,14 @@ static void datetime_edit_and_choose(void **state)
     sulfur_pane *row = NULL;
     sulfur_ui_datetime_selector *picker = NULL;
     assert_int_equal(sulfur_event_context_create(NULL, &events), SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_ui_context_create(&(sulfur_ui_config){
+    assert_int_equal(sulfur_ui_context_create(&(sulfur_ui_configuration){
         .events = events, .context_id = 115, .width = 640, .height = 480}, &ui), SULFUR_STATUS_SUCCESS);
     unsigned changes = 0;
     sulfur_event_subscription subscription;
     assert_int_equal(sulfur_event_on(events, &sulfur_ui_event_type, 0, count_datetime, &changes, &subscription),
         SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_pane_create_detached(&row), SULFUR_STATUS_SUCCESS);
-    sulfur_ui_datetime_config config = {.kind = SULFUR_UI_SELECT_DATE_TIME, .time_dropdown = true,
+    sulfur_ui_datetime_configuration config = {.kind = SULFUR_UI_SELECT_DATE_TIME, .time_dropdown = true,
         .initial = {1900, 2, 29, 9, 30}};
     assert_int_equal(sulfur_ui_datetime_selector_create(ui, row, &config, &picker), SULFUR_STATUS_INVALID_RANGE);
     config.initial.year = 2000;

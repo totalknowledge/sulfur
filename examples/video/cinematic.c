@@ -58,7 +58,7 @@ static sulfur_status render(sulfur_graphics_target *target, unsigned index)
 }
 
 static sulfur_status verify(const char *path, sulfur_graphics_video *graphics_video, sulfur_graphics_target *target,
-    sulfur_graphics_context *graphics, sulfur_video_context *context, const sulfur_video_recording_config *config, bool benchmark, timings *measured)
+    sulfur_graphics_context *graphics, sulfur_video_context *context, const sulfur_video_recording_configuration *config, bool benchmark, timings *measured)
 {
     sulfur_webm_reader *reader = NULL;
     sulfur_webm_video_stream *stream = NULL;
@@ -68,13 +68,13 @@ static sulfur_status verify(const char *path, sulfur_graphics_video *graphics_vi
     const float positions[] = {0, 0, width, 0, width, height, 0, height};
     const float uvs[] = {0, 0, 1, 0, 1, 1, 0, 1};
     const uint32_t triangles[] = {0, 1, 2, 0, 2, 3};
-    sulfur_graphics_geometry_desc quad = {
+    sulfur_graphics_geometry_description quad = {
         .positions = positions, .position_components = 2, .vertex_count = 4, .texcoords = uvs,
         .indices = triangles, .index_count = 6, .topology = SULFUR_GRAPHICS_TRIANGLES,
     };
     TRY(sulfur_graphics_geometry_create(graphics, &quad, &geometry));
     TRY(sulfur_webm_reader_open_file(path, &config->limits, &reader));
-    const sulfur_webm_info *info = sulfur_webm_reader_info(reader);
+    const sulfur_webm_information *info = sulfur_webm_reader_information(reader);
     if (info->duration_ns != 500000000 || info->track_count != 2) {
         status = SULFUR_STATUS_INVALID_PROGRAM;
         goto cleanup;
@@ -181,7 +181,7 @@ int main(int argc, char **argv)
     TRY(sulfur_graphics_video_create(graphics, width, height, &graphics_video));
     TRY(sulfur_audio_context_create(&audio));
     TRY(sulfur_audio_backend_initialize(audio, sulfur_audio_offline_backend()));
-    const sulfur_audio_playback_desc playback = {
+    const sulfur_audio_playback_description playback = {
         .format = {.sample_type = SULFUR_AUDIO_SAMPLE_F32, .layout = SULFUR_AUDIO_INTERLEAVED,
             .sample_rate = 48000, .channel_count = 1, .channels = {SULFUR_AUDIO_CHANNEL_FRONT_CENTER}},
         .queue_frames = 2048,
@@ -190,8 +190,8 @@ int main(int argc, char **argv)
     TRY(sulfur_audio_stream_start(stream));
     TRY(sulfur_video_context_create(1, &context));
     TRY(sulfur_video_context_register(context, sulfur_video_av1_software_backend()));
-    sulfur_video_recording_config config;
-    sulfur_video_recording_config_default(&config);
+    sulfur_video_recording_configuration config;
+    sulfur_video_recording_configuration_default(&config);
     config.video.frame.width = width;
     config.video.frame.height = height;
     config.video.frame.color = (sulfur_video_color){1, 1, 1, 0, false};
@@ -206,7 +206,7 @@ int main(int argc, char **argv)
     sulfur_audio_buffer_view input = {.format = playback.format, .planes = {tone}, .frames = samples_per_frame};
     sulfur_audio_buffer_view pcm = {.format = playback.format, .planes = {rendered}, .frames = samples_per_frame};
     for (uint64_t index = 0; index < frame_count; ++index) {
-        sulfur_video_frame_desc desc = config.video.frame;
+        sulfur_video_frame_description desc = config.video.frame;
         desc.timestamp_ns = index * 1000000000ULL / 60;
         desc.duration_ns = (index + 1) * 1000000000ULL / 60 - desc.timestamp_ns;
         TRY(render(target, (unsigned)index));

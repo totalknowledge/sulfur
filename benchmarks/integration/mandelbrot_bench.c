@@ -202,14 +202,14 @@ static bool mandelbrot_init_backend(void *raw, bench_backend_id kind, void **poi
                 return false;
             }
         } else {
-            sulfur_device_info device;
+            sulfur_device_information device;
             if (!sulfur_bench_compute_create(bench->cfg.gpu_index, bench->wide,
                                              &backend->compute, &device,
                                              reason, reason_size)) {
                 mandelbrot_cleanup_backend(raw, kind, backend);
                 return false;
             }
-            const sulfur_compute_binding_desc binding = {
+            const sulfur_compute_binding_description binding = {
                 .binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER,
                 .access = SULFUR_COMPUTE_WRITE};
             const uint32_t local[3] = {256U, 1U, 1U};

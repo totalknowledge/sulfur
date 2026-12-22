@@ -1441,7 +1441,7 @@ static void test_decals(void **state)
     decal_scene(&scene, &instance, &floor, &block);
     /* Projecting straight down: local -Z onto scene -Y is a quarter turn about -X. */
     const sulfur_quatd down = {-sqrt(.5), 0, 0, sqrt(.5)};
-    sulfur_scene_decal_desc description = sulfur_scene_decal_default();
+    sulfur_scene_decal_description description = sulfur_scene_decal_default();
     description.rotation = down;
     description.position = (sulfur_vec3d){.5, .2, .25};
     description.width = 1;
@@ -1595,7 +1595,7 @@ static void test_particle_lifecycle(void **state)
     assert_int_equal(sulfur_scene_instance_create(sulfur_scene_get_asset(scene), &instance), SULFUR_STATUS_SUCCESS);
 
     sulfur_scene_particle_key keys[] = {{0,1,{1,.5f,0,1}}, {1,3,{0,.5f,1,0}}};
-    sulfur_scene_particle_emitter_desc description = sulfur_scene_particle_emitter_default();
+    sulfur_scene_particle_emitter_description description = sulfur_scene_particle_emitter_default();
     description.max_particles = 3;
     description.seeded = true;
     description.seed = 0;
@@ -1673,7 +1673,7 @@ static void test_particle_sampling_and_schedule(void **state)
     sulfur_scene_instance *first, *second;
     assert_int_equal(sulfur_scene_instance_create(asset, &first), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_scene_instance_create(asset, &second), SULFUR_STATUS_SUCCESS);
-    sulfur_scene_particle_emitter_desc description = sulfur_scene_particle_emitter_default();
+    sulfur_scene_particle_emitter_description description = sulfur_scene_particle_emitter_default();
     description.seeded = true;
     description.seed = 42;
     description.shape = SULFUR_SAMPLE_LINE;
@@ -1766,7 +1766,7 @@ static void test_particle_velocity_acceleration(void **state)
     assert_int_equal(sulfur_scene_create(NULL, &scene), SULFUR_STATUS_SUCCESS);
     sulfur_scene_instance *instance;
     assert_int_equal(sulfur_scene_instance_create(sulfur_scene_get_asset(scene), &instance), SULFUR_STATUS_SUCCESS);
-    sulfur_scene_particle_emitter_desc description = sulfur_scene_particle_emitter_default();
+    sulfur_scene_particle_emitter_description description = sulfur_scene_particle_emitter_default();
     description.seeded = true;
     description.seed = 3;
     description.lifetime = 10;
@@ -1835,7 +1835,7 @@ static void test_particle_damping_and_curves(void **state)
     sulfur_scene_instance *whole, *pieces;
     assert_int_equal(sulfur_scene_instance_create(asset, &whole), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_scene_instance_create(asset, &pieces), SULFUR_STATUS_SUCCESS);
-    sulfur_scene_particle_emitter_desc description = sulfur_scene_particle_emitter_default();
+    sulfur_scene_particle_emitter_description description = sulfur_scene_particle_emitter_default();
     description.seeded = true;
     description.seed = 7;
     description.max_particles = 16;
@@ -1969,7 +1969,7 @@ static void test_particle_retirement_and_timing(void **state)
     assert_int_equal(sulfur_scene_instance_update(other), SULFUR_STATUS_SUCCESS);
     assert_false(sulfur_scene_instance_particles_pending(instance));
 
-    sulfur_scene_particle_emitter_desc description = sulfur_scene_particle_emitter_default();
+    sulfur_scene_particle_emitter_description description = sulfur_scene_particle_emitter_default();
     description.seeded = true;
     description.seed = 99;
     description.space = SULFUR_SCENE_PARTICLE_LOCAL;

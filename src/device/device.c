@@ -100,7 +100,7 @@ bool sulfur_extension_available(VkPhysicalDevice device, const char *required_ex
     return found;
 }
 
-static void sulfur_fill_queue_families(VkPhysicalDevice physical_device, sulfur_device_info *info)
+static void sulfur_fill_queue_families(VkPhysicalDevice physical_device, sulfur_device_information *info)
 {
     uint32_t count = 0U;
     vkGetPhysicalDeviceQueueFamilyProperties(physical_device, &count, NULL);
@@ -137,7 +137,7 @@ static void sulfur_fill_queue_families(VkPhysicalDevice physical_device, sulfur_
     free(properties);
 }
 
-static void sulfur_fill_memory(VkPhysicalDevice physical_device, sulfur_device_info *info)
+static void sulfur_fill_memory(VkPhysicalDevice physical_device, sulfur_device_information *info)
 {
     VkPhysicalDeviceMemoryProperties memory;
     vkGetPhysicalDeviceMemoryProperties(physical_device, &memory);
@@ -230,7 +230,7 @@ static sulfur_coop_matrix_type sulfur_coop_type_from_vulkan(VkComponentTypeKHR t
 }
 
 static sulfur_status sulfur_fill_device(VkInstance instance, VkPhysicalDevice physical_device,
-                                        sulfur_device_info *info)
+                                        sulfur_device_information *info)
 {
     VkPhysicalDeviceProperties properties;
     vkGetPhysicalDeviceProperties(physical_device, &properties);
@@ -744,7 +744,7 @@ sulfur_status sulfur_device_count(const sulfur_device_context *context, size_t *
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_device_get(const sulfur_device_context *context, size_t index, sulfur_device_info *info)
+sulfur_status sulfur_device_get(const sulfur_device_context *context, size_t index, sulfur_device_information *info)
 {
     if (context == NULL || info == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -831,7 +831,7 @@ bool sulfur_device_can_present(const sulfur_device *device, VkSurfaceKHR surface
 }
 
 static struct sulfur_logical_device *find_logical_device(struct sulfur_device_instance *instance,
-    VkPhysicalDevice physical, const sulfur_device_info *info, sulfur_compute_capabilities features,
+    VkPhysicalDevice physical, const sulfur_device_information *info, sulfur_compute_capabilities features,
     bool require_graphics, bool require_compute, VkSurfaceKHR surface,
     VkVideoCodecOperationFlagBitsKHR video_operation)
 {
@@ -852,7 +852,7 @@ static struct sulfur_logical_device *find_logical_device(struct sulfur_device_in
 }
 
 static sulfur_status acquire_logical_device(const struct sulfur_logical_device *request, bool reuse,
-    bool require_graphics, VkSurfaceKHR surface, const sulfur_device_info *info,
+    bool require_graphics, VkSurfaceKHR surface, const sulfur_device_information *info,
     const VkDeviceCreateInfo *create_info, struct sulfur_logical_device **out)
 {
     pthread_mutex_lock(&device_registry_mutex);
@@ -988,7 +988,7 @@ static sulfur_status destroy_cached_shader(void *user, void *object)
 static sulfur_cache *device_resources(struct sulfur_logical_device *logical)
 {
     pthread_mutex_lock(&device_registry_mutex);
-    const sulfur_cache_desc desc = {.budget_bytes = 64U << 20};
+    const sulfur_cache_description desc = {.budget_bytes = 64U << 20};
     if (logical->resources == NULL && sulfur_cache_create(&desc, &logical->resources) == SULFUR_STATUS_SUCCESS) {
         const sulfur_cache_class cls = {.name = "pipeline preparation", .load = load_pipeline_cache,
             .destroy = destroy_pipeline_cache, .user = logical};
@@ -1133,7 +1133,7 @@ static sulfur_status sulfur_device_open_internal(sulfur_device_context *context,
 sulfur_status sulfur_device_open_video_queue(sulfur_device_context *context, size_t index, uint32_t family,
     VkVideoCodecOperationFlagBitsKHR operation, sulfur_device **device)
 {
-    const sulfur_device_info *info = &context->devices[index];
+    const sulfur_device_information *info = &context->devices[index];
     VkPhysicalDevice physical = context->physical_devices[index];
     const bool encode = operation == VK_VIDEO_CODEC_OPERATION_ENCODE_AV1_BIT_KHR;
     if (!encode) {
@@ -1221,7 +1221,7 @@ uint32_t sulfur_device_video_queue_mask(VkPhysicalDevice physical, VkVideoCodecO
     return mask;
 }
 
-static uint32_t graphics_decode_queue(VkPhysicalDevice physical, const sulfur_device_info *info)
+static uint32_t graphics_decode_queue(VkPhysicalDevice physical, const sulfur_device_information *info)
 {
     if (!sulfur_extension_available(physical, VK_KHR_VIDEO_DECODE_QUEUE_EXTENSION_NAME) ||
         !sulfur_extension_available(physical, VK_KHR_VIDEO_DECODE_AV1_EXTENSION_NAME)) {
@@ -1249,7 +1249,7 @@ static sulfur_status sulfur_device_open_internal(
         return SULFUR_STATUS_INVALID_DEVICE_INDEX;
     }
 
-    const sulfur_device_info *info = &context->devices[index];
+    const sulfur_device_information *info = &context->devices[index];
     uint32_t family = UINT32_MAX;
     for (uint32_t i = 0U; i < info->queue_family_count; ++i) {
         if (info->queue_families[i].queue_count > 0U && info->queue_families[i].transfer &&
@@ -1602,7 +1602,7 @@ sulfur_status sulfur_device_place(sulfur_compute_capabilities features, bool com
     sulfur_status failure = SULFUR_STATUS_UNSUPPORTED;
     for (unsigned preference = 0U; preference < 2U && *device == NULL; ++preference) {
         for (size_t index = 0U; index < context->device_count; ++index) {
-            const sulfur_device_info *info = &context->devices[index];
+            const sulfur_device_information *info = &context->devices[index];
             if ((info->type == SULFUR_DEVICE_TYPE_CPU) != (preference != 0U) ||
                 !sulfur_compute_features_supported(features, info->capabilities)) {
                 continue;
@@ -1654,7 +1654,7 @@ uint32_t sulfur_device_graphics_queue_family(const sulfur_device *device)
 sulfur_status sulfur_device_reuse_graphics(sulfur_device_context *context, size_t index,
     VkSurfaceKHR surface, sulfur_device **device)
 {
-    const sulfur_device_info *info = &context->devices[index];
+    const sulfur_device_information *info = &context->devices[index];
     bool prefer_compute = surface != VK_NULL_HANDLE;
     for (uint32_t i = 0U; i < info->queue_family_count; ++i) {
         const sulfur_queue_family *family = &info->queue_families[i];

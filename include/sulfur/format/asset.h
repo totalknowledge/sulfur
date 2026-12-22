@@ -18,15 +18,15 @@ typedef struct sulfur_asset_resource {
 } sulfur_asset_resource;
 
 typedef struct sulfur_asset_cache sulfur_asset_cache;
-typedef sulfur_status (*sulfur_asset_cache_operation_fn)(void *user);
+typedef sulfur_status (*sulfur_asset_cache_operation_function)(void *user);
 
 sulfur_status sulfur_asset_cache_create(size_t budget_bytes, sulfur_asset_cache **cache);
-sulfur_status sulfur_asset_cache_run(sulfur_asset_cache *cache, sulfur_asset_cache_operation_fn operation, void *user);
+sulfur_status sulfur_asset_cache_run(sulfur_asset_cache *cache, sulfur_asset_cache_operation_function operation, void *user);
 sulfur_status sulfur_asset_cache_invalidate(sulfur_asset_cache *cache, const char *source, const char *reference);
 sulfur_status sulfur_asset_cache_clear(sulfur_asset_cache *cache);
 void sulfur_asset_cache_destroy(sulfur_asset_cache *cache);
 
-typedef sulfur_status (*sulfur_asset_resolve_fn)(const char *path, size_t max_bytes,
+typedef sulfur_status (*sulfur_asset_resolve_function)(const char *path, size_t max_bytes,
     void *user, sulfur_asset_resource *resource);
 
 typedef struct sulfur_asset_location {
@@ -36,16 +36,16 @@ typedef struct sulfur_asset_location {
     char failure_reason[192];
 } sulfur_asset_location;
 
-typedef sulfur_status (*sulfur_asset_resolve_relative_fn)(const char *source, const char *reference,
+typedef sulfur_status (*sulfur_asset_resolve_relative_function)(const char *source, const char *reference,
     size_t max_bytes, void *user, sulfur_asset_resource *resource, sulfur_asset_location *location);
 
-sulfur_status sulfur_asset_provider_register(const char *scheme, sulfur_asset_resolve_relative_fn load, void *user);
+sulfur_status sulfur_asset_provider_register(const char *scheme, sulfur_asset_resolve_relative_function load, void *user);
 sulfur_status sulfur_asset_provider_unregister(const char *scheme);
 
-struct sulfur_http_config;
+struct sulfur_http_configuration;
 
 typedef struct sulfur_asset_load_options {
-    const struct sulfur_http_config *http;
+    const struct sulfur_http_configuration *http;
     bool (*cancelled)(void *user);
     void *cancel_user;
     uint32_t max_duration_ms;
@@ -67,8 +67,8 @@ typedef struct sulfur_asset_transfer_scope {
 } sulfur_asset_transfer_scope;
 
 typedef struct sulfur_asset_resolver {
-    sulfur_asset_resolve_relative_fn relative;
-    sulfur_asset_resolve_fn path;
+    sulfur_asset_resolve_relative_function relative;
+    sulfur_asset_resolve_function path;
     void *user;
 } sulfur_asset_resolver;
 

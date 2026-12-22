@@ -21,7 +21,7 @@ static sulfur_status open_demo(const showcase_frame *frame, unsigned mode, void 
         {0.99f, 0.76f, 0.32f, 1.0f},
         {0.26f, 0.79f, 0.79f, 1.0f},
     };
-    const sulfur_graphics_geometry_desc triangle_desc = {
+    const sulfur_graphics_geometry_description triangle_desc = {
         .positions = &triangle_positions[0][0],
         .position_components = 2U,
         .vertex_count = 3U,
@@ -36,7 +36,7 @@ static sulfur_status open_demo(const showcase_frame *frame, unsigned mode, void 
         {0.25f, 0.48f}, {-0.24f, 0.48f},
     };
     const uint32_t quadrilateral_indices[] = {0U, 1U, 2U, 0U, 2U, 3U};
-    const sulfur_graphics_geometry_desc quadrilateral_desc = {
+    const sulfur_graphics_geometry_description quadrilateral_desc = {
         .positions = &quadrilateral_positions[0][0],
         .position_components = 2U,
         .vertex_count = 4U,
@@ -61,7 +61,7 @@ static sulfur_status open_demo(const showcase_frame *frame, unsigned mode, void 
         0U, 5U, 6U, 0U, 6U, 7U, 0U, 7U, 8U, 0U, 8U, 9U,
         0U, 9U, 10U, 0U, 10U, 1U,
     };
-    const sulfur_graphics_geometry_desc custom_desc = {
+    const sulfur_graphics_geometry_description custom_desc = {
         .positions = &custom_positions[0][0],
         .position_components = 3U,
         .vertex_count = 11U,

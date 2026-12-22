@@ -6,9 +6,9 @@
 #include <sulfur/memory.h>
 #include "memory/memory_internal.h"
 
-static sulfur_device_info sample_device(void)
+static sulfur_device_information sample_device(void)
 {
-    sulfur_device_info info = {
+    sulfur_device_information info = {
         .memory_heap_count = 2U,
         .memory_type_count = 3U,
         .memory_heaps = {
@@ -29,7 +29,7 @@ static sulfur_device_info sample_device(void)
 static void test_memory_selection(void **state)
 {
     (void)state;
-    sulfur_device_info info = sample_device();
+    sulfur_device_information info = sample_device();
     sulfur_memory_properties none = {0};
     sulfur_memory_properties coherent = {.host_coherent = true};
     assert_int_equal(sulfur_select_memory_type(&info, 7U, 1024U,
@@ -62,7 +62,7 @@ static void test_ranges_and_arguments(void **state)
     assert_false(sulfur_buffer_range_valid(10U, 0U, 0U));
     assert_false(sulfur_buffer_range_valid(10U, 11U, 1U));
     assert_int_equal(sulfur_buffer_create(NULL, NULL), SULFUR_STATUS_INVALID_ARGUMENT);
-    assert_int_equal(sulfur_buffer_get_info(NULL, NULL), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_buffer_get_information(NULL, NULL), SULFUR_STATUS_INVALID_ARGUMENT);
     assert_int_equal(sulfur_buffer_map(NULL, 0U, 1U, SULFUR_MAP_READ, NULL),
                      SULFUR_STATUS_INVALID_ARGUMENT);
     assert_int_equal(sulfur_buffer_unmap(NULL), SULFUR_STATUS_INVALID_ARGUMENT);
@@ -86,7 +86,7 @@ static void test_noncoherent_alignment(void **state)
 static void test_memory_accounting_snapshot(void **state)
 {
     (void)state;
-    sulfur_device_info info = sample_device();
+    sulfur_device_information info = sample_device();
     sulfur_device device = {
         .info = &info,
         .active_buffers = 2U,

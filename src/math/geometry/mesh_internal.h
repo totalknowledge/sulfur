@@ -58,9 +58,9 @@ static inline bool finite_extrusion_point(sulfur_vec3d point)
     return isfinite(point.x) && isfinite(point.y) && isfinite(point.z);
 }
 
-sulfur_status extrusion_frames(const sulfur_primitive_extrusion_desc *desc, struct extrusion_frame *frames,
+sulfur_status extrusion_frames(const sulfur_primitive_extrusion_description *desc, struct extrusion_frame *frames,
     uint32_t *ring_frame, uint32_t *frame_count);
-sulfur_status extrusion_ring(const sulfur_primitive_extrusion_desc *desc, const struct extrusion_frame *frame,
+sulfur_status extrusion_ring(const sulfur_primitive_extrusion_description *desc, const struct extrusion_frame *frame,
     uint32_t spine_index, uint32_t profile_count, uint32_t stride, const double *u, float v,
     sulfur_primitive_mesh *surface, sulfur_vec3d *precise);
 uint32_t extrusion_cell(const sulfur_vec3d points[4], uint32_t indices[6], polygon_work_meter *meter);

@@ -9,7 +9,7 @@ typedef struct showcase_frame {
     sulfur_window *window;
     sulfur_event_loop *loop;
     sulfur_graphics_target *target;
-    sulfur_window_info window_info;
+    sulfur_window_information window_info;
     uint32_t width, height, number, top;
     const char *font_path;
     double elapsed;
@@ -26,7 +26,7 @@ typedef struct showcase_demo {
     sulfur_event_flow (*input)(const void *event, void *state);
 } showcase_demo;
 
-sulfur_status showcase_create_pane(const showcase_frame *frame, const sulfur_pane_config *config,
+sulfur_status showcase_create_pane(const showcase_frame *frame, const sulfur_pane_configuration *config,
     uint32_t width, uint32_t height, sulfur_pane **pane);
 sulfur_status showcase_position_pane(const showcase_frame *frame, sulfur_pane *pane, sulfur_window_rect bounds,
     uint32_t width, uint32_t height);

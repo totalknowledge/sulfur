@@ -47,7 +47,7 @@ static sulfur_event_flow observe(const void *payload, void *user)
 static void setup(fixture *test, sulfur_ui_dropdown_kind kind)
 {
     assert_int_equal(sulfur_event_context_create(NULL, &test->events), SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_ui_context_create(&(sulfur_ui_config){
+    assert_int_equal(sulfur_ui_context_create(&(sulfur_ui_configuration){
         .context_id = 1U, .width = 360.0, .height = 200.0, .events = test->events,
     }, &test->ui), SULFUR_STATUS_SUCCESS);
     sulfur_event_subscription subscription;
@@ -300,7 +300,7 @@ static void input_session_clipboard_and_controller(void **state)
     assert_int_equal(sulfur_input_backend_initialize(test.input, SULFUR_INPUT_BACKEND_APPLICATION),
         SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_input_attach_event_loop(test.input, test.loop), SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_ui_context_create(&(sulfur_ui_config){
+    assert_int_equal(sulfur_ui_context_create(&(sulfur_ui_configuration){
         .context_id = 19U, .window_id = 3U, .width = 360.0, .height = 200.0,
         .events = test.events, .input = test.input, .loop = test.loop,
     }, &test.ui), SULFUR_STATUS_SUCCESS);
@@ -311,7 +311,7 @@ static void input_session_clipboard_and_controller(void **state)
         {.kind = SULFUR_INPUT_CONTROL_KEY, .native_code = KEY_X},
     };
     sulfur_input_device_id keyboard;
-    assert_int_equal(sulfur_input_device_register(test.input, &(sulfur_input_device_info){
+    assert_int_equal(sulfur_input_device_register(test.input, &(sulfur_input_device_information){
         .backend = SULFUR_INPUT_BACKEND_APPLICATION, .classification = SULFUR_INPUT_CLASS_KEYBOARD,
         .name = "Test keyboard", .virtual_device = true,
     }, keyboard_controls, 4U, &keyboard), SULFUR_STATUS_SUCCESS);
@@ -320,7 +320,7 @@ static void input_session_clipboard_and_controller(void **state)
         {.kind = SULFUR_INPUT_CONTROL_BUTTON, .native_code = BTN_SOUTH},
     };
     sulfur_input_device_id controller;
-    assert_int_equal(sulfur_input_device_register(test.input, &(sulfur_input_device_info){
+    assert_int_equal(sulfur_input_device_register(test.input, &(sulfur_input_device_information){
         .backend = SULFUR_INPUT_BACKEND_APPLICATION, .classification = SULFUR_INPUT_CLASS_CONTROLLER,
         .name = "Test controller", .virtual_device = true,
     }, controller_controls, 2U, &controller), SULFUR_STATUS_SUCCESS);
@@ -368,13 +368,13 @@ static void input_session_clipboard_and_controller(void **state)
 
     sulfur_ui_text_field *multiline = NULL;
     assert_int_equal(sulfur_ui_text_field_create(test.ui, &multiline), SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_ui_text_field_configure(multiline, &(sulfur_ui_text_field_config){.multiline = true}),
+    assert_int_equal(sulfur_ui_text_field_configure(multiline, &(sulfur_ui_text_field_configuration){.multiline = true}),
         SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_ui_text_field_set_text(multiline, "Start\n"), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_ui_focus_control(test.ui, sulfur_ui_text_field_control(multiline), true), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_input_text_session_get_active(test.input, 3U, &session), SULFUR_STATUS_SUCCESS);
-    sulfur_input_text_config config;
-    assert_int_equal(sulfur_input_text_session_get_config(test.input, session, &config), SULFUR_STATUS_SUCCESS);
+    sulfur_input_text_configuration config;
+    assert_int_equal(sulfur_input_text_session_get_configuration(test.input, session, &config), SULFUR_STATUS_SUCCESS);
     assert_int_equal(config.purpose, SULFUR_INPUT_TEXT_PURPOSE_MULTILINE);
     assert_int_equal(sulfur_input_text_inject(test.input, 3U, session, keyboard, SULFUR_INPUT_TEXT_PREEDIT,
         "é", 2U, 0U, 2U, 0U, 0U, true), SULFUR_STATUS_SUCCESS);
@@ -392,13 +392,13 @@ static void input_session_clipboard_and_controller(void **state)
     flush(&test);
     assert_string_equal(sulfur_ui_text_field_text(multiline), "Start\né\nEnd");
     for (unsigned places = 0; places <= 2; places += 2) {
-        assert_int_equal(sulfur_ui_text_field_configure(multiline, &(sulfur_ui_text_field_config){
-            .numeric = &(sulfur_ui_numeric_config){.minimum = 0, .maximum = 10, .step = 1,
+        assert_int_equal(sulfur_ui_text_field_configure(multiline, &(sulfur_ui_text_field_configuration){
+            .numeric = &(sulfur_ui_numeric_configuration){.minimum = 0, .maximum = 10, .step = 1,
                 .value = 3, .decimal_places = places},
         }), SULFUR_STATUS_SUCCESS);
         assert_int_equal(sulfur_input_text_session_get_active(test.input, 3U, &session), SULFUR_STATUS_SUCCESS);
-        sulfur_input_text_config text_config;
-        assert_int_equal(sulfur_input_text_session_get_config(test.input, session, &text_config),
+        sulfur_input_text_configuration text_config;
+        assert_int_equal(sulfur_input_text_session_get_configuration(test.input, session, &text_config),
             SULFUR_STATUS_SUCCESS);
         assert_int_equal(text_config.purpose, places ? SULFUR_INPUT_TEXT_PURPOSE_DECIMAL :
             SULFUR_INPUT_TEXT_PURPOSE_NUMBER);
@@ -406,10 +406,10 @@ static void input_session_clipboard_and_controller(void **state)
     }
     for (int pass = 0; pass < 2; ++pass) {
         assert_int_equal(sulfur_ui_text_field_set_text(multiline, pass ? "000001234" : "3"), SULFUR_STATUS_SUCCESS);
-        assert_int_equal(sulfur_ui_text_field_configure(multiline, &(sulfur_ui_text_field_config){
+        assert_int_equal(sulfur_ui_text_field_configure(multiline, &(sulfur_ui_text_field_configuration){
             .password = !pass, .digit_format = pass ? "***-**-####" : NULL}), SULFUR_STATUS_SUCCESS);
         assert_int_equal(sulfur_input_text_session_get_active(test.input, 3U, &session), SULFUR_STATUS_SUCCESS);
-        assert_int_equal(sulfur_input_text_session_get_config(test.input, session, &config), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_input_text_session_get_configuration(test.input, session, &config), SULFUR_STATUS_SUCCESS);
         assert_int_equal(config.purpose, pass ? SULFUR_INPUT_TEXT_PURPOSE_PIN : SULFUR_INPUT_TEXT_PURPOSE_PASSWORD);
         assert_false(config.allow_surrounding_text);
         assert_null(config.surrounding_text);
@@ -427,7 +427,7 @@ static void input_session_clipboard_and_controller(void **state)
         }
         flush(&test);
         assert_string_equal(sulfur_ui_text_field_text(multiline), "42");
-        assert_int_equal(sulfur_input_text_session_get_config(test.input, session, &config), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_input_text_session_get_configuration(test.input, session, &config), SULFUR_STATUS_SUCCESS);
         assert_null(config.surrounding_text);
     }
     release(&test);
@@ -451,7 +451,7 @@ static void hide_with_reentrant_invalidation(void **state)
     sulfur_ui_dropdown *dropdown = NULL;
     sulfur_ui_dropdown *pending = NULL;
     assert_int_equal(sulfur_event_context_create(NULL, &events), SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_ui_context_create(&(sulfur_ui_config){
+    assert_int_equal(sulfur_ui_context_create(&(sulfur_ui_configuration){
         .context_id = 27U, .width = 320.0, .height = 240.0, .events = events,
         .invalidate = destroy_from_invalidation, .invalidate_user = &pending,
     }, &ui), SULFUR_STATUS_SUCCESS);
@@ -476,7 +476,7 @@ static void multiline_editing_and_layout(void **state)
     (void)state;
     fixture test = {0};
     assert_int_equal(sulfur_event_context_create(NULL, &test.events), SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_ui_context_create(&(sulfur_ui_config){
+    assert_int_equal(sulfur_ui_context_create(&(sulfur_ui_configuration){
         .events = test.events, .context_id = 2, .width = 360, .height = 220,
     }, &test.ui), SULFUR_STATUS_SUCCESS);
     sulfur_pane *root = NULL;
@@ -486,7 +486,7 @@ static void multiline_editing_and_layout(void **state)
         SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_ui_text_field_create(test.ui, &field), SULFUR_STATUS_SUCCESS);
     sulfur_ui_control *control = sulfur_ui_text_field_control(field);
-    sulfur_ui_text_field_config config = {.multiline = true, .line_height = 20, .max_lines = 4};
+    sulfur_ui_text_field_configuration config = {.multiline = true, .line_height = 20, .max_lines = 4};
     assert_int_equal(sulfur_ui_text_field_configure(field, &config), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_pane_insert_control(root, control, 0, &(sulfur_layout_item){
         .width = {SULFUR_LAYOUT_SIZE_PERCENT, 100}, .height = {SULFUR_LAYOUT_SIZE_CONTENT, 0},
@@ -557,7 +557,7 @@ static void colored_text_ranges(void **state)
     (void)state;
     fixture test = {0};
     assert_int_equal(sulfur_event_context_create(NULL, &test.events), SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_ui_context_create(&(sulfur_ui_config){
+    assert_int_equal(sulfur_ui_context_create(&(sulfur_ui_configuration){
         .events = test.events, .context_id = 4, .width = 360, .height = 220,
     }, &test.ui), SULFUR_STATUS_SUCCESS);
     sulfur_ui_text_field *field = NULL;
@@ -623,8 +623,8 @@ static sulfur_ui_text_field *text_field_setup(fixture *test, uint64_t *now)
 {
     assert_int_equal(sulfur_event_context_create(NULL, &test->events), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_event_loop_create(test->events,
-        &(sulfur_event_loop_config){.clock = numeric_time, .clock_user = now}, &test->loop), SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_ui_context_create(&(sulfur_ui_config){
+        &(sulfur_event_loop_configuration){.clock = numeric_time, .clock_user = now}, &test->loop), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_context_create(&(sulfur_ui_configuration){
         .events = test->events, .loop = test->loop, .context_id = 3, .width = 360, .height = 220,
     }, &test->ui), SULFUR_STATUS_SUCCESS);
     sulfur_event_subscription subscription;
@@ -654,14 +654,14 @@ static void formats_and_masks(void **state)
     uint64_t now = 1;
     sulfur_ui_text_field *field = text_field_setup(&test, &now);
     assert_null(sulfur_ui_text_field_display_text(NULL));
-    assert_int_equal(sulfur_ui_text_field_configure(field, &(sulfur_ui_text_field_config){
+    assert_int_equal(sulfur_ui_text_field_configure(field, &(sulfur_ui_text_field_configuration){
         .password = true, .digit_format = "##"}), SULFUR_STATUS_INVALID_ARGUMENT);
-    assert_int_equal(sulfur_ui_text_field_configure(field, &(sulfur_ui_text_field_config){
+    assert_int_equal(sulfur_ui_text_field_configure(field, &(sulfur_ui_text_field_configuration){
         .digit_format = "##A"}), SULFUR_STATUS_INVALID_ARGUMENT);
-    assert_int_equal(sulfur_ui_text_field_configure(field, &(sulfur_ui_text_field_config){
+    assert_int_equal(sulfur_ui_text_field_configure(field, &(sulfur_ui_text_field_configuration){
         .digit_format = "----"}), SULFUR_STATUS_INVALID_ARGUMENT);
     char pattern[] = "(###) ###-####";
-    assert_int_equal(sulfur_ui_text_field_configure(field, &(sulfur_ui_text_field_config){
+    assert_int_equal(sulfur_ui_text_field_configure(field, &(sulfur_ui_text_field_configuration){
         .digit_format = pattern}), SULFUR_STATUS_SUCCESS);
     pattern[0] = '*';
     assert_int_equal(sulfur_ui_text_field_set_text(field, "(202) 555-0147"), SULFUR_STATUS_SUCCESS);
@@ -669,7 +669,7 @@ static void formats_and_masks(void **state)
     assert_string_equal(sulfur_ui_text_field_display_text(field), "(202) 555-0147");
     assert_int_equal(sulfur_ui_text_field_set_text(field, "20255501478"), SULFUR_STATUS_INVALID_RANGE);
     assert_int_equal(sulfur_ui_text_field_set_text(field, "abc"), SULFUR_STATUS_INVALID_ARGUMENT);
-    assert_int_equal(sulfur_ui_text_field_configure(field, &(sulfur_ui_text_field_config){
+    assert_int_equal(sulfur_ui_text_field_configure(field, &(sulfur_ui_text_field_configuration){
         .digit_format = "***-**-####"}), SULFUR_STATUS_INVALID_RANGE);
     assert_int_equal(sulfur_ui_focus_control(test.ui, sulfur_ui_text_field_control(field), true),
         SULFUR_STATUS_SUCCESS);
@@ -684,7 +684,7 @@ static void formats_and_masks(void **state)
     replace_selection(&test, "12345678901");
     assert_string_equal(sulfur_ui_text_field_display_text(field), "(202) 555-0147");
     replace_selection(&test, "000001234");
-    assert_int_equal(sulfur_ui_text_field_configure(field, &(sulfur_ui_text_field_config){
+    assert_int_equal(sulfur_ui_text_field_configure(field, &(sulfur_ui_text_field_configuration){
         .digit_format = "***-**-####"}), SULFUR_STATUS_SUCCESS);
     assert_string_equal(sulfur_ui_text_field_display_text(field), "***-**-1234");
     replace_selection(&test, "000-00");
@@ -694,7 +694,7 @@ static void formats_and_masks(void **state)
     assert_string_equal(sulfur_ui_text_field_display_text(field), "***-**-1234");
     key(&test, KEY_Z, SULFUR_INPUT_MOD_CONTROL);
     assert_string_equal(sulfur_ui_text_field_text(field), "000001234");
-    assert_int_equal(sulfur_ui_text_field_configure(field, &(sulfur_ui_text_field_config){
+    assert_int_equal(sulfur_ui_text_field_configure(field, &(sulfur_ui_text_field_configuration){
         .password = true}), SULFUR_STATUS_SUCCESS);
     replace_selection(&test, "e\xcc\x81" "👩‍💻a");
     assert_string_equal(sulfur_ui_text_field_display_text(field), "•••");
@@ -702,7 +702,7 @@ static void formats_and_masks(void **state)
     key(&test, KEY_BACKSPACE, 0);
     assert_string_equal(sulfur_ui_text_field_text(field), "e\xcc\x81" "a");
     assert_string_equal(sulfur_ui_text_field_display_text(field), "••");
-    assert_int_equal(sulfur_ui_text_field_configure(field, &(sulfur_ui_text_field_config){0}), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_text_field_configure(field, &(sulfur_ui_text_field_configuration){0}), SULFUR_STATUS_SUCCESS);
     assert_string_equal(sulfur_ui_text_field_display_text(field), "e\xcc\x81" "a");
     release(&test);
 }
@@ -717,9 +717,9 @@ static void numeric_editing(void **state)
     double value;
     assert_int_equal(sulfur_ui_text_field_get_value(field, &value), SULFUR_STATUS_INVALID_ARGUMENT);
     assert_int_equal(sulfur_ui_text_field_set_value(field, 0), SULFUR_STATUS_INVALID_ARGUMENT);
-    sulfur_ui_numeric_config number = {.minimum = -5, .maximum = 5, .step = 0.1, .value = -0.25,
+    sulfur_ui_numeric_configuration number = {.minimum = -5, .maximum = 5, .step = 0.1, .value = -0.25,
         .decimal_places = 2};
-    sulfur_ui_text_field_config config = {.numeric = &number};
+    sulfur_ui_text_field_configuration config = {.numeric = &number};
     assert_int_equal(sulfur_ui_text_field_configure(field, &config), SULFUR_STATUS_SUCCESS);
     number.step = 0;
     assert_int_equal(sulfur_ui_text_field_configure(field, &config), SULFUR_STATUS_INVALID_RANGE);
@@ -782,7 +782,7 @@ static void numeric_editing(void **state)
     assert_true(info.has_numeric_value);
     assert_double_equal(info.current_value, 0.9, 1e-9);
     assert_double_equal(info.step_size, 0.1, 1e-9);
-    assert_int_equal(sulfur_ui_text_field_configure(field, &(sulfur_ui_text_field_config){0}), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_text_field_configure(field, &(sulfur_ui_text_field_configuration){0}), SULFUR_STATUS_SUCCESS);
     replace_selection(&test, "ok");
     assert_string_equal(sulfur_ui_text_field_text(field), "ok");
     release(&test);
@@ -795,7 +795,7 @@ static void numeric_pointer_repeat(void **state)
     fixture test = {0};
     sulfur_ui_text_field *field = text_field_setup(&test, &now);
     sulfur_ui_control *control = sulfur_ui_text_field_control(field);
-    sulfur_ui_text_field_config config = {.numeric = &(sulfur_ui_numeric_config){
+    sulfur_ui_text_field_configuration config = {.numeric = &(sulfur_ui_numeric_configuration){
         .minimum = 0, .maximum = 9, .step = 2, .value = 4}};
     assert_int_equal(sulfur_ui_text_field_configure(field, &config), SULFUR_STATUS_SUCCESS);
     pointer(&test, SULFUR_INPUT_POINTER_MOVED, 175, 18);

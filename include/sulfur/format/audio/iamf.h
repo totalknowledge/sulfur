@@ -36,14 +36,14 @@ typedef enum sulfur_iamf_layout_type {
     SULFUR_IAMF_LAYOUT_BINAURAL = 3,
 } sulfur_iamf_layout_type;
 
-typedef struct sulfur_iamf_codec_config {
+typedef struct sulfur_iamf_codec_configuration {
     uint32_t id;
     sulfur_iamf_codec codec;
     uint32_t samples_per_frame;
     int32_t roll_distance;
     uint32_t sample_rate;
     uint32_t bit_depth;
-} sulfur_iamf_codec_config;
+} sulfur_iamf_codec_configuration;
 
 typedef struct sulfur_iamf_layer {
     uint32_t loudspeaker_layout;
@@ -104,7 +104,7 @@ typedef struct sulfur_iamf_mix_presentation {
     const sulfur_iamf_sub_mix *sub_mixes;
 } sulfur_iamf_mix_presentation;
 
-typedef struct sulfur_iamf_info {
+typedef struct sulfur_iamf_information {
     uint32_t primary_profile;
     uint32_t additional_profile;
     size_t codec_config_count;
@@ -113,16 +113,16 @@ typedef struct sulfur_iamf_info {
     size_t temporal_unit_count;
     uint32_t sample_rate;
     uint64_t frame_count;
-} sulfur_iamf_info;
+} sulfur_iamf_information;
 
 typedef struct sulfur_iamf_document sulfur_iamf_document;
 
 bool sulfur_iamf_recognize(const void *data, size_t size);
 sulfur_status sulfur_iamf_document_parse(const void *data, size_t size, sulfur_iamf_document **document);
 void sulfur_iamf_document_destroy(sulfur_iamf_document *document);
-sulfur_status sulfur_iamf_document_get_info(const sulfur_iamf_document *document, sulfur_iamf_info *info);
-sulfur_status sulfur_iamf_document_get_codec_config(const sulfur_iamf_document *document, size_t index,
-                                                    sulfur_iamf_codec_config *config);
+sulfur_status sulfur_iamf_document_get_information(const sulfur_iamf_document *document, sulfur_iamf_information *info);
+sulfur_status sulfur_iamf_document_get_codec_configuration(const sulfur_iamf_document *document, size_t index,
+                                                    sulfur_iamf_codec_configuration *config);
 sulfur_status sulfur_iamf_document_get_audio_element(const sulfur_iamf_document *document, size_t index,
                                                      sulfur_iamf_audio_element *element);
 sulfur_status sulfur_iamf_document_get_mix_presentation(const sulfur_iamf_document *document, size_t index,
@@ -150,28 +150,28 @@ sulfur_status sulfur_iamf_render(const sulfur_iamf_document *document, size_t mi
                                  const sulfur_audio_layout *layout, bool normalize_loudness,
                                  sulfur_audio_resource **resource);
 
-typedef struct sulfur_iamf_element_desc {
+typedef struct sulfur_iamf_element_description {
     const sulfur_audio_buffer_view *samples;
     sulfur_iamf_element_type type;
     float mix_gain_db;
     const sulfur_audio_standard_layout *layers;
     size_t layer_count;
-} sulfur_iamf_element_desc;
+} sulfur_iamf_element_description;
 
-typedef struct sulfur_iamf_encoder_desc {
+typedef struct sulfur_iamf_encoder_description {
     sulfur_iamf_codec codec;
     uint32_t samples_per_frame;
     sulfur_audio_encoder_options options;
-    const sulfur_iamf_element_desc *elements;
+    const sulfur_iamf_element_description *elements;
     size_t element_count;
     const char *annotation;
     float output_mix_gain_db;
     const sulfur_audio_layout *loudness_layouts;
     size_t loudness_layout_count;
     bool mp4;
-} sulfur_iamf_encoder_desc;
+} sulfur_iamf_encoder_description;
 
-sulfur_status sulfur_iamf_encode(const sulfur_iamf_encoder_desc *desc, void **data, size_t *size);
+sulfur_status sulfur_iamf_encode(const sulfur_iamf_encoder_description *desc, void **data, size_t *size);
 void sulfur_iamf_free(void *data);
 
 const sulfur_audio_codec *sulfur_audio_iamf_codec(void);

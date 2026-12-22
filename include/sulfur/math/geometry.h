@@ -38,7 +38,7 @@ typedef struct sulfur_trianglef {
     sulfur_vec3f v2;
 } sulfur_trianglef;
 
-typedef struct sulfur_surface_normal_desc {
+typedef struct sulfur_surface_normal_description {
     const sulfur_vec3f *positions;
     uint32_t vertex_count;
     const uint32_t *indices;
@@ -52,7 +52,7 @@ typedef struct sulfur_surface_normal_desc {
     const uint32_t *position_domains;
     bool allow_degenerate;
     bool smooth_by_position;
-} sulfur_surface_normal_desc;
+} sulfur_surface_normal_description;
 
 typedef struct sulfur_surface_normals {
     sulfur_vec3f *normals;
@@ -64,13 +64,13 @@ typedef struct sulfur_surface_normals {
 
 bool sulfur_point_on_segment_f32(sulfur_vec2f point, sulfur_vec2f start, sulfur_vec2f end);
 
-typedef struct sulfur_polygon_desc {
+typedef struct sulfur_polygon_description {
     const float *positions;
     const uint32_t *contour_vertex_counts;
     uint32_t contour_count;
-} sulfur_polygon_desc;
+} sulfur_polygon_description;
 
-sulfur_status sulfur_polygon_triangulate_f32(const sulfur_polygon_desc *desc,
+sulfur_status sulfur_polygon_triangulate_f32(const sulfur_polygon_description *desc,
     uint32_t **indices, uint32_t *index_count);
 sulfur_status sulfur_polygon_triangulate_3d_f32(const sulfur_vec3f *points, uint32_t count,
     uint32_t *indices, sulfur_vec3d *area);
@@ -130,7 +130,7 @@ const char *sulfur_polygon_failure_string(sulfur_polygon_failure failure);
 sulfur_status sulfur_face_area_f32(const sulfur_vec3f *points, size_t count, sulfur_vec3d *area);
 sulfur_status sulfur_face_normal_f32(const sulfur_vec3f *points, size_t count,
                                      sulfur_vec3f *normal);
-sulfur_status sulfur_surface_normals_generate(const sulfur_surface_normal_desc *desc,
+sulfur_status sulfur_surface_normals_generate(const sulfur_surface_normal_description *desc,
                                               sulfur_surface_normals *normals);
 void sulfur_surface_normals_destroy(sulfur_surface_normals *normals);
 
@@ -300,16 +300,16 @@ typedef struct sulfur_geometry_coordinate_map {
 sulfur_status sulfur_geometry_map_coordinates(const sulfur_geometry_coordinate_map *source,
     sulfur_geometry_vertices output, uint32_t *triangles, sulfur_mesh_bounds *bounds);
 
-typedef struct sulfur_surface_tangent_desc {
+typedef struct sulfur_surface_tangent_description {
     const sulfur_vec3f *positions, *normals;
     const sulfur_vec2f *texcoords;
     uint32_t vertex_count;
     const uint32_t *indices;
     uint32_t index_count;
     size_t max_temporary_bytes;
-} sulfur_surface_tangent_desc;
+} sulfur_surface_tangent_description;
 
-sulfur_status sulfur_surface_tangents_generate(const sulfur_surface_tangent_desc *surface,
+sulfur_status sulfur_surface_tangents_generate(const sulfur_surface_tangent_description *surface,
     sulfur_vec4f *corner_tangents);
 
 typedef enum sulfur_primitive_surface {
@@ -383,11 +383,11 @@ typedef enum sulfur_box_faces {
     SULFUR_BOX_ALL_FACES = 63U,
 } sulfur_box_faces;
 
-typedef struct sulfur_primitive_box_desc {
+typedef struct sulfur_primitive_box_description {
     float width, height, depth;
     uint32_t x_segments, y_segments, z_segments;
     uint32_t faces;
-} sulfur_primitive_box_desc;
+} sulfur_primitive_box_description;
 
 typedef enum sulfur_revolved_surfaces {
     SULFUR_REVOLVED_SIDE = 1U,
@@ -396,24 +396,24 @@ typedef enum sulfur_revolved_surfaces {
     SULFUR_REVOLVED_ALL_SURFACES = 7U,
 } sulfur_revolved_surfaces;
 
-typedef struct sulfur_primitive_frustum_desc {
+typedef struct sulfur_primitive_frustum_description {
     float bottom_radius, top_radius, height;
     uint32_t radial_segments, vertical_segments;
     uint32_t surfaces;
-} sulfur_primitive_frustum_desc;
+} sulfur_primitive_frustum_description;
 
-typedef struct sulfur_primitive_plane_desc {
+typedef struct sulfur_primitive_plane_description {
     float width, height;
     uint32_t x_segments, y_segments;
     sulfur_vec3f normal, up;
     bool double_sided;
-} sulfur_primitive_plane_desc;
+} sulfur_primitive_plane_description;
 
-typedef struct sulfur_primitive_disk_desc {
+typedef struct sulfur_primitive_disk_description {
     float inner_radius, outer_radius;
     uint32_t radial_segments, angular_segments;
     double start_angle, end_angle;
-} sulfur_primitive_disk_desc;
+} sulfur_primitive_disk_description;
 
 sulfur_status sulfur_circle_arc_sample_f32(float radius, double start, double sweep,
     uint32_t segments, sulfur_vec2f *points);
@@ -525,7 +525,7 @@ typedef struct sulfur_elevation_frame {
     sulfur_vec3f origin, column, row, up;
 } sulfur_elevation_frame;
 
-typedef struct sulfur_primitive_elevation_desc {
+typedef struct sulfur_primitive_elevation_description {
     const float *samples;
     size_t sample_count;
     const sulfur_vec4f *colors;
@@ -539,14 +539,14 @@ typedef struct sulfur_primitive_elevation_desc {
     double crease_radians;
     size_t max_working_bytes;
     bool use_crease_angle, reverse_winding, retain_sources, topology_only;
-} sulfur_primitive_elevation_desc;
+} sulfur_primitive_elevation_description;
 
 typedef struct sulfur_extrusion_profile {
     double frame_seconds, vertex_seconds, triangulation_seconds, normal_seconds;
     size_t working_bytes_bound, retained_bytes;
 } sulfur_extrusion_profile;
 
-typedef struct sulfur_primitive_extrusion_desc {
+typedef struct sulfur_primitive_extrusion_description {
     const sulfur_vec2d *cross_section;
     const sulfur_vec3d *spine;
     const sulfur_vec2d *scales;
@@ -558,7 +558,7 @@ typedef struct sulfur_primitive_extrusion_desc {
     size_t max_working_bytes, max_retained_bytes;
     bool closed_profile, closed_spine, begin_cap, end_cap, reverse_winding, retain_sources;
     sulfur_extrusion_profile *profile;
-} sulfur_primitive_extrusion_desc;
+} sulfur_primitive_extrusion_description;
 
 typedef enum sulfur_extrusion_failure {
     SULFUR_EXTRUSION_VALID,
@@ -595,7 +595,7 @@ typedef struct sulfur_extrusion_result {
     bool empty;
 } sulfur_extrusion_result;
 
-sulfur_status sulfur_primitive_box(const sulfur_primitive_box_desc *desc,
+sulfur_status sulfur_primitive_box(const sulfur_primitive_box_description *desc,
     const sulfur_primitive_options *options, sulfur_primitive_mesh **mesh);
 sulfur_status sulfur_primitive_sphere(float radius, uint32_t longitude, uint32_t latitude,
     const sulfur_primitive_options *options, sulfur_primitive_mesh **mesh);
@@ -605,23 +605,23 @@ sulfur_status sulfur_primitive_cylinder(float radius, float height, uint32_t rad
     uint32_t vertical_segments, uint32_t surfaces, const sulfur_primitive_options *options, sulfur_primitive_mesh **mesh);
 sulfur_status sulfur_primitive_cone(float radius, float height, uint32_t radial_segments,
     uint32_t vertical_segments, uint32_t surfaces, const sulfur_primitive_options *options, sulfur_primitive_mesh **mesh);
-sulfur_status sulfur_primitive_frustum(const sulfur_primitive_frustum_desc *desc,
+sulfur_status sulfur_primitive_frustum(const sulfur_primitive_frustum_description *desc,
     const sulfur_primitive_options *options, sulfur_primitive_mesh **mesh);
-sulfur_status sulfur_primitive_plane(const sulfur_primitive_plane_desc *desc,
+sulfur_status sulfur_primitive_plane(const sulfur_primitive_plane_description *desc,
     const sulfur_primitive_options *options, sulfur_primitive_mesh **mesh);
-sulfur_status sulfur_primitive_disk(const sulfur_primitive_disk_desc *desc,
+sulfur_status sulfur_primitive_disk(const sulfur_primitive_disk_description *desc,
     const sulfur_primitive_options *options, sulfur_primitive_mesh **mesh);
-sulfur_status sulfur_primitive_disk_xy(const sulfur_primitive_disk_desc *desc,
+sulfur_status sulfur_primitive_disk_xy(const sulfur_primitive_disk_description *desc,
     const sulfur_primitive_options *options, sulfur_primitive_mesh **mesh);
 sulfur_status sulfur_primitive_torus(float major_radius, float minor_radius, uint32_t major_segments,
     uint32_t minor_segments, const sulfur_primitive_options *options, sulfur_primitive_mesh **mesh);
 sulfur_status sulfur_primitive_capsule(float radius, float cylinder_height, uint32_t radial_segments,
     uint32_t hemisphere_segments, const sulfur_primitive_options *options, sulfur_primitive_mesh **mesh);
-sulfur_status sulfur_primitive_elevation_grid(const sulfur_primitive_elevation_desc *desc,
+sulfur_status sulfur_primitive_elevation_grid(const sulfur_primitive_elevation_description *desc,
     const sulfur_primitive_options *options, sulfur_primitive_mesh **mesh);
-sulfur_status sulfur_primitive_extrusion(const sulfur_primitive_extrusion_desc *desc,
+sulfur_status sulfur_primitive_extrusion(const sulfur_primitive_extrusion_description *desc,
     const sulfur_primitive_options *options, sulfur_primitive_mesh **mesh);
-sulfur_status sulfur_primitive_extrusion_ex(const sulfur_primitive_extrusion_desc *desc,
+sulfur_status sulfur_primitive_extrusion_ex(const sulfur_primitive_extrusion_description *desc,
     const sulfur_primitive_options *options, const sulfur_extrusion_options *extrusion_options,
     sulfur_primitive_mesh **mesh, sulfur_extrusion_result *result);
 sulfur_status sulfur_primitive_mesh_update_bounds(sulfur_primitive_mesh *mesh);

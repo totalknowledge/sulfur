@@ -24,7 +24,7 @@ struct sulfur_ui_animation_track {
     sulfur_ui_context *context;
     sulfur_ui_control *control;
     sulfur_pane *pane;
-    sulfur_ui_animation_desc desc;
+    sulfur_ui_animation_description desc;
     sulfur_ui_animation_keyframe *keys;
     size_t key_count;
     sulfur_ui_animation_run run;
@@ -470,7 +470,7 @@ static bool valid_ease(sulfur_ui_animation_ease ease)
     return ease >= SULFUR_UI_ANIMATION_LINEAR && ease <= SULFUR_UI_ANIMATION_SPRING;
 }
 
-static sulfur_status copy_desc(sulfur_ui_animation_track *track, const sulfur_ui_animation_desc *desc)
+static sulfur_status copy_desc(sulfur_ui_animation_track *track, const sulfur_ui_animation_description *desc)
 {
     if (desc->property < 0 || desc->property >= SULFUR_UI_ANIMATION_PROPERTY_COUNT ||
         desc->blend < SULFUR_UI_ANIMATION_BLEND_REPLACE || desc->blend > SULFUR_UI_ANIMATION_BLEND_MULTIPLY ||
@@ -523,7 +523,7 @@ static void pane_destroyed(void *user)
 }
 
 static sulfur_status create_track(sulfur_ui_context *context, sulfur_ui_control *control, sulfur_pane *pane,
-    const sulfur_ui_animation_desc *desc, sulfur_ui_animation_track **out)
+    const sulfur_ui_animation_description *desc, sulfur_ui_animation_track **out)
 {
     if (context == NULL || desc == NULL || out == NULL || (control == NULL) == (pane == NULL)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -564,13 +564,13 @@ static sulfur_status create_track(sulfur_ui_context *context, sulfur_ui_control 
 }
 
 sulfur_status sulfur_ui_animation_track_create_control(sulfur_ui_context *context,
-    sulfur_ui_control *control, const sulfur_ui_animation_desc *desc, sulfur_ui_animation_track **track)
+    sulfur_ui_control *control, const sulfur_ui_animation_description *desc, sulfur_ui_animation_track **track)
 {
     return create_track(context, control, NULL, desc, track);
 }
 
 sulfur_status sulfur_ui_animation_track_create_pane(sulfur_ui_context *context,
-    sulfur_pane *pane, const sulfur_ui_animation_desc *desc, sulfur_ui_animation_track **track)
+    sulfur_pane *pane, const sulfur_ui_animation_description *desc, sulfur_ui_animation_track **track)
 {
     return create_track(context, NULL, pane, desc, track);
 }
@@ -891,7 +891,7 @@ static bool any_running(const sulfur_ui_context *context)
 static void animation_tick(void *user)
 {
     sulfur_ui_context *context = user;
-    uint64_t now = context->config.loop != NULL ? sulfur_event_loop_now_ns(context->config.loop)
+    uint64_t now = context->config.loop != NULL ? sulfur_event_loop_now_nanoseconds(context->config.loop)
         : sulfur_ui_monotonic_ns();
     uint64_t delta = context->animation_last_ns != 0U && now > context->animation_last_ns
         ? now - context->animation_last_ns : 16000000U;
@@ -904,7 +904,7 @@ static void start_timer(sulfur_ui_context *context)
     if (context->config.loop == NULL || context->animation_timer != 0U || !context->animations_enabled) {
         return;
     }
-    context->animation_last_ns = sulfur_event_loop_now_ns(context->config.loop);
+    context->animation_last_ns = sulfur_event_loop_now_nanoseconds(context->config.loop);
     (void)sulfur_event_loop_every(context->config.loop, 16000000U, animation_tick, context,
         &context->animation_timer);
 }

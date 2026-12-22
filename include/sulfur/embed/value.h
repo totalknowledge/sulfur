@@ -92,7 +92,7 @@ struct sulfur_embed_pair {
     sulfur_embed_value value;
 };
 
-typedef void (*sulfur_embed_release_fn)(void *user);
+typedef void (*sulfur_embed_release_function)(void *user);
 
 size_t sulfur_embed_element_size(sulfur_embed_element element);
 sulfur_status sulfur_embed_buffer_validate(const sulfur_embed_buffer *buffer);
@@ -103,9 +103,9 @@ sulfur_status sulfur_embed_value_retain_with_limits(const sulfur_embed_value *va
     const sulfur_embed_value_limits *limits, sulfur_embed_value *retained);
 void sulfur_embed_value_release(sulfur_embed_value *value);
 sulfur_status sulfur_embed_value_own(sulfur_embed_value *value,
-    sulfur_embed_release_fn release, void *user);
+    sulfur_embed_release_function release, void *user);
 sulfur_status sulfur_embed_value_runtime_object(sulfur_embed_context *context,
-    sulfur_embed_value_kind kind, void *object, sulfur_embed_release_fn release,
+    sulfur_embed_value_kind kind, void *object, sulfur_embed_release_function release,
     void *user, sulfur_embed_value *value);
 sulfur_status sulfur_embed_value_to_i64(const sulfur_embed_value *value, int64_t *number);
 sulfur_status sulfur_embed_value_to_u64(const sulfur_embed_value *value, uint64_t *number);
@@ -157,7 +157,7 @@ sulfur_status sulfur_embed_value_decode(const void *data, size_t size, sulfur_em
  *                                   as a collection with a NULL items pointer or a value kind
  *                                   that has no portable form.
  *
- * Embedding contexts take their limits from sulfur_embed_config.value_limits, capped by the
+ * Embedding contexts take their limits from sulfur_embed_configuration.value_limits, capped by the
  * execution policy's limits.values; language adapters apply the same budget to every value
  * they convert. Sandboxed workers receive their limits from the trusted host's execution
  * policy, so a script cannot raise its own budget.

@@ -58,7 +58,7 @@ static const sulfur_vulkan_av1_operations *available_vulkan(void)
 
 typedef struct av1_state {
     aom_codec_ctx_t codec;
-    sulfur_video_codec_config config;
+    sulfur_video_codec_configuration config;
     aom_image_t *input;
     const aom_codec_cx_pkt_t *output;
     aom_image_t *decoded;
@@ -141,8 +141,8 @@ static sulfur_status open_decoder(av1_state *state)
 
 static sulfur_status open_encoder(av1_state *state)
 {
-    const sulfur_video_codec_config *requested = &state->config;
-    const sulfur_video_frame_desc *desc = &requested->frame;
+    const sulfur_video_codec_configuration *requested = &state->config;
+    const sulfur_video_frame_description *desc = &requested->frame;
     aom_img_fmt_t format = aom_format(desc->format);
     if (format == AOM_IMG_FMT_NONE) {
         return SULFUR_STATUS_UNSUPPORTED;
@@ -214,7 +214,7 @@ static void close_codec(void *opaque)
     free(state);
 }
 
-static sulfur_status open_codec(void *user, bool encode, const sulfur_video_codec_config *config, void **output)
+static sulfur_status open_codec(void *user, bool encode, const sulfur_video_codec_configuration *config, void **output)
 {
     (void)user;
     if (config->codec != SULFUR_VIDEO_CODEC_AV1 || config->max_width > 8192 || config->max_height > 8192 ||
@@ -288,8 +288,8 @@ static sulfur_status submit_frame(void *opaque, const sulfur_video_frame *frame)
     if (state->failed || state->draining) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    const sulfur_video_frame_desc *desc = sulfur_video_frame_description(frame);
-    const sulfur_video_frame_desc *expected = &state->config.frame;
+    const sulfur_video_frame_description *desc = sulfur_video_frame_get_description(frame);
+    const sulfur_video_frame_description *expected = &state->config.frame;
     sulfur_video_plane planes[3];
     const size_t count = sulfur_video_frame_planes(frame, planes);
     if (!count || desc->width != expected->width || desc->height != expected->height ||
@@ -408,7 +408,7 @@ static sulfur_status receive_frame(void *opaque, sulfur_video_frame **frame)
     if (image->d_w > state->config.max_width || image->d_h > state->config.max_height) {
         return SULFUR_STATUS_INVALID_RANGE;
     }
-    sulfur_video_frame_desc desc = {
+    sulfur_video_frame_description desc = {
         .width = image->d_w, .height = image->d_h, .format = format,
         .color = {image->cp, image->tc, image->mc, image->csp, image->range == AOM_CR_FULL_RANGE},
         .timestamp_ns = state->timestamp, .duration_ns = state->duration,
@@ -830,7 +830,7 @@ static void close_vulkan_decoder(void *opaque)
     free(state);
 }
 
-static sulfur_status open_vulkan_decoder(void *user, bool encode, const sulfur_video_codec_config *config, void **output)
+static sulfur_status open_vulkan_decoder(void *user, bool encode, const sulfur_video_codec_configuration *config, void **output)
 {
     const sulfur_vulkan_av1_operations *backend = user;
     sulfur_device_context *devices = NULL;

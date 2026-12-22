@@ -19,7 +19,7 @@ typedef struct demo_state {
     sulfur_window *window;
     sulfur_pane *pane;
     sulfur_ui_checkbox *counter;
-    sulfur_window_info info;
+    sulfur_window_information info;
     uint32_t region_width;
     uint32_t region_height;
     size_t activations;
@@ -73,7 +73,7 @@ static int run_headless(void)
     sulfur_event_loop *loop = NULL;
     sulfur_input_context *input = NULL;
     sulfur_ui_button *button = NULL;
-    sulfur_runtime_config config = {
+    sulfur_runtime_configuration config = {
         .mode = SULFUR_RUNTIME_EVENT_DRIVEN,
         .render_on_demand = true,
     };
@@ -92,7 +92,7 @@ static int run_headless(void)
     sulfur_input_control control = {
         .kind = SULFUR_INPUT_CONTROL_BUTTON, .native_code = 272U,
     };
-    sulfur_input_device_info device = {
+    sulfur_input_device_information device = {
         .backend = SULFUR_INPUT_BACKEND_APPLICATION,
         .classification = SULFUR_INPUT_CLASS_POINTER,
         .virtual_device = true,
@@ -102,7 +102,7 @@ static int run_headless(void)
         status = sulfur_input_device_register(input, &device, &control, 1U,
             &device_id);
     }
-    sulfur_ui_config ui_config = {
+    sulfur_ui_configuration ui_config = {
         .events = events, .input = input, .context_id = 3U,
         .width = 300.0, .height = 120.0, .input_priority = 100,
         .invalidate = invalidate, .invalidate_user = &state,
@@ -171,7 +171,7 @@ static sulfur_status render_window(sulfur_runtime *runtime,
     (void)context;
     demo_state *state = user;
     sulfur_status status = sulfur_ui_last_error(state->ui);
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_get_info(state->window, &state->info);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_get_information(state->window, &state->info);
     if (status != SULFUR_STATUS_SUCCESS || state->info.minimized) return status;
     if (state->info.close_requested) return sulfur_runtime_request_stop(runtime);
     if (state->info.logical_width != state->region_width ||
@@ -237,7 +237,7 @@ int main(int argc, char **argv)
     sulfur_input_context *input = NULL;
     sulfur_window_context *windows = NULL;
     sulfur_graphics_context *graphics = NULL;
-    const sulfur_runtime_config config = {
+    const sulfur_runtime_configuration config = {
         .mode = SULFUR_RUNTIME_EVENT_DRIVEN, .render_on_demand = true,
     };
     sulfur_status status = sulfur_runtime_create(&config, &state.runtime);
@@ -247,11 +247,11 @@ int main(int argc, char **argv)
         status = sulfur_ui_example_open("Sulfur UI Runtime", 510U, 222U, loop, &windows,
                                        &state.window, &input, &graphics);
     }
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_get_info(state.window, &state.info);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_get_information(state.window, &state.info);
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_get_default_pane(state.window, &state.pane);
     state.region_width = state.info.logical_width;
     state.region_height = state.info.logical_height;
-    const sulfur_ui_config ui_config = {
+    const sulfur_ui_configuration ui_config = {
         .events = events, .loop = loop, .input = input, .graphics = graphics,
         .context_id = 1U, .window_id = state.info.id,
         .width = state.region_width, .height = state.region_height,

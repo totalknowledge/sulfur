@@ -8,7 +8,7 @@
 
 struct sulfur_embed_typed_binding {
     sulfur_embed_typed_binding *next;
-    sulfur_embed_native_fn call;
+    sulfur_embed_native_function call;
     void *user;
     size_t count, optional_count;
     sulfur_embed_value_kind result;

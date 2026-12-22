@@ -31,21 +31,21 @@ typedef struct sulfur_memory_properties {
     bool host_cached;
 } sulfur_memory_properties;
 
-typedef struct sulfur_buffer_desc {
+typedef struct sulfur_buffer_description {
     uint64_t size;
     uint32_t usage;
     sulfur_memory_preference preference;
     sulfur_memory_properties required;
     sulfur_memory_properties preferred;
-} sulfur_buffer_desc;
+} sulfur_buffer_description;
 
-typedef struct sulfur_buffer_info {
+typedef struct sulfur_buffer_information {
     uint64_t size;
     uint64_t allocated_size;
     uint32_t usage;
     sulfur_memory_properties memory;
     sulfur_device *device;
-} sulfur_buffer_info;
+} sulfur_buffer_information;
 
 typedef enum sulfur_map_access {
     SULFUR_MAP_READ = 1U,
@@ -66,10 +66,10 @@ typedef struct sulfur_memory_stats {
     sulfur_memory_heap heaps[SULFUR_DEVICE_MAX_MEMORY_HEAPS];
 } sulfur_memory_stats;
 
-sulfur_status sulfur_buffer_create(const sulfur_buffer_desc *desc,
+sulfur_status sulfur_buffer_create(const sulfur_buffer_description *desc,
                                    sulfur_buffer **buffer);
 void sulfur_buffer_destroy(sulfur_buffer *buffer);
-sulfur_status sulfur_buffer_get_info(const sulfur_buffer *buffer, sulfur_buffer_info *info);
+sulfur_status sulfur_buffer_get_information(const sulfur_buffer *buffer, sulfur_buffer_information *info);
 sulfur_status sulfur_buffer_map(sulfur_buffer *buffer, uint64_t offset, uint64_t size,
                                 sulfur_map_access access, void **data);
 sulfur_status sulfur_buffer_unmap(sulfur_buffer *buffer);

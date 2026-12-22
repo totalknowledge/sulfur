@@ -145,7 +145,7 @@ static void context_remove_window(sulfur_window_context *context, sulfur_window 
 }
 
 sulfur_status sulfur_window_create(sulfur_window_context *context,
-                                   const sulfur_window_config *config,
+                                   const sulfur_window_configuration *config,
                                    sulfur_window **window)
 {
     if (context == NULL || window == NULL) {
@@ -155,7 +155,7 @@ sulfur_status sulfur_window_create(sulfur_window_context *context,
     if (context->next_window_id == UINT64_MAX) {
         return SULFUR_STATUS_INVALID_RANGE;
     }
-    sulfur_window_config effective;
+    sulfur_window_configuration effective;
     sulfur_status status = sulfur_window_config_resolve(config, &effective);
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
@@ -503,7 +503,7 @@ sulfur_status sulfur_window_begin_content(sulfur_window *window, sulfur_graphics
     }
     sulfur_status status = sulfur_graphics_begin(content,
         window->confirmed.logical_width, window->confirmed.logical_height,
-        (uint32_t)window->confirmed.display_scale);
+        (float)window->confirmed.display_scale);
     if (status == SULFUR_STATUS_SUCCESS) {
         for (size_t i = 0U; i < window->pane_count; ++i) {
             sulfur_pane *pane = window->panes[i];

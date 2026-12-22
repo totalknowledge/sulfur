@@ -5,7 +5,7 @@
 #include <stdbool.h>
 
 typedef struct sulfur_native_pool sulfur_native_pool;
-typedef sulfur_scheduler_native_range_fn sulfur_native_parallel_fn;
+typedef sulfur_scheduler_native_range_function sulfur_native_parallel_fn;
 
 sulfur_native_pool *sulfur_native_pool_create(uint32_t thread_count);
 void sulfur_native_pool_destroy(sulfur_native_pool *pool);

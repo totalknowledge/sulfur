@@ -114,10 +114,10 @@ static sulfur_status mandelbrot_run(sulfur_math_context *context, bool wide,
     if (context != NULL && count <= UINT32_MAX &&
         sulfur_math_should_schedule(context, SULFUR_MATH_CLASS_FRACTAL, wide,
                                     work_ops, bytes)) {
-        const sulfur_compute_binding_desc binding = {
+        const sulfur_compute_binding_description binding = {
             .binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER,
             .access = SULFUR_COMPUTE_WRITE};
-        const sulfur_compute_program_desc description = {
+        const sulfur_compute_program_description description = {
             .spirv = wide ? (const void *)sulfur_math_mandelbrot_fp64_spirv :
                             (const void *)sulfur_math_mandelbrot_fp32_spirv,
             .spirv_size = wide ? sizeof(sulfur_math_mandelbrot_fp64_spirv) :

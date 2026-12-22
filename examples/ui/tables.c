@@ -134,8 +134,8 @@ static void detail_table(gallery *demo)
     keep(demo, sulfur_pane_insert_pane(demo->detail, demo->body, 1U, &fill));
     sulfur_ui_collapsible *area = NULL;
     keep(demo, sulfur_ui_collapsible_create(demo->ui, demo->detail, demo->header, demo->body,
-        &(sulfur_ui_collapsible_config){.label = "Shipment detail", .expanded = true}, &area));
-    keep(demo, sulfur_ui_table_create(demo->ui, &(sulfur_ui_table_config){.separators = true}, &nested));
+        &(sulfur_ui_collapsible_configuration){.label = "Shipment detail", .expanded = true}, &area));
+    keep(demo, sulfur_ui_table_create(demo->ui, &(sulfur_ui_table_configuration){.separators = true}, &nested));
     for (uint64_t i = 1U; i <= 2U; ++i) {
         track(demo, nested, SULFUR_UI_TABLE_COLUMNS, i, 0U,
             (sulfur_ui_table_track_definition){.size = {SULFUR_LAYOUT_SIZE_FILL, 1.0}});
@@ -172,7 +172,7 @@ static sulfur_status setup(sulfur_ui_context *ui, sulfur_event_context *events, 
     keep(demo, sulfur_pane_insert_pane(root, actions, 0U, &(sulfur_layout_item){0}));
     const sulfur_ui_table_style padding = {.fields = SULFUR_UI_TABLE_CELL_LAYOUT,
         .layout = {.padding = {8.0, 3.0, 8.0, 3.0}, .vertical = SULFUR_LAYOUT_MIDDLE}};
-    keep(demo, sulfur_ui_table_create(ui, &(sulfur_ui_table_config){
+    keep(demo, sulfur_ui_table_create(ui, &(sulfur_ui_table_configuration){
         .style = padding, .multiple = true, .alternating_rows = true, .separators = true,
         .row_header_width = 135.0, .column_header_height = 27.0,
         .edit = validate_plan, .edit_user = demo,
@@ -233,7 +233,7 @@ static sulfur_status setup(sulfur_ui_context *ui, sulfur_event_context *events, 
     keep(demo, sulfur_pane_insert_control(root, sulfur_ui_table_control(demo->sales), 1U,
         &(sulfur_layout_item){.width = fill.width, .height = {SULFUR_LAYOUT_SIZE_FILL, 2.25}}));
     sulfur_ui_table *large = NULL;
-    keep(demo, sulfur_ui_table_create(ui, &(sulfur_ui_table_config){
+    keep(demo, sulfur_ui_table_create(ui, &(sulfur_ui_table_configuration){
         .style = padding, .alternating_columns = true, .column_header_height = 29.0, .separators = true,
     }, &large));
     static const char svg[] = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 28'>"

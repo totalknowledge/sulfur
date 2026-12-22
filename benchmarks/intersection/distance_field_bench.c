@@ -358,7 +358,7 @@ static bool sdf_init_backend(void *raw, bench_backend_id kind, void **pointer,
                 return false;
             }
         } else {
-            sulfur_device_info dinfo;
+            sulfur_device_information dinfo;
             if (!sulfur_bench_compute_create(bench->cfg.gpu_index, bench->wide,
                                              &backend->compute, &dinfo, reason, reason_size)) {
                 sdf_cleanup_backend(raw, kind, backend);
@@ -366,7 +366,7 @@ static bool sdf_init_backend(void *raw, bench_backend_id kind, void **pointer,
             }
             snprintf(init->device_label, sizeof(init->device_label), "%.*s",
                      (int)(sizeof(init->device_label) - 1U), dinfo.name);
-            const sulfur_compute_binding_desc bindings[2] = {
+            const sulfur_compute_binding_description bindings[2] = {
                 {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
                 {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_WRITE},
             };

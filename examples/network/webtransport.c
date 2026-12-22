@@ -216,7 +216,7 @@ static bool exchange_audio(example *app, sulfur_webtransport_session *client, su
     sulfur_audio_opus_receiver *receiver[2] = {NULL};
     sulfur_audio_renderer *renderer[2] = {NULL};
     bool success = false;
-    const sulfur_audio_opus_webtransport_config config = {
+    const sulfur_audio_opus_webtransport_configuration config = {
         .max_tracks = 2, .min_version = 1, .max_version = 1, .positional = true, .voice = true,
     };
     if (sulfur_webtransport_stream_open(client, SULFUR_WEBTRANSPORT_BIDIRECTIONAL, &control[0]) != SULFUR_STATUS_SUCCESS) {
@@ -232,7 +232,7 @@ static bool exchange_audio(example *app, sulfur_webtransport_session *client, su
         sulfur_audio_opus_webtransport_create_negotiated(server, control[1], &config, &bridge[1]) != SULFUR_STATUS_SUCCESS) {
         goto cleanup;
     }
-    const sulfur_audio_opus_stream_desc desc = {.stream_id = 1, .channel_count = 1, .packet_frames = AUDIO_FRAMES, .positional = true};
+    const sulfur_audio_opus_stream_description desc = {.stream_id = 1, .channel_count = 1, .packet_frames = AUDIO_FRAMES, .positional = true};
     const sulfur_audio_opus_sender_options options = {.voice = true, .expected_loss_percent = 10};
     sulfur_audio_opus_control message;
     for (unsigned side = 0; side < 2; ++side) {
@@ -327,7 +327,7 @@ static bool run(example *app)
         }
         uint32_t code;
         const char *reason;
-        success = sulfur_webtransport_session_close_info(server, &code, &reason) == SULFUR_STATUS_SUCCESS &&
+        success = sulfur_webtransport_session_close_information(server, &code, &reason) == SULFUR_STATUS_SUCCESS &&
             code == 0 && strcmp(reason, "demo complete") == 0;
     }
     sulfur_webtransport_session_destroy(server);
@@ -367,11 +367,11 @@ int main(int argc, char **argv)
             "\n", argv[0]);
         return 2;
     }
-    const sulfur_webtransport_config server = {
+    const sulfur_webtransport_configuration server = {
         .bind_address = "0.0.0.0", .max_sessions = 1, .certificate_file = argv[2], .private_key_file = argv[3],
         .server_path = "/demo", .allow_native_clients = true,
     };
-    const sulfur_webtransport_config client = {.max_sessions = 1, .ca_file = argv[1]};
+    const sulfur_webtransport_configuration client = {.max_sessions = 1, .ca_file = argv[1]};
     sulfur_event_context *context = NULL;
     bool success = sulfur_webtransport_endpoint_create(&server, &app.server, &app.diagnostic) == SULFUR_STATUS_SUCCESS &&
         sulfur_webtransport_endpoint_create(&client, &app.client, &app.diagnostic) == SULFUR_STATUS_SUCCESS;

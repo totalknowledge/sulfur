@@ -322,8 +322,8 @@ static void test_native_window_if_available(void **state)
     assert_int_equal(init_status, SULFUR_STATUS_SUCCESS);
     assert_non_null(gallery.window);
 
-    sulfur_window_info info = {0};
-    assert_int_equal(sulfur_window_get_requested_info(gallery.window, &info),
+    sulfur_window_information info = {0};
+    assert_int_equal(sulfur_window_get_requested_information(gallery.window, &info),
         SULFUR_STATUS_SUCCESS);
     assert_string_equal(info.title, "Sulfur Geometry and Materials");
 
@@ -420,7 +420,7 @@ static void test_scene_particle_rendering(void **state)
         {{255,0,0,255},{255,0,0,255},{0,255,0,255},{0,255,0,255}},
         {{255,0,0,255},{255,0,0,255},{0,255,0,255},{0,255,0,255}},
     };
-    const sulfur_image_info image_info = {.width = 4, .height = 2, .stride = sizeof(atlas_pixels[0]),
+    const sulfur_image_information image_info = {.width = 4, .height = 2, .stride = sizeof(atlas_pixels[0]),
         .byte_count = sizeof(atlas_pixels), .pixel_format = SULFUR_IMAGE_RGBA8};
     sulfur_image *image;
     assert_int_equal(sulfur_image_create(&image_info, atlas_pixels, NULL, &image), SULFUR_STATUS_SUCCESS);
@@ -428,7 +428,7 @@ static void test_scene_particle_rendering(void **state)
 
     sulfur_scene *scene;
     assert_int_equal(sulfur_scene_create(NULL, &scene), SULFUR_STATUS_SUCCESS);
-    const sulfur_primitive_plane_desc plane = {1, 1, 1, 1, {0,0,1}, {0,1,0}, false};
+    const sulfur_primitive_plane_description plane = {1, 1, 1, 1, {0,0,1}, {0,1,0}, false};
     sulfur_primitive_mesh *quad;
     assert_int_equal(sulfur_primitive_plane(&plane, NULL, &quad), SULFUR_STATUS_SUCCESS);
     sulfur_mesh_section sections[2];
@@ -462,7 +462,7 @@ static void test_scene_particle_rendering(void **state)
     sulfur_scene_instance *instance;
     assert_int_equal(sulfur_scene_instance_create(sulfur_scene_get_asset(scene), &instance), SULFUR_STATUS_SUCCESS);
     const sulfur_scene_particle_key key = {0,1,{1,1,1,.5f}};
-    sulfur_scene_particle_emitter_desc description = sulfur_scene_particle_emitter_default();
+    sulfur_scene_particle_emitter_description description = sulfur_scene_particle_emitter_default();
     description.space = SULFUR_SCENE_PARTICLE_WORLD;
     description.lifetime = 2;
     description.keys = &key;
@@ -546,7 +546,7 @@ static void test_soft_particles(void **state)
     assert_int_equal(status, SULFUR_STATUS_SUCCESS);
     sulfur_scene *scene;
     assert_int_equal(sulfur_scene_create(NULL, &scene), SULFUR_STATUS_SUCCESS);
-    const sulfur_primitive_plane_desc plane = {1, 1, 1, 1, {0,0,1}, {0,1,0}, false};
+    const sulfur_primitive_plane_description plane = {1, 1, 1, 1, {0,0,1}, {0,1,0}, false};
     sulfur_primitive_mesh *quad;
     assert_int_equal(sulfur_primitive_plane(&plane, NULL, &quad), SULFUR_STATUS_SUCCESS);
     sulfur_mesh_section section;
@@ -574,7 +574,7 @@ static void test_soft_particles(void **state)
     assert_int_equal(sulfur_scene_instance_create(sulfur_scene_get_asset(scene), &instance), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_scene_instance_update(instance), SULFUR_STATUS_SUCCESS);
     const sulfur_scene_particle_key key = {0,1,{1,1,1,1}};
-    sulfur_scene_particle_emitter_desc description = sulfur_scene_particle_emitter_default();
+    sulfur_scene_particle_emitter_description description = sulfur_scene_particle_emitter_default();
     description.space = SULFUR_SCENE_PARTICLE_WORLD;
     description.lifetime = 10;
     description.keys = &key;
@@ -638,7 +638,7 @@ static void test_managed_shaders(void **state)
     }
     assert_int_equal(status, SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_graphics_offscreen_target_create(context, size, size, &destination), SULFUR_STATUS_SUCCESS);
-    sulfur_graphics_shader_desc desc = {
+    sulfur_graphics_shader_description desc = {
         .kind = SULFUR_GRAPHICS_SHADER_GEOMETRY,
         .vertex = {managed_vert_spirv, sizeof(managed_vert_spirv), "missing"},
         .fragment = {vulkan_interop_frag_spirv, sizeof(vulkan_interop_frag_spirv), NULL},
@@ -648,7 +648,7 @@ static void test_managed_shaders(void **state)
     assert_null(shader);
     desc.vertex.entry_point = "main";
     assert_int_equal(sulfur_graphics_shader_create(context, &desc, &shader), SULFUR_STATUS_SUCCESS);
-    desc = (sulfur_graphics_shader_desc){
+    desc = (sulfur_graphics_shader_description){
         .kind = SULFUR_GRAPHICS_SHADER_POST_PROCESS,
         .fragment = {managed_frag_spirv, sizeof(managed_frag_spirv), NULL},
         .texture_count = 2U,
@@ -661,7 +661,7 @@ static void test_managed_shaders(void **state)
     const float vertices[] = {4, 4, 20, 4, 4, 24, 20, 24};
     const uint32_t indices[] = {0, 1, 2, 2, 1, 3};
     sulfur_graphics_geometry *geometry = NULL;
-    assert_int_equal(sulfur_graphics_geometry_create(context, &(sulfur_graphics_geometry_desc){
+    assert_int_equal(sulfur_graphics_geometry_create(context, &(sulfur_graphics_geometry_description){
         .positions = vertices, .position_components = 2, .vertex_count = 4, .indices = indices, .index_count = 6,
         .topology = SULFUR_GRAPHICS_TRIANGLES,
     }, &geometry), SULFUR_STATUS_SUCCESS);
@@ -690,7 +690,7 @@ static void test_managed_shaders(void **state)
     assert_int_equal(pixels[(12 * size + 12) * 4 + 2], 255);
     assert_int_equal(pixels[(12 * size + 20) * 4 + 2], 0);
 
-    const sulfur_primitive_plane_desc plane = {
+    const sulfur_primitive_plane_description plane = {
         .width = 1, .height = 1, .x_segments = 1, .y_segments = 1,
         .normal = {0, 0, 1}, .up = {0, 1, 0},
     };
@@ -717,7 +717,7 @@ static void test_managed_shaders(void **state)
     assert_int_equal(sulfur_graphics_offscreen_target_create_hdr(context, size, size, &optical), SULFUR_STATUS_SUCCESS);
     const float optical_positions[] = {-1,-1,.5f, 1,-1,.5f, -1,1,.5f, 1,1,.5f};
     const float optical_normals[] = {0,0,1, 0,0,1, 0,0,1, 0,0,1};
-    const sulfur_graphics_geometry_desc optical_desc = {.positions = optical_positions, .position_components = 3U,
+    const sulfur_graphics_geometry_description optical_desc = {.positions = optical_positions, .position_components = 3U,
         .vertex_count = 4U, .normals = optical_normals, .indices = indices, .index_count = 6U};
     sulfur_graphics_geometry *glass_geometry;
     assert_int_equal(sulfur_graphics_geometry_create(context, &optical_desc, &glass_geometry), SULFUR_STATUS_SUCCESS);
@@ -762,7 +762,7 @@ static void test_scene_occurrence_shaders(void **state)
         skip();
     }
     assert_int_equal(status, SULFUR_STATUS_SUCCESS);
-    const sulfur_graphics_shader_desc desc = {
+    const sulfur_graphics_shader_description desc = {
         .kind = SULFUR_GRAPHICS_SHADER_GEOMETRY,
         .vertex = {managed_vert_spirv, sizeof(managed_vert_spirv), NULL},
         .fragment = {vulkan_interop_frag_spirv, sizeof(vulkan_interop_frag_spirv), NULL},
@@ -810,9 +810,9 @@ static void test_scene_occurrence_shaders(void **state)
     }
     sulfur_buffer *vertex_buffer = NULL, *index_buffer = NULL;
     const uint64_t offset = sizeof(uint32_t);
-    assert_int_equal(sulfur_graphics_buffer_create(context, &(sulfur_buffer_desc){.size = offset + sizeof packed,
+    assert_int_equal(sulfur_graphics_buffer_create(context, &(sulfur_buffer_description){.size = offset + sizeof packed,
         .usage = SULFUR_BUFFER_VERTEX | SULFUR_BUFFER_STORAGE}, &vertex_buffer), SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_graphics_buffer_create(context, &(sulfur_buffer_desc){.size = offset + sizeof indices,
+    assert_int_equal(sulfur_graphics_buffer_create(context, &(sulfur_buffer_description){.size = offset + sizeof indices,
         .usage = SULFUR_BUFFER_INDEX | SULFUR_BUFFER_STORAGE}, &index_buffer), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_buffer_write(vertex_buffer, offset, packed, sizeof packed), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_buffer_write(index_buffer, offset, indices, sizeof indices), SULFUR_STATUS_SUCCESS);
@@ -961,10 +961,10 @@ static void test_soft_fade(void **state)
     const float positions[] = {-1, -1, 0, 0, -1, 0, -1, 1, 0, 0, 1, 0};
     const uint32_t quad[] = {0, 1, 2, 2, 1, 3};
     sulfur_graphics_geometry *backdrop = NULL;
-    assert_int_equal(sulfur_graphics_geometry_create(graphics, &(sulfur_graphics_geometry_desc){
+    assert_int_equal(sulfur_graphics_geometry_create(graphics, &(sulfur_graphics_geometry_description){
         .positions = positions, .position_components = 3U, .vertex_count = 4U, .indices = quad, .index_count = 6U},
         &backdrop), SULFUR_STATUS_SUCCESS);
-    const sulfur_primitive_plane_desc plane = {
+    const sulfur_primitive_plane_description plane = {
         .width = 2, .height = 2, .x_segments = 1, .y_segments = 1, .normal = {0, 0, 1}, .up = {0, 1, 0},
     };
     sulfur_primitive_mesh *primitive = NULL;
@@ -1112,14 +1112,14 @@ static void test_texture_readback(void **state)
     for (size_t i = 0; i < sizeof values / sizeof *values; ++i) {
         values[i] = (float)i * 3.75f - 40.0f + (i % 5U == 0U ? 1.0e6f : 0.0f);
     }
-    const sulfur_image_info scientific = {.width = 4U, .height = 3U, .stride = 4U * 4U * sizeof(float),
+    const sulfur_image_information scientific = {.width = 4U, .height = 3U, .stride = 4U * 4U * sizeof(float),
         .byte_count = sizeof values, .pixel_format = SULFUR_IMAGE_RGBA32F, .color_encoding = SULFUR_IMAGE_COLOR_LINEAR};
     sulfur_image *source = NULL;
     assert_int_equal(sulfur_image_create(&scientific, values, NULL, &source), SULFUR_STATUS_SUCCESS);
     sulfur_graphics_texture *texture = NULL;
     assert_int_equal(sulfur_graphics_texture_create_from_image(graphics, source, &texture), SULFUR_STATUS_SUCCESS);
-    sulfur_graphics_texture_info info;
-    assert_int_equal(sulfur_graphics_texture_get_info(texture, &info), SULFUR_STATUS_SUCCESS);
+    sulfur_graphics_texture_information info;
+    assert_int_equal(sulfur_graphics_texture_get_information(texture, &info), SULFUR_STATUS_SUCCESS);
     assert_int_equal(info.width, 4U);
     assert_int_equal(info.height, 3U);
     assert_int_equal(info.depth, 1U);
@@ -1170,7 +1170,7 @@ static void test_texture_readback(void **state)
     uint8_t rgba[8U * 6U * 4U];
     assert_int_equal(sulfur_graphics_texture_read(rendered, NULL, rgba, sizeof rgba), SULFUR_STATUS_RESOURCE_BUSY);
     assert_int_equal(sulfur_graphics_end(target), SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_graphics_texture_get_info(rendered, &info), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_texture_get_information(rendered, &info), SULFUR_STATUS_SUCCESS);
     assert_true((info.usage & SULFUR_GRAPHICS_TEXTURE_USAGE_RENDER_TARGET) != 0U);
     assert_true((info.usage & SULFUR_GRAPHICS_TEXTURE_USAGE_UPLOAD) == 0U);
     assert_int_equal(info.pixel_format, SULFUR_IMAGE_RGBA8);
@@ -1189,7 +1189,7 @@ static void test_texture_readback(void **state)
     assert_float_equal(linear[3], 1.0f, 1.0e-6f);
     assert_int_equal(sulfur_graphics_texture_create_from_image(graphics, captured, &recreated), SULFUR_STATUS_SUCCESS);
     sulfur_image_destroy(captured);
-    assert_int_equal(sulfur_graphics_texture_get_info(recreated, &info), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_texture_get_information(recreated, &info), SULFUR_STATUS_SUCCESS);
     assert_int_equal(info.width, 2U);
     assert_int_equal(info.pixel_format, SULFUR_IMAGE_RGBA32F);
     sulfur_graphics_texture_release(recreated);
@@ -1249,7 +1249,7 @@ static void test_post_process(void **state)
     const float positions[] = {-1, -1, 0, 1, -1, 0, -1, 1, 0, 1, 1, 0};
     const uint32_t indices[] = {0, 1, 2, 2, 1, 3};
     sulfur_graphics_geometry *quad = NULL;
-    assert_int_equal(sulfur_graphics_geometry_create(graphics, &(sulfur_graphics_geometry_desc){
+    assert_int_equal(sulfur_graphics_geometry_create(graphics, &(sulfur_graphics_geometry_description){
         .positions = positions, .position_components = 3U, .vertex_count = 4U, .indices = indices, .index_count = 6U},
         &quad), SULFUR_STATUS_SUCCESS);
     static uint8_t baseline[extent * extent * 4], pixels[extent * extent * 4];

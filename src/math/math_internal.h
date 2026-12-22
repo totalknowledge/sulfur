@@ -176,7 +176,7 @@ bool sulfur_math_should_schedule(sulfur_math_context *context,
                                  uint64_t transfer_bytes);
 sulfur_status sulfur_math_get_program(sulfur_math_context *context,
                                       sulfur_math_program_id id,
-                                      const sulfur_compute_program_desc *desc,
+                                      const sulfur_compute_program_description *desc,
                                       sulfur_compute_program **program);
 sulfur_status sulfur_math_execute_scheduled(sulfur_math_context *context,
                                             sulfur_math_op_class op_class,

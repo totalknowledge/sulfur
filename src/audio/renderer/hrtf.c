@@ -28,7 +28,7 @@ typedef struct measured_ear {
 } measured_ear;
 
 struct sulfur_audio_hrtf {
-    sulfur_audio_hrtf_info info;
+    sulfur_audio_hrtf_information info;
     sulfur_audio_polar *directions;
     sulfur_vec3d *unit_directions;
     float *left;
@@ -70,7 +70,7 @@ void sulfur_audio_hrtf_destroy(sulfur_audio_hrtf *hrtf)
     free(hrtf);
 }
 
-static bool valid_desc(const sulfur_audio_hrir_set_desc *desc)
+static bool valid_desc(const sulfur_audio_hrir_set_description *desc)
 {
     if (desc == NULL || desc->sample_rate == 0U || desc->measurement_count == 0U || desc->response_frames == 0U ||
         desc->response_frames > SULFUR_AUDIO_HRIR_MAX_FRAMES ||
@@ -117,7 +117,7 @@ static void align(const float *response, uint32_t frames, double onset, float *a
     memcpy(aligned, response + shift, (frames - shift) * sizeof(float));
 }
 
-sulfur_status sulfur_audio_hrtf_create(const sulfur_audio_hrir_set_desc *desc, sulfur_audio_hrtf **hrtf)
+sulfur_status sulfur_audio_hrtf_create(const sulfur_audio_hrir_set_description *desc, sulfur_audio_hrtf **hrtf)
 {
     if (hrtf != NULL) {
         *hrtf = NULL;
@@ -145,7 +145,7 @@ sulfur_status sulfur_audio_hrtf_create(const sulfur_audio_hrir_set_desc *desc, s
         sulfur_audio_hrtf_destroy(created);
         return SULFUR_STATUS_ALLOCATION_FAILED;
     }
-    created->info = (sulfur_audio_hrtf_info){desc->sample_rate, desc->measurement_count, desc->response_frames};
+    created->info = (sulfur_audio_hrtf_information){desc->sample_rate, desc->measurement_count, desc->response_frames};
     memcpy(created->left, desc->left, count * frames * sizeof(float));
     memcpy(created->right, desc->right, count * frames * sizeof(float));
     for (size_t index = 0U; index < count; index++) {
@@ -164,7 +164,7 @@ sulfur_status sulfur_audio_hrtf_create(const sulfur_audio_hrir_set_desc *desc, s
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_audio_hrtf_get_info(const sulfur_audio_hrtf *hrtf, sulfur_audio_hrtf_info *info)
+sulfur_status sulfur_audio_hrtf_get_information(const sulfur_audio_hrtf *hrtf, sulfur_audio_hrtf_information *info)
 {
     if (hrtf == NULL || info == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -383,7 +383,7 @@ sulfur_status sulfur_audio_hrtf_create_spherical_head(const sulfur_audio_spheric
                 index++;
             }
         }
-        sulfur_audio_hrir_set_desc desc = {sample_rate, count, frames, directions, left, right};
+        sulfur_audio_hrir_set_description desc = {sample_rate, count, frames, directions, left, right};
         status = sulfur_audio_hrtf_create(&desc, hrtf);
     }
     free(right);

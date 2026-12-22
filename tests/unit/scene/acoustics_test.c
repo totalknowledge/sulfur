@@ -234,7 +234,7 @@ static void test_room_and_contract(void **state)
 static void test_occlusion_and_obstruction(void **state)
 {
     (void)state;
-    sulfur_scene_acoustic_occlusion_desc desc = sulfur_scene_acoustic_occlusion_desc_default();
+    sulfur_scene_acoustic_occlusion_description desc = sulfur_scene_acoustic_occlusion_description_default();
     desc.probe_radius = 1.2;
     sulfur_scene_acoustic_occlusion result;
     sulfur_vec3d listener = {2.0, 1.5, 1.0};
@@ -292,7 +292,7 @@ static void test_ray_traced_energy(void **state)
 {
     (void)state;
     acoustic_room room = open_room(false, 1.0);
-    sulfur_scene_acoustic_ray_desc desc = sulfur_scene_acoustic_ray_desc_default();
+    sulfur_scene_acoustic_ray_description desc = sulfur_scene_acoustic_ray_description_default();
     desc.ray_count = 512U;
     desc.bin_count = 50U;
     static float energies[50 * SULFUR_AUDIO_ACOUSTIC_BANDS];
@@ -323,7 +323,7 @@ static void test_ray_traced_energy(void **state)
     sulfur_math_context_destroy(math);
 
     if (getenv("SULFUR_TEST_AUDIO_VULKAN") != NULL) {
-        sulfur_scene_acoustic_ray_desc larger = desc;
+        sulfur_scene_acoustic_ray_description larger = desc;
         larger.ray_count = 65536U;
         larger.max_order = 0U;
         float reference[50 * SULFUR_AUDIO_ACOUSTIC_BANDS];
@@ -406,11 +406,11 @@ static void test_acoustic_zones(void **state)
     assert_int_equal(sulfur_scene_acoustic_zones_weights(zones, (sulfur_vec3d){9.0, 0.0, 0.0}, weights, 2U, &outside),
                      SULFUR_STATUS_INVALID_RANGE);
 
-    sulfur_audio_reverb_desc open_air = sulfur_audio_reverb_desc_default();
+    sulfur_audio_reverb_description open_air = sulfur_audio_reverb_description_default();
     for (uint32_t band = 0U; band < SULFUR_AUDIO_ACOUSTIC_BANDS; band++) {
         open_air.decay_seconds[band] = 2.0;
     }
-    sulfur_audio_reverb_desc heard;
+    sulfur_audio_reverb_description heard;
     assert_int_equal(sulfur_scene_acoustic_zones_reverb(zones, (sulfur_vec3d){2.0, 1.5, 0.25}, &open_air, &heard),
                      SULFUR_STATUS_SUCCESS);
     assert_float_equal(heard.decay_seconds[3], 1.4, 1e-6);

@@ -16,7 +16,7 @@ struct sulfur_device_context {
     VkInstance instance;
     uint32_t device_count;
     VkPhysicalDevice *physical_devices;
-    sulfur_device_info *devices;
+    sulfur_device_information *devices;
     atomic_size_t references;
     bool surface_maintenance_khr;
     bool surface_maintenance_ext;
@@ -29,7 +29,7 @@ struct sulfur_device {
     struct sulfur_logical_device *shared;
     sulfur_device_context *context;
     VkPhysicalDevice physical;
-    const sulfur_device_info *info;
+    const sulfur_device_information *info;
     VkDevice logical;
     VkQueue queue;
     uint32_t queue_family;
@@ -115,7 +115,7 @@ void sulfur_device_free_memory(sulfur_device *device, VkDeviceMemory memory);
 sulfur_device_type sulfur_device_type_from_vulkan(VkPhysicalDeviceType type);
 uint32_t sulfur_device_decode_vulkan_version(uint32_t encoded_version);
 
-struct sulfur_video_codec_config;
+struct sulfur_video_codec_configuration;
 struct sulfur_video_frame;
 struct sulfur_video_packet;
 struct sulfur_video_backend;
@@ -137,7 +137,7 @@ typedef struct sulfur_vulkan_av1_decode_picture {
 bool sulfur_vulkan_av1_decode_available(void);
 sulfur_status sulfur_vulkan_av1_decode_picture_submit(sulfur_vulkan_av1_session **session,
     sulfur_device_context *devices,
-    const struct sulfur_video_codec_config *config, const sulfur_vulkan_av1_decode_picture *picture,
+    const struct sulfur_video_codec_configuration *config, const sulfur_vulkan_av1_decode_picture *picture,
     const struct sulfur_video_packet *packet, struct sulfur_video_frame **frame);
 void sulfur_vulkan_av1_session_destroy(sulfur_vulkan_av1_session *session);
 typedef struct sulfur_vulkan_av1_operations {

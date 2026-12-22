@@ -100,7 +100,7 @@ static void transform_native(void *user, uint64_t first, uint64_t end, uint32_t 
         for (uint64_t i = first; i < end; ++i) {
             sulfur_mat3f cur = src[i];
             for (uint32_t it = 0U; it < iterations; ++it) {
-                cur = sulfur_mat3f_mul(r, cur);
+                cur = sulfur_mat3f_multiply(r, cur);
             }
             dst[i] = cur;
         }
@@ -111,7 +111,7 @@ static void transform_native(void *user, uint64_t first, uint64_t end, uint32_t 
         for (uint64_t i = first; i < end; ++i) {
             sulfur_mat3d cur = src[i];
             for (uint32_t it = 0U; it < iterations; ++it) {
-                cur = sulfur_mat3d_mul(r, cur);
+                cur = sulfur_mat3d_multiply(r, cur);
             }
             dst[i] = cur;
         }
@@ -142,12 +142,12 @@ static sulfur_status transform_bulk_run(sulfur_math_context *context, uint32_t o
         : (double)count * (opcode == TRANSFORM_OP_POINTS ? 24.0 : 15.0);
     if (sulfur_math_should_schedule(context, SULFUR_MATH_CLASS_TRANSFORM, fp64,
                                     work_ops, bytes * 2U + matrix_bytes)) {
-        const sulfur_compute_binding_desc descs[3] = {
+        const sulfur_compute_binding_description descs[3] = {
             {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
             {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
             {.binding = 2U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_WRITE},
         };
-        const sulfur_compute_program_desc prog_desc = {
+        const sulfur_compute_program_description prog_desc = {
             .spirv = fp64 ? (const void *)sulfur_math_transform_op_fp64_spirv :
                             (const void *)sulfur_math_transform_op_fp32_spirv,
             .spirv_size = fp64 ? sizeof(sulfur_math_transform_op_fp64_spirv) :

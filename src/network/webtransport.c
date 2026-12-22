@@ -99,7 +99,7 @@ struct sulfur_webtransport_stream {
     sulfur_webtransport_session *session;
     sulfur_webtransport_stream *next;
     h3zero_stream_ctx_t *backend;
-    sulfur_webtransport_stream_info info;
+    sulfur_webtransport_stream_information info;
     byte_queue send, receive;
     size_t allocation;
     bool accepted, finish_requested, write_blocked;
@@ -401,7 +401,7 @@ static sulfur_status new_stream(sulfur_webtransport_session *session, sulfur_web
     stream->allocation = allocation;
     stream->send = (byte_queue){.data = stream->storage, .capacity = tx};
     stream->receive = (byte_queue){.data = stream->storage + tx, .capacity = rx};
-    stream->info = (sulfur_webtransport_stream_info){.direction = direction, .incoming = incoming,
+    stream->info = (sulfur_webtransport_stream_information){.direction = direction, .incoming = incoming,
         .send = tx == 0 ? SULFUR_WEBTRANSPORT_STREAM_UNAVAILABLE : SULFUR_WEBTRANSPORT_STREAM_OPEN,
         .receive = rx == 0 ? SULFUR_WEBTRANSPORT_STREAM_UNAVAILABLE : SULFUR_WEBTRANSPORT_STREAM_OPEN};
     stream->accepted = !incoming;
@@ -779,7 +779,7 @@ static SOCKET_TYPE bind_socket(sulfur_webtransport_endpoint *endpoint, const cha
     return fd;
 }
 
-sulfur_status sulfur_webtransport_endpoint_create_with_options(const sulfur_webtransport_config *config,
+sulfur_status sulfur_webtransport_endpoint_create_with_options(const sulfur_webtransport_configuration *config,
     const sulfur_webtransport_options *options,
     sulfur_webtransport_endpoint **out, sulfur_webtransport_diagnostic *diagnostic)
 {
@@ -947,7 +947,7 @@ sulfur_status sulfur_webtransport_endpoint_create_with_options(const sulfur_webt
     return report(diagnostic, SULFUR_STATUS_SUCCESS, "");
 }
 
-sulfur_status sulfur_webtransport_endpoint_create(const sulfur_webtransport_config *config,
+sulfur_status sulfur_webtransport_endpoint_create(const sulfur_webtransport_configuration *config,
     sulfur_webtransport_endpoint **out, sulfur_webtransport_diagnostic *diagnostic)
 {
     return sulfur_webtransport_endpoint_create_with_options(config, NULL, out, diagnostic);
@@ -1232,7 +1232,7 @@ sulfur_status sulfur_webtransport_session_close(sulfur_webtransport_session *ses
     return sulfur_webtransport_session_shutdown(session, 0, NULL);
 }
 
-sulfur_status sulfur_webtransport_session_close_info(const sulfur_webtransport_session *session,
+sulfur_status sulfur_webtransport_session_close_information(const sulfur_webtransport_session *session,
     uint32_t *code, const char **reason)
 {
     if (session == NULL || code == NULL || reason == NULL) {
@@ -1456,7 +1456,7 @@ sulfur_status sulfur_webtransport_stream_cancel(sulfur_webtransport_stream *stre
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_webtransport_stream_get_info(const sulfur_webtransport_stream *stream, sulfur_webtransport_stream_info *info)
+sulfur_status sulfur_webtransport_stream_get_information(const sulfur_webtransport_stream *stream, sulfur_webtransport_stream_information *info)
 {
     if (stream == NULL || info == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;

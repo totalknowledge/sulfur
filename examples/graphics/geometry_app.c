@@ -1335,7 +1335,7 @@ static sulfur_status draw_header_overlay(geom_gallery *g, sulfur_graphics_target
             11.5f, 144.f, accent_ink);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_ui_render(g->ui, target, (double)g->display_scale);
+        status = sulfur_ui_render(g->ui, target, (float)g->display_scale);
     }
     return status;
 }
@@ -1378,8 +1378,8 @@ sulfur_status geom_gallery_init(geom_gallery *gallery, const geom_cli_options *o
                     GEOM_DEFAULT_WIDTH, GEOM_DEFAULT_HEIGHT, &gallery->offscreen);
             }
         } else {
-            sulfur_window_config win_cfg;
-            sulfur_window_config_default(&win_cfg);
+            sulfur_window_configuration win_cfg;
+            sulfur_window_configuration_default(&win_cfg);
             win_cfg.title = "Sulfur Geometry and Materials";
             win_cfg.width = GEOM_DEFAULT_WIDTH;
             win_cfg.height = GEOM_DEFAULT_HEIGHT;
@@ -1402,8 +1402,8 @@ sulfur_status geom_gallery_init(geom_gallery *gallery, const geom_cli_options *o
                 status = sulfur_window_get_default_pane(gallery->window, &gallery->pane);
             }
             if (status == SULFUR_STATUS_SUCCESS) {
-                sulfur_window_info info;
-                status = sulfur_window_get_info(gallery->window, &info);
+                sulfur_window_information info;
+                status = sulfur_window_get_information(gallery->window, &info);
                 if (status == SULFUR_STATUS_SUCCESS) {
                     gallery->window_id = info.id;
                     gallery->width = (float)info.logical_width;
@@ -1416,7 +1416,7 @@ sulfur_status geom_gallery_init(geom_gallery *gallery, const geom_cli_options *o
     }
 
     if (status == SULFUR_STATUS_SUCCESS) {
-        const sulfur_ui_config ui_cfg = {
+        const sulfur_ui_configuration ui_cfg = {
             .events = gallery->events,
             .input = gallery->input,
             .loop = gallery->loop,
@@ -1764,11 +1764,11 @@ int geom_run(int argc, char **argv)
             status = verify_headless_readback(gallery.offscreen);
         }
     } else {
-        sulfur_window_info info = {0};
-        status = sulfur_window_get_info(gallery.window, &info);
+        sulfur_window_information info = {0};
+        status = sulfur_window_get_information(gallery.window, &info);
         while (status == SULFUR_STATUS_SUCCESS && !sulfur_window_should_close(gallery.window)) {
-            const sulfur_window_info prev = info;
-            status = sulfur_window_get_info(gallery.window, &info);
+            const sulfur_window_information prev = info;
+            status = sulfur_window_get_information(gallery.window, &info);
             if (status != SULFUR_STATUS_SUCCESS) {
                 break;
             }

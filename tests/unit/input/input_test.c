@@ -81,7 +81,7 @@ static void test_state_and_ownership(void **state)
     controls[0] = (sulfur_input_control){.kind = SULFUR_INPUT_CONTROL_KEY, .native_code = 500U};
     controls[69] = (sulfur_input_control){.kind = SULFUR_INPUT_CONTROL_NATIVE,
                                            .native_type = 99U, .native_code = 200U};
-    sulfur_input_device_info description = {
+    sulfur_input_device_information description = {
         .backend = SULFUR_INPUT_BACKEND_APPLICATION,
         .name = "Test device",
         .virtual_device = true,
@@ -91,7 +91,7 @@ static void test_state_and_ownership(void **state)
                      SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_event_loop_dispatch(loop, 0U, NULL), SULFUR_STATUS_SUCCESS);
     assert_int_equal(observed.kinds[0], SULFUR_INPUT_DEVICE_CONNECTED);
-    sulfur_input_device_info current = {0};
+    sulfur_input_device_information current = {0};
     assert_int_equal(sulfur_input_device_get(input, id, &current), SULFUR_STATUS_SUCCESS);
     assert_int_equal(current.control_count, 70U);
     assert_string_equal(current.name, "Test device");
@@ -173,9 +173,9 @@ static void test_state_and_ownership(void **state)
 static void test_queue_recovery(void **state)
 {
     (void)state;
-    sulfur_event_config config = {.queue_capacity = 3U};
+    sulfur_event_configuration config = {.queue_capacity = 3U};
     uint64_t now = 100U;
-    sulfur_event_loop_config loop_config = {.clock = fake_clock, .clock_user = &now};
+    sulfur_event_loop_configuration loop_config = {.clock = fake_clock, .clock_user = &now};
     sulfur_event_context *events = NULL;
     sulfur_event_loop *loop = NULL;
     sulfur_input_context *input = NULL;
@@ -190,7 +190,7 @@ static void test_queue_recovery(void **state)
     assert_int_equal(sulfur_event_on(events, &sulfur_input_event_type, 0,
                                     high_handler, &observed, &subscription), SULFUR_STATUS_SUCCESS);
     sulfur_input_control control = {.kind = SULFUR_INPUT_CONTROL_BUTTON};
-    sulfur_input_device_info info = {.backend = SULFUR_INPUT_BACKEND_APPLICATION};
+    sulfur_input_device_information info = {.backend = SULFUR_INPUT_BACKEND_APPLICATION};
     sulfur_input_device_id id = 0U;
     assert_int_equal(sulfur_input_device_register(input, &info, &control, 1U, &id),
                      SULFUR_STATUS_SUCCESS);
@@ -279,9 +279,9 @@ static void test_owner_thread(void **state)
 static void test_pending_retry_cancellation(void **state)
 {
     (void)state;
-    sulfur_event_config config = {.queue_capacity = 1U};
+    sulfur_event_configuration config = {.queue_capacity = 1U};
     uint64_t now = 100U;
-    sulfur_event_loop_config loop_config = {.clock = fake_clock, .clock_user = &now};
+    sulfur_event_loop_configuration loop_config = {.clock = fake_clock, .clock_user = &now};
     sulfur_event_context *events = NULL;
     sulfur_event_loop *loop = NULL;
     sulfur_input_context *input = NULL;
@@ -292,7 +292,7 @@ static void test_pending_retry_cancellation(void **state)
                      SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_input_attach_event_loop(input, loop), SULFUR_STATUS_SUCCESS);
     sulfur_input_control control = {.kind = SULFUR_INPUT_CONTROL_BUTTON};
-    sulfur_input_device_info info = {.backend = SULFUR_INPUT_BACKEND_APPLICATION};
+    sulfur_input_device_information info = {.backend = SULFUR_INPUT_BACKEND_APPLICATION};
     sulfur_input_device_id id = 0U;
     assert_int_equal(sulfur_input_device_register(input, &info, &control, 1U, &id),
                      SULFUR_STATUS_SUCCESS);
@@ -312,9 +312,9 @@ static void test_pending_retry_cancellation(void **state)
 static void test_disconnection_after_loss(void **state)
 {
     (void)state;
-    sulfur_event_config config = {.queue_capacity = 1U};
+    sulfur_event_configuration config = {.queue_capacity = 1U};
     uint64_t now = 100U;
-    sulfur_event_loop_config loop_config = {.clock = fake_clock, .clock_user = &now};
+    sulfur_event_loop_configuration loop_config = {.clock = fake_clock, .clock_user = &now};
     sulfur_event_context *events = NULL;
     sulfur_event_loop *loop = NULL;
     sulfur_input_context *input = NULL;
@@ -329,7 +329,7 @@ static void test_disconnection_after_loss(void **state)
     assert_int_equal(sulfur_event_on(events, &sulfur_input_event_type, 0,
                                     high_handler, &observed, &subscription), SULFUR_STATUS_SUCCESS);
     sulfur_input_control control = {.kind = SULFUR_INPUT_CONTROL_BUTTON};
-    sulfur_input_device_info info = {.backend = SULFUR_INPUT_BACKEND_APPLICATION};
+    sulfur_input_device_information info = {.backend = SULFUR_INPUT_BACKEND_APPLICATION};
     sulfur_input_device_id id = 0U;
     assert_int_equal(sulfur_input_device_register(input, &info, &control, 1U, &id),
                      SULFUR_STATUS_SUCCESS);
@@ -367,7 +367,7 @@ static void test_wayland_events(void **state)
     assert_int_equal(sulfur_input_backend_initialize(input, SULFUR_INPUT_BACKEND_WAYLAND),
                      SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_input_attach_event_loop(input, loop), SULFUR_STATUS_SUCCESS);
-    const sulfur_input_device_info info = {
+    const sulfur_input_device_information info = {
         .backend = SULFUR_INPUT_BACKEND_WAYLAND,
         .classification = SULFUR_INPUT_CLASS_POINTER,
         .logical_source = true,
@@ -408,7 +408,7 @@ static void test_text_and_clipboard_application_backend(void **state)
     assert_int_equal(sulfur_input_context_create(&input), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_input_backend_initialize(input, SULFUR_INPUT_BACKEND_APPLICATION), SULFUR_STATUS_SUCCESS);
 
-    sulfur_input_text_config text = {
+    sulfur_input_text_configuration text = {
         .purpose = SULFUR_INPUT_TEXT_PURPOSE_SEARCH,
         .allow_surrounding_text = true,
         .surrounding_text = "héllo",
@@ -428,7 +428,7 @@ static void test_text_and_clipboard_application_backend(void **state)
     assert_int_equal(sulfur_input_text_inject(input, 10U, second, 0U,
         SULFUR_INPUT_TEXT_COMMITTED, "東京", 0U, 0U, 0U, 0U, 0U, true), SULFUR_STATUS_SUCCESS);
 
-    sulfur_input_text_config invalid_offset = text;
+    sulfur_input_text_configuration invalid_offset = text;
     invalid_offset.surrounding_text = "é";
     invalid_offset.caret_offset = 1U;
     invalid_offset.selection_anchor_offset = 1U;

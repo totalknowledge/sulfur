@@ -8,7 +8,7 @@
 #include <time.h>
 
 typedef struct input_device {
-    sulfur_input_device_info info;
+    sulfur_input_device_information info;
     sulfur_input_control *controls;
     double *values;
     bool *known_values;
@@ -28,7 +28,7 @@ typedef struct input_device {
 typedef struct input_text_session {
     sulfur_input_text_session_id id;
     uint64_t window_id;
-    sulfur_input_text_config config;
+    sulfur_input_text_configuration config;
     char *surrounding_text;
     bool active;
 } input_text_session;
@@ -542,7 +542,7 @@ sulfur_status sulfur_input_backend_initialize(sulfur_input_context *context,
 }
 
 sulfur_status sulfur_input_device_register(sulfur_input_context *context,
-    const sulfur_input_device_info *info, const sulfur_input_control *controls,
+    const sulfur_input_device_information *info, const sulfur_input_control *controls,
     size_t control_count, sulfur_input_device_id *device_id)
 {
     if (context == NULL || info == NULL || device_id == NULL ||
@@ -667,7 +667,7 @@ sulfur_status sulfur_input_device_count(const sulfur_input_context *context,
 }
 
 sulfur_status sulfur_input_device_at(const sulfur_input_context *context,
-                                     size_t index, sulfur_input_device_info *info)
+                                     size_t index, sulfur_input_device_information *info)
 {
     if (context == NULL || info == NULL || !owner_thread(context)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -686,7 +686,7 @@ sulfur_status sulfur_input_device_at(const sulfur_input_context *context,
 }
 
 sulfur_status sulfur_input_device_get(const sulfur_input_context *context,
-    sulfur_input_device_id device_id, sulfur_input_device_info *info)
+    sulfur_input_device_id device_id, sulfur_input_device_information *info)
 {
     if (context == NULL || info == NULL || !owner_thread(context)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -917,7 +917,7 @@ sulfur_status sulfur_input_get_diagnostics(const sulfur_input_context *context,
 }
 
 sulfur_status sulfur_input_text_session_start(sulfur_input_context *context,
-    uint64_t window_id, const sulfur_input_text_config *config,
+    uint64_t window_id, const sulfur_input_text_configuration *config,
     sulfur_input_text_session_id *session_id)
 {
     if (context == NULL || config == NULL || session_id == NULL || !owner_thread(context))
@@ -968,7 +968,7 @@ static input_text_session *find_text_session(sulfur_input_context *context,
 }
 
 sulfur_status sulfur_input_text_session_update(sulfur_input_context *context,
-    sulfur_input_text_session_id session_id, const sulfur_input_text_config *config)
+    sulfur_input_text_session_id session_id, const sulfur_input_text_configuration *config)
 {
     if (context == NULL || config == NULL || !owner_thread(context)) return SULFUR_STATUS_INVALID_ARGUMENT;
     input_text_session *session = find_text_session(context, session_id);
@@ -1025,8 +1025,8 @@ sulfur_status sulfur_input_text_session_get_active(const sulfur_input_context *c
     return SULFUR_STATUS_RESOURCE_BUSY;
 }
 
-sulfur_status sulfur_input_text_session_get_config(const sulfur_input_context *context,
-    sulfur_input_text_session_id session_id, sulfur_input_text_config *config)
+sulfur_status sulfur_input_text_session_get_configuration(const sulfur_input_context *context,
+    sulfur_input_text_session_id session_id, sulfur_input_text_configuration *config)
 {
     if (context == NULL || config == NULL || !owner_thread(context)) return SULFUR_STATUS_INVALID_ARGUMENT;
     for (size_t i = 0U; i < context->text_session_count; ++i)

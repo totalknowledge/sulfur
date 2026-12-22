@@ -49,15 +49,15 @@ sulfur_status x3d_document_resolve_reference(const sulfur_x3d_document *document
 #include <sulfur/format/x3d_static_scene.h>
 
 typedef struct sulfur_x3d_scene_document_api {
-    typeof(sulfur_x3d_config_default) *config_default;
+    typeof(sulfur_x3d_configuration_default) *config_default;
     typeof(sulfur_x3d_destroy) *destroy;
     typeof(sulfur_x3d_document_convert) *document_convert;
     typeof(sulfur_x3d_document_destroy) *document_destroy;
     typeof(sulfur_x3d_document_load_file) *document_load_file;
     typeof(sulfur_x3d_document_load_memory) *document_load_memory;
-    typeof(sulfur_x3d_get_config) *get_config;
+    typeof(sulfur_x3d_get_configuration) *get_config;
     typeof(sulfur_x3d_get_scene) *get_scene;
-    typeof(sulfur_x3d_get_scene_info) *get_scene_info;
+    typeof(sulfur_x3d_get_scene_information) *get_scene_info;
     typeof(sulfur_x3d_inline_job_cancel) *inline_job_cancel;
     typeof(sulfur_x3d_inline_job_destroy) *inline_job_destroy;
     typeof(sulfur_x3d_inline_job_load) *inline_job_load;

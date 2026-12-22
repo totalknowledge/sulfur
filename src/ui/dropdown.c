@@ -48,7 +48,7 @@ struct sulfur_ui_dropdown {
     const sulfur_svg *choice_icon;
     char *label;
     sulfur_ui_style item_style;
-    sulfur_ui_dropdown_filter_fn filter;
+    sulfur_ui_dropdown_filter_function filter;
     void *filter_user;
 #ifndef _WIN32
     locale_t utf8;
@@ -1494,7 +1494,7 @@ sulfur_status sulfur_ui_dropdown_set_allow_custom(sulfur_ui_dropdown *dropdown, 
 }
 
 sulfur_status sulfur_ui_dropdown_set_filter(sulfur_ui_dropdown *dropdown,
-    sulfur_ui_dropdown_filter_fn filter, void *user)
+    sulfur_ui_dropdown_filter_function filter, void *user)
 {
     if (!is_typeahead(dropdown)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;

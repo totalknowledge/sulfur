@@ -54,26 +54,26 @@ extern const sulfur_event_type sulfur_ui_pane_event_type;
    Zero sizes tabs to content, positive lengths are fixed. */
 enum { SULFUR_UI_TAB_FILL = -1 };
 
-typedef struct sulfur_ui_tabs_config {
+typedef struct sulfur_ui_tabs_configuration {
     sulfur_ui_pane_edge edge;
     double strip_size;
     double tab_length;
     sulfur_ui_alignment alignment;
     bool drag_reorder;
-} sulfur_ui_tabs_config;
+} sulfur_ui_tabs_configuration;
 
-typedef struct sulfur_ui_tab_config {
+typedef struct sulfur_ui_tab_configuration {
     const char *label;
     const sulfur_svg *icon;
     bool disabled;
     bool closable;
-} sulfur_ui_tab_config;
+} sulfur_ui_tab_configuration;
 
 sulfur_status sulfur_ui_tabs_create(sulfur_ui_context *context, sulfur_pane *pane,
-    const sulfur_ui_tabs_config *config, sulfur_ui_tabs **tabs);
+    const sulfur_ui_tabs_configuration *config, sulfur_ui_tabs **tabs);
 void sulfur_ui_tabs_destroy(sulfur_ui_tabs *tabs);
 sulfur_status sulfur_ui_tabs_insert(sulfur_ui_tabs *tabs, sulfur_pane *child, size_t position,
-    const sulfur_ui_tab_config *config);
+    const sulfur_ui_tab_configuration *config);
 sulfur_status sulfur_ui_tabs_remove(sulfur_ui_tabs *tabs, uint64_t pane_id);
 sulfur_status sulfur_ui_tabs_move(sulfur_ui_tabs *tabs, uint64_t pane_id, size_t position);
 sulfur_status sulfur_ui_tabs_select(sulfur_ui_tabs *tabs, uint64_t pane_id);
@@ -81,7 +81,7 @@ uint64_t sulfur_ui_tabs_selected(const sulfur_ui_tabs *tabs);
 size_t sulfur_ui_tabs_count(const sulfur_ui_tabs *tabs);
 sulfur_ui_control *sulfur_ui_tabs_control(const sulfur_ui_tabs *tabs, uint64_t pane_id);
 
-typedef struct sulfur_ui_tab_info {
+typedef struct sulfur_ui_tab_information {
     uint64_t pane_id;
     sulfur_pane *pane;
     sulfur_ui_control *control;
@@ -89,13 +89,13 @@ typedef struct sulfur_ui_tab_info {
     bool selected;
     bool disabled;
     bool closable;
-} sulfur_ui_tab_info;
+} sulfur_ui_tab_information;
 
 /* Reports the tab currently at position, reflecting drag and programmatic
    reordering. The pane and control are borrowed. */
-sulfur_status sulfur_ui_tabs_get_tab(const sulfur_ui_tabs *tabs, size_t position, sulfur_ui_tab_info *info);
+sulfur_status sulfur_ui_tabs_get_tab(const sulfur_ui_tabs *tabs, size_t position, sulfur_ui_tab_information *info);
 
-typedef struct sulfur_ui_splitter_config {
+typedef struct sulfur_ui_splitter_configuration {
     double thickness;
     double hit_size;
     double keyboard_step;
@@ -103,10 +103,10 @@ typedef struct sulfur_ui_splitter_config {
     bool fixed;
     bool collapsible;
     bool resettable;
-} sulfur_ui_splitter_config;
+} sulfur_ui_splitter_configuration;
 
 sulfur_status sulfur_ui_splitter_create(sulfur_ui_context *context, sulfur_pane *first, sulfur_pane *second,
-    const sulfur_ui_splitter_config *config, sulfur_ui_splitter **splitter);
+    const sulfur_ui_splitter_configuration *config, sulfur_ui_splitter **splitter);
 void sulfur_ui_splitter_destroy(sulfur_ui_splitter *splitter);
 sulfur_ui_control *sulfur_ui_splitter_control(sulfur_ui_splitter *splitter);
 sulfur_status sulfur_ui_splitter_resize(sulfur_ui_splitter *splitter, double first_size);
@@ -138,7 +138,7 @@ typedef enum sulfur_ui_scrollbar_visibility {
     SULFUR_UI_SCROLLBAR_HIDDEN,
 } sulfur_ui_scrollbar_visibility;
 
-typedef struct sulfur_ui_scrollbar_config {
+typedef struct sulfur_ui_scrollbar_configuration {
     sulfur_ui_scrollbar_visibility visibility;
     double thickness;
     double minimum_thumb;
@@ -146,18 +146,18 @@ typedef struct sulfur_ui_scrollbar_config {
     double step;
     bool overlay;
     bool buttons;
-} sulfur_ui_scrollbar_config;
+} sulfur_ui_scrollbar_configuration;
 
 sulfur_status sulfur_ui_scrollbar_create(sulfur_ui_context *context, sulfur_pane *pane,
-    bool vertical, const sulfur_ui_scrollbar_config *config, sulfur_ui_scrollbar **scrollbar);
+    bool vertical, const sulfur_ui_scrollbar_configuration *config, sulfur_ui_scrollbar **scrollbar);
 void sulfur_ui_scrollbar_destroy(sulfur_ui_scrollbar *scrollbar);
 sulfur_status sulfur_ui_scrollbar_configure(sulfur_ui_scrollbar *scrollbar,
-    const sulfur_ui_scrollbar_config *config);
+    const sulfur_ui_scrollbar_configuration *config);
 sulfur_ui_control *sulfur_ui_scrollbar_control(sulfur_ui_scrollbar *scrollbar);
 sulfur_status sulfur_ui_scrollbar_get_geometry(const sulfur_ui_scrollbar *scrollbar,
     sulfur_ui_rect *track, sulfur_ui_rect *thumb);
 
-typedef struct sulfur_ui_collapsible_config {
+typedef struct sulfur_ui_collapsible_configuration {
     const char *label;
     const sulfur_svg *expanded_icon;
     const sulfur_svg *collapsed_icon;
@@ -165,13 +165,13 @@ typedef struct sulfur_ui_collapsible_config {
     bool expanded;
     bool horizontal;
     bool hide_indicator;
-} sulfur_ui_collapsible_config;
+} sulfur_ui_collapsible_configuration;
 
 sulfur_status sulfur_ui_collapsible_create(sulfur_ui_context *context, sulfur_pane *pane,
-    sulfur_pane *header, sulfur_pane *content, const sulfur_ui_collapsible_config *config,
+    sulfur_pane *header, sulfur_pane *content, const sulfur_ui_collapsible_configuration *config,
     sulfur_ui_collapsible **area);
 sulfur_status sulfur_ui_card_make_collapsible(sulfur_ui_context *context, sulfur_pane *card,
-    sulfur_pane *header, sulfur_pane *body, sulfur_pane *footer, const sulfur_ui_collapsible_config *config,
+    sulfur_pane *header, sulfur_pane *body, sulfur_pane *footer, const sulfur_ui_collapsible_configuration *config,
     sulfur_ui_collapsible **area);
 void sulfur_ui_collapsible_destroy(sulfur_ui_collapsible *area);
 bool sulfur_ui_collapsible_is_expanded(const sulfur_ui_collapsible *area);

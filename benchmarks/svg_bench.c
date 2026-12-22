@@ -79,7 +79,7 @@ static sulfur_status measure_graphics(sulfur_graphics_context *graphics,
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_event_context_create(NULL, &events);
     }
-    const sulfur_ui_config config = {
+    const sulfur_ui_configuration config = {
         .events = events, .graphics = graphics, .context_id = 1U, .width = size, .height = size,
     };
     if (status == SULFUR_STATUS_SUCCESS) {
@@ -189,8 +189,8 @@ static int measure(const char *name, const char *markup, uint32_t iterations, bo
         status = sulfur_svg_load_string(markup, &svg);
         parse_ns += now_ns() - start;
         if (status == SULFUR_STATUS_SUCCESS) {
-            sulfur_svg_info info = {0};
-            status = sulfur_svg_get_info(svg, &info);
+            sulfur_svg_information info = {0};
+            status = sulfur_svg_get_information(svg, &info);
             if (status == SULFUR_STATUS_SUCCESS) {
                 status = measure_cpu(svg, sulfur_svg_root(svg), NULL,
                     info.has_viewbox ? info.viewbox.width : 128.0,

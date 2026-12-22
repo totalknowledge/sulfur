@@ -205,8 +205,8 @@ sulfur_status sulfur_pane_insert_control(sulfur_pane *pane, sulfur_ui_control *c
     }
     sulfur_window *window = sulfur_pane_get_window(pane);
     if (window != NULL) {
-        sulfur_window_info info;
-        sulfur_status status = sulfur_window_get_info(window, &info);
+        sulfur_window_information info;
+        sulfur_status status = sulfur_window_get_information(window, &info);
         if (status != SULFUR_STATUS_SUCCESS) {
             return status;
         }
@@ -1127,7 +1127,7 @@ static sulfur_status ensure_quad(sulfur_ui_context *context)
     const float positions[] = {0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 1.0f, 0.0f, 1.0f};
     const float texcoords[] = {0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 1.0f, 0.0f, 1.0f};
     const uint32_t indices[] = {0U, 1U, 2U, 0U, 2U, 3U};
-    sulfur_graphics_geometry_desc desc = {
+    sulfur_graphics_geometry_description desc = {
         .positions = positions, .position_components = 2U,
         .vertex_count = 4U, .texcoords = texcoords,
         .indices = indices, .index_count = 6U,
@@ -1192,16 +1192,16 @@ static sulfur_status ensure_skin_texture(sulfur_ui_context *context,
     double intrinsic_width = 0.0, intrinsic_height = 0.0;
     double aspect = bounds.width / bounds.height;
     sulfur_status status;
-    sulfur_image_info raster = {0};
+    sulfur_image_information raster = {0};
     if (raster_artwork) {
-        status = sulfur_image_get_info(skin->image, &raster);
+        status = sulfur_image_get_information(skin->image, &raster);
         if (status != SULFUR_STATUS_SUCCESS) return status;
         intrinsic_width = raster.width;
         intrinsic_height = raster.height;
         aspect = intrinsic_width / intrinsic_height;
     } else {
-        sulfur_svg_info info = {0};
-        status = sulfur_svg_get_info(skin->document, &info);
+        sulfur_svg_information info = {0};
+        status = sulfur_svg_get_information(skin->document, &info);
         if (status != SULFUR_STATUS_SUCCESS) return status;
         if (info.has_aspect_ratio) {
             aspect = info.aspect_ratio;
@@ -1450,9 +1450,9 @@ sulfur_status sulfur_ui_content_set_image_data(sulfur_ui_control *control, sulfu
     const sulfur_image *image)
 {
     if (content == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
-    sulfur_image_info info = {0};
+    sulfur_image_information info = {0};
     if (image != NULL) {
-        sulfur_status status = sulfur_image_get_info(image, &info);
+        sulfur_status status = sulfur_image_get_information(image, &info);
         if (status != SULFUR_STATUS_SUCCESS) return status;
     }
     return set_content_icon(control, content, NULL, image, info.width, info.height);
@@ -1476,8 +1476,8 @@ sulfur_status sulfur_ui_control_set_icon(sulfur_ui_control *control,
         if (document == NULL) {
             return sulfur_ui_content_set_image_data(control, control->content, image);
         }
-        sulfur_svg_info info;
-        sulfur_status status = sulfur_svg_get_info(document, &info);
+        sulfur_svg_information info;
+        sulfur_status status = sulfur_svg_get_information(document, &info);
         if (status != SULFUR_STATUS_SUCCESS) {
             return status;
         }
@@ -1609,8 +1609,8 @@ static sulfur_status ensure_icon_texture(sulfur_ui_control *control, sulfur_ui_c
         height = (uint32_t)height_pixels;
         revision = sulfur_svg_revision(content->icon_svg);
     } else {
-        sulfur_image_info info = {0};
-        status = sulfur_image_get_info(content->image_data, &info);
+        sulfur_image_information info = {0};
+        status = sulfur_image_get_information(content->image_data, &info);
         if (status != SULFUR_STATUS_SUCCESS) {
             return status;
         }

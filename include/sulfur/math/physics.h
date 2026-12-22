@@ -17,7 +17,7 @@ sulfur_status sulfur_nbody_step_f64(sulfur_math_context *context, uint64_t count
                                     const double *masses, double g, double softening,
                                     double dt, uint32_t steps);
 
-typedef struct sulfur_circle_step_config_f32 {
+typedef struct sulfur_circle_step_configuration_f32 {
     sulfur_vec2f min;
     sulfur_vec2f max;
     sulfur_vec2f acceleration;
@@ -26,9 +26,9 @@ typedef struct sulfur_circle_step_config_f32 {
     float restitution_velocity_threshold;
     uint32_t substeps;
     uint32_t solver_iterations;
-} sulfur_circle_step_config_f32;
+} sulfur_circle_step_configuration_f32;
 
-typedef struct sulfur_circle_step_config_f64 {
+typedef struct sulfur_circle_step_configuration_f64 {
     sulfur_vec2d min;
     sulfur_vec2d max;
     sulfur_vec2d acceleration;
@@ -37,20 +37,20 @@ typedef struct sulfur_circle_step_config_f64 {
     double restitution_velocity_threshold;
     uint32_t substeps;
     uint32_t solver_iterations;
-} sulfur_circle_step_config_f64;
+} sulfur_circle_step_configuration_f64;
 
 sulfur_status sulfur_circles_step_f32(sulfur_vec2f *positions,
                                       sulfur_vec2f *velocities,
                                       const float *radii,
                                       const float *inverse_masses,
                                       uint32_t count,
-                                      const sulfur_circle_step_config_f32 *config);
+                                      const sulfur_circle_step_configuration_f32 *config);
 sulfur_status sulfur_circles_step_f64(sulfur_vec2d *positions,
                                       sulfur_vec2d *velocities,
                                       const double *radii,
                                       const double *inverse_masses,
                                       uint32_t count,
-                                      const sulfur_circle_step_config_f64 *config);
+                                      const sulfur_circle_step_configuration_f64 *config);
 
 typedef enum sulfur_heat_boundary {
     SULFUR_HEAT_BC_DIRICHLET = 0,

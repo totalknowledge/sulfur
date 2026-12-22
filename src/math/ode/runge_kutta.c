@@ -297,11 +297,11 @@ static sulfur_status rk4_run(sulfur_math_context *context, bool fp64,
     const char *exclusion = "";
 
     if (strat == SULFUR_MATH_STRATEGY_SCHEDULED && allow_sched) {
-        const sulfur_compute_binding_desc bindings[2] = {
+        const sulfur_compute_binding_description bindings[2] = {
             {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
             {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_WRITE},
         };
-        const sulfur_compute_program_desc description = {
+        const sulfur_compute_program_description description = {
             .spirv = fp64 ? (const void *)sulfur_math_runge_kutta_fp64_spirv
                           : (const void *)sulfur_math_runge_kutta_fp32_spirv,
             .spirv_size = fp64 ? sizeof(sulfur_math_runge_kutta_fp64_spirv)

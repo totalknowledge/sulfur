@@ -8,8 +8,8 @@
 #include <string.h>
 #include <threads.h>
 
-sulfur_status sulfur_video_frame_wrap_storage(const sulfur_video_frame_desc *desc, void *native,
-    sulfur_video_native_release_fn release, size_t (*read)(void *, sulfur_video_plane[3]),
+sulfur_status sulfur_video_frame_wrap_storage(const sulfur_video_frame_description *desc, void *native,
+    sulfur_video_native_release_function release, size_t (*read)(void *, sulfur_video_plane[3]),
     sulfur_status (*transfer)(void *, void *), sulfur_video_frame **frame);
 
 typedef struct av1_profile_chain {
@@ -539,7 +539,7 @@ static VkVideoEncodeFeedbackFlagsKHR encode_feedback_flags(void)
 
 static sulfur_status open_session(sulfur_vulkan_av1_session *state, sulfur_device_context *context,
     size_t index, uint32_t family, const sulfur_vulkan_video_av1_profile *profile, VkExtent2D extent,
-    const void *parameters, const sulfur_video_codec_config *config)
+    const void *parameters, const sulfur_video_codec_configuration *config)
 {
     sulfur_status status = query_av1(context, index, profile, &state->capabilities,
         &state->encode_caps, &state->encode_av1_caps);
@@ -680,7 +680,7 @@ static sulfur_status open_session(sulfur_vulkan_av1_session *state, sulfur_devic
 
 static sulfur_status start_session(sulfur_vulkan_av1_session **output, sulfur_device_context *devices,
     const sulfur_vulkan_video_av1_profile *profile,
-    VkExtent2D extent, const void *parameters, const sulfur_video_codec_config *config)
+    VkExtent2D extent, const void *parameters, const sulfur_video_codec_configuration *config)
 {
     sulfur_device_context *owned = NULL;
     if (!devices && sulfur_device_init(&owned) != SULFUR_STATUS_SUCCESS) {
@@ -792,7 +792,7 @@ typedef struct av1_frame_storage {
     sulfur_device *device;
     sulfur_buffer *buffer;
     VkSemaphore ready;
-    sulfur_video_frame_desc desc;
+    sulfur_video_frame_description desc;
     sulfur_video_frame *cpu;
     size_t chroma;
     mtx_t lock;
@@ -911,12 +911,12 @@ static void copy_output(sulfur_vulkan_av1_session *state, video_image *image, ui
     state->barrier(state->device->command_buffer, &dependency);
 }
 
-static sulfur_status create_output(sulfur_vulkan_av1_session *state, const sulfur_video_codec_config *config,
+static sulfur_status create_output(sulfur_vulkan_av1_session *state, const sulfur_video_codec_configuration *config,
     const sulfur_vulkan_av1_decode_picture *picture, const sulfur_video_packet *packet, sulfur_video_frame **frame,
     av1_frame_storage **storage)
 {
     const StdVideoAV1ColorConfig *color = picture->sequence->pColorConfig;
-    const sulfur_video_frame_desc desc = {.width = picture->visible.width, .height = picture->visible.height,
+    const sulfur_video_frame_description desc = {.width = picture->visible.width, .height = picture->visible.height,
         .format = state->high_depth ? SULFUR_VIDEO_P010 : SULFUR_VIDEO_NV12,
         .timestamp_ns = packet->timestamp_ns, .duration_ns = packet->duration_ns,
         .color = {color->color_primaries, color->transfer_characteristics, color->matrix_coefficients,
@@ -940,7 +940,7 @@ static sulfur_status create_output(sulfur_vulkan_av1_session *state, const sulfu
     created->chroma = plane_copies(state, 0, picture->visible, copies);
     status = sulfur_device_share(state->device, &created->device);
     if (status == SULFUR_STATUS_SUCCESS) {
-        const sulfur_buffer_desc buffer = {
+        const sulfur_buffer_description buffer = {
             .size = (created->chroma + planes[1].stride * planes[1].rows + 3) & ~(size_t)3,
             .usage = SULFUR_BUFFER_TRANSFER_DESTINATION | SULFUR_BUFFER_TRANSFER_SOURCE,
             .preference = SULFUR_MEMORY_DEVICE};
@@ -1136,7 +1136,7 @@ static sulfur_status show_display_picture(sulfur_video_frame *previous, const su
     if (!previous || !sulfur_video_frame_retain(previous)) {
         return SULFUR_STATUS_INVALID_PROGRAM;
     }
-    sulfur_video_frame_desc desc = *sulfur_video_frame_description(previous);
+    sulfur_video_frame_description desc = *sulfur_video_frame_get_description(previous);
     desc.timestamp_ns = packet->timestamp_ns;
     desc.duration_ns = packet->duration_ns;
     const sulfur_status status = sulfur_video_frame_wrap_storage(&desc, previous, release_display_picture,
@@ -1149,7 +1149,7 @@ static sulfur_status show_display_picture(sulfur_video_frame *previous, const su
 
 sulfur_status sulfur_vulkan_av1_decode_picture_submit(sulfur_vulkan_av1_session **session,
     sulfur_device_context *devices,
-    const sulfur_video_codec_config *config, const sulfur_vulkan_av1_decode_picture *input,
+    const sulfur_video_codec_configuration *config, const sulfur_vulkan_av1_decode_picture *input,
     const sulfur_video_packet *packet, sulfur_video_frame **frame)
 {
     const StdVideoAV1ColorConfig *color = input->sequence->pColorConfig;
@@ -1233,7 +1233,7 @@ sulfur_status sulfur_vulkan_av1_decode_picture_submit(sulfur_vulkan_av1_session 
 
 typedef struct vulkan_av1_encoder {
     sulfur_vulkan_av1_session *session;
-    sulfur_video_codec_config config;
+    sulfur_video_codec_configuration config;
     VkQueryPool feedback;
     uint8_t *header, *result;
     size_t header_size, capacity;
@@ -1284,10 +1284,10 @@ static sulfur_status encoder_headers(vulkan_av1_encoder *encoder)
     return video_query_status(get(device, &parameters, &feedback, &encoder->header_size, encoder->header));
 }
 
-static sulfur_status open_encoder(void *user, bool encode, const sulfur_video_codec_config *config, void **output)
+static sulfur_status open_encoder(void *user, bool encode, const sulfur_video_codec_configuration *config, void **output)
 {
     (void)user;
-    const sulfur_video_frame_desc *frame = &config->frame;
+    const sulfur_video_frame_description *frame = &config->frame;
     const bool high = frame->format == SULFUR_VIDEO_I010 || frame->format == SULFUR_VIDEO_P010;
     if (!encode || config->codec != SULFUR_VIDEO_CODEC_AV1 ||
         (!high && frame->format != SULFUR_VIDEO_I420 && frame->format != SULFUR_VIDEO_NV12) ||
@@ -1369,7 +1369,7 @@ static sulfur_status upload_picture(vulkan_av1_encoder *encoder, const sulfur_vi
     VkBufferImageCopy copies[2])
 {
     sulfur_vulkan_av1_session *state = encoder->session;
-    const sulfur_video_frame_desc *desc = sulfur_video_frame_description(frame);
+    const sulfur_video_frame_description *desc = sulfur_video_frame_get_description(frame);
     sulfur_video_plane planes[3];
     const size_t count = sulfur_video_frame_planes(frame, planes);
     if (count != 2 && count != 3) {
@@ -1537,7 +1537,7 @@ static sulfur_status encode_picture(vulkan_av1_encoder *encoder, const VkBufferI
     return status;
 }
 
-static sulfur_status collect_output(vulkan_av1_encoder *encoder, const sulfur_video_frame_desc *desc, bool key)
+static sulfur_status collect_output(vulkan_av1_encoder *encoder, const sulfur_video_frame_description *desc, bool key)
 {
     sulfur_vulkan_av1_session *state = encoder->session;
     uint64_t feedback[3];
@@ -1579,8 +1579,8 @@ static sulfur_status submit_frame(void *opaque, const sulfur_video_frame *frame)
     if (encoder->ready || encoder->drained || encoder->failed) {
         return encoder->ready ? SULFUR_STATUS_RESOURCE_BUSY : SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    sulfur_video_frame_desc desc = *sulfur_video_frame_description(frame);
-    const sulfur_video_frame_desc *expected = &encoder->config.frame;
+    sulfur_video_frame_description desc = *sulfur_video_frame_get_description(frame);
+    const sulfur_video_frame_description *expected = &encoder->config.frame;
     if (desc.width != expected->width || desc.height != expected->height || desc.format != expected->format ||
         desc.color.primaries != expected->color.primaries || desc.color.transfer != expected->color.transfer ||
         desc.color.matrix != expected->color.matrix || desc.color.full_range != expected->color.full_range ||

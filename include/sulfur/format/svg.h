@@ -40,7 +40,7 @@ typedef struct sulfur_svg_rect {
     double height;
 } sulfur_svg_rect;
 
-typedef struct sulfur_svg_info {
+typedef struct sulfur_svg_information {
     bool has_width;
     sulfur_svg_length width;
     bool has_height;
@@ -53,9 +53,9 @@ typedef struct sulfur_svg_info {
     bool has_aspect_ratio;
     double aspect_ratio;
     bool requires_viewport;
-} sulfur_svg_info;
+} sulfur_svg_information;
 
-typedef struct sulfur_svg_config {
+typedef struct sulfur_svg_configuration {
     size_t max_source_bytes;
     size_t max_retained_bytes;
     size_t max_elements;
@@ -66,7 +66,7 @@ typedef struct sulfur_svg_config {
     uint64_t max_output_pixels;
     size_t max_output_bytes;
     double dpi;
-} sulfur_svg_config;
+} sulfur_svg_configuration;
 
 typedef enum sulfur_svg_element_mode {
     SULFUR_SVG_ELEMENT_ISOLATED,
@@ -83,20 +83,20 @@ typedef struct sulfur_svg_raster_options {
     bool stretch;
 } sulfur_svg_raster_options;
 
-void sulfur_svg_config_default(sulfur_svg_config *config);
+void sulfur_svg_configuration_default(sulfur_svg_configuration *config);
 sulfur_status sulfur_svg_load_memory(const void *data, size_t byte_count,
                                       sulfur_svg **svg);
-sulfur_status sulfur_svg_load_memory_config(const void *data, size_t byte_count,
-                                             const sulfur_svg_config *config,
+sulfur_status sulfur_svg_load_memory_configuration(const void *data, size_t byte_count,
+                                             const sulfur_svg_configuration *config,
                                              sulfur_svg **svg);
 sulfur_status sulfur_svg_load_string(const char *markup, sulfur_svg **svg);
-sulfur_status sulfur_svg_load(const char *location, const sulfur_svg_config *config, sulfur_svg **svg);
+sulfur_status sulfur_svg_load(const char *location, const sulfur_svg_configuration *config, sulfur_svg **svg);
 sulfur_status sulfur_svg_load_file(const char *path, sulfur_svg **svg);
-sulfur_status sulfur_svg_load_file_config(const char *path,
-                                           const sulfur_svg_config *config,
+sulfur_status sulfur_svg_load_file_configuration(const char *path,
+                                           const sulfur_svg_configuration *config,
                                            sulfur_svg **svg);
 void sulfur_svg_destroy(sulfur_svg *svg);
-sulfur_status sulfur_svg_get_info(const sulfur_svg *svg, sulfur_svg_info *info);
+sulfur_status sulfur_svg_get_information(const sulfur_svg *svg, sulfur_svg_information *info);
 sulfur_status sulfur_svg_has_element(const sulfur_svg *svg, const char *id,
                                       bool *exists);
 sulfur_status sulfur_svg_get_bounds(const sulfur_svg *svg, const char *id,

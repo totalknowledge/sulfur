@@ -288,7 +288,7 @@ static bool run(void *raw, bench_backend_id backend, void *context, bench_run_ti
             for (uint32_t i = 0U; i < work->count; ++i) {
                 const uint32_t parent = work->nodes[i].parent;
                 const sulfur_mat4f model = work->kind == DYNAMIC_SCENE && i == affected ? local : work->nodes[i].local;
-                work->baseline[i] = sulfur_mat4f_mul(parent == UINT32_MAX ? root : work->baseline[parent], model);
+                work->baseline[i] = sulfur_mat4f_multiply(parent == UINT32_MAX ? root : work->baseline[parent], model);
                 if (!sulfur_transform_is_affine_f32(work->baseline[i])) {
                     status = SULFUR_STATUS_INVALID_RANGE;
                     break;

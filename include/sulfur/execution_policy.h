@@ -72,7 +72,7 @@ typedef struct sulfur_embed_value_limits {
 /*
  * values bounds every portable value the execution exchanges with the host. A zero field
  * selects that field's default; sulfur_execution_policy_value_limits returns the effective
- * limits. In-process contexts use the smaller of these and sulfur_embed_config.value_limits.
+ * limits. In-process contexts use the smaller of these and sulfur_embed_configuration.value_limits.
  */
 typedef struct sulfur_execution_limits {
     size_t memory_bytes, output_bytes, resources, events;

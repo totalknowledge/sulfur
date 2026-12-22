@@ -39,7 +39,7 @@ int main(void)
         {.kind = SULFUR_INPUT_CONTROL_NATIVE, .native_type = 900U,
          .native_code = 7U},
     };
-    sulfur_input_device_info description = {
+    sulfur_input_device_information description = {
         .backend = SULFUR_INPUT_BACKEND_APPLICATION,
         .name = "Application-provided controller",
         .virtual_device = true,
@@ -52,7 +52,7 @@ int main(void)
         size_t count = 0U;
         status = sulfur_input_device_count(input, &count);
         for (size_t i = 0U; status == SULFUR_STATUS_SUCCESS && i < count; ++i) {
-            sulfur_input_device_info info = {0};
+            sulfur_input_device_information info = {0};
             status = sulfur_input_device_at(input, i, &info);
             if (status == SULFUR_STATUS_SUCCESS) {
                 printf("device %llu: %s (%zu controls)\n",

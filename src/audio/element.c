@@ -10,7 +10,7 @@ struct sulfur_audio_element {
     sulfur_audio_sound *sound;
     float gain;
     sulfur_audio_polar position;
-    sulfur_audio_object_position_fn position_provider;
+    sulfur_audio_object_position_function position_provider;
     void *position_user;
     bool follows_sound, spatial_channels;
     uint32_t ambisonic_order;
@@ -130,7 +130,7 @@ sulfur_status sulfur_audio_element_set_position(sulfur_audio_element *element, c
 }
 
 sulfur_status sulfur_audio_element_set_position_provider(sulfur_audio_element *element,
-    sulfur_audio_object_position_fn provider, void *user)
+    sulfur_audio_object_position_function provider, void *user)
 {
     if (element == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -143,7 +143,7 @@ sulfur_status sulfur_audio_element_set_position_provider(sulfur_audio_element *e
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_audio_object_position_fn sulfur_audio_element_position_provider(const sulfur_audio_element *element,
+sulfur_audio_object_position_function sulfur_audio_element_position_provider(const sulfur_audio_element *element,
                                                                        void **user)
 {
     *user = element->position_user;

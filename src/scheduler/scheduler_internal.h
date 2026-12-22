@@ -64,7 +64,7 @@ typedef struct sulfur_scheduler_profile {
 } sulfur_scheduler_profile;
 
 typedef struct sulfur_scheduler_device {
-    sulfur_device_info info;
+    sulfur_device_information info;
     sulfur_device *device;
     uint64_t program_id;
     uint64_t profile_program_id;
@@ -194,7 +194,7 @@ typedef struct sulfur_scheduler_worker {
     bool started;
 } sulfur_scheduler_worker;
 
-uint64_t sulfur_scheduler_capacity(const sulfur_device_info *info,
+uint64_t sulfur_scheduler_capacity(const sulfur_device_information *info,
                                    const sulfur_scheduler_workload *workload);
 uint64_t sulfur_scheduler_device_available_bytes(const sulfur_scheduler_device *dev,
                                                  bool prefer_device_local);

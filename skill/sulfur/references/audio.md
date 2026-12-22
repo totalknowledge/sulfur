@@ -65,7 +65,7 @@ Web Audio / X3D-compatible DAG with all buffers preallocated up front (`SULFUR_A
 - **Binaural / HRTF (`<sulfur/audio/hrtf.h>`, `<sulfur/audio/binaural.h>`)**: Create analytic (`sulfur_audio_hrtf_create_spherical_head`) or measured HRIR (`sulfur_audio_hrtf_create`) sets and render headphones with `sulfur_audio_renderer_create_binaural` + `set_head_orientation`.
 - **Acoustics, Reverb, Post, Physical & MIDI Synthesis**:
   - `<sulfur/audio/acoustics.h>`: 6-band materials/presets (`CONCRETE`..`CEILING_TILE`), refraction, diffraction, Sabine/Eyring RT60.
-  - `<sulfur/audio/reverb.h>`: Standalone or renderer-integrated FDN reverb (`sulfur_audio_reverb_desc_from_room`).
+  - `<sulfur/audio/reverb.h>`: Standalone or renderer-integrated FDN reverb (`sulfur_audio_reverb_description_from_room`).
   - `<sulfur/audio/post.h>`: ITU-R BS.1770 loudness meter (`momentary`/`short_term`/`integrated` LUFS, true peak dBTP) and lookahead true-peak limiter.
   - `<sulfur/audio/physical.h>`: Modal impact/scrape synthesis (`sulfur_audio_physical_synth_{strike,scrape,render,generate}`) driven by `sulfur_vibration_mode`s from `<sulfur/math/physics.h>` (see [math-compute.md](math-compute.md)).
   - `<sulfur/audio.h>`: Polyphonic MIDI synthesizer (`sulfur_audio_synth_{create,send,render,generate}`).

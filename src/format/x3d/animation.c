@@ -86,7 +86,7 @@ static sulfur_status x3d_repair_rotation_axes(const struct conversion *conversio
     const sulfur_x3d_interpolator_values *values, double **out)
 {
     *out = NULL;
-    const sulfur_x3d_config *config = conversion->composition->config;
+    const sulfur_x3d_configuration *config = conversion->composition->config;
     if (type->output != SULFUR_X3D_SFROTATION || type->components != 4 || values->values == NULL ||
         values->value_count == 0 || config == NULL ||
         (!config->recover_malformed_assets && !config->skip_invalid_interpolators)) {
@@ -134,7 +134,7 @@ static sulfur_status x3d_interpolator_keys(const struct x3d_interpolator *interp
             return SULFUR_STATUS_INVALID_RANGE;
         }
     }
-    const sulfur_animation_interpolator_desc description = {
+    const sulfur_animation_interpolator_description description = {
         .mode = type->mode, .keys = values->keys, .values = values->values, .velocities = values->velocities,
         .key_count = values->key_count, .value_count = values->value_count, .velocity_count = values->velocity_count,
         .components = type->components, .closed = values->closed, .normalize_velocity = values->normalize_velocity,
@@ -160,7 +160,7 @@ static sulfur_status x3d_load_interpolator(struct conversion *conversion, const 
     model->bindings[node->id].interpolator = interpolator;
     interpolator->type = type;
     interpolator->angle_unit = conversion->angle_unit;
-    interpolator->info = (sulfur_x3d_interpolator_info){.node_type = type->name, .source_node = node->id,
+    interpolator->info = (sulfur_x3d_interpolator_information){.node_type = type->name, .source_node = node->id,
         .input_field = "set_fraction", .input_type = type->surface ? SULFUR_X3D_SFVEC2F : SULFUR_X3D_SFFLOAT,
         .output_field = type->surface ? "position_changed" : easing ? "modifiedFraction_changed" : "value_changed",
         .output_type = type->output, .normal_field = type->surface ? "normal_changed" : NULL,
@@ -416,7 +416,7 @@ static sulfur_status hanim_joint_bindings(struct conversion *conversion,struct x
     sulfur_mat4d local, bind, inverse;
     status = sulfur_transform_spatial_f64(&transform,&local);
     if (status != SULFUR_STATUS_SUCCESS) return status;
-    bind = sulfur_mat4d_mul(parent,local);
+    bind = sulfur_mat4d_multiply(parent,local);
     status = sulfur_transform_inverse_f64(bind,&inverse);
     if (status != SULFUR_STATUS_SUCCESS) return status;
     struct x3d_hanim_joint record = {.node = joint,.inverse_bind = inverse,.binding = {.node = definition}};
@@ -492,7 +492,7 @@ static sulfur_status hanim_skin_mesh(struct conversion *conversion,const sulfur_
     if (deform->joints == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
     for (uint32_t j = 0; j < skin->count; ++j) {
         deform->joints[j] = skin->joints[j].binding;
-        const sulfur_mat4d map = sulfur_mat4d_mul(skin->joints[j].inverse_bind,geometry);
+        const sulfur_mat4d map = sulfur_mat4d_multiply(skin->joints[j].inverse_bind,geometry);
         const sulfur_status status = sulfur_transform_relative_f32(map,(sulfur_vec3d){0},&deform->joints[j].geometry_to_joint);
         if (status != SULFUR_STATUS_SUCCESS) return status;
     }
@@ -644,7 +644,7 @@ static sulfur_status hanim_publish_geometry(struct conversion *conversion,struct
         local.m[7] += entry->placement.position.y;
         local.m[11] += entry->placement.position.z;
     }
-    const sulfur_mat4d world = sulfur_mat4d_mul(parent,local);
+    const sulfur_mat4d world = sulfur_mat4d_multiply(parent,local);
     sulfur_status status = SULFUR_STATUS_SUCCESS;
     if (entry->mesh != UINT32_MAX && entry->id < conversion->model->binding_count) {
         const sulfur_x3d_node *node = sulfur_x3d_get_node(conversion->document,(uint32_t)entry->id);
@@ -666,7 +666,7 @@ static sulfur_status hanim_publish_geometry(struct conversion *conversion,struct
             binding->deformation = deform;
             deform->source_mesh = mesh;
             sulfur_scene_mesh descriptor = x3d_internal_scene_mesh_descriptor(mesh);
-            const sulfur_mat4d geometry = sulfur_mat4d_mul(world,sulfur_transform_widen_f32(entry->geometry_to_node));
+            const sulfur_mat4d geometry = sulfur_mat4d_multiply(world,sulfur_transform_widen_f32(entry->geometry_to_node));
             if (source->skin != NULL) {
                 status = hanim_binding_geometry(conversion,node,source->skin,&mapping,mesh,deform,&descriptor.geometry);
                 if (status == SULFUR_STATUS_SUCCESS) status = hanim_skin_mesh(conversion,node,source->skin,&mapping,geometry,deform);
@@ -1071,7 +1071,7 @@ uint32_t sulfur_x3d_interpolator_count(const sulfur_x3d *model)
     return model != NULL ? model->interpolator_count : 0;
 }
 
-const sulfur_x3d_interpolator_info *sulfur_x3d_get_interpolator(const sulfur_x3d *model, uint32_t index)
+const sulfur_x3d_interpolator_information *sulfur_x3d_get_interpolator(const sulfur_x3d *model, uint32_t index)
 {
     return index < sulfur_x3d_interpolator_count(model) ? &model->interpolators[index]->info : NULL;
 }
@@ -1224,7 +1224,7 @@ sulfur_status sulfur_x3d_interpolator_sample(const sulfur_x3d *model, sulfur_sce
     if (!isfinite(fraction.x) || !isfinite(timestamp)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    const sulfur_x3d_interpolator_info *info = sulfur_x3d_get_interpolator(model, index);
+    const sulfur_x3d_interpolator_information *info = sulfur_x3d_get_interpolator(model, index);
     if (info != NULL && info->input_type == SULFUR_X3D_SFFLOAT) {
         fraction.y = 0;
     } else if (!isfinite(fraction.y)) {
@@ -1455,7 +1455,7 @@ sulfur_status x3d_internal_interpolate_route(sulfur_x3d_runtime *runtime,uint32_
 {
     const uint32_t index = runtime->model->route_nodes[node].interpolator;
     if (index == UINT32_MAX) return SULFUR_STATUS_UNSUPPORTED;
-    const sulfur_x3d_interpolator_info *info = sulfur_x3d_get_interpolator(runtime->model,index);
+    const sulfur_x3d_interpolator_information *info = sulfur_x3d_get_interpolator(runtime->model,index);
     const sulfur_vec2f fraction = {(float)value[0],info->input_type == SULFUR_X3D_SFVEC2F ? (float)value[1] : 0};
     sulfur_x3d_interpolator_result result;
     sulfur_status status;
@@ -1943,7 +1943,7 @@ uint32_t sulfur_x3d_runtime_motion_count(const sulfur_x3d_runtime *runtime)
     return count;
 }
 
-sulfur_status sulfur_x3d_runtime_get_motion(const sulfur_x3d_runtime *runtime,uint32_t index,sulfur_x3d_motion_info *info)
+sulfur_status sulfur_x3d_runtime_get_motion(const sulfur_x3d_runtime *runtime,uint32_t index,sulfur_x3d_motion_information *info)
 {
     if (runtime == NULL || info == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
     if (index < runtime->model->motion_count) {
@@ -1951,7 +1951,7 @@ sulfur_status sulfur_x3d_runtime_get_motion(const sulfur_x3d_runtime *runtime,ui
         const uint32_t route_node = runtime->model->motions[index].motion_node;
         const struct x3d_motion *motion = runtime_motion(runtime,route_node);
         const struct x3d_runtime_node *node = &runtime->nodes[route_node];
-        *info = (sulfur_x3d_motion_info){.name = motion->name,.frame = state->player.frame,.frame_count = motion->frame_count,
+        *info = (sulfur_x3d_motion_information){.name = motion->name,.frame = state->player.frame,.frame_count = motion->frame_count,
             .description = node->motion_description != NULL ? node->motion_description : motion->description,
             .loa = node->has_motion_loa ? node->motion_loa : motion->loa,
             .start_frame = state->player.first,.end_frame = state->player.last,.frame_increment = state->player.increment,.frame_duration = state->player.duration,

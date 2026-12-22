@@ -116,7 +116,7 @@ static sulfur_status dct_execute_resident(sulfur_math_context *context, bool fp6
     if (status != SULFUR_STATUS_SUCCESS || dev_count == 0U) {
         return SULFUR_STATUS_UNSUPPORTED;
     }
-    const sulfur_device_info *dinfo = &context->scheduler->devices[dev_idx].info;
+    const sulfur_device_information *dinfo = &context->scheduler->devices[dev_idx].info;
     if (blocks_x > dinfo->limits.max_workgroup_count[0] ||
         blocks_y > dinfo->limits.max_workgroup_count[1]) {
         return SULFUR_STATUS_UNSUPPORTED;
@@ -420,12 +420,12 @@ static sulfur_status dct2d_block_run(sulfur_math_context *context, bool fp64,
     const char *excl = NULL;
 
     if (strat == SULFUR_MATH_STRATEGY_SCHEDULED) {
-        const sulfur_compute_binding_desc descs[3] = {
+        const sulfur_compute_binding_description descs[3] = {
             {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
             {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
             {.binding = 2U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_WRITE},
         };
-        const sulfur_compute_program_desc prog_desc = {
+        const sulfur_compute_program_description prog_desc = {
             .spirv = fp64 ? (const void *)sulfur_math_dct_fp64_spirv
                           : (const void *)sulfur_math_dct_fp32_spirv,
             .spirv_size = fp64 ? sizeof(sulfur_math_dct_fp64_spirv)

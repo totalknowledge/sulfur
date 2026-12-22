@@ -394,14 +394,14 @@ static bool gravity_init_backend(void *raw_ctx, bench_backend_id backend, void *
     } else if (backend == BENCH_BACKEND_SULFUR_COMPUTE) {
         be->pos4 = malloc((size_t)ctx->vec4_bytes);
         be->vel4 = malloc((size_t)ctx->vec4_bytes);
-        sulfur_device_info sinfo;
+        sulfur_device_information sinfo;
         if (be->pos4 == NULL || be->vel4 == NULL ||
             !sulfur_bench_compute_create(ctx->cfg.gpu_index, ctx->fp64, &be->sc, &sinfo,
                                          skip_reason, skip_size)) {
             gravity_cleanup_backend(raw_ctx, backend, be);
             return false;
         }
-        const sulfur_compute_binding_desc descs[4] = {
+        const sulfur_compute_binding_description descs[4] = {
             {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
             {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
             {.binding = 2U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_WRITE},

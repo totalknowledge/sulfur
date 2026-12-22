@@ -134,8 +134,8 @@ static sulfur_status draw_model(sulfur_graphics_target *offscreen, const obj_pag
 {
     sulfur_window *window = state->window;
     const float radius = page->radius;
-    sulfur_window_info info = {.logical_width=900U,.logical_height=640U};
-    sulfur_status status = offscreen != NULL ? SULFUR_STATUS_SUCCESS : sulfur_window_get_info(window, &info);
+    sulfur_window_information info = {.logical_width=900U,.logical_height=640U};
+    sulfur_status status = offscreen != NULL ? SULFUR_STATUS_SUCCESS : sulfur_window_get_information(window, &info);
     if (status != SULFUR_STATUS_SUCCESS || info.minimized || info.logical_width == 0 || info.logical_height == 0) {
         return status;
     }
@@ -150,10 +150,10 @@ static sulfur_status draw_model(sulfur_graphics_target *offscreen, const obj_pag
         {.type = SULFUR_GRAPHICS_LIGHT_POINT, .enabled = true, .color = {.59f, .78f, 1.f},
          .intensity = 1.6f, .position = {1.8f * radius, .45f * radius, 1.45f * radius}, .minimum_distance = .8f * radius},
     };
-    const sulfur_mat4f rotation = sulfur_mat4f_mul(sulfur_transform_rotate_x_f32(state->pitch),
+    const sulfur_mat4f rotation = sulfur_mat4f_multiply(sulfur_transform_rotate_x_f32(state->pitch),
         sulfur_transform_rotate_y_f32(state->yaw));
     sulfur_graphics_scene_draw draw = {
-        .camera = {.view = sulfur_mat4f_mul(sulfur_transform_translation_f32((sulfur_vec3f){0, 0, -distance}),
+        .camera = {.view = sulfur_mat4f_multiply(sulfur_transform_translation_f32((sulfur_vec3f){0, 0, -distance}),
             rotation), .origin = page->center, .near_plane = .025f * radius, .far_plane = distance + 4.f * radius},
         .depth = {.test = true, .write = true, .cull = SULFUR_GRAPHICS_CULL_BACK},
         .fallback_lights = lights, .fallback_light_count = sizeof(lights) / sizeof(lights[0]), .unlit = state->unlit,
@@ -200,11 +200,11 @@ static sulfur_status draw_model(sulfur_graphics_target *offscreen, const obj_pag
 static sulfur_status load_page(const char *path, bool geometry_only, sulfur_graphics_context *graphics, obj_page *page)
 {
     sulfur_scene_document_diagnostic diagnostic = {0};
-    sulfur_obj_config load;
-    sulfur_obj_config_default(&load);
+    sulfur_obj_configuration load;
+    sulfur_obj_configuration_default(&load);
     load.load_materials = !geometry_only;
-    const sulfur_model_config adapter = {.obj = &load};
-    const sulfur_scene_document_config options = {.model = &adapter};
+    const sulfur_model_configuration adapter = {.obj = &load};
+    const sulfur_scene_document_configuration options = {.model = &adapter};
     sulfur_status status = sulfur_scene_document_load_location(path, geometry_only ? &options : NULL,
         &diagnostic, &page->document);
     if (status != SULFUR_STATUS_SUCCESS) {
@@ -295,8 +295,8 @@ int main(int argc, char **argv)
         .page = geometry_only};
     if (status == SULFUR_STATUS_SUCCESS)
         status = headless ? sulfur_graphics_context_create(&graphics) : sulfur_window_context_create(&windows);
-    sulfur_window_config window_config;
-    sulfur_window_config_default(&window_config);
+    sulfur_window_configuration window_config;
+    sulfur_window_configuration_default(&window_config);
     window_config.title = "Sulfur OBJ Viewer";
     window_config.width = 900;
     window_config.height = 640;
@@ -311,9 +311,9 @@ int main(int argc, char **argv)
     }
     if (status == SULFUR_STATUS_SUCCESS)
         status = load_page(path, geometry_only, graphics, &pages[state.page]);
-    sulfur_window_info info;
+    sulfur_window_information info;
     if (status == SULFUR_STATUS_SUCCESS && !headless) {
-        status = sulfur_window_get_info(state.window, &info);
+        status = sulfur_window_get_information(state.window, &info);
     }
     bool attached = false;
     if (status == SULFUR_STATUS_SUCCESS && !headless) {
@@ -336,7 +336,7 @@ int main(int argc, char **argv)
             input_status = sulfur_window_attach_input(windows, state.input);
         }
         if (input_status == SULFUR_STATUS_SUCCESS) {
-            const sulfur_ui_config settings = {.events = events, .loop = loop, .input = state.input,
+            const sulfur_ui_configuration settings = {.events = events, .loop = loop, .input = state.input,
                 .graphics = graphics, .context_id = 1, .window_id = state.window_id,
                 .width = info.logical_width, .height = info.logical_height};
             input_status = sulfur_ui_context_create(&settings, &state.ui);

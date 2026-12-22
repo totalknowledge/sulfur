@@ -42,7 +42,7 @@ static sulfur_status create_lut(sulfur_graphics_context *graphics, sulfur_graphi
 static sulfur_status add_mesh(struct post_demo *demo, unsigned index, sulfur_vec3f color, sulfur_vec3f emissive,
     uint32_t *mesh)
 {
-    const sulfur_primitive_box_desc box = {1, 1, 1, 1U, 1U, 1U, SULFUR_BOX_ALL_FACES};
+    const sulfur_primitive_box_description box = {1, 1, 1, 1U, 1U, 1U, SULFUR_BOX_ALL_FACES};
     sulfur_status status = index == 2U ?
         sulfur_primitive_sphere(.5f, 32U, 16U, NULL, &demo->geometry[index]) :
         sulfur_primitive_box(&box, NULL, &demo->geometry[index]);
@@ -66,7 +66,7 @@ static sulfur_status add_node(struct post_demo *demo, uint32_t mesh, sulfur_vec3
 {
     sulfur_scene_node node = sulfur_scene_node_default();
     node.mesh = mesh;
-    node.local = sulfur_mat4f_mul(sulfur_transform_translation_f32(position), sulfur_transform_scale_f32(scale));
+    node.local = sulfur_mat4f_multiply(sulfur_transform_translation_f32(position), sulfur_transform_scale_f32(scale));
     uint32_t id;
     return sulfur_scene_add_node(demo->scene, &node, &id);
 }
@@ -148,8 +148,8 @@ static sulfur_status prepare_demo(void *state, const showcase_frame *frame)
 static sulfur_status draw_demo(void *state, const showcase_frame *frame)
 {
     struct post_demo *demo = state;
-    const sulfur_mat4f view = sulfur_mat4f_mul(sulfur_transform_translation_f32((sulfur_vec3f){0, -.4f, -9.5f}),
-        sulfur_mat4f_mul(sulfur_transform_rotate_x_f32(.5f), sulfur_transform_rotate_y_f32(demo->yaw)));
+    const sulfur_mat4f view = sulfur_mat4f_multiply(sulfur_transform_translation_f32((sulfur_vec3f){0, -.4f, -9.5f}),
+        sulfur_mat4f_multiply(sulfur_transform_rotate_x_f32(.5f), sulfur_transform_rotate_y_f32(demo->yaw)));
     sulfur_graphics_scene_draw params = {.camera = {.view = view, .near_plane = .1f, .far_plane = 60.f},
         .depth = {.test = true, .write = true, .cull = SULFUR_GRAPHICS_CULL_BACK},
         .post_process = &demo->post, .grading_lut = demo->grading && demo->lut_enabled ? demo->lut : NULL};

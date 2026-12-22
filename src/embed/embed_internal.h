@@ -33,7 +33,7 @@ typedef struct sulfur_embed_typed_binding sulfur_embed_typed_binding;
 
 struct sulfur_embed_context {
     const sulfur_embed_adapter *adapter;
-    sulfur_embed_config config;
+    sulfur_embed_configuration config;
     sulfur_embed_value_limits value_limits;
     sulfur_execution_policy *execution_policy;
     void *state;

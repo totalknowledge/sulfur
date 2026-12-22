@@ -32,7 +32,7 @@ size_t sulfur_coordinate_embedding_dimensions(const sulfur_coordinate_system *sy
         ? (system->custom != NULL ? system->custom->embedding_dimensions : 0U) : sulfur_coordinate_dimensions(system);
 }
 
-static sulfur_coordinate_map_fn custom_operation(const sulfur_coordinate_custom *custom, sulfur_coordinate_operation op)
+static sulfur_coordinate_map_function custom_operation(const sulfur_coordinate_custom *custom, sulfur_coordinate_operation op)
 {
     switch (op) {
         case SULFUR_COORDINATE_FORWARD: return custom->forward;
@@ -354,11 +354,11 @@ sulfur_status sulfur_coordinate_evaluate_f64(const sulfur_coordinate_system *sys
         }
         if (op == SULFUR_COORDINATE_METRIC) {
             if (n == 3U) {
-                const sulfur_mat3d metric = sulfur_mat3d_mul(sulfur_mat3d_transpose(j), j);
+                const sulfur_mat3d metric = sulfur_mat3d_multiply(sulfur_mat3d_transpose(j), j);
                 memcpy(output, metric.m, sizeof(metric.m));
             } else {
                 const sulfur_mat2d k = {{j.m[0], j.m[1], j.m[2], j.m[3]}};
-                const sulfur_mat2d metric = sulfur_mat2d_mul(sulfur_mat2d_transpose(k), k);
+                const sulfur_mat2d metric = sulfur_mat2d_multiply(sulfur_mat2d_transpose(k), k);
                 memcpy(output, metric.m, sizeof(metric.m));
             }
         } else {
@@ -707,7 +707,7 @@ static bool frame_acyclic(const sulfur_reference_frame *frame)
     return true;
 }
 
-sulfur_status sulfur_reference_frame_info(const sulfur_reference_frame *frame, uint64_t *revision, bool *moving)
+sulfur_status sulfur_reference_frame_information(const sulfur_reference_frame *frame, uint64_t *revision, bool *moving)
 {
     if (revision == NULL || moving == NULL || !frame_acyclic(frame)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -740,8 +740,8 @@ static sulfur_status frame_base(const sulfur_reference_frame *frame, sulfur_mat4
         status = sulfur_transform_from_quat_f64(frame->orientation, &rotation);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        *base = sulfur_mat4d_mul(sulfur_transform_translation_f64((sulfur_vec3d){cart[0], cart[1], cart[2]}),
-            sulfur_mat4d_mul(rotation, sulfur_transform_scale_uniform_f64(frame->units)));
+        *base = sulfur_mat4d_multiply(sulfur_transform_translation_f64((sulfur_vec3d){cart[0], cart[1], cart[2]}),
+            sulfur_mat4d_multiply(rotation, sulfur_transform_scale_uniform_f64(frame->units)));
     }
     return status;
 }
@@ -770,7 +770,7 @@ static sulfur_status resolve_frame_path(const sulfur_reference_frame *frame, con
         if (status != SULFUR_STATUS_SUCCESS) {
             return status;
         }
-        result = sulfur_mat4d_mul(frame->motion != NULL ? sulfur_mat4d_mul(base, motion) : base, result);
+        result = sulfur_mat4d_multiply(frame->motion != NULL ? sulfur_mat4d_multiply(base, motion) : base, result);
     }
     if (!sulfur_transform_is_affine_f64(result)) {
         return SULFUR_STATUS_INVALID_RANGE;
@@ -841,7 +841,7 @@ sulfur_status sulfur_reference_frame_kinematics(const sulfur_reference_frame *fr
         if (status != SULFUR_STATUS_SUCCESS) {
             break;
         }
-        const sulfur_mat4d local = sulfur_mat4d_mul(base, motion);
+        const sulfur_mat4d local = sulfur_mat4d_multiply(base, motion);
         if (acceleration) {
             const sulfur_vec3d moving = sulfur_vec3d_add(derivative_point(second, state.position),
                 sulfur_vec3d_scale(sulfur_transform_direction_f64(first, state.velocity), 2.0));
@@ -910,7 +910,7 @@ sulfur_status sulfur_reference_frame_convert(const sulfur_reference_frame *from,
         status = sulfur_coordinate_evaluate_f64(source, SULFUR_COORDINATE_FORWARD, source_point, cart);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_transform_point_f64(sulfur_mat4d_mul(inverse, a), (sulfur_vec3d){cart[0], cart[1], cart[2]}, &point);
+        status = sulfur_transform_point_f64(sulfur_mat4d_multiply(inverse, a), (sulfur_vec3d){cart[0], cart[1], cart[2]}, &point);
     }
     const double p[] = {point.x, point.y, point.z};
     if (status == SULFUR_STATUS_SUCCESS) {

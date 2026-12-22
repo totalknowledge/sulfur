@@ -64,7 +64,7 @@ sulfur_status <span id="sulfur_asset_resolve">sulfur_asset_resolve</span>(const 
 void sulfur_asset_resource_release(sulfur_asset_resource *resource);
 
 sulfur_status <span id="sulfur_asset_provider_register">sulfur_asset_provider_register</span>(const char *scheme,
-    sulfur_asset_resolve_relative_fn load, void *user);
+    sulfur_asset_resolve_relative_function load, void *user);
 sulfur_status sulfur_asset_provider_unregister(const char *scheme);</code></pre>
         <p><code>sulfur_asset_resolve</code> can report the effective location after resolution. Release returned bytes through <code>sulfur_asset_resource_release</code>. Register a provider once per scheme and keep its user data alive until unregistration succeeds. Providers can receive concurrent calls.</p>
 
@@ -74,7 +74,7 @@ sulfur_status sulfur_asset_provider_unregister(const char *scheme);</code></pre>
     const sulfur_image_limits *limits, sulfur_image **image);
 void sulfur_image_destroy(sulfur_image *image);
 
-sulfur_status <span id="sulfur_model_load">sulfur_model_load</span>(const char *location, const sulfur_model_config *config,
+sulfur_status <span id="sulfur_model_load">sulfur_model_load</span>(const char *location, const sulfur_model_configuration *config,
     sulfur_model_diagnostic *diagnostic, sulfur_model **model);
 void sulfur_model_destroy(sulfur_model *model);</code></pre>
         <p><a href="../technical-reference.html#resource-loading">Resource loading, transfer limits, and caching</a></p>
@@ -101,7 +101,7 @@ void sulfur_model_destroy(sulfur_model *model);</code></pre>
 
         <h3>Vectors, matrices, and execution contexts</h3>
         <pre class="codehilite"><code>float <span id="sulfur_vec3f_dot">sulfur_vec3f_dot</span>(sulfur_vec3f a, sulfur_vec3f b);
-sulfur_mat4f sulfur_mat4f_mul(sulfur_mat4f a, sulfur_mat4f b);
+sulfur_mat4f sulfur_mat4f_multiply(sulfur_mat4f a, sulfur_mat4f b);
 sulfur_status sulfur_mat4f_inverse(sulfur_mat4f a, sulfur_mat4f *out);
 
 sulfur_status <span id="sulfur_math_context_create">sulfur_math_context_create</span>(sulfur_math_context **context);
@@ -112,7 +112,7 @@ void sulfur_math_context_destroy(sulfur_math_context *context);</code></pre>
         <p>Include <code>&lt;sulfur/physics.h&gt;</code> and link <code>sulfur-physics</code>.</p>
         <pre class="codehilite"><code>sulfur_status sulfur_physics_context_create(sulfur_physics_context **context);
 sulfur_status <span id="sulfur_physics_world_create">sulfur_physics_world_create</span>(sulfur_physics_context *context,
-    const sulfur_physics_world_config *config, sulfur_physics_world **world);
+    const sulfur_physics_world_configuration *config, sulfur_physics_world **world);
 sulfur_status sulfur_physics_world_step_seconds(sulfur_physics_world *world,
     double elapsed_seconds, uint32_t *steps);
 void sulfur_physics_world_destroy(sulfur_physics_world *world);
@@ -154,7 +154,7 @@ void sulfur_physics_context_destroy(sulfur_physics_context *context);</code></pr
 
         <h3>Prepare and execute a program</h3>
         <p>Include <code>&lt;sulfur/compute.h&gt;</code> and link <code>sulfur-compute</code>.</p>
-        <pre class="codehilite"><code>sulfur_status sulfur_compute_program_create(const sulfur_compute_program_desc *desc,
+        <pre class="codehilite"><code>sulfur_status sulfur_compute_program_create(const sulfur_compute_program_description *desc,
     sulfur_compute_program **program);
 sulfur_status <span id="sulfur_compute_prepare">sulfur_compute_prepare</span>(sulfur_compute_program *program,
     sulfur_compute_pipeline **pipeline);
@@ -165,8 +165,8 @@ sulfur_status sulfur_compute_program_destroy(sulfur_compute_program *program);</
         <p><code>sulfur_compute_execute</code> waits for completion. For asynchronous work, use <code>sulfur_compute_submit</code> and <code>sulfur_compute_wait</code>. Keep the pipeline and bound resources alive through completion. Destroy the execution handle, then the pipeline, then the program.</p>
 
         <h3>Allocate buffers</h3>
-        <p>Include <code>&lt;sulfur/memory.h&gt;</code> and link <code>sulfur-compute</code>. Set the allocation size, usage, and memory properties in <code>sulfur_buffer_desc</code>.</p>
-        <pre class="codehilite"><code>sulfur_status <span id="sulfur_buffer_create">sulfur_buffer_create</span>(const sulfur_buffer_desc *desc,
+        <p>Include <code>&lt;sulfur/memory.h&gt;</code> and link <code>sulfur-compute</code>. Set the allocation size, usage, and memory properties in <code>sulfur_buffer_description</code>.</p>
+        <pre class="codehilite"><code>sulfur_status <span id="sulfur_buffer_create">sulfur_buffer_create</span>(const sulfur_buffer_description *desc,
     sulfur_buffer **buffer);
 void sulfur_buffer_destroy(sulfur_buffer *buffer);</code></pre>
         <p><a href="../technical-reference.html#compute-execution">Dispatch, buffers, and synchronization</a></p>
@@ -188,12 +188,12 @@ void sulfur_buffer_destroy(sulfur_buffer *buffer);</code></pre>
         <p>Include <code>&lt;sulfur/format/scene_document.h&gt;</code> and link <code>sulfur-format-scene</code>. It loads glTF, GLB, FBX, and OBJ through the same entry point. The <code>sulfur-format-x3d</code> companion adds X3D.</p>
         <pre class="codehilite"><code>sulfur_status <span id="sulfur_scene_load">sulfur_scene_load</span>(const char *location, sulfur_scene_document **document);
 sulfur_status <span id="sulfur_scene_document_load_memory">sulfur_scene_document_load_memory</span>(const void *data, size_t size,
-    const char *source, const sulfur_scene_document_config *config,
+    const char *source, const sulfur_scene_document_configuration *config,
     sulfur_scene_document_diagnostic *diagnostic, sulfur_scene_document **document);
 sulfur_status sulfur_scene_document_instance_create(const sulfur_scene_document *document,
     sulfur_scene_instance **instance);
 sulfur_status sulfur_scene_document_runtime_create(const sulfur_scene_document *document,
-    sulfur_scene_instance *instance, const sulfur_scene_document_runtime_config *config,
+    sulfur_scene_instance *instance, const sulfur_scene_document_runtime_configuration *config,
     sulfur_scene_document_runtime **runtime);
 sulfur_status sulfur_scene_document_runtime_step(sulfur_scene_document_runtime *runtime,
     double time, float aspect);
@@ -287,7 +287,7 @@ sulfur_status sulfur_graphics_scene_renderer_destroy(sulfur_graphics_scene_rende
 sulfur_status sulfur_graphics_offscreen_target_create(sulfur_graphics_context *context,
     uint32_t width, uint32_t height, sulfur_graphics_target **target);
 sulfur_status sulfur_graphics_begin(sulfur_graphics_target *target,
-    uint32_t width, uint32_t height, uint32_t scale);
+    uint32_t width, uint32_t height, float scale);
 sulfur_status sulfur_graphics_end(sulfur_graphics_target *target);
 sulfur_status sulfur_graphics_target_wait(sulfur_graphics_target *target);
 void sulfur_graphics_target_destroy(sulfur_graphics_target *target);</code></pre>
@@ -327,10 +327,10 @@ void sulfur_font_destroy(sulfur_font *font);</code></pre>
         <h2 id="desktop">Windows, panes and UI</h2>
         <h3>Open a window and present a frame</h3>
         <p>Include <code>&lt;sulfur/window.h&gt;</code> and link <code>sulfur-window</code> for a native Wayland window. Use <code>sulfur-pane</code> for virtual panes without a window.</p>
-        <pre class="codehilite"><code>void sulfur_window_config_default(sulfur_window_config *config);
+        <pre class="codehilite"><code>void sulfur_window_configuration_default(sulfur_window_configuration *config);
 sulfur_status sulfur_window_context_create(sulfur_window_context **context);
 sulfur_status <span id="sulfur_window_create">sulfur_window_create</span>(sulfur_window_context *context,
-    const sulfur_window_config *config, sulfur_window **window);
+    const sulfur_window_configuration *config, sulfur_window **window);
 sulfur_status sulfur_window_poll_events(sulfur_window_context *context);
 sulfur_status sulfur_window_frame_begin(sulfur_window *window, sulfur_graphics_target **target);
 sulfur_status sulfur_window_frame_end(sulfur_window *window);
@@ -344,31 +344,31 @@ void sulfur_pane_destroy(sulfur_pane *pane);</code></pre>
 
         <h3>Create and draw controls</h3>
         <p>Link <code>sulfur-ui</code> and include <code>&lt;sulfur/ui.h&gt;</code> and the headers for the controls you use. Route input to the UI and render it during an active target frame.</p>
-        <pre class="codehilite"><code>sulfur_status sulfur_ui_context_create(const sulfur_ui_config *config, sulfur_ui_context **context);
+        <pre class="codehilite"><code>sulfur_status sulfur_ui_context_create(const sulfur_ui_configuration *config, sulfur_ui_context **context);
 sulfur_status sulfur_ui_button_create(sulfur_ui_context *context, sulfur_ui_button **button);
 sulfur_status sulfur_ui_handle_input(sulfur_ui_context *context,
     const sulfur_input_event *event, bool *handled);
 sulfur_status sulfur_ui_render(sulfur_ui_context *context, sulfur_graphics_target *target,
-    double scale);
+    float scale);
 void sulfur_ui_button_destroy(sulfur_ui_button *button);
 void sulfur_ui_context_destroy(sulfur_ui_context *context);</code></pre>
         <h3>Choose files, colors, dates and ranges</h3>
         <p>Selectors live in <code>&lt;sulfur/ui/modal.h&gt;</code>. File and color selectors are reusable modals: open them with <code>sulfur_ui_modal_open</code> and read the result when the matching modal reports <code>SULFUR_UI_MODAL_CLOSED</code>. The date and time selector fills a caller-owned pane with fields.</p>
         <pre class="codehilite"><code>sulfur_status <span id="sulfur_ui_file_selector_create">sulfur_ui_file_selector_create</span>(sulfur_ui_context *context,
-    const sulfur_ui_file_selector_config *config, sulfur_ui_modal **modal);
+    const sulfur_ui_file_selector_configuration *config, sulfur_ui_modal **modal);
 const char *sulfur_ui_file_selector_path(const sulfur_ui_modal *modal);
 
 sulfur_status <span id="sulfur_ui_color_selector_create">sulfur_ui_color_selector_create</span>(sulfur_ui_context *context,
-    const sulfur_ui_color_selector_config *config, sulfur_ui_modal **modal);
+    const sulfur_ui_color_selector_configuration *config, sulfur_ui_modal **modal);
 sulfur_status sulfur_ui_color_selector_get_color(const sulfur_ui_modal *modal, sulfur_graphics_color *color);
 
 sulfur_status <span id="sulfur_ui_datetime_selector_create">sulfur_ui_datetime_selector_create</span>(sulfur_ui_context *context, sulfur_pane *row,
-    const sulfur_ui_datetime_config *config, sulfur_ui_datetime_selector **selector);
+    const sulfur_ui_datetime_configuration *config, sulfur_ui_datetime_selector **selector);
 sulfur_status sulfur_ui_datetime_selector_get_value(const sulfur_ui_datetime_selector *selector,
     sulfur_ui_datetime *value);
 void sulfur_ui_datetime_selector_destroy(sulfur_ui_datetime_selector *selector);</code></pre>
         <p>The file path is <code>NULL</code> on cancellation and borrowed until the next open or destruction. A cancelled color dialog keeps the last confirmed color. Date and time selectors report <code>SULFUR_UI_DATETIME_CHANGED</code> on commit.</p>
-        <p>For numbers, set <code>sulfur_ui_text_field_config.numeric</code> and use <code>sulfur_ui_text_field_get_value</code> on <code>SULFUR_UI_NUMERIC_VALUE_CHANGED</code>. Set <code>password</code> or <code>digit_format</code> to mask or format single-line input. For a range, turn on two thumbs in <code>&lt;sulfur/ui/slider.h&gt;</code>:</p>
+        <p>For numbers, set <code>sulfur_ui_text_field_configuration.numeric</code> and use <code>sulfur_ui_text_field_get_value</code> on <code>SULFUR_UI_NUMERIC_VALUE_CHANGED</code>. Set <code>password</code> or <code>digit_format</code> to mask or format single-line input. For a range, turn on two thumbs in <code>&lt;sulfur/ui/slider.h&gt;</code>:</p>
         <pre class="codehilite"><code>sulfur_status <span id="sulfur_ui_slider_set_range_mode">sulfur_ui_slider_set_range_mode</span>(sulfur_ui_slider *slider, bool enabled);
 sulfur_status sulfur_ui_slider_set_selection(sulfur_ui_slider *slider, double lower, double upper, bool notify);
 sulfur_status sulfur_ui_slider_get_selection(const sulfur_ui_slider *slider, double *lower, double *upper);</code></pre>
@@ -408,8 +408,8 @@ sulfur_status sulfur_ui_slider_get_selection(const sulfur_ui_slider *slider, dou
         <pre class="codehilite"><code>sulfur_status <span id="sulfur_audio_load">sulfur_audio_load</span>(const char *location, sulfur_audio_decoder **decoder);
 sulfur_status <span id="sulfur_audio_load_memory">sulfur_audio_load_memory</span>(const void *data, size_t size,
     sulfur_audio_decoder **decoder);
-sulfur_status sulfur_audio_decoder_get_info(const sulfur_audio_decoder *decoder,
-    sulfur_audio_decoder_info *info);
+sulfur_status sulfur_audio_decoder_get_information(const sulfur_audio_decoder *decoder,
+    sulfur_audio_decoder_information *info);
 sulfur_status sulfur_audio_decoder_read(sulfur_audio_decoder *decoder,
     const sulfur_audio_buffer_view *destination, size_t *frames_read);
 void sulfur_audio_decoder_destroy(sulfur_audio_decoder *decoder);</code></pre>
@@ -419,7 +419,7 @@ void sulfur_audio_decoder_destroy(sulfur_audio_decoder *decoder);</code></pre>
         <p>Include <code>&lt;sulfur/audio.h&gt;</code> and link <code>sulfur-audio</code>. Linux device playback can discover the <code>sulfur-audio-pipewire</code> companion.</p>
         <pre class="codehilite"><code>sulfur_status sulfur_audio_context_create(sulfur_audio_context **context);
 sulfur_status <span id="sulfur_audio_playback_create">sulfur_audio_playback_create</span>(sulfur_audio_context *context,
-    const sulfur_audio_playback_desc *desc, sulfur_audio_stream **stream);
+    const sulfur_audio_playback_description *desc, sulfur_audio_stream **stream);
 sulfur_status sulfur_audio_stream_start(sulfur_audio_stream *stream);
 void sulfur_audio_stream_destroy(sulfur_audio_stream *stream);
 void sulfur_audio_context_destroy(sulfur_audio_context *context);</code></pre>
@@ -463,8 +463,8 @@ void sulfur_audio_context_destroy(sulfur_audio_context *context);</code></pre>
         <pre class="codehilite"><code>sulfur_status <span id="sulfur_video_load">sulfur_video_load</span>(const char *location, sulfur_video_playback **playback);
 sulfur_status <span id="sulfur_video_load_memory">sulfur_video_load_memory</span>(const void *data, size_t size,
     sulfur_video_playback **playback);
-sulfur_status sulfur_video_playback_play(sulfur_video_playback *playback, uint64_t now_ns);
-sulfur_status sulfur_video_playback_update(sulfur_video_playback *playback, uint64_t now_ns,
+sulfur_status sulfur_video_playback_play(sulfur_video_playback *playback, uint64_t now_nanoseconds);
+sulfur_status sulfur_video_playback_update(sulfur_video_playback *playback, uint64_t now_nanoseconds,
     const sulfur_audio_clock *active_audio, sulfur_video_frame **frame);
 void sulfur_video_frame_release(sulfur_video_frame *frame);
 void sulfur_video_playback_destroy(sulfur_video_playback *playback);</code></pre>
@@ -472,7 +472,7 @@ void sulfur_video_playback_destroy(sulfur_video_playback *playback);</code></pre
 
         <h3>Record to WebM</h3>
         <p>Include <code>&lt;sulfur/format/video/recording.h&gt;</code> and link <code>sulfur-format-video</code>. Submit timestamped frames directly or capture from a completed render target through the Graphics-Video bridge.</p>
-        <pre class="codehilite"><code>sulfur_status <span id="sulfur_video_recording_create">sulfur_video_recording_create</span>(const sulfur_video_recording_config *config,
+        <pre class="codehilite"><code>sulfur_status <span id="sulfur_video_recording_create">sulfur_video_recording_create</span>(const sulfur_video_recording_configuration *config,
     const sulfur_video_recording_inputs *inputs, const char *path, sulfur_video_recording **recording);
 sulfur_status sulfur_video_recording_submit_frame(sulfur_video_recording *recording,
     const sulfur_video_frame *frame);
@@ -499,15 +499,15 @@ void sulfur_video_recording_destroy(sulfur_video_recording *recording);</code></
         <h2 id="embed">Scripting and isolated workers</h2>
         <h3>Load a script or open a context for bindings</h3>
         <p>Include <code>&lt;sulfur/embed.h&gt;</code> and link <code>sulfur-embed</code>. Install the companion for the language you use. A location load resolves the language from the suffix. A memory load takes a language identifier and source bytes or a compatible artifact.</p>
-        <pre class="codehilite"><code>sulfur_status <span id="sulfur_embed_load">sulfur_embed_load</span>(const char *location, const sulfur_embed_config *config,
+        <pre class="codehilite"><code>sulfur_status <span id="sulfur_embed_load">sulfur_embed_load</span>(const char *location, const sulfur_embed_configuration *config,
     sulfur_embed_context **context, sulfur_embed_diagnostic *diagnostic);
 sulfur_status <span id="sulfur_embed_load_memory">sulfur_embed_load_memory</span>(const char *language, const void *data, size_t size,
-    const sulfur_embed_config *config, sulfur_embed_context **context,
+    const sulfur_embed_configuration *config, sulfur_embed_context **context,
     sulfur_embed_diagnostic *diagnostic);
-sulfur_status <span id="sulfur_embed_context_open">sulfur_embed_context_open</span>(const char *language, const sulfur_embed_config *config,
+sulfur_status <span id="sulfur_embed_context_open">sulfur_embed_context_open</span>(const char *language, const sulfur_embed_configuration *config,
     sulfur_embed_context **context, sulfur_embed_diagnostic *diagnostic);
 sulfur_status sulfur_embed_context_destroy(sulfur_embed_context *context);</code></pre>
-        <p>Use <code>sulfur_embed_context_open</code> to register host bindings before execution. Ordinary context operations run on its owner thread. An execution error can return a context for diagnostics. Release runtime-owned values and destroy any returned context. Use host execution policies and workers for restricted execution.</p>
+        <p>Use <code>sulfur_embed_context_open</code> to resolve a language by name and open a context for registering host bindings before execution. Use <code>sulfur_embed_context_create</code> when supplying a specific <code>sulfur_embed_adapter</code> directly. Ordinary context operations run on its owner thread. An execution error can return a context for diagnostics. Release runtime-owned values and destroy any returned context. Use host execution policies and workers for restricted execution.</p>
         <h3>Capture and restore script state</h3>
         <p>Capture a script's variables as portable data without registering them. Pass <code>NULL</code> names to capture automatically, or list the variables to capture.</p>
         <pre class="codehilite"><code>sulfur_status <span id="sulfur_embed_state_capture">sulfur_embed_state_capture</span>(sulfur_embed_context *context,
@@ -542,9 +542,9 @@ sulfur_status sulfur_embed_state_decode(const void *data, size_t size, sulfur_em
       <section aria-labelledby="network">
         <h2 id="network">HTTP and WebTransport</h2>
         <h3>Start and poll an HTTP request</h3>
-        <p>Include <code>&lt;sulfur/network.h&gt;</code> and link <code>sulfur-network</code>. Set request deadlines, response size limits, and redirect limits through <code>sulfur_http_config</code>.</p>
-        <pre class="codehilite"><code>void sulfur_http_config_default(sulfur_http_config *config);
-sulfur_status <span id="sulfur_http_get">sulfur_http_get</span>(const char *url, const sulfur_http_config *config,
+        <p>Include <code>&lt;sulfur/network.h&gt;</code> and link <code>sulfur-network</code>. Set request deadlines, response size limits, and redirect limits through <code>sulfur_http_configuration</code>.</p>
+        <pre class="codehilite"><code>void sulfur_http_configuration_default(sulfur_http_configuration *config);
+sulfur_status <span id="sulfur_http_get">sulfur_http_get</span>(const char *url, const sulfur_http_configuration *config,
     sulfur_http_request **request);
 sulfur_status sulfur_http_poll(sulfur_http_request *request, sulfur_http_response *response);
 void sulfur_http_cancel(sulfur_http_request *request);
@@ -554,13 +554,13 @@ void sulfur_http_request_destroy(sulfur_http_request *request);</code></pre>
 
         <h3>Connect a WebTransport session</h3>
         <p>Include <code>&lt;sulfur/webtransport.h&gt;</code> and link the <code>sulfur-network-webtransport</code> package.</p>
-        <pre class="codehilite"><code>sulfur_status sulfur_webtransport_endpoint_create(const sulfur_webtransport_config *config,
+        <pre class="codehilite"><code>sulfur_status sulfur_webtransport_endpoint_create(const sulfur_webtransport_configuration *config,
     sulfur_webtransport_endpoint **endpoint, sulfur_webtransport_diagnostic *diagnostic);
 sulfur_status sulfur_webtransport_connect(sulfur_webtransport_endpoint *endpoint,
     const char *host, uint16_t port, const char *path, sulfur_webtransport_session **session,
     sulfur_webtransport_diagnostic *diagnostic);
 sulfur_status sulfur_webtransport_endpoint_poll(sulfur_webtransport_endpoint *endpoint,
-    uint32_t timeout_ms, sulfur_webtransport_diagnostic *diagnostic);
+    uint32_t timeout_milliseconds, sulfur_webtransport_diagnostic *diagnostic);
 void sulfur_webtransport_session_destroy(sulfur_webtransport_session *session);
 void sulfur_webtransport_endpoint_destroy(sulfur_webtransport_endpoint *endpoint);</code></pre>
         <p>Drive the endpoint with polling or attach it to an event loop. Check session state before opening streams or sending datagrams. Release sessions before their endpoint.</p>
@@ -583,13 +583,13 @@ const char *sulfur_version_string(void);</code></pre>
         <p><code>&lt;sulfur/status.h&gt;</code> declares the status values. <code>&lt;sulfur/version.h&gt;</code> exposes the linked version and the SDK version macros.</p>
 
         <h3>Dispatch events or run an application loop</h3>
-        <pre class="codehilite"><code>sulfur_status sulfur_event_context_create(const sulfur_event_config *config,
+        <pre class="codehilite"><code>sulfur_status sulfur_event_context_create(const sulfur_event_configuration *config,
     sulfur_event_context **context);
 sulfur_status sulfur_event_emit(sulfur_event_context *context,
     const sulfur_event_type *type, const void *payload);
 void sulfur_event_context_destroy(sulfur_event_context *context);
 
-sulfur_status sulfur_runtime_create(const sulfur_runtime_config *config, sulfur_runtime **runtime);
+sulfur_status sulfur_runtime_create(const sulfur_runtime_configuration *config, sulfur_runtime **runtime);
 sulfur_status sulfur_runtime_run(sulfur_runtime *runtime);
 sulfur_status sulfur_runtime_request_stop(sulfur_runtime *runtime);
 void sulfur_runtime_destroy(sulfur_runtime *runtime);</code></pre>

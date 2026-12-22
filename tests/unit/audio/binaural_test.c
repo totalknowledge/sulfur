@@ -169,7 +169,7 @@ static bool render_object_at(const sulfur_audio_hrtf *hrtf, const sulfur_audio_p
     sulfur_audio_element *object = NULL;
     assert_int_equal(sulfur_audio_element_create_object_based(click, &object), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_audio_element_set_position(object, position), SULFUR_STATUS_SUCCESS);
-    sulfur_audio_binaural_desc desc = {.hrtf = hrtf, .order = SULFUR_AUDIO_BINAURAL_DEFAULT_ORDER};
+    sulfur_audio_binaural_description desc = {.hrtf = hrtf, .order = SULFUR_AUDIO_BINAURAL_DEFAULT_ORDER};
     sulfur_audio_renderer *renderer = NULL;
     assert_int_equal(sulfur_audio_renderer_create_binaural(&desc, SAMPLE_RATE, 1U, &renderer),
                      SULFUR_STATUS_SUCCESS);
@@ -250,7 +250,7 @@ static void test_binaural_channels_and_scenes(void **state)
 {
     (void)state;
     sulfur_audio_hrtf *hrtf = spherical_head();
-    sulfur_audio_binaural_desc desc = {.hrtf = hrtf, .order = 2U};
+    sulfur_audio_binaural_description desc = {.hrtf = hrtf, .order = 2U};
     sulfur_audio_renderer *renderer = NULL;
     assert_int_equal(sulfur_audio_renderer_create_binaural(&desc, SAMPLE_RATE, 2U, &renderer),
                      SULFUR_STATUS_SUCCESS);
@@ -333,7 +333,7 @@ static void test_binaural_contract(void **state)
 {
     (void)state;
     sulfur_audio_hrtf *hrtf = spherical_head();
-    sulfur_audio_binaural_desc desc = {.hrtf = hrtf, .order = 3U};
+    sulfur_audio_binaural_description desc = {.hrtf = hrtf, .order = 3U};
     sulfur_audio_renderer *renderer = NULL;
     assert_int_equal(sulfur_audio_renderer_create_binaural(&desc, 44100U, 1U, &renderer), SULFUR_STATUS_UNSUPPORTED);
     assert_null(renderer);
@@ -343,7 +343,7 @@ static void test_binaural_contract(void **state)
     desc.order = 8U;
     assert_int_equal(sulfur_audio_renderer_create_binaural(&desc, SAMPLE_RATE, 1U, &renderer),
                      SULFUR_STATUS_INVALID_ARGUMENT);
-    desc = (sulfur_audio_binaural_desc){.hrtf = NULL, .order = 3U};
+    desc = (sulfur_audio_binaural_description){.hrtf = NULL, .order = 3U};
     assert_int_equal(sulfur_audio_renderer_create_binaural(&desc, SAMPLE_RATE, 1U, &renderer),
                      SULFUR_STATUS_INVALID_ARGUMENT);
     desc.hrtf = hrtf;

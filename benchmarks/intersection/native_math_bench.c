@@ -85,7 +85,7 @@ static bool run(void *raw, bench_backend_id backend, void *context, bench_run_ti
     sulfur_surface_normals_destroy(&work->normals);
     const double begin = bench_now_seconds();
     if (work->operation == NORMALS) {
-        const sulfur_surface_normal_desc surface = {.positions = work->positions, .vertex_count = (uint32_t)(3U*work->count),
+        const sulfur_surface_normal_description surface = {.positions = work->positions, .vertex_count = (uint32_t)(3U*work->count),
             .smooth = true, .crease_radians = SULFUR_MATH_PI_F64};
         status = sulfur_surface_normals_generate(&surface, &work->normals);
     } else {
@@ -97,8 +97,8 @@ static bool run(void *raw, bench_backend_id backend, void *context, bench_run_ti
                         sulfur_vec3f_cross((sulfur_vec3f){(float)x,0,0}, (sulfur_vec3f){0,2,0}).z;
                     break;
                 case FIXED_MATRIX:
-                    work->results[i] = work->wide ? sulfur_mat4d_mul(affine,
-                        sulfur_transform_translation_f64((sulfur_vec3d){0,x,0})).m[7] : sulfur_mat4f_mul(affine32,
+                    work->results[i] = work->wide ? sulfur_mat4d_multiply(affine,
+                        sulfur_transform_translation_f64((sulfur_vec3d){0,x,0})).m[7] : sulfur_mat4f_multiply(affine32,
                         sulfur_transform_translation_f32((sulfur_vec3f){0,(float)x,0})).m[7];
                     break;
                 case INVERSE:

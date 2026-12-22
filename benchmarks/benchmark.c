@@ -951,7 +951,7 @@ static void print_system_banner(const bench_config *cfg)
         if (sulfur_device_count(sctx, &scount) == SULFUR_STATUS_SUCCESS) {
             printf("Sulfur:     %zu compute device(s) available for automatic scheduling\n", scount);
             for (size_t i = 0U; i < scount; ++i) {
-                sulfur_device_info sinfo = {0};
+                sulfur_device_information sinfo = {0};
                 if (sulfur_device_get(sctx, i, &sinfo) == SULFUR_STATUS_SUCCESS) {
                     printf("  [%zu] %s | SG=%s(%u) CoopMat=%s(%u) RayQuery=%s IntDot=%s\n",
                            i, sinfo.name,

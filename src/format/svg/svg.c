@@ -100,7 +100,7 @@ typedef struct svg_xml_state {
     size_t identifier_count;
     size_t depth;
     sulfur_status status;
-    const sulfur_svg_config *config;
+    const sulfur_svg_configuration *config;
     char diagnostic[256];
 } svg_xml_state;
 
@@ -109,8 +109,8 @@ struct sulfur_svg {
     sulfur_svg_node **id_index;
     size_t id_index_capacity;
     size_t base_retained_bytes;
-    sulfur_svg_config config;
-    sulfur_svg_info info;
+    sulfur_svg_configuration config;
+    sulfur_svg_information info;
     char *stylesheet, *source;
     svg_css_sheet doc_sheet;
     svg_css_sheet ext_sheet;
@@ -832,7 +832,7 @@ sulfur_status sulfur_svg_parse_transform(const char *text, sulfur_mat3d *out)
         } else {
             return SULFUR_STATUS_INVALID_ARGUMENT;
         }
-        acc = sulfur_mat3d_mul(acc, step);
+        acc = sulfur_mat3d_multiply(acc, step);
     }
     for (size_t i = 0U; i < 9U; ++i) {
         if (!isfinite(acc.m[i])) {
@@ -3762,7 +3762,7 @@ static int svg_xml_external(XML_Parser parser, const XML_Char *context,
 }
 
 static sulfur_status svg_xml_parse(const void *data, size_t byte_count,
-                                   const sulfur_svg_config *config,
+                                   const sulfur_svg_configuration *config,
                                    sulfur_svg_node **document,
                                    size_t *identifier_count,
                                    size_t *retained_out,
@@ -3905,12 +3905,12 @@ static sulfur_status svg_collect_doc_styles(sulfur_svg *svg,
     return SULFUR_STATUS_SUCCESS;
 }
 
-void sulfur_svg_config_default(sulfur_svg_config *config)
+void sulfur_svg_configuration_default(sulfur_svg_configuration *config)
 {
     if (config == NULL) {
         return;
     }
-    *config = (sulfur_svg_config){
+    *config = (sulfur_svg_configuration){
         .max_source_bytes = 16U * 1024U * 1024U,
         .max_retained_bytes = 16U * 1024U * 1024U,
         .max_elements = 100000U,
@@ -3985,17 +3985,17 @@ static sulfur_status read_info(sulfur_svg *svg)
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_svg_load_memory_config(const void *data, size_t byte_count,
-                                             const sulfur_svg_config *config,
+sulfur_status sulfur_svg_load_memory_configuration(const void *data, size_t byte_count,
+                                             const sulfur_svg_configuration *config,
                                              sulfur_svg **svg)
 {
     if (svg == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     *svg = NULL;
-    sulfur_svg_config defaults;
-    sulfur_svg_config_default(&defaults);
-    sulfur_svg_config effective = defaults;
+    sulfur_svg_configuration defaults;
+    sulfur_svg_configuration_default(&defaults);
+    sulfur_svg_configuration effective = defaults;
     if (config != NULL) {
         effective = *config;
         if (effective.max_retained_bytes == 0U) {
@@ -4083,7 +4083,7 @@ sulfur_status sulfur_svg_load_memory_config(const void *data, size_t byte_count,
 sulfur_status sulfur_svg_load_memory(const void *data, size_t byte_count,
                                       sulfur_svg **svg)
 {
-    return sulfur_svg_load_memory_config(data, byte_count, NULL, svg);
+    return sulfur_svg_load_memory_configuration(data, byte_count, NULL, svg);
 }
 
 sulfur_status sulfur_svg_load_string(const char *markup, sulfur_svg **svg)
@@ -4098,9 +4098,9 @@ sulfur_status sulfur_svg_load_string(const char *markup, sulfur_svg **svg)
 }
 
 sulfur_status svg_load_memory_from(const void *data, size_t size, const char *source,
-    const sulfur_svg_config *config, sulfur_svg **svg)
+    const sulfur_svg_configuration *config, sulfur_svg **svg)
 {
-    sulfur_status status = sulfur_svg_load_memory_config(data, size, config, svg);
+    sulfur_status status = sulfur_svg_load_memory_configuration(data, size, config, svg);
     if (status != SULFUR_STATUS_SUCCESS || source == NULL) {
         return status;
     }
@@ -4128,14 +4128,14 @@ const char *svg_source_location(const sulfur_svg *svg)
     return svg->source;
 }
 
-sulfur_status sulfur_svg_load(const char *location, const sulfur_svg_config *config, sulfur_svg **svg)
+sulfur_status sulfur_svg_load(const char *location, const sulfur_svg_configuration *config, sulfur_svg **svg)
 {
     if (svg == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     *svg = NULL;
-    sulfur_svg_config effective;
-    sulfur_svg_config_default(&effective);
+    sulfur_svg_configuration effective;
+    sulfur_svg_configuration_default(&effective);
     if (config != NULL) {
         effective = *config;
     }
@@ -4219,7 +4219,7 @@ void sulfur_visual_destroy(sulfur_visual *visual)
     }
 }
 
-sulfur_status sulfur_svg_load_file_config(const char *path, const sulfur_svg_config *config, sulfur_svg **svg)
+sulfur_status sulfur_svg_load_file_configuration(const char *path, const sulfur_svg_configuration *config, sulfur_svg **svg)
 {
     const sulfur_status status = sulfur_svg_load(path, config, svg);
     return status == SULFUR_STATUS_TRANSFER_FAILED ? SULFUR_STATUS_INITIALIZATION_FAILED : status;
@@ -4227,7 +4227,7 @@ sulfur_status sulfur_svg_load_file_config(const char *path, const sulfur_svg_con
 
 sulfur_status sulfur_svg_load_file(const char *path, sulfur_svg **svg)
 {
-    return sulfur_svg_load_file_config(path, NULL, svg);
+    return sulfur_svg_load_file_configuration(path, NULL, svg);
 }
 
 void sulfur_svg_destroy(sulfur_svg *svg)
@@ -4244,7 +4244,7 @@ void sulfur_svg_destroy(sulfur_svg *svg)
     free(svg);
 }
 
-sulfur_status sulfur_svg_get_info(const sulfur_svg *svg, sulfur_svg_info *info)
+sulfur_status sulfur_svg_get_information(const sulfur_svg *svg, sulfur_svg_information *info)
 {
     if (svg == NULL || info == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -4354,7 +4354,7 @@ static sulfur_status svg_eval_bounds(
         sulfur_svg_style_free(&style);
         return st;
     }
-    sulfur_mat3d m = sulfur_mat3d_mul(ctm, local_m);
+    sulfur_mat3d m = sulfur_mat3d_multiply(ctm, local_m);
     double dpi = svg->config.dpi;
 
     if (strcmp(tag, "text") == 0 || strcmp(tag, "tspan") == 0) {
@@ -4396,7 +4396,7 @@ static sulfur_status svg_eval_bounds(
         }
         double ux = sulfur_svg_attr_length(node, "x", dpi, style.font_size, vw, 0.0);
         double uy = sulfur_svg_attr_length(node, "y", dpi, style.font_size, vh, 0.0);
-        sulfur_mat3d use_m = sulfur_mat3d_mul(m, sulfur_transform_2d_translation_f64(ux, uy));
+        sulfur_mat3d use_m = sulfur_mat3d_multiply(m, sulfur_transform_2d_translation_f64(ux, uy));
         double child_vw = vw;
         double child_vh = vh;
         if (strcmp(ref->local_name, "symbol") == 0 || strcmp(ref->local_name, "svg") == 0) {
@@ -4412,7 +4412,7 @@ static sulfur_status svg_eval_bounds(
             if (sulfur_svg_parse_viewbox(sulfur_svg_node_attribute(ref, "viewBox"), &vb)) {
                 sulfur_svg_preserve_aspect asp = sulfur_svg_parse_aspect(
                     sulfur_svg_node_attribute(ref, "preserveAspectRatio"));
-                use_m = sulfur_mat3d_mul(
+                use_m = sulfur_mat3d_multiply(
                     use_m, sulfur_svg_viewbox_transform(
                                (sulfur_svg_rect){0.0, 0.0, uw, uh}, vb, asp));
                 child_vw = vb.width;
@@ -4459,13 +4459,13 @@ static sulfur_status svg_eval_bounds(
             if (sulfur_svg_parse_viewbox(sulfur_svg_node_attribute(node, "viewBox"), &vb)) {
                 sulfur_svg_preserve_aspect asp = sulfur_svg_parse_aspect(
                     sulfur_svg_node_attribute(node, "preserveAspectRatio"));
-                m = sulfur_mat3d_mul(
+                m = sulfur_mat3d_multiply(
                     m, sulfur_svg_viewbox_transform(
                            (sulfur_svg_rect){sx, sy, sw, sh}, vb, asp));
                 sub_vw = vb.width;
                 sub_vh = vb.height;
             } else {
-                m = sulfur_mat3d_mul(m, sulfur_transform_2d_translation_f64(sx, sy));
+                m = sulfur_mat3d_multiply(m, sulfur_transform_2d_translation_f64(sx, sy));
                 sub_vw = sw;
                 sub_vh = sh;
             }
@@ -4676,7 +4676,7 @@ static sulfur_status svg_accumulate_ancestors(
             sulfur_svg_style_free(&st_anc);
             return st;
         }
-        ctm = sulfur_mat3d_mul(ctm, loc);
+        ctm = sulfur_mat3d_multiply(ctm, loc);
         if (anc->parent != NULL && strcmp(anc->local_name, "svg") == 0) {
             double dpi = svg->config.dpi;
             double sx = sulfur_svg_attr_length(anc, "x", dpi, st_anc.font_size, vw, 0.0);
@@ -4687,13 +4687,13 @@ static sulfur_status svg_accumulate_ancestors(
             if (sulfur_svg_parse_viewbox(sulfur_svg_node_attribute(anc, "viewBox"), &vb)) {
                 sulfur_svg_preserve_aspect asp = sulfur_svg_parse_aspect(
                     sulfur_svg_node_attribute(anc, "preserveAspectRatio"));
-                ctm = sulfur_mat3d_mul(
+                ctm = sulfur_mat3d_multiply(
                     ctm, sulfur_svg_viewbox_transform(
                              (sulfur_svg_rect){sx, sy, sw, sh}, vb, asp));
                 vw = vb.width;
                 vh = vb.height;
             } else {
-                ctm = sulfur_mat3d_mul(ctm, sulfur_transform_2d_translation_f64(sx, sy));
+                ctm = sulfur_mat3d_multiply(ctm, sulfur_transform_2d_translation_f64(sx, sy));
                 vw = sw;
                 vh = sh;
             }
@@ -4934,7 +4934,7 @@ sulfur_status svg_build_gradient_desc(
     if (obj_bbox) {
         sulfur_mat3d bbox_m = sulfur_transform_2d_matrix_f64(
             bbox.width, 0.0, 0.0, bbox.height, bbox.x, bbox.y);
-        grad_to_geom = sulfur_mat3d_mul(bbox_m, gtrans);
+        grad_to_geom = sulfur_mat3d_multiply(bbox_m, gtrans);
     }
 
     sulfur_svg_gradient_spread spread = SULFUR_SVG_SPREAD_PAD;
@@ -5037,7 +5037,7 @@ static sulfur_status svg_resolve_paint_alpha(
         return SULFUR_STATUS_SUCCESS;
     }
     sulfur_mat3d inverse;
-    st = sulfur_mat3d_inverse(sulfur_mat3d_mul(transform, gradient.gradient_to_geometry), &inverse);
+    st = sulfur_mat3d_inverse(sulfur_mat3d_multiply(transform, gradient.gradient_to_geometry), &inverse);
     if (st != SULFUR_STATUS_SUCCESS) {
         return st;
     }
@@ -5140,7 +5140,7 @@ static sulfur_status svg_point_in_clip_path(
             svg_ref_leave(guard);
             return st;
         }
-        cp_m = sulfur_mat3d_mul(
+        cp_m = sulfur_mat3d_multiply(
             cp_m, sulfur_transform_2d_matrix_f64(
                       bbox.width, 0.0, 0.0, bbox.height, bbox.x, bbox.y));
     }
@@ -5151,7 +5151,7 @@ static sulfur_status svg_point_in_clip_path(
         svg_ref_leave(guard);
         return st;
     }
-    cp_m = sulfur_mat3d_mul(cp_m, cp_local);
+    cp_m = sulfur_mat3d_multiply(cp_m, cp_local);
 
     if (cp_style.clip_path_id[0] != '\0') {
         bool outer_ok = false;
@@ -5179,7 +5179,7 @@ static sulfur_status svg_point_in_clip_path(
                 geom_node = svg_xml_find_id(svg, href + 1);
                 double ux = sulfur_svg_attr_length(ch, "x", svg->config.dpi, cp_style.font_size, vw, 0.0);
                 double uy = sulfur_svg_attr_length(ch, "y", svg->config.dpi, cp_style.font_size, vh, 0.0);
-                ch_base = sulfur_mat3d_mul(ch_base, sulfur_transform_2d_translation_f64(ux, uy));
+                ch_base = sulfur_mat3d_multiply(ch_base, sulfur_transform_2d_translation_f64(ux, uy));
             }
         }
         if (geom_node == NULL) {
@@ -5193,7 +5193,7 @@ static sulfur_status svg_point_in_clip_path(
         if (!ch_st.display_none && !ch_st.visibility_hidden) {
             sulfur_mat3d ch_loc = sulfur_mat3d_identity();
             st = sulfur_svg_node_local_transform(geom_node, &ch_st, &ch_loc);
-            sulfur_mat3d full_m = sulfur_mat3d_mul(ch_base, ch_loc);
+            sulfur_mat3d full_m = sulfur_mat3d_multiply(ch_base, ch_loc);
             sulfur_svg_path path = {0};
             bool drawable = false;
             if (st == SULFUR_STATUS_SUCCESS) {
@@ -5273,7 +5273,7 @@ static sulfur_status svg_hit_eval(
         sulfur_svg_style_free(&style);
         return st;
     }
-    sulfur_mat3d m = sulfur_mat3d_mul(ctm, loc);
+    sulfur_mat3d m = sulfur_mat3d_multiply(ctm, loc);
 
     if (style.clip_path_id[0] != '\0') {
         bool in_clip = false;
@@ -5305,7 +5305,7 @@ static sulfur_status svg_hit_eval(
         }
         double ux = sulfur_svg_attr_length(node, "x", dpi, style.font_size, vw, 0.0);
         double uy = sulfur_svg_attr_length(node, "y", dpi, style.font_size, vh, 0.0);
-        sulfur_mat3d use_m = sulfur_mat3d_mul(m, sulfur_transform_2d_translation_f64(ux, uy));
+        sulfur_mat3d use_m = sulfur_mat3d_multiply(m, sulfur_transform_2d_translation_f64(ux, uy));
         double sub_a = 0.0;
         if (strcmp(ref->local_name, "symbol") == 0 || strcmp(ref->local_name, "svg") == 0) {
             double uw = sulfur_svg_attr_has(node, "width")
@@ -5319,7 +5319,7 @@ static sulfur_status svg_hit_eval(
             if (sulfur_svg_parse_viewbox(sulfur_svg_node_attribute(ref, "viewBox"), &vb)) {
                 sulfur_svg_preserve_aspect asp = sulfur_svg_parse_aspect(
                     sulfur_svg_node_attribute(ref, "preserveAspectRatio"));
-                use_m = sulfur_mat3d_mul(
+                use_m = sulfur_mat3d_multiply(
                     use_m, sulfur_svg_viewbox_transform(
                                (sulfur_svg_rect){0.0, 0.0, uw, uh}, vb, asp));
                 cvw = vb.width;
@@ -5371,13 +5371,13 @@ static sulfur_status svg_hit_eval(
             if (sulfur_svg_parse_viewbox(sulfur_svg_node_attribute(node, "viewBox"), &vb)) {
                 sulfur_svg_preserve_aspect asp = sulfur_svg_parse_aspect(
                     sulfur_svg_node_attribute(node, "preserveAspectRatio"));
-                m = sulfur_mat3d_mul(
+                m = sulfur_mat3d_multiply(
                     m, sulfur_svg_viewbox_transform(
                            (sulfur_svg_rect){sx, sy, sw, sh}, vb, asp));
                 sub_vw = vb.width;
                 sub_vh = vb.height;
             } else {
-                m = sulfur_mat3d_mul(m, sulfur_transform_2d_translation_f64(sx, sy));
+                m = sulfur_mat3d_multiply(m, sulfur_transform_2d_translation_f64(sx, sy));
                 sub_vw = sw;
                 sub_vh = sh;
             }
@@ -5717,7 +5717,7 @@ const char *sulfur_svg_node_href(const sulfur_svg_node *node)
     return href;
 }
 
-const sulfur_svg_config *sulfur_svg_get_config(const sulfur_svg *svg)
+const sulfur_svg_configuration *sulfur_svg_get_config(const sulfur_svg *svg)
 {
     return svg == NULL ? NULL : &svg->config;
 }

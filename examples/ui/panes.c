@@ -95,7 +95,7 @@ static int run_headless(void)
     sulfur_input_control control = {
         .kind = SULFUR_INPUT_CONTROL_BUTTON, .native_code = 272U,
     };
-    sulfur_input_device_info device = {
+    sulfur_input_device_information device = {
         .backend = SULFUR_INPUT_BACKEND_APPLICATION,
         .classification = SULFUR_INPUT_CLASS_POINTER,
         .virtual_device = true,
@@ -105,12 +105,12 @@ static int run_headless(void)
         status = sulfur_input_device_register(input, &device, &control, 1U,
             &device_id);
     }
-    sulfur_ui_config lower_config = {
+    sulfur_ui_configuration lower_config = {
         .events = events, .input = input, .graphics = graphics,
         .context_id = 4U, .window_id = 1U,
         .width = 320.0, .height = 200.0, .input_priority = 100,
     };
-    sulfur_ui_config upper_config = lower_config;
+    sulfur_ui_configuration upper_config = lower_config;
     upper_config.context_id = 5U;
     upper_config.origin_x = 160.0;
     upper_config.origin_y = 80.0;
@@ -141,7 +141,7 @@ static int run_headless(void)
     const float positions[] = {0.0f, 0.0f, 320.0f, 0.0f, 320.0f, 200.0f, 0.0f, 200.0f};
     const float texcoords[] = {0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 1.0f, 0.0f, 1.0f};
     const uint32_t indices[] = {0U, 1U, 2U, 0U, 2U, 3U};
-    sulfur_graphics_geometry_desc desc = {
+    sulfur_graphics_geometry_description desc = {
         .positions = positions, .position_components = 2U,
         .vertex_count = 4U, .texcoords = texcoords,
         .indices = indices, .index_count = 6U,
@@ -297,7 +297,7 @@ static sulfur_status draw_panel(pane_demo *panel, double scale, bool window_pane
     return status == SULFUR_STATUS_SUCCESS ? end : status;
 }
 
-static sulfur_status draw_background(const pane_gallery *gallery, const sulfur_window_info *info)
+static sulfur_status draw_background(const pane_gallery *gallery, const sulfur_window_information *info)
 {
     sulfur_graphics_target *target = NULL;
     sulfur_status status = sulfur_pane_frame_begin(gallery->background, &target);
@@ -328,7 +328,7 @@ static sulfur_status draw_background(const pane_gallery *gallery, const sulfur_w
     return status == SULFUR_STATUS_SUCCESS ? end : status;
 }
 
-static sulfur_status draw_panes(pane_gallery *gallery, const sulfur_window_info *info)
+static sulfur_status draw_panes(pane_gallery *gallery, const sulfur_window_information *info)
 {
     pane_demo *virtual_panel = &gallery->panels[2];
     bool refresh_texture = sulfur_ui_is_dirty(virtual_panel->ui);
@@ -392,18 +392,18 @@ int main(int argc, char **argv)
     sulfur_input_context *input = NULL;
     sulfur_window_context *windows = NULL;
     sulfur_graphics_context *graphics = NULL;
-    sulfur_window_info info = {0};
+    sulfur_window_information info = {0};
     sulfur_status status = sulfur_event_context_create(NULL, &events);
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_event_loop_create(events, NULL, &loop);
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_ui_example_open("Sulfur UI Panes", 760U, 477U, loop, &windows,
                                        &gallery.window, &input, &graphics);
     }
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_get_info(gallery.window, &info);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_get_information(gallery.window, &info);
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_get_default_pane(gallery.window, &gallery.background);
     for (size_t i = 0U; i < 3U && status == SULFUR_STATUS_SUCCESS; ++i) {
         pane_demo *panel = &gallery.panels[i];
-        const sulfur_pane_config pane_config = {
+        const sulfur_pane_configuration pane_config = {
             .bounds = panel->bounds, .stacking_order = (int32_t)i + 1,
             .visible = true, .buffered = i == 1U,
         };
@@ -413,7 +413,7 @@ int main(int argc, char **argv)
             status = sulfur_pane_create_virtual(graphics, panel->bounds.width,
                 panel->bounds.height, &panel->pane);
         }
-        const sulfur_ui_config ui_config = {
+        const sulfur_ui_configuration ui_config = {
             .events = events, .loop = loop, .input = input, .graphics = graphics,
             .context_id = i + 1U, .window_id = info.id, .input_priority = (int)i + 1,
             .origin_x = panel->bounds.x, .origin_y = panel->bounds.y,
@@ -432,7 +432,7 @@ int main(int argc, char **argv)
         0, pane_interacted, &gallery, &subscription);
     size_t frames = 0U;
     while (status == SULFUR_STATUS_SUCCESS && !sulfur_window_should_close(gallery.window)) {
-        status = sulfur_window_get_info(gallery.window, &info);
+        status = sulfur_window_get_information(gallery.window, &info);
         bool dirty = gallery.redraw;
         for (size_t i = 0U; i < 3U && status == SULFUR_STATUS_SUCCESS; ++i) {
             status = sulfur_ui_last_error(gallery.panels[i].ui);

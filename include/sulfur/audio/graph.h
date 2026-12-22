@@ -65,18 +65,18 @@ typedef enum sulfur_audio_channel_interpretation {
     SULFUR_AUDIO_INTERPRETATION_DISCRETE,
 } sulfur_audio_channel_interpretation;
 
-typedef struct sulfur_audio_channel_config {
+typedef struct sulfur_audio_channel_configuration {
     uint32_t channel_count;
     sulfur_audio_channel_count_mode mode;
     sulfur_audio_channel_interpretation interpretation;
-} sulfur_audio_channel_config;
+} sulfur_audio_channel_configuration;
 
-typedef struct sulfur_audio_analyser_config {
+typedef struct sulfur_audio_analyser_configuration {
     uint32_t fft_size;
     float min_decibels;
     float max_decibels;
     float smoothing;
-} sulfur_audio_analyser_config;
+} sulfur_audio_analyser_configuration;
 
 typedef enum sulfur_audio_param {
     SULFUR_AUDIO_PARAM_OFFSET = 1,
@@ -97,29 +97,29 @@ typedef enum sulfur_audio_param_ramp {
     SULFUR_AUDIO_PARAM_EXPONENTIAL,
 } sulfur_audio_param_ramp;
 
-typedef struct sulfur_audio_param_info {
+typedef struct sulfur_audio_param_information {
     float default_value;
     float minimum;
     float maximum;
     bool audio_rate;
-} sulfur_audio_param_info;
+} sulfur_audio_param_information;
 
-typedef struct sulfur_audio_graph_desc {
+typedef struct sulfur_audio_graph_description {
     sulfur_audio_format format;
     uint32_t block_frames;
     uint32_t channel_capacity;
     size_t node_capacity;
     size_t connection_capacity;
     size_t command_capacity;
-} sulfur_audio_graph_desc;
+} sulfur_audio_graph_description;
 
-typedef struct sulfur_audio_node_info {
+typedef struct sulfur_audio_node_information {
     sulfur_audio_node_kind kind;
     uint32_t input_count;
     uint32_t output_count;
-} sulfur_audio_node_info;
+} sulfur_audio_node_information;
 
-sulfur_status sulfur_audio_graph_create(const sulfur_audio_graph_desc *desc, sulfur_audio_graph **graph);
+sulfur_status sulfur_audio_graph_create(const sulfur_audio_graph_description *desc, sulfur_audio_graph **graph);
 void sulfur_audio_graph_destroy(sulfur_audio_graph *graph);
 sulfur_status sulfur_audio_graph_get_format(const sulfur_audio_graph *graph, sulfur_audio_format *format);
 sulfur_status sulfur_audio_graph_get_output(sulfur_audio_graph *graph, sulfur_audio_node **output);
@@ -157,7 +157,7 @@ sulfur_status sulfur_audio_graph_create_selector(sulfur_audio_graph *graph, uint
 
 sulfur_status sulfur_audio_node_destroy(sulfur_audio_node *node);
 sulfur_status sulfur_audio_node_set_bypass(sulfur_audio_node *node, bool bypass);
-sulfur_status sulfur_audio_node_get_info(const sulfur_audio_node *node, sulfur_audio_node_info *info);
+sulfur_status sulfur_audio_node_get_information(const sulfur_audio_node *node, sulfur_audio_node_information *info);
 sulfur_status sulfur_audio_periodic_wave_create(const float *real, const float *imaginary, size_t count,
                                                 bool normalize, sulfur_audio_periodic_wave **wave);
 sulfur_status sulfur_audio_periodic_wave_retain(const sulfur_audio_periodic_wave *wave,
@@ -175,16 +175,16 @@ sulfur_status sulfur_audio_node_compressor_reduction(const sulfur_audio_node *no
 sulfur_status sulfur_audio_node_set_convolver(sulfur_audio_node *node, const sulfur_audio_resource *impulse,
                                               bool normalize);
 
-bool sulfur_audio_analyser_config_valid(const sulfur_audio_analyser_config *config);
-sulfur_status sulfur_audio_node_set_analyser(sulfur_audio_node *node, const sulfur_audio_analyser_config *config);
-sulfur_status sulfur_audio_node_get_analyser(const sulfur_audio_node *node, sulfur_audio_analyser_config *config);
+bool sulfur_audio_analyser_configuration_valid(const sulfur_audio_analyser_configuration *config);
+sulfur_status sulfur_audio_node_set_analyser(sulfur_audio_node *node, const sulfur_audio_analyser_configuration *config);
+sulfur_status sulfur_audio_node_get_analyser(const sulfur_audio_node *node, sulfur_audio_analyser_configuration *config);
 sulfur_status sulfur_audio_node_analyser_time_data(sulfur_audio_node *node, float *samples, size_t count);
 sulfur_status sulfur_audio_node_analyser_time_bytes(sulfur_audio_node *node, uint8_t *samples, size_t count);
 sulfur_status sulfur_audio_node_analyser_frequency_data(sulfur_audio_node *node, float *decibels, size_t count);
 sulfur_status sulfur_audio_node_analyser_frequency_bytes(sulfur_audio_node *node, uint8_t *levels, size_t count);
 
-sulfur_status sulfur_audio_node_set_channel_config(sulfur_audio_node *node, const sulfur_audio_channel_config *config);
-sulfur_status sulfur_audio_node_get_channel_config(const sulfur_audio_node *node, sulfur_audio_channel_config *config);
+sulfur_status sulfur_audio_node_set_channel_configuration(sulfur_audio_node *node, const sulfur_audio_channel_configuration *config);
+sulfur_status sulfur_audio_node_get_channel_configuration(const sulfur_audio_node *node, sulfur_audio_channel_configuration *config);
 sulfur_status sulfur_audio_node_select_channel(sulfur_audio_node *node, uint32_t channel);
 sulfur_status sulfur_audio_node_connect(sulfur_audio_node *source, uint32_t output, sulfur_audio_node *destination,
                                         uint32_t input);
@@ -199,8 +199,8 @@ sulfur_status sulfur_audio_node_start(sulfur_audio_node *node, uint64_t frame);
 sulfur_status sulfur_audio_node_stop(sulfur_audio_node *node, uint64_t frame);
 sulfur_status sulfur_audio_node_get_state(const sulfur_audio_node *node, sulfur_audio_sound_state *state);
 
-sulfur_status sulfur_audio_node_get_param_info(const sulfur_audio_node *node, sulfur_audio_param param,
-                                               sulfur_audio_param_info *info);
+sulfur_status sulfur_audio_node_get_param_information(const sulfur_audio_node *node, sulfur_audio_param param,
+                                               sulfur_audio_param_information *info);
 sulfur_status sulfur_audio_node_get_param(const sulfur_audio_node *node, sulfur_audio_param param, float *value);
 sulfur_status sulfur_audio_node_set_param(sulfur_audio_node *node, sulfur_audio_param param, float value);
 sulfur_status sulfur_audio_node_set_param_at(sulfur_audio_node *node, sulfur_audio_param param, float value,

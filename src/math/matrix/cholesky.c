@@ -278,12 +278,12 @@ static sulfur_status cholesky_execute_resident(sulfur_math_context *context, boo
     }
 
     const uint64_t elem = fp64 ? sizeof(double) : sizeof(float);
-    const sulfur_compute_binding_desc descs[2] = {
+    const sulfur_compute_binding_description descs[2] = {
         {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ_WRITE},
         {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ_WRITE},
     };
     const uint32_t smem = (uint32_t)((32U * 33U + 16U * 33U) * elem);
-    const sulfur_compute_program_desc prog_desc = {
+    const sulfur_compute_program_description prog_desc = {
         .spirv = fp64 ? (const void *)sulfur_math_chol_ops_fp64_spirv
                       : (const void *)sulfur_math_chol_ops_fp32_spirv,
         .spirv_size = fp64 ? sizeof(sulfur_math_chol_ops_fp64_spirv)
@@ -317,7 +317,7 @@ static sulfur_status cholesky_execute_resident(sulfur_math_context *context, boo
         return SULFUR_STATUS_UNSUPPORTED;
     }
 
-    const sulfur_device_info *dinfo = &context->scheduler->devices[dev_idx].info;
+    const sulfur_device_information *dinfo = &context->scheduler->devices[dev_idx].info;
     const uint64_t sym_wg = (n - 1U) / 16U + 1U;
     if (sym_wg > dinfo->limits.max_workgroup_count[0] ||
         sym_wg > dinfo->limits.max_workgroup_count[1]) {

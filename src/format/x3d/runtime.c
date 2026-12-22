@@ -336,7 +336,7 @@ sulfur_status x3d_internal_create_runtime(const sulfur_x3d *model,sulfur_scene_i
     memcpy(runtime->inline_retained,model->retained_bytes,sizeof(runtime->inline_retained));
     runtime->keyboard = UINT32_MAX;
     runtime->structure_revision = sulfur_scene_instance_structure_revision(instance);
-    const sulfur_event_config config = {.queue_capacity = 2*X3D_ROUTE_LIMIT,.endpoint_limit = 2*X3D_ROUTE_TARGET_LIMIT,
+    const sulfur_event_configuration config = {.queue_capacity = 2*X3D_ROUTE_LIMIT,.endpoint_limit = 2*X3D_ROUTE_TARGET_LIMIT,
         .connection_limit = X3D_ROUTE_LIMIT,.cascade_limit = 2*X3D_ROUTE_LIMIT,
         .once_per_timestamp = true,.ordered_connected = true};
     sulfur_status status = SULFUR_STATUS_SUCCESS;
@@ -410,7 +410,7 @@ sulfur_status x3d_internal_create_runtime(const sulfur_x3d *model,sulfur_scene_i
             runtime->interactive_nodes[runtime->interactive_count++] = i;
             sensor->config = *node->sensor;
             if (sensor->config.target != UINT32_MAX) sensor->config.target += mapping.definition;
-            sensor->info = (sulfur_x3d_sensor_info){.node_type = node->node_type,.scope = node->scope,
+            sensor->info = (sulfur_x3d_sensor_information){.node_type = node->node_type,.scope = node->scope,
                 .source_node = node->source,.occurrence = state->occurrence,.enabled = node->sensor->enabled};
             snprintf(sensor->info.description,sizeof(sensor->info.description),"%s",sensor->config.description);
             sensor->first = runtime->occurrence_count;
@@ -486,10 +486,10 @@ sulfur_status x3d_internal_create_runtime(const sulfur_x3d *model,sulfur_scene_i
             field->index = f;
             field->runtime = runtime;
             status = sulfur_event_endpoint_add(runtime->events,
-                &(const sulfur_event_endpoint_desc){payload,SULFUR_EVENT_OUTPUT,NULL,field},&field->output);
+                &(const sulfur_event_endpoint_description){payload,SULFUR_EVENT_OUTPUT,NULL,field},&field->output);
             if (status == SULFUR_STATUS_SUCCESS && definition->access == SULFUR_X3D_INPUT_OUTPUT) {
                 status = sulfur_event_endpoint_add(runtime->events,
-                    &(const sulfur_event_endpoint_desc){payload,SULFUR_EVENT_INPUT,x3d_internal_receive_route,field},&field->input);
+                    &(const sulfur_event_endpoint_description){payload,SULFUR_EVENT_INPUT,x3d_internal_receive_route,field},&field->input);
             }
         }
     }
@@ -507,11 +507,11 @@ sulfur_status x3d_internal_create_runtime(const sulfur_x3d *model,sulfur_scene_i
             field->runtime = runtime;
             if (definition->access == SULFUR_X3D_INPUT_OUTPUT && field->output == 0) {
                 status = sulfur_event_endpoint_add(runtime->events,
-                    &(const sulfur_event_endpoint_desc){payload,SULFUR_EVENT_OUTPUT,NULL,field},&field->output);
+                    &(const sulfur_event_endpoint_description){payload,SULFUR_EVENT_OUTPUT,NULL,field},&field->output);
             }
             if (status == SULFUR_STATUS_SUCCESS && field->input == 0 && definition->access != SULFUR_X3D_OUTPUT_ONLY) {
                 status = sulfur_event_endpoint_add(runtime->events,
-                    &(const sulfur_event_endpoint_desc){payload,SULFUR_EVENT_INPUT,x3d_internal_receive_route,field},&field->input);
+                    &(const sulfur_event_endpoint_description){payload,SULFUR_EVENT_INPUT,x3d_internal_receive_route,field},&field->input);
             }
         }
     }
@@ -526,11 +526,11 @@ sulfur_status x3d_internal_create_runtime(const sulfur_x3d *model,sulfur_scene_i
         to->index = route->to;
         if (from->output == 0) {
             status = sulfur_event_endpoint_add(runtime->events,
-                &(const sulfur_event_endpoint_desc){payload,SULFUR_EVENT_OUTPUT,NULL,from},&from->output);
+                &(const sulfur_event_endpoint_description){payload,SULFUR_EVENT_OUTPUT,NULL,from},&from->output);
         }
         if (status == SULFUR_STATUS_SUCCESS && to->input == 0) {
             status = sulfur_event_endpoint_add(runtime->events,
-                &(const sulfur_event_endpoint_desc){payload,SULFUR_EVENT_INPUT,x3d_internal_receive_route,to},&to->input);
+                &(const sulfur_event_endpoint_description){payload,SULFUR_EVENT_INPUT,x3d_internal_receive_route,to},&to->input);
         }
         if (status == SULFUR_STATUS_SUCCESS) {
             runtime->routes[i].from = from->output;
@@ -548,7 +548,7 @@ sulfur_status x3d_internal_create_runtime(const sulfur_x3d *model,sulfur_scene_i
         sulfur_event_connection connection;
         if (route->input) {
             if (field->prototype_output == 0) {
-                status = sulfur_event_endpoint_add(runtime->events,&(const sulfur_event_endpoint_desc){
+                status = sulfur_event_endpoint_add(runtime->events,&(const sulfur_event_endpoint_description){
                     type,SULFUR_EVENT_OUTPUT,NULL,field},&field->prototype_output);
             }
             if (status == SULFUR_STATUS_SUCCESS) status = x3d_internal_route_endpoint(runtime,route->interface,false,&endpoint);
@@ -558,7 +558,7 @@ sulfur_status x3d_internal_create_runtime(const sulfur_x3d *model,sulfur_scene_i
         }
         if (route->output && status == SULFUR_STATUS_SUCCESS) {
             if (field->prototype_input == 0) {
-                status = sulfur_event_endpoint_add(runtime->events,&(const sulfur_event_endpoint_desc){
+                status = sulfur_event_endpoint_add(runtime->events,&(const sulfur_event_endpoint_description){
                     type,SULFUR_EVENT_INPUT,x3d_internal_receive_prototype_output,field},&field->prototype_input);
             }
             if (status == SULFUR_STATUS_SUCCESS) status = x3d_internal_route_endpoint(runtime,route->body,true,&endpoint);

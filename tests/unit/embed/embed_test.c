@@ -47,7 +47,7 @@ typedef struct fixture {
     const sulfur_embed_value_limits *value_limits;
 } fixture;
 
-static sulfur_status create(sulfur_embed_context *context, const sulfur_embed_config *config,
+static sulfur_status create(sulfur_embed_context *context, const sulfur_embed_configuration *config,
                              void **state, sulfur_embed_diagnostic *diagnostic)
 {
     (void)context;
@@ -121,7 +121,7 @@ static void test_lifecycle(void **unused)
     assert_ptr_equal(sulfur_embed_registry_at(registry, 0U), &adapter);
     assert_null(sulfur_embed_registry_at(registry, 1U));
     fixture test = {0};
-    sulfur_embed_config config = {.policy_user = &test, .memory_limit_bytes = 256U};
+    sulfur_embed_configuration config = {.policy_user = &test, .memory_limit_bytes = 256U};
     sulfur_embed_context *context = NULL;
     assert_int_equal(sulfur_embed_context_create(&adapter, &config, &context, NULL),
                      SULFUR_STATUS_UNSUPPORTED);
@@ -691,7 +691,7 @@ static void test_value_limits_context(void **unused)
     sulfur_embed_value_limits limits = defaults();
     limits.max_nodes = 123456U;
     limits.max_decoded_bytes = 7U;
-    sulfur_embed_config config = {.policy_user = &test, .value_limits = &limits};
+    sulfur_embed_configuration config = {.policy_user = &test, .value_limits = &limits};
     sulfur_embed_context *context = NULL;
     assert_int_equal(sulfur_embed_context_create(&adapter, &config, &context, NULL), SULFUR_STATUS_SUCCESS);
     assert_non_null(test.value_limits);
@@ -755,7 +755,7 @@ static void test_value_limits_policy(void **unused)
     fixture test = {0};
     sulfur_embed_value_limits requested = defaults();
     requested.max_nodes = 1000U;
-    sulfur_embed_config config = {.policy_user = &test, .value_limits = &requested, .execution_policy = &policy};
+    sulfur_embed_configuration config = {.policy_user = &test, .value_limits = &requested, .execution_policy = &policy};
     sulfur_embed_context *context = NULL;
     assert_int_equal(sulfur_embed_context_create(&adapter, &config, &context, NULL), SULFUR_STATUS_SUCCESS);
     assert_int_equal(test.value_limits->max_nodes, 100U);
@@ -877,7 +877,7 @@ static void test_bindings(void **unused)
 {
     (void)unused;
     fixture test = {0};
-    sulfur_embed_config config = {.allow_binding = allow_binding, .policy_user = &test};
+    sulfur_embed_configuration config = {.allow_binding = allow_binding, .policy_user = &test};
     sulfur_embed_context *context = NULL;
     assert_int_equal(sulfur_embed_context_create(&adapter, &config, &context, NULL), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_embed_context_initialize(context), SULFUR_STATUS_SUCCESS);
@@ -902,7 +902,7 @@ static void test_execution_policy(void **unused)
     assert_true(policy.limits.memory_bytes > 0);
     assert_false(sulfur_execution_policy_allows(&policy, SULFUR_EXECUTION_MODULE, "example", 0));
     fixture test = {0};
-    sulfur_embed_config config = {.execution_policy = &policy, .policy_user = &test, .allow_binding = allow_binding};
+    sulfur_embed_configuration config = {.execution_policy = &policy, .policy_user = &test, .allow_binding = allow_binding};
     sulfur_embed_context *context = NULL;
     sulfur_embed_diagnostic diagnostic = {0};
     assert_int_equal(sulfur_embed_context_create(&adapter, &config, &context, &diagnostic), SULFUR_STATUS_UNSUPPORTED);

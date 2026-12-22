@@ -63,7 +63,7 @@ static sulfur_status build_non_indexed_prism(sulfur_graphics_context *graphics,
             raw_normals[idx][2] = normal.z;
         }
     }
-    const sulfur_graphics_geometry_desc non_idx_desc = {
+    const sulfur_graphics_geometry_description non_idx_desc = {
         .positions = raw_positions[0],
         .normals = raw_normals[0],
         .position_components = 3U,
@@ -132,7 +132,7 @@ sulfur_status geom_primitives_prepare(sulfur_graphics_context *graphics, geom_pr
     }
 
     if (status == SULFUR_STATUS_SUCCESS) {
-        const sulfur_primitive_frustum_desc frustum = {
+        const sulfur_primitive_frustum_description frustum = {
             .bottom_radius = .82f,
             .top_radius = .38f,
             .height = 1.35f,
@@ -150,7 +150,7 @@ sulfur_status geom_primitives_prepare(sulfur_graphics_context *graphics, geom_pr
     }
 
     if (status == SULFUR_STATUS_SUCCESS) {
-        const sulfur_primitive_plane_desc plane = {
+        const sulfur_primitive_plane_description plane = {
             .width = 1.55f,
             .height = 1.20f,
             .x_segments = 4U,
@@ -169,7 +169,7 @@ sulfur_status geom_primitives_prepare(sulfur_graphics_context *graphics, geom_pr
     }
 
     if (status == SULFUR_STATUS_SUCCESS) {
-        const sulfur_primitive_disk_desc ring_disk = {
+        const sulfur_primitive_disk_description ring_disk = {
             .inner_radius = .34f,
             .outer_radius = .94f,
             .radial_segments = 3U,
@@ -205,7 +205,7 @@ sulfur_status geom_primitives_prepare(sulfur_graphics_context *graphics, geom_pr
                 samples[r * 7U + c] = cosf(.75f * sqrtf(dx * dx + dz * dz));
             }
         }
-        const sulfur_primitive_elevation_desc grid = {
+        const sulfur_primitive_elevation_description grid = {
             .samples = samples,
             .sample_count = 49U,
             .columns = 7U,

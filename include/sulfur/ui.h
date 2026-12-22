@@ -49,7 +49,7 @@ typedef struct sulfur_ui_event {
 
 extern const sulfur_event_type sulfur_ui_event_type;
 
-typedef void (*sulfur_ui_invalidate_fn)(void *user);
+typedef void (*sulfur_ui_invalidate_function)(void *user);
 
 typedef struct sulfur_ui_input_bindings {
     uint32_t primary_button;
@@ -78,7 +78,7 @@ typedef struct sulfur_ui_input_bindings {
     uint32_t controller_selection_previous;
 } sulfur_ui_input_bindings;
 
-typedef struct sulfur_ui_config {
+typedef struct sulfur_ui_configuration {
     sulfur_event_context *events;
     sulfur_input_context *input;
     sulfur_event_loop *loop;
@@ -91,9 +91,9 @@ typedef struct sulfur_ui_config {
     double origin_y;
     double width;
     double height;
-    sulfur_ui_invalidate_fn invalidate;
+    sulfur_ui_invalidate_function invalidate;
     void *invalidate_user;
-} sulfur_ui_config;
+} sulfur_ui_configuration;
 
 typedef enum sulfur_ui_scale_mode {
     SULFUR_UI_SCALE_FIXED,
@@ -127,7 +127,7 @@ typedef struct sulfur_ui_preview_options {
     bool hit_test_disabled;
     float hidden_opacity;
 } sulfur_ui_preview_options;
-sulfur_status sulfur_ui_context_create(const sulfur_ui_config *config,
+sulfur_status sulfur_ui_context_create(const sulfur_ui_configuration *config,
                                         sulfur_ui_context **context);
 void sulfur_ui_context_destroy(sulfur_ui_context *context);
 sulfur_status sulfur_ui_set_region(sulfur_ui_context *context,
@@ -155,7 +155,7 @@ sulfur_status sulfur_ui_focus_control(sulfur_ui_context *context,
 sulfur_status sulfur_ui_get_focus(const sulfur_ui_context *context,
                                   sulfur_ui_control **control);
 sulfur_status sulfur_ui_render(sulfur_ui_context *context,
-                                sulfur_graphics_target *target, double scale);
+                                sulfur_graphics_target *target, float scale);
 bool sulfur_ui_is_dirty(const sulfur_ui_context *context);
 void sulfur_ui_clear_dirty(sulfur_ui_context *context);
 sulfur_status sulfur_ui_last_error(const sulfur_ui_context *context);

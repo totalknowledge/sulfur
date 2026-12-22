@@ -446,14 +446,14 @@ static bool fft_init_backend(void *raw_ctx, bench_backend_id kind, void **be_ctx
                 return false;
             }
         } else {
-            sulfur_device_info device;
+            sulfur_device_information device;
             if (!sulfur_bench_compute_create(ctx->cfg.gpu_index, ctx->fp64, &be->sc, &device,
                                              skip_reason, skip_size)) {
                 fft_cleanup_backend(raw_ctx, kind, be);
                 return false;
             }
             snprintf(init->device_label, sizeof(init->device_label), "%.127s", device.name);
-            const sulfur_compute_binding_desc bindings[2] = {
+            const sulfur_compute_binding_description bindings[2] = {
                 {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
                 {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_WRITE},
             };

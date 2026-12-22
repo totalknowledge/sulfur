@@ -220,7 +220,7 @@ typedef struct dimensions_demo {
     sulfur_pane *virtual, *panes[5];
 } dimensions_demo;
 
-static const sulfur_pane_config configs[5] = {
+static const sulfur_pane_configuration configs[5] = {
         {.bounds = {20, 60, 390U, 330U}, .stacking_order = 1, .visible = true},
         {.bounds = {435, 60, 390U, 330U}, .stacking_order = 2, .visible = true},
         {.bounds = {850, 60, 390U, 330U}, .stacking_order = 3,
@@ -258,7 +258,7 @@ static sulfur_status open_demo(const showcase_frame *frame, unsigned mode, void 
         1U, 2U, 6U, 1U, 6U, 5U,
         0U, 4U, 7U, 0U, 7U, 3U,
     };
-    const sulfur_graphics_geometry_desc mesh_desc = {
+    const sulfur_graphics_geometry_description mesh_desc = {
         .positions = &mesh_positions[0][0], .position_components = 3U,
         .vertex_count = 8U, .colors = &mesh_colors[0][0],
         .indices = mesh_indices, .index_count = 36U,
@@ -272,7 +272,7 @@ static sulfur_status open_demo(const showcase_frame *frame, unsigned mode, void 
         {0.0f, 0.0f}, {1.0f, 0.0f}, {1.0f, 1.0f}, {0.0f, 1.0f},
     };
     const uint32_t quad_indices[6] = {0U, 1U, 2U, 0U, 2U, 3U};
-    const sulfur_graphics_geometry_desc sprite_desc = {
+    const sulfur_graphics_geometry_description sprite_desc = {
         .positions = &sprite_positions[0][0], .position_components = 3U,
         .vertex_count = 4U, .texcoords = &sprite_uv[0][0],
         .indices = quad_indices, .index_count = 6U,
@@ -282,7 +282,7 @@ static sulfur_status open_demo(const showcase_frame *frame, unsigned mode, void 
         {0.0f, 0.0f}, {590.0f, 0.0f},
         {590.0f, 330.0f}, {0.0f, 330.0f},
     };
-    const sulfur_graphics_geometry_desc screen_desc = {
+    const sulfur_graphics_geometry_description screen_desc = {
         .positions = &screen_positions[0][0], .position_components = 2U,
         .vertex_count = 4U, .texcoords = &sprite_uv[0][0],
         .indices = quad_indices, .index_count = 6U,

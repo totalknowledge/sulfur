@@ -688,13 +688,13 @@ static sulfur_status nbody_run_internal(sulfur_math_context *context, bool fp64,
 
     if (count <= UINT32_MAX &&
         (force_heterogeneous || strat == SULFUR_MATH_STRATEGY_SCHEDULED)) {
-        const sulfur_compute_binding_desc descs[4] = {
+        const sulfur_compute_binding_description descs[4] = {
             {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
             {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
             {.binding = 2U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_WRITE},
             {.binding = 3U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_WRITE},
         };
-        const sulfur_compute_program_desc prog_desc = {
+        const sulfur_compute_program_description prog_desc = {
             .spirv = fp64 ? (const void *)sulfur_math_nbody_fp64_spirv :
                             (const void *)sulfur_math_nbody_fp32_spirv,
             .spirv_size = fp64 ? sizeof(sulfur_math_nbody_fp64_spirv) :
@@ -899,7 +899,7 @@ sulfur_status sulfur_nbody_step_f64(sulfur_math_context *context, uint64_t count
 
 static void circles_solve_f32(sulfur_vec2f *positions, sulfur_vec2f *velocities,
                               const float *radii, const float *inverse_masses,
-                              uint32_t count, const sulfur_circle_step_config_f32 *config)
+                              uint32_t count, const sulfur_circle_step_configuration_f32 *config)
 {
     for (uint32_t iteration = 0U; iteration < config->solver_iterations; ++iteration) {
         for (uint32_t i = 0U; i < count; ++i) {
@@ -979,7 +979,7 @@ sulfur_status sulfur_circles_step_f32(sulfur_vec2f *positions,
                                       const float *radii,
                                       const float *inverse_masses,
                                       uint32_t count,
-                                      const sulfur_circle_step_config_f32 *config)
+                                      const sulfur_circle_step_configuration_f32 *config)
 {
     if (positions == NULL || velocities == NULL || radii == NULL ||
         inverse_masses == NULL || config == NULL || count == 0U ||
@@ -1050,7 +1050,7 @@ sulfur_status sulfur_circles_step_f32(sulfur_vec2f *positions,
 
 static void circles_solve_f64(sulfur_vec2d *positions, sulfur_vec2d *velocities,
                               const double *radii, const double *inverse_masses,
-                              uint32_t count, const sulfur_circle_step_config_f64 *config)
+                              uint32_t count, const sulfur_circle_step_configuration_f64 *config)
 {
     for (uint32_t iteration = 0U; iteration < config->solver_iterations; ++iteration) {
         for (uint32_t i = 0U; i < count; ++i) {
@@ -1130,7 +1130,7 @@ sulfur_status sulfur_circles_step_f64(sulfur_vec2d *positions,
                                       const double *radii,
                                       const double *inverse_masses,
                                       uint32_t count,
-                                      const sulfur_circle_step_config_f64 *config)
+                                      const sulfur_circle_step_configuration_f64 *config)
 {
     if (positions == NULL || velocities == NULL || radii == NULL ||
         inverse_masses == NULL || config == NULL || count == 0U ||

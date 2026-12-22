@@ -57,7 +57,7 @@ typedef struct sulfur_ui_modal_variation {
     file_selector *selector;
     color_selector *color;
     sulfur_ui_datetime_selector *calendar;
-    sulfur_ui_modal_variant_config config;
+    sulfur_ui_modal_variant_configuration config;
     bool themed_background;
     sulfur_pane *header, *body, *footer, *anchor_pane, *slot;
     sulfur_pane_lifetime anchor_watch;
@@ -834,7 +834,7 @@ sulfur_status sulfur_ui_modal_reposition(sulfur_ui_modal *modal)
 }
 
 sulfur_status sulfur_ui_modal_set_render(sulfur_ui_modal *modal,
-    sulfur_ui_modal_render_fn render, void *user)
+    sulfur_ui_modal_render_function render, void *user)
 {
     if (modal == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
     modal->render = render;
@@ -1114,7 +1114,7 @@ sulfur_status sulfur_ui_modal_context_render(sulfur_ui_context *context,
                 return status;
             }
             clip_saved = true;
-            double progress = fmin(1, (double)(sulfur_event_loop_now_ns(context->config.loop) - v->animation_since) / v->config.animation_ns);
+            double progress = fmin(1, (double)(sulfur_event_loop_now_nanoseconds(context->config.loop) - v->animation_since) / v->config.animation_ns);
             double visible = modal->bounds.height * (v->entering ? progress : 1 - progress);
             double top = fmax(clip[1], modal->bounds.y);
             status = sulfur_graphics_set_clip_mapped(target, clip[0], (float)top, clip[2],
@@ -1236,7 +1236,7 @@ static void arm_timeout(sulfur_ui_modal *modal, uint64_t time)
     if (time == 0U || modal->context->config.loop == NULL) {
         return;
     }
-    uint64_t now = sulfur_event_loop_now_ns(modal->context->config.loop);
+    uint64_t now = sulfur_event_loop_now_nanoseconds(modal->context->config.loop);
     v->deadline = time > UINT64_MAX - now ? UINT64_MAX : now + time;
     sulfur_status status = sulfur_event_loop_after(modal->context->config.loop, time, variation_timeout, modal,
         &v->timeout_timer);
@@ -1249,7 +1249,7 @@ static void animation_tick(void *user)
 {
     sulfur_ui_modal *modal = user;
     sulfur_ui_modal_variation *v = modal->variation;
-    if (sulfur_event_loop_now_ns(modal->context->config.loop) - v->animation_since >= v->config.animation_ns) {
+    if (sulfur_event_loop_now_nanoseconds(modal->context->config.loop) - v->animation_since >= v->config.animation_ns) {
         cancel_timer(modal, &v->animation_timer);
         v->entering = false;
         v->exiting = false;
@@ -1267,7 +1267,7 @@ static void animate_variation(sulfur_ui_modal *modal, bool entering)
     if (v->config.animation_ns == 0 || !modal->context->animations_enabled || modal->context->config.loop == NULL) {
         return;
     }
-    v->animation_since = sulfur_event_loop_now_ns(modal->context->config.loop);
+    v->animation_since = sulfur_event_loop_now_nanoseconds(modal->context->config.loop);
     sulfur_status status = sulfur_event_loop_every(modal->context->config.loop, UINT64_C(16000000),
         animation_tick, modal, &v->animation_timer);
     if (status == SULFUR_STATUS_SUCCESS) {
@@ -1682,7 +1682,7 @@ static sulfur_status modal_label(sulfur_ui_modal *modal, sulfur_pane *pane, cons
     return status;
 }
 
-sulfur_status sulfur_ui_modal_configure(sulfur_ui_modal *modal, const sulfur_ui_modal_variant_config *config)
+sulfur_status sulfur_ui_modal_configure(sulfur_ui_modal *modal, const sulfur_ui_modal_variant_configuration *config)
 {
     if (modal == NULL || config == NULL || modal->open || modal->variation != NULL ||
         config->variant < SULFUR_UI_MODAL_TOOLTIP || config->variant > SULFUR_UI_MODAL_NOTIFICATION ||
@@ -1786,10 +1786,10 @@ sulfur_status sulfur_ui_modal_configure(sulfur_ui_modal *modal, const sulfur_ui_
     return status;
 }
 
-void sulfur_ui_modal_dialog_config_default(sulfur_ui_modal_tone tone, sulfur_ui_modal_variant_config *config)
+void sulfur_ui_modal_dialog_configuration_default(sulfur_ui_modal_tone tone, sulfur_ui_modal_variant_configuration *config)
 {
     if (config != NULL) {
-        *config = (sulfur_ui_modal_variant_config){.variant = SULFUR_UI_MODAL_DIALOG, .tone = tone,
+        *config = (sulfur_ui_modal_variant_configuration){.variant = SULFUR_UI_MODAL_DIALOG, .tone = tone,
             .blocking = true, .dim_background = true, .close_button = tone != SULFUR_UI_MODAL_CONFIRMATION};
     }
 }
@@ -1966,7 +1966,7 @@ void sulfur_ui_modal_refresh_variations(sulfur_ui_context *context, const sulfur
         }
         if (v->config.pause_on_hover && modal->open) {
             if (inside && v->timeout_timer != 0U) {
-                uint64_t now = sulfur_event_loop_now_ns(modal->context->config.loop);
+                uint64_t now = sulfur_event_loop_now_nanoseconds(modal->context->config.loop);
                 v->remaining = v->deadline > now ? v->deadline - now : 1U;
                 cancel_timer(modal, &v->timeout_timer);
             } else if (!inside && v->remaining != 0U) {
@@ -2575,7 +2575,7 @@ static sulfur_status selector_controls(file_selector *selector)
             &selector->hidden);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_ui_collection_create(context, &(sulfur_ui_collection_config){
+        status = sulfur_ui_collection_create(context, &(sulfur_ui_collection_configuration){
             .item_extent = 32, .alternating = true, .allow_empty = true, .empty_text = "No matching entries",
             .activation = SULFUR_UI_COLLECTION_DOUBLE_CLICK}, &selector->list);
     }
@@ -2616,7 +2616,7 @@ static sulfur_status selector_controls(file_selector *selector)
 }
 
 sulfur_status sulfur_ui_file_selector_create(sulfur_ui_context *context,
-    const sulfur_ui_file_selector_config *config, sulfur_ui_modal **modal)
+    const sulfur_ui_file_selector_configuration *config, sulfur_ui_modal **modal)
 {
     if (context == NULL || modal == NULL || config == NULL ||
         (config->mode != SULFUR_UI_SELECT_FILE && config->mode != SULFUR_UI_SELECT_DIRECTORY)) {
@@ -2628,7 +2628,7 @@ sulfur_status sulfur_ui_file_selector_create(sulfur_ui_context *context,
     sulfur_status status = sulfur_ui_modal_create(context, &dialog);
     if (status == SULFUR_STATUS_SUCCESS) {
         const char *title = config->mode == SULFUR_UI_SELECT_DIRECTORY ? "Select directory" : "Open file";
-        status = sulfur_ui_modal_configure(dialog, &(sulfur_ui_modal_variant_config){
+        status = sulfur_ui_modal_configure(dialog, &(sulfur_ui_modal_variant_configuration){
             .variant = SULFUR_UI_MODAL_DIALOG, .title = config->title == NULL ? title : config->title,
             .blocking = true, .dim_background = true});
     }
@@ -2898,7 +2898,7 @@ static sulfur_status color_track(sulfur_ui_slider *slider, sulfur_graphics_targe
     sulfur_ui_rect bounds, double start, double travel)
 {
     color_selector *picker = sulfur_ui_control_modal(&slider->control)->variation->color;
-    sulfur_graphics_gradient_desc gradient = {
+    sulfur_graphics_gradient_description gradient = {
         .type = SULFUR_GRAPHICS_GRADIENT_LINEAR, .opacity = 1,
         .p0 = {start, bounds.y}, .p1 = {start + travel, bounds.y},
         .gradient_to_geometry = sulfur_mat3d_identity(),
@@ -2945,7 +2945,7 @@ static sulfur_status color_render(sulfur_ui_control *control, sulfur_graphics_ta
     sulfur_graphics_gradient_stop corners[] = {
         {0, {1, 1, 1, 1}}, {1, color_hue(picker->hue)}, {0, {0, 0, 0, 1}}, {1, {0, 0, 0, 1}},
     };
-    sulfur_graphics_gradient_desc gradient = {
+    sulfur_graphics_gradient_description gradient = {
         .type = SULFUR_GRAPHICS_GRADIENT_BILINEAR, .opacity = 1,
         .p0 = {b.x, b.y}, .p1 = {b.x + b.width, b.y + b.height},
         .gradient_to_geometry = sulfur_mat3d_identity(), .stops = corners, .stop_count = 4,
@@ -3176,7 +3176,7 @@ static sulfur_status color_controls(color_selector *picker)
 }
 
 sulfur_status sulfur_ui_color_selector_create(sulfur_ui_context *context,
-    const sulfur_ui_color_selector_config *config, sulfur_ui_modal **modal)
+    const sulfur_ui_color_selector_configuration *config, sulfur_ui_modal **modal)
 {
     if (context == NULL || config == NULL || modal == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -3191,7 +3191,7 @@ sulfur_status sulfur_ui_color_selector_create(sulfur_ui_context *context,
     sulfur_ui_modal *dialog = NULL;
     sulfur_status status = sulfur_ui_modal_create(context, &dialog);
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_ui_modal_configure(dialog, &(sulfur_ui_modal_variant_config){
+        status = sulfur_ui_modal_configure(dialog, &(sulfur_ui_modal_variant_configuration){
             .variant = SULFUR_UI_MODAL_DIALOG, .title = config->title == NULL ? "Choose color" : config->title,
             .blocking = true, .dim_background = true});
     }
@@ -3610,7 +3610,7 @@ static sulfur_status calendar_controls(sulfur_ui_datetime_selector *picker)
         return status;
     }
     sulfur_ui_modal *modal = picker->calendar;
-    status = sulfur_ui_modal_configure(modal, &(sulfur_ui_modal_variant_config){
+    status = sulfur_ui_modal_configure(modal, &(sulfur_ui_modal_variant_configuration){
         .variant = SULFUR_UI_MODAL_DIALOG, .blocking = true, .dim_background = true, .outside_press = true});
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
@@ -3679,10 +3679,10 @@ static sulfur_status datetime_field(sulfur_ui_datetime_selector *picker, sulfur_
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
-    sulfur_ui_numeric_config number = {.step = 1, .maximum = maximum, .value = initial, .minimum_digits = 2};
-    sulfur_ui_text_field_config config = maximum == 0 ?
-        (sulfur_ui_text_field_config){.digit_format = "####-##-##", .placeholder = "YYYY-MM-DD"} :
-        (sulfur_ui_text_field_config){.numeric = &number, .max_characters = 2};
+    sulfur_ui_numeric_configuration number = {.step = 1, .maximum = maximum, .value = initial, .minimum_digits = 2};
+    sulfur_ui_text_field_configuration config = maximum == 0 ?
+        (sulfur_ui_text_field_configuration){.digit_format = "####-##-##", .placeholder = "YYYY-MM-DD"} :
+        (sulfur_ui_text_field_configuration){.numeric = &number, .max_characters = 2};
     status = sulfur_ui_text_field_configure(*field, &config);
     sulfur_ui_control *control = sulfur_ui_text_field_control(*field);
     if (status == SULFUR_STATUS_SUCCESS) {
@@ -3816,7 +3816,7 @@ void sulfur_ui_datetime_selector_destroy(sulfur_ui_datetime_selector *picker)
 }
 
 sulfur_status sulfur_ui_datetime_selector_create(sulfur_ui_context *context, sulfur_pane *row,
-    const sulfur_ui_datetime_config *config, sulfur_ui_datetime_selector **selector)
+    const sulfur_ui_datetime_configuration *config, sulfur_ui_datetime_selector **selector)
 {
     if (context == NULL || row == NULL || row->child_count != 0 || config == NULL || selector == NULL ||
         config->kind < SULFUR_UI_SELECT_DATE || config->kind > SULFUR_UI_SELECT_DATE_TIME) {

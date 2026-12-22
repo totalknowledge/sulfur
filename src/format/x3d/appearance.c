@@ -335,7 +335,7 @@ sulfur_status x3d_internal_resolve_texture_image(struct conversion *conversion, 
             ++omitted;
         }
     }
-    sulfur_x3d_scene_info *info = &conversion->model->info;
+    sulfur_x3d_scene_information *info = &conversion->model->info;
     if (selected != UINT32_MAX) {
         binding->texture_components = asset_image_source_components(composition->images[selected].image);
         bind_texture_image(composition, selected, backdrop, binding);
@@ -785,7 +785,7 @@ void x3d_internal_inspect_texture_mappings(struct conversion *conversion, const 
         const bool transform_match = transform_mapping != NULL &&
             strcmp(association->mapping, transform_mapping->value.strings[0]) == 0;
         if (coord_match && transform_match) continue;
-        sulfur_x3d_scene_info *info = &conversion->model->info;
+        sulfur_x3d_scene_information *info = &conversion->model->info;
         if (info->mapping_fallback_count++ == 0) {
             char reason[160];
             snprintf(reason, sizeof(reason), "Mapping '%.*s' has no matching %s. Using the default selection.",

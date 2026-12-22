@@ -18,23 +18,23 @@ typedef enum sulfur_compute_access {
     SULFUR_COMPUTE_READ_WRITE = 3U,
 } sulfur_compute_access;
 
-typedef struct sulfur_compute_binding_desc {
+typedef struct sulfur_compute_binding_description {
     uint32_t binding;
     sulfur_compute_binding_kind kind;
     sulfur_compute_access access;
-} sulfur_compute_binding_desc;
+} sulfur_compute_binding_description;
 
-typedef struct sulfur_compute_program_desc {
+typedef struct sulfur_compute_program_description {
     const void *spirv;
     size_t spirv_size;
     const char *entry_point;
-    const sulfur_compute_binding_desc *bindings;
+    const sulfur_compute_binding_description *bindings;
     uint32_t binding_count;
     uint32_t push_constant_size;
     uint32_t local_size[3];
     uint32_t shared_memory_bytes;
     sulfur_compute_capabilities required_features;
-} sulfur_compute_program_desc;
+} sulfur_compute_program_description;
 
 typedef struct sulfur_compute_buffer_binding {
     uint32_t binding;
@@ -106,7 +106,7 @@ typedef struct sulfur_compute_resource_stats {
     uint64_t submissions;
 } sulfur_compute_resource_stats;
 
-sulfur_status sulfur_compute_program_create(const sulfur_compute_program_desc *desc,
+sulfur_status sulfur_compute_program_create(const sulfur_compute_program_description *desc,
                                              sulfur_compute_program **program);
 sulfur_status sulfur_compute_program_destroy(sulfur_compute_program *program);
 sulfur_status sulfur_compute_prepare(sulfur_compute_program *program,

@@ -12,10 +12,10 @@ enum { width = 280, height = 192 };
 
 static void render(sulfur_ui_context *ui, sulfur_graphics_target *target, uint8_t *pixels)
 {
-    assert_int_equal(sulfur_graphics_begin(target, width, height, 1U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_begin(target, width, height, 1.0f), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_graphics_set_orthographic(target, 0, width, 0, height), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_graphics_clear(target, (sulfur_graphics_color){0, 0, 0, 1}), SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_ui_render(ui, target, 1.25), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_render(ui, target, 1.25f), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_graphics_end(target), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_graphics_target_read_rgba8(target, pixels, width * height * 4U), SULFUR_STATUS_SUCCESS);
 }
@@ -56,7 +56,7 @@ static void pixels_and_hit_testing(void **state)
     sulfur_ui_context *ui = NULL;
     sulfur_pane *root = NULL;
     assert_int_equal(sulfur_event_context_create(NULL, &events), SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_ui_context_create(&(sulfur_ui_config){
+    assert_int_equal(sulfur_ui_context_create(&(sulfur_ui_configuration){
         .events = events, .graphics = graphics, .context_id = 1U, .width = width, .height = height,
     }, &ui), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_pane_create_detached(&root), SULFUR_STATUS_SUCCESS);
@@ -166,7 +166,7 @@ static void pixels_and_hit_testing(void **state)
     sulfur_ui_text_field *field = NULL;
     assert_int_equal(sulfur_ui_text_field_create(ui, &field), SULFUR_STATUS_SUCCESS);
     sulfur_ui_control *edit = sulfur_ui_text_field_control(field);
-    assert_int_equal(sulfur_ui_text_field_configure(field, &(sulfur_ui_text_field_config){
+    assert_int_equal(sulfur_ui_text_field_configure(field, &(sulfur_ui_text_field_configuration){
         .multiline = true, .wrap = SULFUR_UI_TEXT_WRAP_NONE, .line_height = 18,
     }), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_ui_control_set_bounds(edit, (sulfur_ui_rect){8, 26, 150, 85}), SULFUR_STATUS_SUCCESS);
@@ -188,8 +188,8 @@ static void pixels_and_hit_testing(void **state)
     assert_true(scroll.x > 0 && scroll.y > 0);
     render(ui, target, pixels);
     assert_memory_equal(top_pixel, pixel(pixels, 12, 105), sizeof top_pixel);
-    assert_int_equal(sulfur_ui_text_field_configure(field, &(sulfur_ui_text_field_config){
-        .numeric = &(sulfur_ui_numeric_config){.minimum = -10, .maximum = 10, .value = 1.25,
+    assert_int_equal(sulfur_ui_text_field_configure(field, &(sulfur_ui_text_field_configuration){
+        .numeric = &(sulfur_ui_numeric_configuration){.minimum = -10, .maximum = 10, .value = 1.25,
             .step = 0.25, .decimal_places = 2},
     }), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_ui_control_set_bounds(edit, (sulfur_ui_rect){8, 26, 150, 34}), SULFUR_STATUS_SUCCESS);
@@ -226,7 +226,7 @@ static void pixels_and_hit_testing(void **state)
     const uint8_t *increment = pixel(pixels, 143, 35);
     assert_true(increment[0] < 30 && increment[1] > 230 && increment[2] < 30);
     const struct {
-        sulfur_ui_text_field_config config;
+        sulfur_ui_text_field_configuration config;
         const char *first, *second, *visible;
     } samples[] = {
         {{.password = true}, "Wié", "a👩‍💻x", "•••"},
@@ -234,7 +234,7 @@ static void pixels_and_hit_testing(void **state)
         {{.digit_format = "(###) ###-####"}, "2025550147", "(202) 555-0147", "(202) 555-0147"},
     };
     uint8_t expected[width * height * 4U];
-    assert_int_equal(sulfur_ui_text_field_configure(field, &(sulfur_ui_text_field_config){0}),
+    assert_int_equal(sulfur_ui_text_field_configure(field, &(sulfur_ui_text_field_configuration){0}),
         SULFUR_STATUS_SUCCESS);
     for (size_t i = 0; i < sizeof samples / sizeof samples[0]; ++i) {
         assert_int_equal(sulfur_ui_text_field_set_text(field, ""), SULFUR_STATUS_SUCCESS);
@@ -244,7 +244,7 @@ static void pixels_and_hit_testing(void **state)
         assert_int_equal(sulfur_ui_text_field_set_text(field, samples[i].second), SULFUR_STATUS_SUCCESS);
         render(ui, target, pixels);
         assert_int_equal(memcmp(expected, pixels, sizeof expected), 0);
-        assert_int_equal(sulfur_ui_text_field_configure(field, &(sulfur_ui_text_field_config){0}),
+        assert_int_equal(sulfur_ui_text_field_configure(field, &(sulfur_ui_text_field_configuration){0}),
             SULFUR_STATUS_SUCCESS);
         assert_int_equal(sulfur_ui_text_field_set_text(field, samples[i].visible), SULFUR_STATUS_SUCCESS);
         render(ui, target, pixels);

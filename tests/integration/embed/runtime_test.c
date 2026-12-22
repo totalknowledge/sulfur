@@ -12,7 +12,7 @@ typedef struct observations {
     size_t jobs;
 } observations;
 
-static sulfur_status create(sulfur_embed_context *context, const sulfur_embed_config *config,
+static sulfur_status create(sulfur_embed_context *context, const sulfur_embed_configuration *config,
                              void **state, sulfur_embed_diagnostic *diagnostic)
 {
     (void)context;
@@ -68,12 +68,12 @@ static void test_callbacks(void **unused)
         .create = create, .initialize = initialize, .destroy = destroy, .execute = execute,
     };
     observations observed = {0};
-    sulfur_embed_config config = {.policy_user = &observed};
+    sulfur_embed_configuration config = {.policy_user = &observed};
     sulfur_embed_context *context = NULL;
     sulfur_runtime *runtime = NULL;
     sulfur_event_context *events = NULL;
     sulfur_event_loop *loop = NULL;
-    sulfur_runtime_config runtime_config = {.mode = SULFUR_RUNTIME_MANUAL};
+    sulfur_runtime_configuration runtime_config = {.mode = SULFUR_RUNTIME_MANUAL};
     assert_int_equal(sulfur_runtime_create(&runtime_config, &runtime), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_runtime_get_events(runtime, &events), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_runtime_get_event_loop(runtime, &loop), SULFUR_STATUS_SUCCESS);

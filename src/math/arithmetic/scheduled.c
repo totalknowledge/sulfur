@@ -251,11 +251,11 @@ static sulfur_status array_run_unary(sulfur_math_context *context, uint32_t opco
     array_unary_native_ctx nctx = {in, out, opcode, fp64, p0, p1};
     const char *excl = NULL;
     if (strat == SULFUR_MATH_STRATEGY_SCHEDULED) {
-        const sulfur_compute_binding_desc descs[2] = {
+        const sulfur_compute_binding_description descs[2] = {
             {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
             {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_WRITE},
         };
-        const sulfur_compute_program_desc prog_desc = {
+        const sulfur_compute_program_description prog_desc = {
             .spirv = fp64 ? (const void *)sulfur_math_array_unary_fp64_spirv :
                             (const void *)sulfur_math_array_unary_fp32_spirv,
             .spirv_size = fp64 ? sizeof(sulfur_math_array_unary_fp64_spirv) :
@@ -357,12 +357,12 @@ static sulfur_status array_run_binary(sulfur_math_context *context, uint32_t opc
     array_binary_native_ctx nctx = {a, b, out, opcode, fp64, p0};
     const char *excl = NULL;
     if (strat == SULFUR_MATH_STRATEGY_SCHEDULED) {
-        const sulfur_compute_binding_desc descs[3] = {
+        const sulfur_compute_binding_description descs[3] = {
             {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
             {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
             {.binding = 2U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_WRITE},
         };
-        const sulfur_compute_program_desc prog_desc = {
+        const sulfur_compute_program_description prog_desc = {
             .spirv = fp64 ? (const void *)sulfur_math_array_binary_fp64_spirv :
                             (const void *)sulfur_math_array_binary_fp32_spirv,
             .spirv_size = fp64 ? sizeof(sulfur_math_array_binary_fp64_spirv) :

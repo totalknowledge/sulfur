@@ -42,9 +42,9 @@ static sulfur_image *decode_fixture(const char *name)
 
 static const uint8_t *pixels_of(const sulfur_image *image, unsigned width, unsigned height)
 {
-    sulfur_image_info info;
+    sulfur_image_information info;
     const uint8_t *pixels;
-    assert_int_equal(sulfur_image_get_info(image, &info), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_image_get_information(image, &info), SULFUR_STATUS_SUCCESS);
     assert_int_equal(info.width, width);
     assert_int_equal(info.height, height);
     assert_int_equal(info.byte_count, (size_t)width * height * 4U);
@@ -71,8 +71,8 @@ static void test_reference_and_progressive(void **state)
     };
     for (size_t i = 0U; i < sizeof(variants) / sizeof(variants[0]); ++i) {
         sulfur_image *baseline = decode_fixture(variants[i].jpeg);
-        sulfur_image_jpeg_info info;
-        assert_int_equal(sulfur_image_get_jpeg_info(baseline, &info), SULFUR_STATUS_SUCCESS);
+        sulfur_image_jpeg_information info;
+        assert_int_equal(sulfur_image_get_jpeg_information(baseline, &info), SULFUR_STATUS_SUCCESS);
         assert_int_equal(info.color, SULFUR_IMAGE_JPEG_YCBCR);
         assert_int_equal(info.scans, 1U);
         assert_false(info.progressive);
@@ -92,7 +92,7 @@ static void test_reference_and_progressive(void **state)
         free(expected.bytes);
         if (i == 2U) {
             sulfur_image *progressive = decode_fixture("progressive.jpg");
-            assert_int_equal(sulfur_image_get_jpeg_info(progressive, &info), SULFUR_STATUS_SUCCESS);
+            assert_int_equal(sulfur_image_get_jpeg_information(progressive, &info), SULFUR_STATUS_SUCCESS);
             assert_true(info.progressive);
             assert_int_equal(info.scans, 10U);
             assert_memory_equal(pixels_of(progressive, 37U, 25U), pixels, 37U * 25U * 4U);
@@ -108,8 +108,8 @@ static void test_sampling_and_color(void **state)
     const char *const names[] = {"440.jpg", "411.jpg"};
     for (size_t i = 0U; i < 2U; ++i) {
         sulfur_image *image = decode_fixture(names[i]);
-        sulfur_image_jpeg_info info;
-        assert_int_equal(sulfur_image_get_jpeg_info(image, &info), SULFUR_STATUS_SUCCESS);
+        sulfur_image_jpeg_information info;
+        assert_int_equal(sulfur_image_get_jpeg_information(image, &info), SULFUR_STATUS_SUCCESS);
         assert_int_equal(info.components[0].horizontal_sampling, i == 0U ? 1U : 4U);
         assert_int_equal(info.components[0].vertical_sampling, i == 0U ? 2U : 1U);
         const uint8_t *pixels = pixels_of(image, 71U, 35U);
@@ -125,8 +125,8 @@ static void test_sampling_and_color(void **state)
         sulfur_image_destroy(image);
     }
     sulfur_image *rgb = decode_fixture("rgb_scans.jpg");
-    sulfur_image_jpeg_info info;
-    assert_int_equal(sulfur_image_get_jpeg_info(rgb, &info), SULFUR_STATUS_SUCCESS);
+    sulfur_image_jpeg_information info;
+    assert_int_equal(sulfur_image_get_jpeg_information(rgb, &info), SULFUR_STATUS_SUCCESS);
     assert_int_equal(info.color, SULFUR_IMAGE_JPEG_RGB);
     assert_int_equal(info.scans, 3U);
     assert_true(info.adobe);
@@ -141,7 +141,7 @@ static void test_sampling_and_color(void **state)
     };
     for (size_t i = 0U; i < sizeof(ink) / sizeof(ink[0]); ++i) {
         sulfur_image *image = decode_fixture(ink[i].name);
-        assert_int_equal(sulfur_image_get_jpeg_info(image, &info), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_image_get_jpeg_information(image, &info), SULFUR_STATUS_SUCCESS);
         assert_int_equal(info.color, ink[i].color);
         expect_rgb(pixels_of(image, 9U, 7U), ink[i].expected, 1);
         sulfur_image_destroy(image);
@@ -152,8 +152,8 @@ static void test_large_grayscale(void **state)
 {
     (void)state;
     sulfur_image *image = decode_fixture("large.jpg");
-    sulfur_image_jpeg_info info;
-    assert_int_equal(sulfur_image_get_jpeg_info(image, &info), SULFUR_STATUS_SUCCESS);
+    sulfur_image_jpeg_information info;
+    assert_int_equal(sulfur_image_get_jpeg_information(image, &info), SULFUR_STATUS_SUCCESS);
     assert_int_equal(info.color, SULFUR_IMAGE_JPEG_GRAYSCALE);
     const uint8_t *pixels = pixels_of(image, 1281U, 721U);
     const unsigned points[][3] = {{0,0,0}, {500,300,199}, {1280,720,240}, {101,700,253}, {879,211,245}};
@@ -192,8 +192,8 @@ static void test_orientation(void **state)
         const fixture encoded = insert_segment(base, 0xe1U, orientation % 2U != 0U ? big : little, sizeof(big));
         sulfur_image *image = NULL;
         assert_int_equal(sulfur_image_decode_memory(encoded.bytes, encoded.length, 0, 0, &image), SULFUR_STATUS_SUCCESS);
-        sulfur_image_jpeg_info info;
-        assert_int_equal(sulfur_image_get_jpeg_info(image, &info), SULFUR_STATUS_SUCCESS);
+        sulfur_image_jpeg_information info;
+        assert_int_equal(sulfur_image_get_jpeg_information(image, &info), SULFUR_STATUS_SUCCESS);
         assert_int_equal(info.orientation, orientation);
         assert_int_equal(info.source_width, 17U);
         assert_int_equal(info.source_height, 9U);
@@ -238,8 +238,8 @@ static void test_exif_density(void **state)
     fixture encoded = insert_segment(base, 0xe1U, exif, sizeof(exif));
     sulfur_image *image = NULL;
     assert_int_equal(sulfur_image_decode_memory(encoded.bytes, encoded.length, 0, 0, &image), SULFUR_STATUS_SUCCESS);
-    sulfur_image_jpeg_info info;
-    assert_int_equal(sulfur_image_get_jpeg_info(image, &info), SULFUR_STATUS_SUCCESS);
+    sulfur_image_jpeg_information info;
+    assert_int_equal(sulfur_image_get_jpeg_information(image, &info), SULFUR_STATUS_SUCCESS);
     assert_int_equal(info.density_unit, SULFUR_IMAGE_JPEG_DENSITY_INCH);
     assert_float_equal(info.horizontal_density, 112.5, .01);
     assert_float_equal(info.vertical_density, 144.0, .01);

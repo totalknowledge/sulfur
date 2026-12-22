@@ -17,7 +17,7 @@ enum {MAX_BROKER_NAME = 255, MAX_BROKER_ARGS = 32};
 
 typedef struct broker_binding {
     char name[MAX_BROKER_NAME + 1];
-    sulfur_embed_native_fn call;
+    sulfur_embed_native_function call;
     void *user;
     size_t count, optional_count;
     sulfur_embed_value_kind result, arguments[MAX_BROKER_ARGS];

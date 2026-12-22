@@ -58,7 +58,7 @@ typedef enum sulfur_graphics_topology {
     SULFUR_GRAPHICS_POINTS,
 } sulfur_graphics_topology;
 
-typedef struct sulfur_graphics_geometry_desc {
+typedef struct sulfur_graphics_geometry_description {
     const float *positions;
     uint32_t position_components;
     uint32_t vertex_count;
@@ -72,7 +72,7 @@ typedef struct sulfur_graphics_geometry_desc {
     const sulfur_mesh_attribute_set *attribute_sets;
     uint32_t attribute_set_count;
     const sulfur_vec4f *tangents;
-} sulfur_graphics_geometry_desc;
+} sulfur_graphics_geometry_description;
 
 typedef struct sulfur_graphics_geometry_buffers {
     sulfur_buffer *vertices;
@@ -433,14 +433,14 @@ sulfur_status sulfur_graphics_draw_environment(sulfur_graphics_target *target,
     sulfur_graphics_environment *environment, const sulfur_graphics_environment_settings *settings,
     sulfur_mat4f view, sulfur_mat4f projection, float exposure_ev, sulfur_graphics_tone_map tone_map);
 
-typedef struct sulfur_graphics_polygon_desc {
+typedef struct sulfur_graphics_polygon_description {
     const float *positions;
     const uint32_t *contour_vertex_counts;
     uint32_t contour_count;
     const float *colors;
     const float *texcoords;
     bool generate_texcoords;
-} sulfur_graphics_polygon_desc;
+} sulfur_graphics_polygon_description;
 
 typedef struct sulfur_graphics_sprite_settings {
     uint8_t alpha_threshold;
@@ -521,7 +521,7 @@ typedef struct sulfur_graphics_gradient_stop {
     sulfur_graphics_color color;
 } sulfur_graphics_gradient_stop;
 
-typedef struct sulfur_graphics_gradient_desc {
+typedef struct sulfur_graphics_gradient_description {
     sulfur_graphics_gradient_type type;
     sulfur_graphics_spread_mode spread;
     bool linear_interpolation;
@@ -533,7 +533,7 @@ typedef struct sulfur_graphics_gradient_desc {
     sulfur_mat3d gradient_to_geometry;
     const sulfur_graphics_gradient_stop *stops;
     size_t stop_count;
-} sulfur_graphics_gradient_desc;
+} sulfur_graphics_gradient_description;
 
 typedef enum sulfur_graphics_mask_mode {
     SULFUR_GRAPHICS_MASK_ALPHA = 0,
@@ -555,7 +555,7 @@ typedef enum sulfur_graphics_filter_op {
     SULFUR_GRAPHICS_FILTER_LIGHTING = 11,
 } sulfur_graphics_filter_op;
 
-typedef struct sulfur_graphics_filter_desc {
+typedef struct sulfur_graphics_filter_description {
     sulfur_graphics_filter_op op;
     sulfur_graphics_texture *in1;
     sulfur_graphics_texture *in2;
@@ -565,7 +565,7 @@ typedef struct sulfur_graphics_filter_desc {
     float scalar_params[4];
     const float *params;
     size_t param_count;
-} sulfur_graphics_filter_desc;
+} sulfur_graphics_filter_description;
 
 enum { SULFUR_GRAPHICS_SHADER_TEXTURES = 4 };
 
@@ -581,12 +581,12 @@ typedef enum sulfur_graphics_shader_kind {
     SULFUR_GRAPHICS_SHADER_COMPUTE,
 } sulfur_graphics_shader_kind;
 
-typedef struct sulfur_graphics_shader_desc {
+typedef struct sulfur_graphics_shader_description {
     sulfur_graphics_shader_kind kind;
     sulfur_graphics_spirv vertex;
     sulfur_graphics_spirv fragment;
     uint32_t texture_count;
-} sulfur_graphics_shader_desc;
+} sulfur_graphics_shader_description;
 
 typedef struct sulfur_graphics_shader_inputs {
     sulfur_graphics_material_map textures[SULFUR_GRAPHICS_SHADER_TEXTURES];
@@ -623,7 +623,7 @@ typedef struct sulfur_graphics_shader_image_binding {
     sulfur_graphics_filter filter;
 } sulfur_graphics_shader_image_binding;
 
-typedef struct sulfur_graphics_compute_shader_desc {
+typedef struct sulfur_graphics_compute_shader_description {
     sulfur_graphics_spirv shader;
     const sulfur_graphics_shader_buffer_layout *buffers;
     uint32_t buffer_count;
@@ -633,7 +633,7 @@ typedef struct sulfur_graphics_compute_shader_desc {
     uint32_t push_constant_size;
     uint32_t shared_memory_bytes;
     sulfur_compute_capabilities requirements;
-} sulfur_graphics_compute_shader_desc;
+} sulfur_graphics_compute_shader_description;
 
 typedef struct sulfur_graphics_shader_buffer_binding {
     uint32_t binding;
@@ -653,12 +653,12 @@ typedef struct sulfur_graphics_shader_dispatch {
 } sulfur_graphics_shader_dispatch;
 
 sulfur_status sulfur_graphics_shader_create(sulfur_graphics_context *context,
-    const sulfur_graphics_shader_desc *desc, sulfur_graphics_shader **shader);
+    const sulfur_graphics_shader_description *desc, sulfur_graphics_shader **shader);
 sulfur_status sulfur_graphics_shader_create_with_buffers(sulfur_graphics_context *context,
-    const sulfur_graphics_shader_desc *desc, const sulfur_graphics_shader_buffer_binding *bindings,
+    const sulfur_graphics_shader_description *desc, const sulfur_graphics_shader_buffer_binding *bindings,
     uint32_t binding_count, sulfur_graphics_shader **shader);
 sulfur_status sulfur_graphics_compute_shader_create(sulfur_graphics_context *context,
-    const sulfur_graphics_compute_shader_desc *desc, sulfur_graphics_shader **shader);
+    const sulfur_graphics_compute_shader_description *desc, sulfur_graphics_shader **shader);
 sulfur_status sulfur_graphics_shader_dispatch_compute(sulfur_graphics_shader *shader,
     const sulfur_graphics_shader_dispatch *dispatch);
 sulfur_status sulfur_graphics_shader_wait(sulfur_graphics_shader *shader);
@@ -709,7 +709,7 @@ typedef struct sulfur_graphics_recording {
     VkRect2D scissor;
 } sulfur_graphics_recording;
 
-typedef void (*sulfur_graphics_record_fn)(
+typedef void (*sulfur_graphics_record_function)(
     const sulfur_graphics_recording *recording, void *user);
 
 typedef enum sulfur_graphics_space {
@@ -730,14 +730,14 @@ sulfur_status sulfur_graphics_set_retention_preference(sulfur_graphics_context *
 sulfur_status sulfur_graphics_get_retention_preference(
     const sulfur_graphics_context *context, float *preference);
 sulfur_status sulfur_graphics_geometry_create(sulfur_graphics_context *context,
-                                              const sulfur_graphics_geometry_desc *desc,
+                                              const sulfur_graphics_geometry_description *desc,
                                               sulfur_graphics_geometry **geometry);
 sulfur_status sulfur_graphics_buffer_create(sulfur_graphics_context *context,
-    const sulfur_buffer_desc *desc, sulfur_buffer **buffer);
+    const sulfur_buffer_description *desc, sulfur_buffer **buffer);
 sulfur_status sulfur_graphics_geometry_create_from_buffers(sulfur_graphics_context *context,
     const sulfur_graphics_geometry_buffers *buffers, sulfur_graphics_geometry **geometry);
 sulfur_status sulfur_graphics_polygon_create(sulfur_graphics_context *context,
-                                             const sulfur_graphics_polygon_desc *desc,
+                                             const sulfur_graphics_polygon_description *desc,
                                              sulfur_graphics_geometry **geometry);
 sulfur_status sulfur_graphics_sprite_geometry_create(
     sulfur_graphics_context *context, uint32_t width, uint32_t height,
@@ -839,7 +839,7 @@ typedef enum sulfur_graphics_texture_usage {
     SULFUR_GRAPHICS_TEXTURE_USAGE_DEPTH = 32U,
 } sulfur_graphics_texture_usage;
 
-typedef struct sulfur_graphics_texture_info {
+typedef struct sulfur_graphics_texture_information {
     uint32_t width;
     uint32_t height;
     uint32_t depth;
@@ -854,7 +854,7 @@ typedef struct sulfur_graphics_texture_info {
     uint32_t usage;
     uint64_t allocated_size;
     uint64_t revision;
-} sulfur_graphics_texture_info;
+} sulfur_graphics_texture_information;
 
 typedef struct sulfur_graphics_texture_region {
     uint32_t x;
@@ -888,8 +888,8 @@ typedef struct sulfur_graphics_texture_read_layout {
    returned tightly packed in the texture's native format, layer-major, then
    slice, then row. Readback waits for pending Sulfur GPU work that writes the
    texture and restores the texture for sampling before returning. */
-sulfur_status sulfur_graphics_texture_get_info(const sulfur_graphics_texture *texture,
-    sulfur_graphics_texture_info *info);
+sulfur_status sulfur_graphics_texture_get_information(const sulfur_graphics_texture *texture,
+    sulfur_graphics_texture_information *info);
 sulfur_status sulfur_graphics_texture_get_read_layout(const sulfur_graphics_texture *texture,
     const sulfur_graphics_texture_region *region, sulfur_graphics_texture_read_layout *layout);
 sulfur_status sulfur_graphics_texture_read(sulfur_graphics_texture *texture,
@@ -914,19 +914,19 @@ typedef enum sulfur_graphics_presentation_mode {
     SULFUR_PRESENTATION_IMMEDIATE,
 } sulfur_graphics_presentation_mode;
 
-typedef struct sulfur_graphics_presentation_info {
+typedef struct sulfur_graphics_presentation_information {
     sulfur_graphics_presentation_preference requested;
     sulfur_graphics_presentation_mode effective;
     bool change_pending;
-} sulfur_graphics_presentation_info;
+} sulfur_graphics_presentation_information;
 
 sulfur_status sulfur_graphics_target_create(sulfur_graphics_context *context,
                                             VkSurfaceKHR borrowed_surface,
                                             sulfur_graphics_target **target);
 sulfur_status sulfur_graphics_target_set_presentation_preference(sulfur_graphics_target *target,
     sulfur_graphics_presentation_preference preference);
-sulfur_status sulfur_graphics_target_get_presentation_info(const sulfur_graphics_target *target,
-    sulfur_graphics_presentation_info *info);
+sulfur_status sulfur_graphics_target_get_presentation_information(const sulfur_graphics_target *target,
+    sulfur_graphics_presentation_information *info);
 /*
  * Per-target post-processing (ambient occlusion, bloom, color adjustments and LUT
  * grading), applied by Vulkan when the frame is presented, for windowed and offscreen
@@ -969,14 +969,14 @@ sulfur_status sulfur_graphics_target_resize(sulfur_graphics_target *target,
 void sulfur_graphics_target_destroy(sulfur_graphics_target *target);
 sulfur_status sulfur_graphics_target_wait(sulfur_graphics_target *target);
 sulfur_status sulfur_graphics_begin(sulfur_graphics_target *target,
-                                    uint32_t width, uint32_t height, uint32_t scale);
+                                    uint32_t width, uint32_t height, float scale);
 sulfur_status sulfur_graphics_clear(sulfur_graphics_target *target,
                                     sulfur_graphics_color color);
 sulfur_status sulfur_graphics_draw(sulfur_graphics_target *target,
                                    sulfur_graphics_geometry *geometry,
                                    sulfur_graphics_color color);
 sulfur_status sulfur_graphics_draw_native(sulfur_graphics_target *target,
-                                          sulfur_graphics_record_fn record,
+                                          sulfur_graphics_record_function record,
                                           void *user);
 sulfur_status sulfur_graphics_draw_spatial(sulfur_graphics_target *target,
                                            sulfur_graphics_geometry *geometry,
@@ -1088,14 +1088,14 @@ sulfur_status sulfur_graphics_draw_chart(sulfur_graphics_target *target,
     const sulfur_graphics_chart *chart, float x, float y, float width, float height);
 sulfur_status sulfur_graphics_fill_rect_gradient(
     sulfur_graphics_target *target, float x, float y, float width, float height,
-    float radius, const sulfur_graphics_gradient_desc *gradient);
+    float radius, const sulfur_graphics_gradient_description *gradient);
 sulfur_status sulfur_graphics_fill_ellipse_gradient(
     sulfur_graphics_target *target, float x, float y, float width, float height,
-    const sulfur_graphics_gradient_desc *gradient);
+    const sulfur_graphics_gradient_description *gradient);
 sulfur_status sulfur_graphics_fill_path_gradient(
     sulfur_graphics_target *target, const sulfur_graphics_path_contour *contours,
     size_t contour_count, sulfur_graphics_fill_rule rule,
-    const sulfur_graphics_gradient_desc *gradient);
+    const sulfur_graphics_gradient_description *gradient);
 sulfur_status sulfur_graphics_stroke_path(
     sulfur_graphics_target *target, const sulfur_contour_f64 *contours,
     size_t contour_count, const sulfur_stroke_style_f64 *stroke_style,
@@ -1103,7 +1103,7 @@ sulfur_status sulfur_graphics_stroke_path(
 sulfur_status sulfur_graphics_stroke_path_gradient(
     sulfur_graphics_target *target, const sulfur_contour_f64 *contours,
     size_t contour_count, const sulfur_stroke_style_f64 *stroke_style,
-    const sulfur_graphics_gradient_desc *gradient);
+    const sulfur_graphics_gradient_description *gradient);
 sulfur_status sulfur_graphics_push_clip_path(
     sulfur_graphics_target *target, const sulfur_graphics_path_contour *contours,
     size_t contour_count, sulfur_graphics_fill_rule rule);
@@ -1124,7 +1124,7 @@ sulfur_status sulfur_graphics_draw_pattern_masked(
     sulfur_mat3d tile_to_geometry, float tile_width, float tile_height,
     sulfur_graphics_texture *mask, float opacity);
 sulfur_status sulfur_graphics_apply_filter(
-    sulfur_graphics_target *target, const sulfur_graphics_filter_desc *desc);
+    sulfur_graphics_target *target, const sulfur_graphics_filter_description *desc);
 sulfur_status sulfur_graphics_draw_text(sulfur_graphics_target *target, const char *text,
                                         float x, float baseline, float size,
                                         float max_width, sulfur_graphics_color color);

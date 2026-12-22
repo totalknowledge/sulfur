@@ -10,7 +10,7 @@
 struct sulfur_bench_compute {
     sulfur_device_context *ctx;
     sulfur_device *device;
-    sulfur_device_info info;
+    sulfur_device_information info;
     sulfur_buffer *upload_staging;
     uint64_t upload_cap;
     sulfur_buffer *readback_staging;
@@ -25,7 +25,7 @@ static double sc_now(void)
 }
 
 bool sulfur_bench_compute_create(int32_t gpu_index, bool require_fp64,
-                                 sulfur_bench_compute **out, sulfur_device_info *info_out,
+                                 sulfur_bench_compute **out, sulfur_device_information *info_out,
                                  char *err, size_t err_size)
 {
     return sulfur_bench_compute_create_features(gpu_index, require_fp64, false,
@@ -34,7 +34,7 @@ bool sulfur_bench_compute_create(int32_t gpu_index, bool require_fp64,
 
 bool sulfur_bench_compute_create_features(int32_t gpu_index, bool require_fp64,
                                           bool require_int64, sulfur_bench_compute **out,
-                                          sulfur_device_info *info_out, char *err, size_t err_size)
+                                          sulfur_device_information *info_out, char *err, size_t err_size)
 {
     if (out == NULL) {
         return false;
@@ -78,7 +78,7 @@ bool sulfur_bench_compute_create_features(int32_t gpu_index, bool require_fp64,
     } else {
         bool found = false;
         for (size_t i = 0U; i < count; ++i) {
-            sulfur_device_info di;
+            sulfur_device_information di;
             if (sulfur_device_get(sc->ctx, i, &di) == SULFUR_STATUS_SUCCESS &&
                 di.type == SULFUR_DEVICE_TYPE_DISCRETE_GPU) {
                 chosen = i;
@@ -88,7 +88,7 @@ bool sulfur_bench_compute_create_features(int32_t gpu_index, bool require_fp64,
         }
         if (!found) {
             for (size_t i = 0U; i < count; ++i) {
-                sulfur_device_info di;
+                sulfur_device_information di;
                 if (sulfur_device_get(sc->ctx, i, &di) == SULFUR_STATUS_SUCCESS &&
                     di.type == SULFUR_DEVICE_TYPE_INTEGRATED_GPU) {
                     chosen = i;
@@ -157,7 +157,7 @@ sulfur_device *sulfur_bench_compute_device(sulfur_bench_compute *sc)
     return sc != NULL ? sc->device : NULL;
 }
 
-const sulfur_device_info *sulfur_bench_compute_info(const sulfur_bench_compute *sc)
+const sulfur_device_information *sulfur_bench_compute_info(const sulfur_bench_compute *sc)
 {
     return sc != NULL ? &sc->info : NULL;
 }
@@ -167,7 +167,7 @@ bool sulfur_bench_buffer_create(sulfur_bench_compute *sc, uint64_t size, sulfur_
     if (sc == NULL || out == NULL || size == 0U) {
         return false;
     }
-    const sulfur_buffer_desc desc = {
+    const sulfur_buffer_description desc = {
         .size = size,
         .usage = SULFUR_BUFFER_STORAGE | SULFUR_BUFFER_TRANSFER_SOURCE |
                  SULFUR_BUFFER_TRANSFER_DESTINATION,
@@ -182,15 +182,15 @@ bool sulfur_bench_upload(sulfur_bench_compute *sc, sulfur_buffer *dst, const voi
     if (sc == NULL || dst == NULL || src == NULL) {
         return false;
     }
-    sulfur_buffer_info info;
-    if (sulfur_buffer_get_info(dst, &info) != SULFUR_STATUS_SUCCESS) {
+    sulfur_buffer_information info;
+    if (sulfur_buffer_get_information(dst, &info) != SULFUR_STATUS_SUCCESS) {
         return false;
     }
     if (!info.memory.host_visible && sc->upload_cap < size) {
         sulfur_buffer_destroy(sc->upload_staging);
         sc->upload_staging = NULL;
         sc->upload_cap = 0U;
-        const sulfur_buffer_desc desc = {
+        const sulfur_buffer_description desc = {
             .size = size,
             .usage = SULFUR_BUFFER_TRANSFER_SOURCE,
             .preference = SULFUR_MEMORY_UPLOAD,
@@ -222,15 +222,15 @@ bool sulfur_bench_readback(sulfur_bench_compute *sc, sulfur_buffer *src, void *d
     if (sc == NULL || src == NULL || dst == NULL) {
         return false;
     }
-    sulfur_buffer_info info;
-    if (sulfur_buffer_get_info(src, &info) != SULFUR_STATUS_SUCCESS) {
+    sulfur_buffer_information info;
+    if (sulfur_buffer_get_information(src, &info) != SULFUR_STATUS_SUCCESS) {
         return false;
     }
     if (!info.memory.host_visible && sc->readback_cap < size) {
         sulfur_buffer_destroy(sc->readback_staging);
         sc->readback_staging = NULL;
         sc->readback_cap = 0U;
-        const sulfur_buffer_desc desc = {
+        const sulfur_buffer_description desc = {
             .size = size,
             .usage = SULFUR_BUFFER_TRANSFER_DESTINATION,
             .preference = SULFUR_MEMORY_READBACK,
@@ -258,7 +258,7 @@ bool sulfur_bench_readback(sulfur_bench_compute *sc, sulfur_buffer *src, void *d
 }
 
 bool sulfur_bench_pipeline_create(sulfur_bench_compute *sc, const void *spirv, size_t spirv_size,
-                                  const sulfur_compute_binding_desc *bindings,
+                                  const sulfur_compute_binding_description *bindings,
                                   uint32_t binding_count, uint32_t push_constant_size,
                                   const uint32_t local_size[3], uint32_t shared_mem_bytes,
                                   bool fp64, sulfur_bench_pipeline *out)
@@ -271,7 +271,7 @@ bool sulfur_bench_pipeline_create(sulfur_bench_compute *sc, const void *spirv, s
 
 bool sulfur_bench_pipeline_create_features(sulfur_bench_compute *sc, const void *spirv,
                                            size_t spirv_size,
-                                           const sulfur_compute_binding_desc *bindings,
+                                           const sulfur_compute_binding_description *bindings,
                                            uint32_t binding_count, uint32_t push_constant_size,
                                            const uint32_t local_size[3], uint32_t shared_mem_bytes,
                                            bool fp64, bool int64, sulfur_bench_pipeline *out)
@@ -280,7 +280,7 @@ bool sulfur_bench_pipeline_create_features(sulfur_bench_compute *sc, const void 
         return false;
     }
     memset(out, 0, sizeof(*out));
-    const sulfur_compute_program_desc desc = {
+    const sulfur_compute_program_description desc = {
         .spirv = spirv,
         .spirv_size = spirv_size,
         .entry_point = "main",

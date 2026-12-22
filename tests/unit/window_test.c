@@ -21,8 +21,8 @@ static sulfur_event_flow check_close_snapshot(const void *payload, void *user)
     assert_int_equal(event->kind, SULFUR_WINDOW_CLOSE_REQUESTED);
     assert_true(event->info.close_requested);
     assert_true(sulfur_window_should_close(event->window));
-    sulfur_window_info info;
-    assert_int_equal(sulfur_window_get_info(event->window, &info), SULFUR_STATUS_SUCCESS);
+    sulfur_window_information info;
+    assert_int_equal(sulfur_window_get_information(event->window, &info), SULFUR_STATUS_SUCCESS);
     assert_int_equal(info.id, 42U);
     ++*seen;
     return SULFUR_EVENT_CONTINUE;
@@ -57,8 +57,8 @@ static void test_close_keeps_queued_window_alive(void **state)
 static void test_defaults_and_invalid_arguments(void **state)
 {
     (void)state;
-    sulfur_window_config config = {0};
-    sulfur_window_config_default(&config);
+    sulfur_window_configuration config = {0};
+    sulfur_window_configuration_default(&config);
     assert_string_equal(config.title, "Sulfur");
     assert_int_equal(config.width, 1280U);
     assert_int_equal(config.height, 720U);
@@ -69,7 +69,7 @@ static void test_defaults_and_invalid_arguments(void **state)
     assert_string_equal(config.app_id, "sulfur");
     assert_false(config.fullscreen);
     assert_false(config.maximized);
-    sulfur_window_config resolved = {0};
+    sulfur_window_configuration resolved = {0};
     assert_int_equal(sulfur_window_config_resolve(NULL, &resolved), SULFUR_STATUS_SUCCESS);
     assert_int_equal(resolved.width, 1280U);
     config.title = "Custom";
@@ -101,7 +101,7 @@ static void test_defaults_and_invalid_arguments(void **state)
     assert_int_equal(sulfur_window_config_resolve(NULL, NULL), SULFUR_STATUS_INVALID_ARGUMENT);
     assert_int_equal(sulfur_window_context_create(NULL), SULFUR_STATUS_INVALID_ARGUMENT);
     assert_int_equal(sulfur_window_create(NULL, NULL, NULL), SULFUR_STATUS_INVALID_ARGUMENT);
-    assert_int_equal(sulfur_window_get_info(NULL, NULL), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_window_get_information(NULL, NULL), SULFUR_STATUS_INVALID_ARGUMENT);
     assert_int_equal(sulfur_window_poll_events(NULL), SULFUR_STATUS_INVALID_ARGUMENT);
     assert_int_equal(sulfur_window_wait_events(NULL), SULFUR_STATUS_INVALID_ARGUMENT);
     assert_int_equal(sulfur_window_set_size_limits(NULL, 0U, 0U, 0U, 0U),
@@ -183,7 +183,7 @@ static void test_pane_geometry_and_lifecycle(void **state)
     sulfur_pane *first = NULL;
     sulfur_pane *second = NULL;
     sulfur_pane *third = NULL;
-    sulfur_pane_config overlap = {
+    sulfur_pane_configuration overlap = {
         .bounds = {.x = 50, .y = 20, .width = 500U, .height = 400U},
         .stacking_order = 1,
         .visible = true,
@@ -200,8 +200,8 @@ static void test_pane_geometry_and_lifecycle(void **state)
     assert_int_equal(sulfur_pane_set_bounds(first, &moved), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_pane_set_stacking_order(first, 7), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_pane_set_visible(first, false), SULFUR_STATUS_SUCCESS);
-    sulfur_pane_info info = {0};
-    assert_int_equal(sulfur_pane_get_info(first, &info), SULFUR_STATUS_SUCCESS);
+    sulfur_pane_information info = {0};
+    assert_int_equal(sulfur_pane_get_information(first, &info), SULFUR_STATUS_SUCCESS);
     assert_int_equal(info.bounds.x, -40);
     assert_int_equal(info.bounds.width, 900U);
     assert_int_equal(info.stacking_order, 7);
@@ -602,10 +602,10 @@ static void test_native_material_sampling(void **state)
     sulfur_image *image;
     assert_int_equal(sulfur_graphics_context_create(&context), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_graphics_offscreen_target_create(context, SIDE, SIDE, &target), SULFUR_STATUS_SUCCESS);
-    const sulfur_graphics_geometry_desc desc = {.positions = positions, .position_components = 3, .vertex_count = 3,
+    const sulfur_graphics_geometry_description desc = {.positions = positions, .position_components = 3, .vertex_count = 3,
         .texcoords = uv0, .attribute_sets = &attribute, .attribute_set_count = 1};
     assert_int_equal(sulfur_graphics_geometry_create(context, &desc, &geometry), SULFUR_STATUS_SUCCESS);
-    const sulfur_image_info info = {.width = 3, .height = 1, .stride = 12, .byte_count = 12};
+    const sulfur_image_information info = {.width = 3, .height = 1, .stride = 12, .byte_count = 12};
     const uint8_t source[] = {255,0,0,255, 0,255,0,255, 0,0,255,255};
     const uint8_t replacement[] = {255,0,0,255, 255,255,0,255, 0,0,255,255};
     assert_int_equal(sulfur_image_create(&info, source, NULL, &image), SULFUR_STATUS_SUCCESS);
@@ -975,7 +975,7 @@ static void test_polygon_triangulation(void **state)
     const uint32_t one_contour[] = {4U};
     const float rectangle[] = {0.0f, 0.0f, 10.0f, 0.0f,
                                10.0f, 10.0f, 0.0f, 10.0f};
-    sulfur_graphics_polygon_desc desc = {
+    sulfur_graphics_polygon_description desc = {
         .positions = rectangle, .contour_vertex_counts = one_contour,
         .contour_count = 1U, .generate_texcoords = true,
     };

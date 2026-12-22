@@ -119,13 +119,13 @@ static void virtual_rows_progress_and_popover(void **state)
     sulfur_event_context *events = NULL;
     sulfur_ui_context *ui = NULL;
     assert_int_equal(sulfur_event_context_create(NULL, &events), SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_ui_context_create(&(sulfur_ui_config){
+    assert_int_equal(sulfur_ui_context_create(&(sulfur_ui_configuration){
         .events = events, .graphics = graphics, .context_id = 1, .width = width, .height = height,
     }, &ui), SULFUR_STATUS_SUCCESS);
 
     visible_rows rows = {0};
     sulfur_ui_collection *list = NULL;
-    assert_int_equal(sulfur_ui_collection_create(ui, &(sulfur_ui_collection_config){
+    assert_int_equal(sulfur_ui_collection_create(ui, &(sulfur_ui_collection_configuration){
         .item_extent = 20, .render_item = sample_row, .render_user = &rows,
     }, &list), SULFUR_STATUS_SUCCESS);
     sulfur_ui_control *control = sulfur_ui_collection_control(list);
@@ -134,7 +134,7 @@ static void virtual_rows_progress_and_popover(void **state)
     sulfur_ui_progress *progress = NULL;
     assert_int_equal(sulfur_ui_progress_create(ui, &progress), SULFUR_STATUS_SUCCESS);
     sulfur_ui_control *bar = sulfur_ui_progress_control(progress);
-    assert_int_equal(sulfur_ui_progress_configure(progress, &(sulfur_ui_progress_config){
+    assert_int_equal(sulfur_ui_progress_configure(progress, &(sulfur_ui_progress_configuration){
         .maximum = 100, .value = 50, .thickness = 20,
     }), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_ui_control_set_bounds(bar, (sulfur_ui_rect){20, 130, 180, 28}), SULFUR_STATUS_SUCCESS);
@@ -155,7 +155,7 @@ static void virtual_rows_progress_and_popover(void **state)
     rows = (visible_rows){0};
     sulfur_ui_modal *popover = NULL;
     assert_int_equal(sulfur_ui_modal_create(ui, &popover), SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_ui_modal_configure(popover, &(sulfur_ui_modal_variant_config){
+    assert_int_equal(sulfur_ui_modal_configure(popover, &(sulfur_ui_modal_variant_configuration){
         .variant = SULFUR_UI_MODAL_POPOVER, .anchor_indicator = true,
     }), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_ui_modal_set_fixed_size(popover, 90, 39), SULFUR_STATUS_SUCCESS);

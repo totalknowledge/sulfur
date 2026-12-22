@@ -87,11 +87,11 @@ static void verify_image(const buffer *png, const uint8_t *expected, size_t byte
 {
     sulfur_image *image = NULL;
     assert_int_equal(sulfur_image_decode_memory(png->bytes, png->length, 0U, 0U, &image), SULFUR_STATUS_SUCCESS);
-    sulfur_image_info info;
-    sulfur_image_png_info original;
+    sulfur_image_information info;
+    sulfur_image_png_information original;
     const uint8_t *pixels;
-    assert_int_equal(sulfur_image_get_info(image, &info), SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_image_get_png_info(image, &original), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_image_get_information(image, &info), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_image_get_png_information(image, &original), SULFUR_STATUS_SUCCESS);
     assert_int_equal(info.byte_count, bytes);
     assert_int_equal(info.pixel_format, SULFUR_IMAGE_RGBA8);
     assert_int_equal(info.alpha_mode, SULFUR_IMAGE_ALPHA_STRAIGHT);
@@ -230,14 +230,14 @@ static void test_color_metadata(void **state)
     finish(&png, row, sizeof(row));
     verify_image(&png, (const uint8_t[]){188,188,188,127}, 4, 8, false);
     sulfur_image *image = NULL;
-    sulfur_image_info info;
+    sulfur_image_information info;
     sulfur_image_limits limits = {.retain_png_samples = true, .max_decoded_bytes = 7U};
     assert_int_equal(sulfur_image_decode_memory_with_limits(png.bytes, png.length, &limits, &image),
         SULFUR_STATUS_INVALID_RANGE);
     assert_null(image);
     limits.max_decoded_bytes = 8U;
     assert_int_equal(sulfur_image_decode_memory_with_limits(png.bytes, png.length, &limits, &image), SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_image_get_info(image, &info), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_image_get_information(image, &info), SULFUR_STATUS_SUCCESS);
     assert_true(info.has_separate_data);
     const uint8_t *samples, *pixels;
     assert_int_equal(sulfur_image_get_data_pixels(image, &samples), SULFUR_STATUS_SUCCESS);
@@ -251,7 +251,7 @@ static void test_color_metadata(void **state)
     finish(&png, row, sizeof(row));
     verify_image(&png, row + 1U, 4, 8, false);
     assert_int_equal(sulfur_image_decode_memory_with_limits(png.bytes, png.length, &limits, &image), SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_image_get_info(image, &info), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_image_get_information(image, &info), SULFUR_STATUS_SUCCESS);
     assert_false(info.has_separate_data);
     assert_int_equal(sulfur_image_get_data_pixels(image, &samples), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_image_get_pixels(image, &pixels), SULFUR_STATUS_SUCCESS);
@@ -353,8 +353,8 @@ static void test_hdr_rgbe(void **state)
     memcpy(encoded + sizeof(header) - 1U, rows, sizeof(rows));
     sulfur_image *image = NULL;
     assert_int_equal(sulfur_image_decode_memory(encoded, sizeof(encoded), 0, 0, &image), SULFUR_STATUS_SUCCESS);
-    sulfur_image_info info;
-    assert_int_equal(sulfur_image_get_info(image, &info), SULFUR_STATUS_SUCCESS);
+    sulfur_image_information info;
+    assert_int_equal(sulfur_image_get_information(image, &info), SULFUR_STATUS_SUCCESS);
     assert_int_equal(info.pixel_format, SULFUR_IMAGE_RGBA32F);
     assert_int_equal(info.color_encoding, SULFUR_IMAGE_COLOR_LINEAR);
     assert_int_equal(info.stride, 128U);
@@ -384,7 +384,7 @@ static void test_raw_image(void **state)
     uint8_t source[] = {1,2,3,4, 5,6,7,8, 99,99,99,99,
         9,10,11,12, 13,14,15,16};
     const uint8_t expected[] = {1,2,3,4, 5,6,7,8, 9,10,11,12, 13,14,15,16};
-    const sulfur_image_info desc = {.width = 2, .height = 2, .stride = 12, .byte_count = sizeof(source),
+    const sulfur_image_information desc = {.width = 2, .height = 2, .stride = 12, .byte_count = sizeof(source),
         .pixel_format = SULFUR_IMAGE_RGBA8, .color_encoding = SULFUR_IMAGE_COLOR_LINEAR};
     sulfur_image *image;
     assert_int_equal(sulfur_image_create(&desc, source, NULL, &image), SULFUR_STATUS_SUCCESS);
@@ -392,8 +392,8 @@ static void test_raw_image(void **state)
     const uint8_t *pixels;
     assert_int_equal(sulfur_image_get_pixels(image, &pixels), SULFUR_STATUS_SUCCESS);
     assert_memory_equal(pixels, expected, sizeof(expected));
-    sulfur_image_info info;
-    assert_int_equal(sulfur_image_get_info(image, &info), SULFUR_STATUS_SUCCESS);
+    sulfur_image_information info;
+    assert_int_equal(sulfur_image_get_information(image, &info), SULFUR_STATUS_SUCCESS);
     assert_int_equal(info.stride, 8);
     assert_int_equal(info.byte_count, 16);
     assert_int_equal(info.color_encoding, SULFUR_IMAGE_COLOR_LINEAR);
@@ -404,7 +404,7 @@ static void test_raw_image(void **state)
     sulfur_image_destroy(image);
 
     const float hdr[] = {4, .5f, .25f, .8f, -1, -1, -1, -1, .2f, .3f, 2, .1f};
-    sulfur_image_info floats = {.width = 1, .height = 2, .stride = 8 * sizeof(float), .byte_count = sizeof(hdr),
+    sulfur_image_information floats = {.width = 1, .height = 2, .stride = 8 * sizeof(float), .byte_count = sizeof(hdr),
         .pixel_format = SULFUR_IMAGE_RGBA32F, .color_encoding = SULFUR_IMAGE_COLOR_LINEAR};
     const float *fp;
     assert_int_equal(sulfur_image_create(&floats, hdr, NULL, &image), SULFUR_STATUS_SUCCESS);
@@ -433,7 +433,7 @@ static void test_raw_image(void **state)
         SULFUR_STATUS_UNSUPPORTED);
     sulfur_image_destroy(converted);
     sulfur_image_destroy(image);
-    sulfur_image_info wrong = desc;
+    sulfur_image_information wrong = desc;
     wrong.width = 0;
     assert_int_equal(sulfur_image_create(&wrong, source, NULL, &image), SULFUR_STATUS_INVALID_ARGUMENT);
     assert_null(image);
@@ -460,13 +460,13 @@ static void test_raw_compressed_image(void **state)
     memset(source, 27, 48);
     memset(source + 48, 0, 8);
     memset(source + 56, 53, 48);
-    sulfur_image_info info = {.width = 11, .height = 7, .stride = 56, .byte_count = sizeof(source),
+    sulfur_image_information info = {.width = 11, .height = 7, .stride = 56, .byte_count = sizeof(source),
         .pixel_format = SULFUR_IMAGE_ASTC_5X4, .color_encoding = SULFUR_IMAGE_COLOR_SRGB};
     sulfur_image *image;
     assert_int_equal(sulfur_image_create(&info, source, &(sulfur_image_limits){.max_decoded_bytes = 96}, &image),
         SULFUR_STATUS_SUCCESS);
     const void *blocks;
-    sulfur_image_info stored;
+    sulfur_image_information stored;
     assert_int_equal(sulfur_image_get_mip_level(image, 0, &stored, &blocks), SULFUR_STATUS_SUCCESS);
     assert_int_equal(stored.width, 11);
     assert_int_equal(stored.height, 7);
@@ -508,7 +508,7 @@ static void test_raw_image_allocation(void **state)
 {
     (void)state;
     const uint8_t pixels[] = {1,2,3,4};
-    const sulfur_image_info info = {.width = 1, .height = 1, .stride = 4, .byte_count = 4};
+    const sulfur_image_information info = {.width = 1, .height = 1, .stride = 4, .byte_count = 4};
     for (unsigned fail = 1; fail <= 2; ++fail) {
         fail_allocation = fail;
         sulfur_image *image;
@@ -570,10 +570,10 @@ static void test_webp(void **state)
     };
     const uint8_t expected[] = {250,3,8,255, 30,90,190,100, 10,200,60,145, 51,116,198,0};
     sulfur_image *image;
-    sulfur_image_info info;
+    sulfur_image_information info;
     const uint8_t *pixels;
     assert_int_equal(sulfur_image_decode_memory(lossless, sizeof(lossless), 0, 0, &image), SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_image_get_info(image, &info), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_image_get_information(image, &info), SULFUR_STATUS_SUCCESS);
     assert_int_equal(info.width, 2);
     assert_int_equal(info.height, 2);
     assert_int_equal(info.alpha_mode, SULFUR_IMAGE_ALPHA_STRAIGHT);
@@ -614,8 +614,8 @@ static void test_webp(void **state)
     for (size_t i = 3; i < sizeof(expected); i += 4) {
         assert_int_equal(pixels[i], expected[i]);
     }
-    sulfur_image_animation_info animation;
-    assert_int_equal(sulfur_image_get_animation_info(image, &animation), SULFUR_STATUS_UNSUPPORTED);
+    sulfur_image_animation_information animation;
+    assert_int_equal(sulfur_image_get_animation_information(image, &animation), SULFUR_STATUS_UNSUPPORTED);
     sulfur_image_destroy(image);
     assert_int_equal(asset_image_decode_texture(managed.bytes, managed.length, "image/webp",
         &(sulfur_image_limits){.max_source_bytes = managed.length}, NULL, &image), SULFUR_STATUS_SUCCESS);
@@ -653,8 +653,8 @@ static void test_animated_webp(void **state)
     };
     sulfur_image *image;
     assert_int_equal(sulfur_image_decode_memory(bytes, sizeof(bytes), 0, 0, &image), SULFUR_STATUS_SUCCESS);
-    sulfur_image_animation_info info;
-    assert_int_equal(sulfur_image_get_animation_info(image, &info), SULFUR_STATUS_SUCCESS);
+    sulfur_image_animation_information info;
+    assert_int_equal(sulfur_image_get_animation_information(image, &info), SULFUR_STATUS_SUCCESS);
     assert_int_equal(info.frame_count, 3);
     assert_int_equal(info.loop_count, 2);
     assert_int_equal(info.duration_ms, 140);
@@ -733,7 +733,7 @@ static void test_ktx2(void **state)
     memcpy(ktx + 224, "KTXorientation\0ru", 18);
     memcpy(ktx + 248, "KTXswizzle\0bgra", 16);
     sulfur_image *image;
-    sulfur_image_info info;
+    sulfur_image_information info;
     const void *bytes;
     const uint8_t *pixels;
     const uint8_t base[] = {20,19,18,21, 24,23,22,25, 12,11,10,13, 16,15,14,17};
@@ -804,7 +804,7 @@ static void test_ktx2_compressed_block_layout(void **state)
         memcpy(ktx + i, ktx + 176, 16);
     }
     sulfur_image *image;
-    sulfur_image_info info;
+    sulfur_image_information info;
     const void *bytes;
     assert_int_equal(sulfur_image_decode_memory(ktx, sizeof(ktx), 0, 0, &image), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_image_get_mip_level(image, 0, &info, &bytes), SULFUR_STATUS_SUCCESS);
@@ -855,7 +855,7 @@ static void test_ktx2_zstandard(void **state)
     assert_int_equal(sulfur_image_decode_memory(ktx, 260, 0, 0, &image), SULFUR_STATUS_SUCCESS);
     const uint8_t expected[][4] = {{50,60,70,255}, {234,19,33,255}};
     for (uint32_t level = 0; level < 2; ++level) {
-        sulfur_image_info info;
+        sulfur_image_information info;
         const void *bytes;
         assert_int_equal(sulfur_image_get_mip_level(image, level, &info, &bytes), SULFUR_STATUS_SUCCESS);
         assert_int_equal(info.byte_count, 256U >> (2U * level));
@@ -895,7 +895,7 @@ static void test_ktx2_subresource_layout(void **state)
     ktx[260] = 30;
     sulfur_image *image;
     sulfur_image_layout layout;
-    sulfur_image_info info;
+    sulfur_image_information info;
     const void *bytes;
     assert_int_equal(sulfur_image_decode_memory(ktx, sizeof(ktx), 0, 0, &image), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_image_get_layout(image, &layout), SULFUR_STATUS_SUCCESS);
@@ -966,7 +966,7 @@ static void test_basis_ktx2(void **state)
         "AAAP////8AAAAAAQABACcAAAAFAAAAIQAAAAAAAAAAAAAAAAAAAAEAAAABAAAAAQAAAAAAAAACAAAAAQAAAAMAAAABAAAAAcAEgAAAAAA"
         "AMgCYABAAAAAAQAYAEwACAAAAAMgAYAJAAAAAAAAZVFVVVQUEwASAAAAAAACCAcAEgAAAAAAAMgCYABAAAAAAQAIAAAAAAAAA";
     sulfur_image *image;
-    sulfur_image_info info;
+    sulfur_image_information info;
     const void *pixels;
     assert_int_equal(sulfur_image_decode_data_uri_with_limits(uastc, NULL, &image), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_image_get_mip_level(image, 0, &info, &pixels), SULFUR_STATUS_SUCCESS);
@@ -1088,7 +1088,7 @@ static void test_basis_astc_blocks(void **state)
     assert_non_null(image->gpu_variant);
     const sulfur_image *astc = image->gpu_variant->gpu_variant;
     assert_non_null(astc);
-    sulfur_image_info info;
+    sulfur_image_information info;
     const void *bytes;
     assert_int_equal(sulfur_image_get_mip_level(astc, 0, &info, &bytes), SULFUR_STATUS_SUCCESS);
     assert_int_equal(info.pixel_format, SULFUR_IMAGE_ASTC_4X4);

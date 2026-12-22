@@ -108,7 +108,7 @@ static void test_queue_limits(void **state)
 {
     (void)state;
     sulfur_event_context *events = NULL;
-    sulfur_event_config config = {.queue_capacity = 2U, .dispatch_limit = 1U};
+    sulfur_event_configuration config = {.queue_capacity = 2U, .dispatch_limit = 1U};
     assert_int_equal(sulfur_event_context_create(&config, &events),
                      SULFUR_STATUS_SUCCESS);
     handler_state observed = {0};
@@ -173,7 +173,7 @@ static void test_loop_sources_and_timers(void **state)
     sulfur_event_context *events = NULL;
     sulfur_event_loop *loop = NULL;
     loop_state observed = {.now = 100U};
-    sulfur_event_loop_config config = {
+    sulfur_event_loop_configuration config = {
         .clock = test_clock, .clock_user = &observed,
     };
     assert_int_equal(sulfur_event_context_create(NULL, &events),
@@ -419,7 +419,7 @@ static void test_timer_reschedule_prepare_and_idle_cpu(void **state)
     sulfur_event_context *events = NULL;
     sulfur_event_loop *loop = NULL;
     loop_state clock_state = {.now = 1000U};
-    sulfur_event_loop_config config = {
+    sulfur_event_loop_configuration config = {
         .clock = test_clock, .clock_user = &clock_state,
     };
     assert_int_equal(sulfur_event_context_create(NULL, &events),
@@ -503,16 +503,16 @@ static void test_connected_events(void **user)
     (void)user;
     static const sulfur_event_type integer = {.size = sizeof(int)}, different = {.size = sizeof(int)};
     sulfur_event_context *context;
-    const sulfur_event_config config = {.once_per_timestamp = true,.endpoint_limit = 6,.connection_limit = 4};
+    const sulfur_event_configuration config = {.once_per_timestamp = true,.endpoint_limit = 6,.connection_limit = 4};
     assert_int_equal(sulfur_event_context_create(&config,&context),SULFUR_STATUS_SUCCESS);
     struct connected_test nodes[] = {{.context=context},{.context=context},{.context=context}};
     sulfur_event_endpoint inputs[3];
     for (unsigned i = 0; i < 3; ++i) {
         assert_int_equal(sulfur_event_endpoint_add(context,
-            &(const sulfur_event_endpoint_desc){i == 2 ? &different : &integer,SULFUR_EVENT_INPUT,receive_connected,&nodes[i]},
+            &(const sulfur_event_endpoint_description){i == 2 ? &different : &integer,SULFUR_EVENT_INPUT,receive_connected,&nodes[i]},
             &inputs[i]),SULFUR_STATUS_SUCCESS);
         assert_int_equal(sulfur_event_endpoint_add(context,
-            &(const sulfur_event_endpoint_desc){&integer,SULFUR_EVENT_OUTPUT,NULL,&nodes[i]},&nodes[i].output),
+            &(const sulfur_event_endpoint_description){&integer,SULFUR_EVENT_OUTPUT,NULL,&nodes[i]},&nodes[i].output),
             SULFUR_STATUS_SUCCESS);
     }
     sulfur_event_connection forward, backward, fan, duplicate;
@@ -522,7 +522,7 @@ static void test_connected_events(void **user)
     assert_int_equal(sulfur_event_connect(context,nodes[0].output,inputs[0],&fan),SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_event_connect(context,nodes[0].output,inputs[1],&duplicate),SULFUR_STATUS_SUCCESS);
     assert_int_equal(duplicate,forward);
-    sulfur_event_connection_info info;
+    sulfur_event_connection_information info;
     assert_int_equal(sulfur_event_get_connection(context,fan,&info),SULFUR_STATUS_SUCCESS);
     assert_int_equal(info.destination,inputs[0]);
     for (unsigned i = 0; i < 2; ++i) {
@@ -563,13 +563,13 @@ static void test_connected_cascade_resumption(void **user)
 {
     (void)user;
     static const sulfur_event_type integer = {.size = sizeof(int)};
-    const sulfur_event_config config = {.once_per_timestamp = true,.ordered_connected = true};
+    const sulfur_event_configuration config = {.once_per_timestamp = true,.ordered_connected = true};
     sulfur_event_context *context = NULL;
     assert_int_equal(sulfur_event_context_create(&config,&context),SULFUR_STATUS_SUCCESS);
     struct connected_test observed = {.context = context};
     sulfur_event_endpoint input;
     assert_int_equal(sulfur_event_endpoint_add(context,
-        &(const sulfur_event_endpoint_desc){&integer,SULFUR_EVENT_INPUT,receive_connected,&observed},
+        &(const sulfur_event_endpoint_description){&integer,SULFUR_EVENT_INPUT,receive_connected,&observed},
         &input),SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_event_send(context,input,2,&(int){20}),SULFUR_STATUS_SUCCESS);
     double time;
@@ -610,13 +610,13 @@ static void test_connected_limits_and_payload(void **user)
     ownership_tracker tracker = {0};
     const sulfur_event_type type = {.size=sizeof(owned_payload),.copy=owned_copy,.destroy=owned_destroy,
         .user=&tracker,.retained_size=owned_size};
-    const sulfur_event_config config = {.queue_capacity=2,.cascade_limit=1,.connected_payload_bytes=512,
+    const sulfur_event_configuration config = {.queue_capacity=2,.cascade_limit=1,.connected_payload_bytes=512,
         .endpoint_limit=3,.connection_limit=2};
     sulfur_event_context *context;
     assert_int_equal(sulfur_event_context_create(&config,&context),SULFUR_STATUS_SUCCESS);
     sulfur_event_endpoint source, a, b, overflow;
-    const sulfur_event_endpoint_desc input = {&type,SULFUR_EVENT_INPUT,receive_owned,&tracker};
-    assert_int_equal(sulfur_event_endpoint_add(context,&(const sulfur_event_endpoint_desc){&type,SULFUR_EVENT_OUTPUT,NULL,&tracker},
+    const sulfur_event_endpoint_description input = {&type,SULFUR_EVENT_INPUT,receive_owned,&tracker};
+    assert_int_equal(sulfur_event_endpoint_add(context,&(const sulfur_event_endpoint_description){&type,SULFUR_EVENT_OUTPUT,NULL,&tracker},
         &source),SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_event_endpoint_add(context,&input,&a),SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_event_endpoint_add(context,&input,&b),SULFUR_STATUS_SUCCESS);

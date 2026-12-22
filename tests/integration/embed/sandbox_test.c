@@ -1098,8 +1098,8 @@ static void test_webassembly(void **unused)
     const size_t size = fread(program, 1, sizeof(program), file);
     assert_true(size > 8 && size < sizeof(program));
     assert_int_equal(fclose(file), 0);
-    const sulfur_embed_webassembly_config wasm_config = {.memory_pages = 2, .instruction_limit = 5000};
-    const sulfur_embed_config config = {.adapter_config = &wasm_config};
+    const sulfur_embed_webassembly_configuration wasm_config = {.memory_pages = 2, .instruction_limit = 5000};
+    const sulfur_embed_configuration config = {.adapter_config = &wasm_config};
     sulfur_embed_context *context = NULL;
     assert_int_equal(sulfur_embed_context_create(sulfur_embed_webassembly_adapter(), &config, &context, NULL),
         SULFUR_STATUS_SUCCESS);
@@ -1283,7 +1283,7 @@ static void test_typed_dynamic_contexts(void **unused)
         assert_int_equal(sulfur_embed_context_destroy(context), SULFUR_STATUS_SUCCESS);
     }
     const sulfur_execution_policy policy = {.mode = SULFUR_EXECUTION_RESTRICTED, .unrestricted_module_imports = true};
-    const sulfur_embed_config config = {.execution_policy = &policy};
+    const sulfur_embed_configuration config = {.execution_policy = &policy};
     const sulfur_embed_adapter *unsupported[] = {sulfur_embed_python_adapter(), sulfur_embed_java_adapter()};
     for (size_t i = 0; i < 2; ++i) {
         sulfur_embed_context *context = NULL;
@@ -1313,7 +1313,7 @@ static void test_typed_wasm_contexts(void **unused)
     };
     sulfur_execution_policy policy = {.mode = SULFUR_EXECUTION_RESTRICTED, .grants = grants, .grant_count = 2,
         .limits.memory_bytes = 4U << 20};
-    const sulfur_embed_config options = {.execution_policy = &policy, .require_concurrent_contexts = true};
+    const sulfur_embed_configuration options = {.execution_policy = &policy, .require_concurrent_contexts = true};
     const sulfur_embed_value_kind parameters[] = {SULFUR_EMBED_BOOL, SULFUR_EMBED_I64, SULFUR_EMBED_F64,
         SULFUR_EMBED_STRING, SULFUR_EMBED_BYTES, SULFUR_EMBED_CALLABLE};
     const sulfur_embed_signature signature = {.parameters = parameters, .count = 6, .result = SULFUR_EMBED_BYTES};
@@ -1372,7 +1372,7 @@ static void test_typed_wasm_contexts(void **unused)
 static int start_java_context(void *user)
 {
     sulfur_embed_context **context = user;
-    const sulfur_embed_config config = {.require_concurrent_contexts = true};
+    const sulfur_embed_configuration config = {.require_concurrent_contexts = true};
     sulfur_status status = sulfur_embed_context_create(sulfur_embed_java_adapter(), &config, context, NULL);
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_embed_context_initialize(*context);
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_embed_context_release_thread(*context);
@@ -1383,7 +1383,7 @@ static int start_java_context(void *user)
 static void test_java_contexts(void **unused)
 {
     (void)unused;
-    const sulfur_embed_config config = {.require_concurrent_contexts = true};
+    const sulfur_embed_configuration config = {.require_concurrent_contexts = true};
     struct scheduled_context jobs[2] = {0};
     thrd_t starter;
     int started;
@@ -1477,7 +1477,7 @@ static void test_value_budgets(void **unused)
     const sulfur_embed_value array = {.kind = SULFUR_EMBED_ARRAY, .as.array = {numbers, COUNT}};
     sulfur_embed_value_limits limits;
     assert_int_equal(sulfur_embed_value_limits_default(&limits), SULFUR_STATUS_SUCCESS);
-    const sulfur_embed_config config = {.value_limits = &limits};
+    const sulfur_embed_configuration config = {.value_limits = &limits};
     for (size_t round = 0; round < 3; ++round) {
         limits.max_nodes = round == 0 ? SULFUR_EMBED_PORTABLE_MAX_NODES : round == 1 ? COUNT + 1 : COUNT;
         sulfur_embed_context *context = NULL;

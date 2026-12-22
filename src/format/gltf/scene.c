@@ -476,8 +476,8 @@ static sulfur_status add_gpu_instances(const scene_storage *storage, const cgltf
             status = sulfur_transform_from_quat_f32(node.rest.rotation, &rotation);
         }
         if (status == SULFUR_STATUS_SUCCESS) {
-            node.local = sulfur_mat4f_mul(sulfur_transform_translation_f32(node.rest.translation),
-                sulfur_mat4f_mul(rotation, sulfur_transform_scale_f32(node.rest.scale)));
+            node.local = sulfur_mat4f_multiply(sulfur_transform_translation_f32(node.rest.translation),
+                sulfur_mat4f_multiply(rotation, sulfur_transform_scale_f32(node.rest.scale)));
             status = sulfur_scene_add_definition(storage->scene, &node, &combined[child_count + i]);
         }
     }
@@ -523,8 +523,8 @@ sulfur_status gltf_node_transform(const cgltf_node *source, sulfur_scene_node *n
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
-    node->local = sulfur_mat4f_mul(sulfur_transform_translation_f32(node->rest.translation),
-        sulfur_mat4f_mul(rotation, sulfur_transform_scale_f32(node->rest.scale)));
+    node->local = sulfur_mat4f_multiply(sulfur_transform_translation_f32(node->rest.translation),
+        sulfur_mat4f_multiply(rotation, sulfur_transform_scale_f32(node->rest.scale)));
     return sulfur_transform_is_affine_f32(node->local) ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_INVALID_ARGUMENT;
 }
 

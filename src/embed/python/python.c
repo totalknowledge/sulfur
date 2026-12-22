@@ -24,8 +24,8 @@
 
 typedef struct python_state {
     sulfur_embed_context *context;
-    sulfur_embed_config config;
-    sulfur_embed_python_config python_config;
+    sulfur_embed_configuration config;
+    sulfur_embed_python_configuration python_config;
     PyThreadState *thread;
     PyInterpreterState *interpreter;
     PyObject *globals;
@@ -70,7 +70,7 @@ typedef struct python_holder {
 typedef struct python_callback {
     PyMethodDef method;
     python_state *state;
-    sulfur_embed_native_fn call;
+    sulfur_embed_native_function call;
     void *user;
     const sulfur_embed_native_class *constructor;
     sulfur_embed_value receiver;
@@ -194,7 +194,7 @@ static PyObject *call_native(PyObject *capsule, PyObject *args)
     return returned;
 }
 
-static PyObject *make_callback(python_state *state, sulfur_embed_native_fn call, void *user,
+static PyObject *make_callback(python_state *state, sulfur_embed_native_function call, void *user,
     const sulfur_embed_value *receiver, const sulfur_embed_native_class *constructor)
 {
     python_callback *binding = calloc(1U, sizeof(*binding));
@@ -1062,7 +1062,7 @@ static void report(python_state *state, sulfur_status status, sulfur_embed_diagn
     }
 }
 
-static sulfur_status create(sulfur_embed_context *context, const sulfur_embed_config *config,
+static sulfur_status create(sulfur_embed_context *context, const sulfur_embed_configuration *config,
                              void **state, sulfur_embed_diagnostic *diagnostic)
 {
     (void)diagnostic;
@@ -1073,7 +1073,7 @@ static sulfur_status create(sulfur_embed_context *context, const sulfur_embed_co
     created->context = context;
     created->config = *config;
     if (config->adapter_config != NULL) {
-        created->python_config = *(const sulfur_embed_python_config *)config->adapter_config;
+        created->python_config = *(const sulfur_embed_python_configuration *)config->adapter_config;
     }
     atomic_init(&created->interrupted, false);
     *state = created;

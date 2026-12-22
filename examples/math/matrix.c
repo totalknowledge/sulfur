@@ -81,7 +81,7 @@ int main(void)
     if (sulfur_mat3d_inverse(m3, &m3_inv) != SULFUR_STATUS_SUCCESS) {
         return 1;
     }
-    const sulfur_mat3d prod3 = sulfur_mat3d_mul(m3, m3_inv);
+    const sulfur_mat3d prod3 = sulfur_mat3d_multiply(m3, m3_inv);
     bool ok = sulfur_mat3d_approx_equal(prod3, sulfur_mat3d_identity(), 1.0e-12, 1.0e-12);
     printf("3x3 det=%.4f, trace=%.4f, M*M^-1==I: %s\n",
            sulfur_mat3d_determinant(m3), sulfur_mat3d_trace(m3), ok ? "yes" : "no");
@@ -93,7 +93,7 @@ int main(void)
     if (sulfur_mat4d_inverse(m4, &m4_inv) != SULFUR_STATUS_SUCCESS) {
         return 1;
     }
-    ok &= sulfur_mat4d_approx_equal(sulfur_mat4d_mul(m4, m4_inv),
+    ok &= sulfur_mat4d_approx_equal(sulfur_mat4d_multiply(m4, m4_inv),
                                     sulfur_mat4d_identity(), 1.0e-12, 1.0e-12);
     printf("4x4 det=%.4f, M*M^-1==I: %s\n\n",
            sulfur_mat4d_determinant(m4), ok ? "yes" : "no");
@@ -128,11 +128,11 @@ int main(void)
     }
     sulfur_math_diagnostics diag = {0};
     for (uint32_t r = 0U; ok && r < 2U; ++r) {
-        ok &= sulfur_mat3f_batch_mul(ctx, ba, bb, bo, batch) == SULFUR_STATUS_SUCCESS;
+        ok &= sulfur_mat3f_batch_multiply(ctx, ba, bb, bo, batch) == SULFUR_STATUS_SUCCESS;
         (void)sulfur_math_last_diagnostics(ctx, &diag);
     }
     for (uint64_t i = 0U; ok && i < batch; ++i) {
-        ok &= sulfur_mat3f_approx_equal(bo[i], sulfur_mat3f_mul(ba[i], bb[i]), 1.0e-5f, 1.0e-5f);
+        ok &= sulfur_mat3f_approx_equal(bo[i], sulfur_mat3f_multiply(ba[i], bb[i]), 1.0e-5f, 1.0e-5f);
     }
     printf("Batched 3x3 mul (%" PRIu64 " pairs, FP32): path=%s, elapsed=%.6f s, devices=%zu\n",
            batch, path_name(diag.path), diag.elapsed_seconds, diag.participating_devices);

@@ -64,8 +64,8 @@ int main(int argc, char **argv)
         TRY(sulfur_video_playback_loop(playback, true, 0, duration));
     }
     TRY(sulfur_window_context_create(&windows));
-    sulfur_window_config config;
-    sulfur_window_config_default(&config);
+    sulfur_window_configuration config;
+    sulfur_window_configuration_default(&config);
     config.title = "Sulfur Video Playback";
     config.width = 960;
     config.height = 540;
@@ -78,7 +78,7 @@ int main(int argc, char **argv)
         const float positions[] = {-1, 1, 0, 1, 1, 0, 1, -1, 0, -1, -1, 0};
         const float texcoords[] = {0, 0, 1, 0, 1, 1, 0, 1};
         const uint32_t indices[] = {0, 1, 2, 0, 2, 3};
-        const sulfur_graphics_geometry_desc screen_desc = {
+        const sulfur_graphics_geometry_description screen_desc = {
             .positions = positions, .position_components = 3, .texcoords = texcoords,
             .vertex_count = 4, .indices = indices, .index_count = 6, .topology = SULFUR_GRAPHICS_TRIANGLES,
         };
@@ -94,7 +94,7 @@ int main(int argc, char **argv)
         }
         TRY(sulfur_video_playback_update(playback, monotonic_ns(), NULL, &frame));
         if (frame) {
-            const sulfur_video_frame_desc *desc = sulfur_video_frame_description(frame);
+            const sulfur_video_frame_description *desc = sulfur_video_frame_get_description(frame);
             if (!video || width != desc->width || height != desc->height) {
                 sulfur_graphics_video_destroy(video);
                 video = NULL;
@@ -106,8 +106,8 @@ int main(int argc, char **argv)
             sulfur_video_frame_release(frame);
             frame = NULL;
         }
-        sulfur_window_info info;
-        TRY(sulfur_window_get_info(window, &info));
+        sulfur_window_information info;
+        TRY(sulfur_window_get_information(window, &info));
         if (!info.minimized && info.logical_width && info.logical_height) {
             sulfur_graphics_target *target;
             TRY(sulfur_window_frame_begin(window, &target));

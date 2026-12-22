@@ -23,10 +23,10 @@ static sulfur_status replace_indexed_geometry(sulfur_x3d_runtime *runtime, const
     if (points == NULL) points = sulfur_x3d_find_field(node->document,node->binding->published.coord,"point");
     if (points == NULL || points->count == 0) indices = &empty;
 
-    sulfur_x3d_config config;
-    sulfur_x3d_config_default(&config);
+    sulfur_x3d_configuration config;
+    sulfur_x3d_configuration_default(&config);
     config.composition.max_geometry_bytes = 64U << 20;
-    const sulfur_x3d_config *authored = sulfur_x3d_get_config(node->document);
+    const sulfur_x3d_configuration *authored = sulfur_x3d_get_configuration(node->document);
     config.allow_nonplanar_polygons = authored->allow_nonplanar_polygons;
     config.recover_malformed_assets = authored->recover_malformed_assets;
     sulfur_x3d scratch = {0};
@@ -389,11 +389,11 @@ sulfur_status x3d_internal_update_extrusion(sulfur_x3d_runtime *runtime, uint32_
         edit->desc = node->generated_mesh->extrusion->desc;
         runtime->nodes[index].extrusion = edit;
     }
-    const sulfur_primitive_extrusion_desc *previous = &edit->desc;
+    const sulfur_primitive_extrusion_description *previous = &edit->desc;
     const uint32_t counts[] = {previous->cross_section_count,previous->spine_count,previous->scale_count,previous->orientation_count};
     const void *const previous_values[] = {previous->cross_section,previous->spine,previous->scales,previous->orientations};
     const size_t sizes[] = {sizeof(sulfur_vec2d),sizeof(sulfur_vec3d),sizeof(sulfur_vec2d),sizeof(sulfur_vec4d)};
-    const sulfur_x3d_config *authored = sulfur_x3d_get_config(node->document);
+    const sulfur_x3d_configuration *authored = sulfur_x3d_get_configuration(node->document);
     const sulfur_x3d_runtime *root = runtime->root;
     const size_t composition_limit = root->model->composition_limits.max_geometry_bytes;
     const size_t retained = root->inline_retained[0];
@@ -407,7 +407,7 @@ sulfur_status x3d_internal_update_extrusion(sulfur_x3d_runtime *runtime, uint32_
     if (field_bytes >= geometry_limit) return SULFUR_STATUS_INVALID_RANGE;
     void *data = tuples == 0 ? NULL : calloc(tuples,sizes[field]);
     if (tuples != 0 && data == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
-    sulfur_primitive_extrusion_desc desc = edit->desc;
+    sulfur_primitive_extrusion_description desc = edit->desc;
     if (field == 1) {
         sulfur_vec3d *path = data;
         for (size_t i = 0; i < tuples; ++i) path[i] = x3d_internal_coordinate_value(values+i*3);

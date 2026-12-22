@@ -24,7 +24,7 @@ static sulfur_event_flow receive(const void *payload, void *user)
     return SULFUR_EVENT_CONTINUE;
 }
 
-static sulfur_physics_world *world_create(sulfur_physics_world_config config)
+static sulfur_physics_world *world_create(sulfur_physics_world_configuration config)
 {
     sulfur_physics_context *context;
     sulfur_physics_world *world;
@@ -36,7 +36,7 @@ static sulfur_physics_world *world_create(sulfur_physics_world_config config)
 
 static void events_and_ccd(void)
 {
-    sulfur_physics_world_config config = sulfur_physics_world_defaults(SULFUR_PHYSICS_3D);
+    sulfur_physics_world_configuration config = sulfur_physics_world_defaults(SULFUR_PHYSICS_3D);
     config.gravity = (sulfur_vec3d){0};
     config.fixed_step = 0;
     config.substeps = 1;
@@ -51,7 +51,7 @@ static void events_and_ccd(void)
     assert(sulfur_event_on(events, sulfur_physics_trigger_event_type(), 0, receive, &triggers,
         &subscription) == SULFUR_STATUS_SUCCESS);
     const sulfur_physics_shape box = {.kind = SULFUR_PHYSICS_BOX, .half_extents = {0.025, 1, 1}};
-    sulfur_physics_body_desc fixed = sulfur_physics_body_defaults(SULFUR_PHYSICS_STATIC);
+    sulfur_physics_body_description fixed = sulfur_physics_body_defaults(SULFUR_PHYSICS_STATIC);
     fixed.shapes = &box;
     fixed.shape_count = 1;
     sulfur_physics_body wall, sensor;
@@ -61,7 +61,7 @@ static void events_and_ccd(void)
     assert(sulfur_physics_body_add(world, &fixed, &sensor) == SULFUR_STATUS_SUCCESS);
 
     const sulfur_physics_shape sphere = {.kind = SULFUR_PHYSICS_SPHERE, .radius = 0.1};
-    sulfur_physics_body_desc moving = sulfur_physics_body_defaults(SULFUR_PHYSICS_DYNAMIC);
+    sulfur_physics_body_description moving = sulfur_physics_body_defaults(SULFUR_PHYSICS_DYNAMIC);
     moving.shapes = &sphere;
     moving.shape_count = 1;
     moving.pose.position.x = -4;
@@ -83,7 +83,7 @@ static void events_and_ccd(void)
 
 static void scene_bridge(void)
 {
-    sulfur_physics_world_config config = sulfur_physics_world_defaults(SULFUR_PHYSICS_3D);
+    sulfur_physics_world_configuration config = sulfur_physics_world_defaults(SULFUR_PHYSICS_3D);
     config.gravity = (sulfur_vec3d){0};
     config.fixed_step = 0;
     config.axes[1] = 3;
@@ -108,7 +108,7 @@ static void scene_bridge(void)
     assert(sulfur_scene_physics_create(world, &bridge) == SULFUR_STATUS_SUCCESS);
     assert(sulfur_scene_physics_create(world, &other) == SULFUR_STATUS_SUCCESS);
     const sulfur_physics_shape shape = {.kind = SULFUR_PHYSICS_SPHERE, .radius = 0.1};
-    sulfur_physics_body_desc desc = sulfur_physics_body_defaults(SULFUR_PHYSICS_DYNAMIC);
+    sulfur_physics_body_description desc = sulfur_physics_body_defaults(SULFUR_PHYSICS_DYNAMIC);
     desc.shapes = &shape;
     desc.shape_count = 1;
     sulfur_physics_body dynamic, kinematic;
@@ -153,7 +153,7 @@ static void scene_bridge(void)
 
 static void derived_geometry(void)
 {
-    sulfur_physics_world_config config = sulfur_physics_world_defaults(SULFUR_PHYSICS_3D);
+    sulfur_physics_world_configuration config = sulfur_physics_world_defaults(SULFUR_PHYSICS_3D);
     sulfur_physics_world *world = world_create(config);
     const sulfur_vec3f vertices[] = {{-1, -1, 0}, {1, -1, 0}, {0, 1, 0}};
     const uint32_t indices[] = {0, 1, 2};
@@ -169,7 +169,7 @@ static void derived_geometry(void)
     sulfur_scene_physics *bridge;
     assert(sulfur_scene_instance_create(&asset, &instance) == SULFUR_STATUS_SUCCESS);
     assert(sulfur_scene_physics_create(world, &bridge) == SULFUR_STATUS_SUCCESS);
-    sulfur_physics_body_desc desc = sulfur_physics_body_defaults(SULFUR_PHYSICS_STATIC);
+    sulfur_physics_body_description desc = sulfur_physics_body_defaults(SULFUR_PHYSICS_STATIC);
     sulfur_physics_body body;
     assert(sulfur_scene_physics_body_add(bridge, instance, 0, &desc,
         SULFUR_SCENE_PHYSICS_MESH_TRIANGLES, &body) == SULFUR_STATUS_SUCCESS);
@@ -192,7 +192,7 @@ static sulfur_status read_collection(void *user, const sulfur_scene_document_phy
     authored_world *authored = user;
     assert(strcmp(collection->name, "World") == 0);
     assert(collection->gravity.y == -10 && collection->solver_iterations == 12);
-    sulfur_physics_world_config config = sulfur_physics_world_defaults(SULFUR_PHYSICS_3D);
+    sulfur_physics_world_configuration config = sulfur_physics_world_defaults(SULFUR_PHYSICS_3D);
     config.gravity = collection->gravity;
     config.solver_iterations = collection->solver_iterations;
     config.meters_per_unit = collection->meters_per_unit;
@@ -202,7 +202,7 @@ static sulfur_status read_collection(void *user, const sulfur_scene_document_phy
     return SULFUR_STATUS_SUCCESS;
 }
 
-static sulfur_status read_authored_body(void *user, const char *name, const sulfur_physics_body_desc *body)
+static sulfur_status read_authored_body(void *user, const char *name, const sulfur_physics_body_description *body)
 {
     authored_world *authored = user;
     assert(strcmp(name, "Ball") == 0 && body->mass == 2 && body->shape_count == 2);
@@ -282,7 +282,7 @@ static void coordinate_interoperability(void)
         .indices = indices, .index_count = 3, .sections = &section, .section_count = 1}};
     for (unsigned a = 0; a < 2; ++a) {
         for (unsigned p = 0; p < 3; ++p) {
-            sulfur_physics_world_config config = sulfur_physics_world_defaults(SULFUR_PHYSICS_3D);
+            sulfur_physics_world_configuration config = sulfur_physics_world_defaults(SULFUR_PHYSICS_3D);
             config.gravity = (sulfur_vec3d){0};
             config.fixed_step = 0;
             memcpy(config.axes, physics_axes[p], sizeof(config.axes));
@@ -293,7 +293,7 @@ static void coordinate_interoperability(void)
                 sulfur_scene_node_default()};
             sulfur_mat4f tilt;
             assert(sulfur_transform_rotate_axis_f32((sulfur_vec3f){0.3f, 1, 0.2f}, 0.7f, &tilt) == SULFUR_STATUS_SUCCESS);
-            nodes[0].local = sulfur_mat4f_mul(
+            nodes[0].local = sulfur_mat4f_multiply(
                 sulfur_transform_translation_f32((sulfur_vec3f){(float)(2 * unit), (float)unit, (float)-unit}), tilt);
             nodes[1].parent = 0;
             nodes[1].mesh = 0;
@@ -309,7 +309,7 @@ static void coordinate_interoperability(void)
             assert(sulfur_scene_physics_create(world, &bridge) == SULFUR_STATUS_SUCCESS);
 
             /* Scene-derived triangles: the authored triangle is hit and its mirror image is not. */
-            sulfur_physics_body_desc desc = sulfur_physics_body_defaults(SULFUR_PHYSICS_STATIC);
+            sulfur_physics_body_description desc = sulfur_physics_body_defaults(SULFUR_PHYSICS_STATIC);
             sulfur_physics_body floor, marker;
             assert(sulfur_scene_physics_body_add(bridge, instance, 1, &desc, SULFUR_SCENE_PHYSICS_MESH_TRIANGLES,
                 &floor) == SULFUR_STATUS_SUCCESS);
@@ -345,7 +345,7 @@ static void coordinate_interoperability(void)
                and falls with scene gravity, and repeated synchronization does not drift. */
             const sulfur_physics_shape ball = {.kind = SULFUR_PHYSICS_SPHERE, .radius = 0.1 * unit,
                 .local.rotation = {0, 0, 0, 1}};
-            sulfur_physics_body_desc moving = sulfur_physics_body_defaults(SULFUR_PHYSICS_DYNAMIC);
+            sulfur_physics_body_description moving = sulfur_physics_body_defaults(SULFUR_PHYSICS_DYNAMIC);
             moving.shapes = &ball;
             moving.shape_count = 1;
             moving.layers = 4;
@@ -412,7 +412,7 @@ static void coordinate_interoperability(void)
             assert(fabs(fabs(back.rotation.y) - pose.rotation.y) < 1e-9 && fabs(fabs(back.rotation.w) - pose.rotation.w) < 1e-9);
 
             sulfur_physics_joint joint;
-            const sulfur_physics_joint_desc hinge = {.kind = SULFUR_PHYSICS_HINGE, .a = marker, .b = body,
+            const sulfur_physics_joint_description hinge = {.kind = SULFUR_PHYSICS_HINGE, .a = marker, .b = body,
                 .anchor_a = {unit, 0, 0}, .axis_a = {0, 0, 1}, .axis_b = {0, 0, 1}};
             assert(sulfur_scene_physics_joint_add(bridge, instance, &hinge, &joint) == SULFUR_STATUS_SUCCESS);
             assert(sulfur_scene_physics_unbind(bridge, body) == SULFUR_STATUS_SUCCESS);
@@ -436,7 +436,7 @@ static sulfur_status accept_collection(void *user, const sulfur_scene_document_p
     return SULFUR_STATUS_SUCCESS;
 }
 
-static sulfur_status add_authored(void *user, const char *name, const sulfur_physics_body_desc *body)
+static sulfur_status add_authored(void *user, const char *name, const sulfur_physics_body_description *body)
 {
     authored_bodies *authored = user;
     (void)name;
@@ -454,7 +454,7 @@ static void authored_interoperability(void)
     sulfur_scene_document *document;
     assert(sulfur_scene_document_load_memory(text, strlen(text), "authored.x3d", NULL, NULL, &document)
         == SULFUR_STATUS_SUCCESS);
-    sulfur_physics_world_config config = sulfur_physics_world_defaults(SULFUR_PHYSICS_3D);
+    sulfur_physics_world_configuration config = sulfur_physics_world_defaults(SULFUR_PHYSICS_3D);
     config.fixed_step = 0;
     authored_bodies authored = {0};
     sulfur_physics_world *world = world_create(config);
@@ -476,12 +476,12 @@ static void authored_interoperability(void)
 
 static void host_mutation_and_seconds(void)
 {
-    sulfur_physics_world_config config = sulfur_physics_world_defaults(SULFUR_PHYSICS_3D);
+    sulfur_physics_world_configuration config = sulfur_physics_world_defaults(SULFUR_PHYSICS_3D);
     config.seconds_per_unit = 2;
     config.fixed_step = 0;
     config.gravity = (sulfur_vec3d){0};
     sulfur_physics_world *world = world_create(config);
-    sulfur_physics_body_desc description = sulfur_physics_body_defaults(SULFUR_PHYSICS_DYNAMIC);
+    sulfur_physics_body_description description = sulfur_physics_body_defaults(SULFUR_PHYSICS_DYNAMIC);
     sulfur_physics_shape shape = {.kind = SULFUR_PHYSICS_SPHERE, .radius = 0.5};
     description.shapes = &shape;
     description.shape_count = 1;

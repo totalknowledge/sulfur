@@ -29,7 +29,7 @@ typedef struct sulfur_physics_pose {
     sulfur_quatd rotation;
 } sulfur_physics_pose;
 
-typedef struct sulfur_physics_world_config {
+typedef struct sulfur_physics_world_configuration {
     sulfur_physics_dimension dimension;
     sulfur_physics_precision precision;
     sulfur_vec3d gravity;
@@ -37,7 +37,7 @@ typedef struct sulfur_physics_world_config {
     double meters_per_unit, kilograms_per_unit, seconds_per_unit;
     double fixed_step, contact_tolerance, sleep_time, sleep_linear_speed, sleep_angular_speed;
     uint32_t max_steps, substeps, solver_iterations, ccd_iterations;
-} sulfur_physics_world_config;
+} sulfur_physics_world_configuration;
 
 typedef enum sulfur_physics_shape_kind {
     SULFUR_PHYSICS_SPHERE,
@@ -76,7 +76,7 @@ typedef struct sulfur_physics_material {
     double friction, restitution, linear_damping, angular_damping;
 } sulfur_physics_material;
 
-typedef struct sulfur_physics_body_desc {
+typedef struct sulfur_physics_body_description {
     sulfur_physics_motion motion;
     sulfur_physics_pose pose;
     sulfur_vec3d linear_velocity, angular_velocity;
@@ -87,7 +87,7 @@ typedef struct sulfur_physics_body_desc {
     uint32_t shape_count;
     uint64_t layers, mask;
     bool trigger, continuous, allow_sleep;
-} sulfur_physics_body_desc;
+} sulfur_physics_body_description;
 
 typedef struct sulfur_physics_body_state {
     sulfur_physics_motion motion;
@@ -132,12 +132,12 @@ typedef enum sulfur_physics_joint_kind {
     SULFUR_PHYSICS_SLIDER,
 } sulfur_physics_joint_kind;
 
-typedef struct sulfur_physics_joint_desc {
+typedef struct sulfur_physics_joint_description {
     sulfur_physics_joint_kind kind;
     sulfur_physics_body a, b;
     sulfur_vec3d anchor_a, anchor_b, axis_a, axis_b;
     double distance, stiffness, damping;
-} sulfur_physics_joint_desc;
+} sulfur_physics_joint_description;
 
 typedef struct sulfur_physics_query_filter {
     uint64_t layers, mask;
@@ -152,15 +152,15 @@ typedef struct sulfur_physics_hit {
     double fraction;
 } sulfur_physics_hit;
 
-sulfur_physics_world_config sulfur_physics_world_defaults(sulfur_physics_dimension dimension);
+sulfur_physics_world_configuration sulfur_physics_world_defaults(sulfur_physics_dimension dimension);
 sulfur_status sulfur_physics_context_create(sulfur_physics_context **context);
 void sulfur_physics_context_destroy(sulfur_physics_context *context);
 sulfur_status sulfur_physics_world_create(sulfur_physics_context *context,
-    const sulfur_physics_world_config *config, sulfur_physics_world **world);
+    const sulfur_physics_world_configuration *config, sulfur_physics_world **world);
 void sulfur_physics_world_destroy(sulfur_physics_world *world);
 uint64_t sulfur_physics_world_id(const sulfur_physics_world *world);
-sulfur_status sulfur_physics_world_get_config(const sulfur_physics_world *world,
-    sulfur_physics_world_config *config);
+sulfur_status sulfur_physics_world_get_configuration(const sulfur_physics_world *world,
+    sulfur_physics_world_configuration *config);
 sulfur_status sulfur_physics_world_set_gravity(sulfur_physics_world *world, sulfur_vec3d gravity);
 sulfur_event_context *sulfur_physics_world_events(sulfur_physics_world *world);
 const sulfur_event_type *sulfur_physics_collision_event_type(void);
@@ -171,9 +171,9 @@ sulfur_status sulfur_physics_world_step_seconds(sulfur_physics_world *world, dou
 sulfur_status sulfur_physics_world_get_contacts(const sulfur_physics_world *world,
     const sulfur_physics_manifold **manifolds, size_t *count);
 
-sulfur_physics_body_desc sulfur_physics_body_defaults(sulfur_physics_motion motion);
+sulfur_physics_body_description sulfur_physics_body_defaults(sulfur_physics_motion motion);
 sulfur_status sulfur_physics_body_add(sulfur_physics_world *world,
-    const sulfur_physics_body_desc *desc, sulfur_physics_body *body);
+    const sulfur_physics_body_description *desc, sulfur_physics_body *body);
 sulfur_status sulfur_physics_body_remove(sulfur_physics_world *world, sulfur_physics_body body);
 sulfur_status sulfur_physics_body_get(const sulfur_physics_world *world, sulfur_physics_body body,
     sulfur_physics_body_state *state);
@@ -205,7 +205,7 @@ sulfur_status sulfur_physics_body_set_sleeping(sulfur_physics_world *world, sulf
     bool sleeping);
 
 sulfur_status sulfur_physics_joint_add(sulfur_physics_world *world,
-    const sulfur_physics_joint_desc *desc, sulfur_physics_joint *joint);
+    const sulfur_physics_joint_description *desc, sulfur_physics_joint *joint);
 sulfur_status sulfur_physics_joint_remove(sulfur_physics_world *world, sulfur_physics_joint joint);
 
 sulfur_status sulfur_physics_world_raycast(const sulfur_physics_world *world, sulfur_vec3d origin,

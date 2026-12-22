@@ -278,7 +278,7 @@ sulfur_status sulfur_audio_sound_create(const sulfur_audio_resource *resource, s
     return finish_create(source, samples.frames, sound);
 }
 
-sulfur_status sulfur_audio_sound_create_generator(const sulfur_audio_format *format, sulfur_audio_generate_fn generate,
+sulfur_status sulfur_audio_sound_create_generator(const sulfur_audio_format *format, sulfur_audio_generate_function generate,
                                                   void *user, sulfur_audio_sound **sound)
 {
     if (sound != NULL) {

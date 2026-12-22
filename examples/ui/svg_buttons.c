@@ -117,8 +117,8 @@ sulfur_status sulfur_ui_example_open(const char *title, uint32_t width, uint32_t
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_input_context_create(input);
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_attach_input(*windows, *input);
     if (status == SULFUR_STATUS_SUCCESS) {
-        sulfur_window_config config;
-        sulfur_window_config_default(&config);
+        sulfur_window_configuration config;
+        sulfur_window_configuration_default(&config);
         config.title = title;
         config.width = config.min_width = width;
         config.height = config.min_height = height;
@@ -150,7 +150,7 @@ int sulfur_ui_example_run(int argc, char **argv, const char *title, uint32_t wid
     sulfur_event_context *events = NULL;
     sulfur_event_loop *loop = NULL;
     sulfur_input_context *input = NULL;
-    sulfur_window_info info = {.logical_width = width, .logical_height = height, .display_scale = 1};
+    sulfur_window_information info = {.logical_width = width, .logical_height = height, .display_scale = 1};
     const char *stage = "starting the event loop";
     sulfur_status status = sulfur_event_context_create(NULL, &events);
     if (status == SULFUR_STATUS_SUCCESS) {
@@ -170,14 +170,14 @@ int sulfur_ui_example_run(int argc, char **argv, const char *title, uint32_t wid
             status = sulfur_window_get_default_pane(demo.window, &pane);
         }
         if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_window_get_info(demo.window, &info);
+            status = sulfur_window_get_information(demo.window, &info);
         }
     }
     uint32_t region_width = info.logical_width;
     uint32_t region_height = info.logical_height;
     if (status == SULFUR_STATUS_SUCCESS) {
         stage = "creating the controls";
-        const sulfur_ui_config config = {
+        const sulfur_ui_configuration config = {
             .events = events, .loop = loop, .input = input, .graphics = graphics,
             .context_id = 1U, .window_id = info.id, .width = region_width, .height = region_height,
         };
@@ -206,7 +206,7 @@ int sulfur_ui_example_run(int argc, char **argv, const char *title, uint32_t wid
     while (status == SULFUR_STATUS_SUCCESS && !sulfur_window_should_close(demo.window)) {
         if (!headless) {
             stage = "reading the window state";
-            status = sulfur_window_get_info(demo.window, &info);
+            status = sulfur_window_get_information(demo.window, &info);
         }
         if (status == SULFUR_STATUS_SUCCESS && !info.minimized && info.logical_width > 0U &&
             info.logical_height > 0U && (limit != 0U || demo.redraw || sulfur_ui_is_dirty(demo.ui))) {
@@ -341,12 +341,12 @@ int sulfur_ui_example_run_layout(int argc, char **argv, const char *title,
     sulfur_graphics_context *graphics = NULL;
     sulfur_graphics_target *offscreen = NULL;
     sulfur_pane *root = NULL;
-    sulfur_window_info info = {.logical_width = width, .logical_height = height, .display_scale = 1.0};
+    sulfur_window_information info = {.logical_width = width, .logical_height = height, .display_scale = 1.0};
     sulfur_status status = sulfur_event_context_create(NULL, &events);
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_event_loop_create(events, NULL, &loop);
     if (status == SULFUR_STATUS_SUCCESS && !headless) {
         status = sulfur_ui_example_open(title, width, height, loop, &windows, &window, &input, &graphics);
-        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_get_info(window, &info);
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_get_information(window, &info);
     }
     if (status == SULFUR_STATUS_SUCCESS && headless) {
         status = sulfur_graphics_context_create(&graphics);
@@ -356,7 +356,7 @@ int sulfur_ui_example_run_layout(int argc, char **argv, const char *title,
         if (limit == 0U) limit = 1U;
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_ui_context_create(&(sulfur_ui_config){
+        status = sulfur_ui_context_create(&(sulfur_ui_configuration){
             .events = events, .loop = loop, .input = input, .graphics = graphics, .context_id = 1U,
             .window_id = info.id, .width = info.logical_width, .height = info.logical_height,
         }, &ui);
@@ -372,7 +372,7 @@ int sulfur_ui_example_run_layout(int argc, char **argv, const char *title,
     if (status == SULFUR_STATUS_SUCCESS) status = setup(ui, events, root, user);
     uint32_t frames = 0U, arranged_width = 0U, arranged_height = 0U;
     while (status == SULFUR_STATUS_SUCCESS && (headless || !sulfur_window_should_close(window))) {
-        if (!headless) status = sulfur_window_get_info(window, &info);
+        if (!headless) status = sulfur_window_get_information(window, &info);
         if (status != SULFUR_STATUS_SUCCESS) break;
         bool resized = info.logical_width != arranged_width || info.logical_height != arranged_height;
         if (resized) {

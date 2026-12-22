@@ -268,7 +268,7 @@ static sulfur_status collision_execute_resident(sulfur_math_context *context, bo
             return created;
         }
     }
-    const sulfur_compute_binding_desc descriptions[5] = {
+    const sulfur_compute_binding_description descriptions[5] = {
         {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
         {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ_WRITE},
         {.binding = 2U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ_WRITE},
@@ -277,7 +277,7 @@ static sulfur_status collision_execute_resident(sulfur_math_context *context, bo
     };
     const uint32_t shared_bytes = wide ? (128U * 64U + 128U * 4U + 4U)
                                        : (128U * 32U + 128U * 4U + 4U);
-    const sulfur_compute_program_desc program_desc = {
+    const sulfur_compute_program_description program_desc = {
         .spirv = wide ? (const void *)sulfur_math_collision_fp64_spirv
                       : (const void *)sulfur_math_collision_fp32_spirv,
         .spirv_size = wide ? sizeof(sulfur_math_collision_fp64_spirv)
@@ -330,7 +330,7 @@ static sulfur_status collision_execute_resident(sulfur_math_context *context, bo
     if (status != SULFUR_STATUS_SUCCESS || dev_count == 0U) {
         return SULFUR_STATUS_UNSUPPORTED;
     }
-    const sulfur_device_info *dinfo = &context->scheduler->devices[dev_idx].info;
+    const sulfur_device_information *dinfo = &context->scheduler->devices[dev_idx].info;
     if (num_blocks > dinfo->limits.max_workgroup_count[0] ||
         box_bytes > dinfo->limits.max_storage_buffer_range ||
         count_bytes > dinfo->limits.max_storage_buffer_range ||

@@ -122,7 +122,7 @@ sulfur_status sulfur_graphics_scene_light_resolve(const sulfur_scene_instance *i
         if (!source->ignore_scale) {
             const sulfur_mat3d linear = {{world.m[0],world.m[1],world.m[2], world.m[4],world.m[5],world.m[6],
                 world.m[8],world.m[9],world.m[10]}};
-            const sulfur_mat3d gram = sulfur_mat3d_mul(sulfur_mat3d_transpose(linear), linear);
+            const sulfur_mat3d gram = sulfur_mat3d_multiply(sulfur_mat3d_transpose(linear), linear);
             const double squared_scale = fmax(gram.m[0], fmax(gram.m[4], gram.m[8]));
             if (!isfinite(squared_scale) || squared_scale == 0.0) return SULFUR_STATUS_UNSUPPORTED;
             const double tolerance = squared_scale * 1e-6;
@@ -489,8 +489,8 @@ static sulfur_status mesh_reflection(sulfur_graphics_mesh *mesh, const sulfur_me
         size_t face_bytes = 0U;
         for (unsigned i = 0U; i < 6U && cube; ++i) {
             const sulfur_image *image = asset->images[maps[1U+i].image].image;
-            sulfur_image_info info;
-            sulfur_status status = sulfur_image_get_info(image,&info);
+            sulfur_image_information info;
+            sulfur_status status = sulfur_image_get_information(image,&info);
             if (status != SULFUR_STATUS_SUCCESS) return status;
             if (i == 0U) {
                 size = info.width;

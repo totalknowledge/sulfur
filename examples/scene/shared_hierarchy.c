@@ -7,7 +7,7 @@ int main(void)
     sulfur_scene *scene = NULL;
     sulfur_scene_instance *working = NULL, *reference = NULL;
     sulfur_primitive_mesh *housing = NULL, *shaft = NULL;
-    const sulfur_primitive_box_desc box = {2, 1, 1, 1U, 1U, 1U, SULFUR_BOX_ALL_FACES};
+    const sulfur_primitive_box_description box = {2, 1, 1, 1U, 1U, 1U, SULFUR_BOX_ALL_FACES};
     sulfur_status status = sulfur_primitive_box(&box, NULL, &housing);
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_primitive_cylinder(.3f, 1.5f, 24U, 1U, SULFUR_REVOLVED_ALL_SURFACES, NULL, &shaft);

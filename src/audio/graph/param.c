@@ -203,8 +203,8 @@ static sulfur_status schedule_event(sulfur_audio_node *node, sulfur_audio_param 
     return status;
 }
 
-sulfur_status sulfur_audio_node_get_param_info(const sulfur_audio_node *node, sulfur_audio_param param,
-                                               sulfur_audio_param_info *info)
+sulfur_status sulfur_audio_node_get_param_information(const sulfur_audio_node *node, sulfur_audio_param param,
+                                               sulfur_audio_param_information *info)
 {
     if (node == NULL || info == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;

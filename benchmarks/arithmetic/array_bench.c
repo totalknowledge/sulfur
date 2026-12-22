@@ -387,7 +387,7 @@ static bool array_init_backend(void *raw_ctx, bench_backend_id backend, void **r
         }
         init->device_bytes = ctx->bytes * (ctx->in_place ? 2U : 3U);
     } else if (backend == BENCH_BACKEND_SULFUR_COMPUTE) {
-        sulfur_device_info device;
+        sulfur_device_information device;
         if (!sulfur_bench_compute_create_features(ctx->cfg.gpu_index, wide_float, wide_int,
                                                   &be->sc, &device, skip, skip_size)) goto fail;
         uint64_t groups = (ctx->count - 1U) / 256U + 1U;
@@ -398,7 +398,7 @@ static bool array_init_backend(void *raw_ctx, bench_backend_id backend, void **r
             goto fail;
         }
         be->groups = (uint32_t)groups;
-        const sulfur_compute_binding_desc bindings[3] = {
+        const sulfur_compute_binding_description bindings[3] = {
             {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
             {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
             {.binding = 2U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_WRITE},

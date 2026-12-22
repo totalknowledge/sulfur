@@ -38,7 +38,7 @@ enum element {
 };
 
 struct x3d_extrusion {
-    sulfur_primitive_extrusion_desc desc;
+    sulfur_primitive_extrusion_description desc;
     sulfur_mesh_mappings mappings;
     void *mapping_storage;
     void *fields[4];
@@ -175,14 +175,14 @@ struct x3d_audio_clip {
 struct x3d_audio_processor {
     sulfur_audio_node_kind kind;
     sulfur_audio_biquad_type filter;
-    sulfur_audio_channel_config channels;
+    sulfur_audio_channel_configuration channels;
     uint32_t selected_channel, output_count, input_count, oversample;
     uint32_t *outputs, *feedback_inputs;
     uint32_t feedback_count;
     double max_delay, delay;
     float gain, frequency, detune, quality;
     float dynamics[5];
-    sulfur_audio_analyser_config analyser;
+    sulfur_audio_analyser_configuration analyser;
     float *samples;
     size_t sample_count;
     sulfur_audio_resource *impulse;
@@ -216,7 +216,7 @@ struct sulfur_x3d {
     bool default_headlight, canonical_source, bindings_published;
     bool inline_geometry_bound, has_scripts;
     struct x3d_mesh *meshes;
-    sulfur_x3d_scene_info info;
+    sulfur_x3d_scene_information info;
     size_t diagnostic_capacity;
     bool diagnostic_allocation_failed;
     struct x3d_viewpoint *viewpoints;
@@ -255,7 +255,7 @@ struct sulfur_x3d {
 enum { X3D_IMAGE_COUNT = 256 };
 
 struct composition {
-    const sulfur_x3d_config *config;
+    const sulfur_x3d_configuration *config;
     sulfur_x3d *root, *last;
     sulfur_mesh_image *images;
     sulfur_font_cache *font_cache;
@@ -339,7 +339,7 @@ struct x3d_interpolator_type {
 };
 
 struct x3d_interpolator {
-    sulfur_x3d_interpolator_info info;
+    sulfur_x3d_interpolator_information info;
     const struct x3d_interpolator_type *type;
     sulfur_animation_interpolator *keys;
     sulfur_x3d_interpolator_values authored;
@@ -448,13 +448,13 @@ struct x3d_route_field {
 };
 
 struct x3d_route {
-    sulfur_x3d_route_info info;
+    sulfur_x3d_route_information info;
     uint32_t from, to;
     uint32_t from_import, to_import;
 };
 
 struct x3d_name_binding {
-    sulfur_x3d_name_info info;
+    sulfur_x3d_name_information info;
     uint32_t node, name_scope;
 };
 
@@ -551,7 +551,7 @@ struct x3d_region_event {
 
 struct x3d_runtime_sensor {
     struct x3d_sensor_config config;
-    sulfur_x3d_sensor_info info;
+    sulfur_x3d_sensor_information info;
     uint32_t index, first, count, selected;
     sulfur_scene_drag drag;
     sulfur_vec3d translation, position, pivot;
@@ -655,7 +655,7 @@ struct x3d_runtime_node {
 };
 
 struct x3d_runtime_route {
-    sulfur_x3d_route_info info;
+    sulfur_x3d_route_information info;
     sulfur_event_endpoint from, to;
     sulfur_event_connection connection;
 };
@@ -729,7 +729,7 @@ struct x3d_runtime_audio {
     sulfur_scene_acoustic_geometry *acoustics;
     uint64_t acoustic_revision;
     bool acoustics_prepared;
-    sulfur_x3d_audio_config config;
+    sulfur_x3d_audio_configuration config;
     struct x3d_audio_output outputs[X3D_AUDIO_LISTENER_LIMIT];
     size_t output_count, voice_capacity;
     sulfur_audio_renderer_group *renderers;
@@ -778,8 +778,8 @@ struct sulfur_x3d_runtime {
     sulfur_status error;
     sulfur_vec3f *vertices, *normals;
     uint32_t vertex_capacity;
-    sulfur_x3d_script_config script_config;
-    sulfur_x3d_script_permission_fn allow_script;
+    sulfur_x3d_script_configuration script_config;
+    sulfur_x3d_script_permission_function allow_script;
     void *script_permission_user;
     char script_error[384];
     sulfur_x3d_document_diagnostic *runtime_diagnostics;
@@ -805,7 +805,7 @@ enum { X3D_HIERARCHY_REFERENCES = 4096, X3D_URL_BYTES = 65536, X3D_URL_COUNT = 1
 
 struct runtime_inline_resolution {
     sulfur_x3d_inline_job *job;
-    sulfur_x3d_config host;
+    sulfur_x3d_configuration host;
     sulfur_asset_transfer_scope transfer;
 };
 
@@ -872,7 +872,7 @@ sulfur_status x3d_internal_runtime_disable_audio(sulfur_x3d_runtime *runtime);
 sulfur_status x3d_internal_resolve_acoustic_properties(struct conversion *conversion,const sulfur_x3d_node *node,
     struct x3d_binding *appearance);
 sulfur_status x3d_internal_open_audio_decoder(const void *data, size_t size, sulfur_audio_decoder **decoder,
-    sulfur_audio_decoder_info *info);
+    sulfur_audio_decoder_information *info);
 sulfur_status x3d_internal_decode_audio_clip(const struct composition *composition, size_t *used, const sulfur_asset_resource *resource,
     struct x3d_audio_clip *clip);
 bool x3d_internal_audio_clip_loaded(const struct x3d_audio_clip *clip);

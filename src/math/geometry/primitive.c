@@ -224,7 +224,7 @@ static void primitive_rectangle(sulfur_primitive_mesh *mesh, sulfur_vec3f origin
     primitive_grid_triangles(mesh, first, columns, rows, false, false, false, SULFUR_ELEVATION_DIAGONAL_FORWARD, surface);
 }
 
-sulfur_status sulfur_primitive_box(const sulfur_primitive_box_desc *desc,
+sulfur_status sulfur_primitive_box(const sulfur_primitive_box_description *desc,
     const sulfur_primitive_options *options, sulfur_primitive_mesh **mesh)
 {
     if (mesh == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -256,7 +256,7 @@ sulfur_status sulfur_primitive_box(const sulfur_primitive_box_desc *desc,
     return finish_primitive(mesh);
 }
 
-sulfur_status sulfur_primitive_plane(const sulfur_primitive_plane_desc *desc,
+sulfur_status sulfur_primitive_plane(const sulfur_primitive_plane_description *desc,
     const sulfur_primitive_options *options, sulfur_primitive_mesh **mesh)
 {
     if (mesh == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -397,7 +397,7 @@ static void primitive_disk_surface(sulfur_primitive_mesh *mesh, float inner, flo
         SULFUR_ELEVATION_DIAGONAL_FORWARD, surface);
 }
 
-static sulfur_status primitive_disk(const sulfur_primitive_disk_desc *desc, bool xy_plane,
+static sulfur_status primitive_disk(const sulfur_primitive_disk_description *desc, bool xy_plane,
     const sulfur_primitive_options *options, sulfur_primitive_mesh **mesh)
 {
     if (mesh == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -427,19 +427,19 @@ static sulfur_status primitive_disk(const sulfur_primitive_disk_desc *desc, bool
     return finish_primitive(mesh);
 }
 
-sulfur_status sulfur_primitive_disk(const sulfur_primitive_disk_desc *desc,
+sulfur_status sulfur_primitive_disk(const sulfur_primitive_disk_description *desc,
     const sulfur_primitive_options *options, sulfur_primitive_mesh **mesh)
 {
     return primitive_disk(desc, false, options, mesh);
 }
 
-sulfur_status sulfur_primitive_disk_xy(const sulfur_primitive_disk_desc *desc,
+sulfur_status sulfur_primitive_disk_xy(const sulfur_primitive_disk_description *desc,
     const sulfur_primitive_options *options, sulfur_primitive_mesh **mesh)
 {
     return primitive_disk(desc, true, options, mesh);
 }
 
-sulfur_status sulfur_primitive_frustum(const sulfur_primitive_frustum_desc *desc,
+sulfur_status sulfur_primitive_frustum(const sulfur_primitive_frustum_description *desc,
     const sulfur_primitive_options *options, sulfur_primitive_mesh **mesh)
 {
     if (mesh == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -495,14 +495,14 @@ sulfur_status sulfur_primitive_frustum(const sulfur_primitive_frustum_desc *desc
 sulfur_status sulfur_primitive_cylinder(float radius, float height, uint32_t radial_segments,
     uint32_t vertical_segments, uint32_t surfaces, const sulfur_primitive_options *options, sulfur_primitive_mesh **mesh)
 {
-    const sulfur_primitive_frustum_desc desc = {radius,radius,height,radial_segments,vertical_segments,surfaces};
+    const sulfur_primitive_frustum_description desc = {radius,radius,height,radial_segments,vertical_segments,surfaces};
     return sulfur_primitive_frustum(&desc, options, mesh);
 }
 
 sulfur_status sulfur_primitive_cone(float radius, float height, uint32_t radial_segments,
     uint32_t vertical_segments, uint32_t surfaces, const sulfur_primitive_options *options, sulfur_primitive_mesh **mesh)
 {
-    const sulfur_primitive_frustum_desc desc = {radius,0.f,height,radial_segments,vertical_segments,surfaces};
+    const sulfur_primitive_frustum_description desc = {radius,0.f,height,radial_segments,vertical_segments,surfaces};
     return sulfur_primitive_frustum(&desc, options, mesh);
 }
 
@@ -596,7 +596,7 @@ sulfur_status sulfur_primitive_capsule(float radius, float cylinder_height, uint
     return finish_primitive(mesh);
 }
 
-sulfur_status sulfur_primitive_elevation_grid(const sulfur_primitive_elevation_desc *desc,
+sulfur_status sulfur_primitive_elevation_grid(const sulfur_primitive_elevation_description *desc,
     const sulfur_primitive_options *options, sulfur_primitive_mesh **mesh)
 {
     if (mesh == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -703,7 +703,7 @@ sulfur_status sulfur_primitive_elevation_grid(const sulfur_primitive_elevation_d
             *mesh = grid;
             grid = NULL;
         } else {
-            const sulfur_surface_normal_desc surface = {.positions = grid->positions,
+            const sulfur_surface_normal_description surface = {.positions = grid->positions,
                 .vertex_count = grid->geometry.vertex_count, .indices = grid->indices,
                 .index_count = grid->geometry.index_count, .smooth = !desc->flat_normals && crease > 0,
                 .crease_radians = crease};

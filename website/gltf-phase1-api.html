@@ -48,7 +48,7 @@ Scene asset for glTF and GLB.</p>
 </thead>
 <tbody>
 <tr>
-<td><code>sulfur_asset_resource</code>, <code>sulfur_asset_location</code>, <code>sulfur_asset_resolve_fn</code>, <code>sulfur_asset_resolve_relative_fn</code></td>
+<td><code>sulfur_asset_resource</code>, <code>sulfur_asset_location</code>, <code>sulfur_asset_resolve_function</code>, <code>sulfur_asset_resolve_relative_function</code></td>
 <td>Asset, <code>asset.h</code></td>
 <td>Existing contracts reused by OBJ, FBX, X3D and glTF. Layouts and callback signatures are unchanged.</td>
 <td><code>gltf_test</code>, <code>obj_test</code>, <code>fbx_test</code>, <code>x3d_test</code></td>
@@ -66,31 +66,31 @@ Scene asset for glTF and GLB.</p>
 <td><code>gltf_test</code>, <code>image_test</code>, <code>svg_graphics_test</code></td>
 </tr>
 <tr>
-<td><code>sulfur_gltf_document</code>, <code>sulfur_gltf_config</code>, <code>sulfur_gltf_format</code>, <code>sulfur_gltf_diagnostic</code>, <code>sulfur_gltf_diagnostic_kind</code>, <code>SULFUR_GLTF_NO_INDEX</code></td>
+<td><code>sulfur_gltf_document</code>, <code>sulfur_gltf_configuration</code>, <code>sulfur_gltf_format</code>, <code>sulfur_gltf_diagnostic</code>, <code>sulfur_gltf_diagnostic_kind</code>, <code>SULFUR_GLTF_NO_INDEX</code></td>
 <td>glTF, <code>gltf.h</code></td>
 <td>Additive types for document ownership, selection, limits and failure context.</td>
 <td><code>gltf_test</code>, both distribution tests</td>
 </tr>
 <tr>
-<td><code>sulfur_gltf_config_default</code>, <code>sulfur_gltf_document_load_file</code>, <code>sulfur_gltf_document_load_memory</code>, <code>sulfur_gltf_document_destroy</code></td>
+<td><code>sulfur_gltf_configuration_default</code>, <code>sulfur_gltf_document_load_file</code>, <code>sulfur_gltf_document_load_memory</code>, <code>sulfur_gltf_document_destroy</code></td>
 <td>glTF, <code>gltf/gltf.c</code></td>
 <td>Additive synchronous loading and destruction. File loads transfer the source buffer directly into the handle. Memory loads make one source copy.</td>
 <td><code>gltf_test</code>, both distribution tests</td>
 </tr>
 <tr>
-<td><code>sulfur_gltf_info</code>, <code>sulfur_gltf_object_kind</code>, <code>sulfur_gltf_object_info</code>, <code>sulfur_gltf_primitive_info</code></td>
+<td><code>sulfur_gltf_information</code>, <code>sulfur_gltf_object_kind</code>, <code>sulfur_gltf_object_information</code>, <code>sulfur_gltf_primitive_information</code></td>
 <td>glTF, <code>gltf.h</code></td>
 <td>Additive metadata and object table descriptors.</td>
 <td><code>gltf_test</code>, both distribution tests</td>
 </tr>
 <tr>
-<td><code>sulfur_gltf_document_validate</code>, <code>sulfur_gltf_get_diagnostic</code>, <code>sulfur_gltf_get_info</code>, <code>sulfur_gltf_get_json</code>, <code>sulfur_gltf_get_extension</code>, <code>sulfur_gltf_get_object</code>, <code>sulfur_gltf_get_primitive</code>, <code>sulfur_gltf_get_attribute</code></td>
+<td><code>sulfur_gltf_document_validate</code>, <code>sulfur_gltf_get_diagnostic</code>, <code>sulfur_gltf_get_information</code>, <code>sulfur_gltf_get_json</code>, <code>sulfur_gltf_get_extension</code>, <code>sulfur_gltf_get_object</code>, <code>sulfur_gltf_get_primitive</code>, <code>sulfur_gltf_get_attribute</code></td>
 <td>glTF, <code>gltf/inspect.c</code></td>
 <td>Additive inspection APIs. The sized JSON covers properties beyond the typed surface.</td>
 <td><code>gltf_test</code>, both distribution tests</td>
 </tr>
 <tr>
-<td><code>sulfur_gltf_buffer_info</code>, <code>sulfur_gltf_buffer_view_info</code>, <code>sulfur_gltf_accessor_info</code>, <code>sulfur_gltf_buffer_target</code>, <code>sulfur_gltf_component_type</code>, <code>sulfur_gltf_element_type</code></td>
+<td><code>sulfur_gltf_buffer_information</code>, <code>sulfur_gltf_buffer_view_information</code>, <code>sulfur_gltf_accessor_information</code>, <code>sulfur_gltf_buffer_target</code>, <code>sulfur_gltf_component_type</code>, <code>sulfur_gltf_element_type</code></td>
 <td>glTF, <code>gltf.h</code></td>
 <td>Additive binary layout descriptors.</td>
 <td><code>gltf_test</code>, both distribution tests</td>
@@ -102,7 +102,7 @@ Scene asset for glTF and GLB.</p>
 <td><code>gltf_test</code>, both distribution tests</td>
 </tr>
 <tr>
-<td><code>sulfur_model_format</code>, <code>SULFUR_MODEL_GLTF</code>, <code>SULFUR_MODEL_GLB</code>, <code>sulfur_model_config</code>, <code>sulfur_model_diagnostic</code>, <code>sulfur_model_load_file</code>, <code>sulfur_model_load_memory</code></td>
+<td><code>sulfur_model_format</code>, <code>SULFUR_MODEL_GLTF</code>, <code>SULFUR_MODEL_GLB</code>, <code>sulfur_model_configuration</code>, <code>sulfur_model_diagnostic</code>, <code>sulfur_model_load_file</code>, <code>sulfur_model_load_memory</code></td>
 <td>Model, <code>model.h</code> and <code>model.c</code></td>
 <td>Existing enum values and function signatures are preserved. The two structs grow to carry glTF configuration, scene selection, and diagnostics. <strong>Existing binaries that pass either struct must recompile.</strong> Existing aggregate initialization remains source-compatible. Successful loading still returns a usable Scene asset.</td>
 <td><code>fbx_test</code>, <code>gltf_test</code></td>
@@ -144,7 +144,7 @@ Scene asset for glTF and GLB.</p>
 <td>See Bazel and SDK consumer tests.</td>
 </tr>
 <tr>
-<td><code>sulfur_surface_tangent_desc</code>, <code>sulfur_surface_tangents_generate</code>, <code>sulfur_geometry_planar_texcoords_f32</code>, <code>sulfur_transform_decompose_trs_f32</code></td>
+<td><code>sulfur_surface_tangent_description</code>, <code>sulfur_surface_tangents_generate</code>, <code>sulfur_geometry_planar_texcoords_f32</code>, <code>sulfur_transform_decompose_trs_f32</code></td>
 <td>Math</td>
 <td>Surface tangents, planar projection, and signed TRS decomposition.</td>
 <td>See Bazel and SDK consumer tests.</td>
@@ -165,7 +165,7 @@ Scene asset for glTF and GLB.</p>
 </table>
 <p>The additions grow <code>sulfur_mesh_asset</code>, <code>sulfur_mesh_section</code>,
 <code>sulfur_mesh_batch</code>, <code>sulfur_mesh_build_options</code>, <code>sulfur_mesh_attribute_lengths</code>, <code>sulfur_mesh_quality</code>,
-<code>sulfur_scene_mesh</code>, and <code>sulfur_model_config</code>. This changes their native ABI and
+<code>sulfur_scene_mesh</code>, and <code>sulfur_model_configuration</code>. This changes their native ABI and
 the ABI of any struct embedding them by value. Rebuild consumers and SDK
 libraries together. Existing function signatures and opaque handles are
 preserved.</p>

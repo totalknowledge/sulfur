@@ -89,7 +89,7 @@ struct sulfur_obj {
 
 typedef struct obj_parser {
     sulfur_obj *obj;
-    sulfur_obj_config config;
+    sulfur_obj_configuration config;
     sulfur_obj_diagnostic *diagnostic;
     sulfur_status error;
     size_t bytes;
@@ -142,10 +142,10 @@ static sulfur_status fail(obj_parser *parser, sulfur_status status, const char *
     return status;
 }
 
-void sulfur_obj_config_default(sulfur_obj_config *config)
+void sulfur_obj_configuration_default(sulfur_obj_configuration *config)
 {
     if (config != NULL) {
-        *config = (sulfur_obj_config){
+        *config = (sulfur_obj_configuration){
             .max_source_bytes = 64U * 1024U * 1024U,
             .max_external_bytes = 64U * 1024U * 1024U,
             .max_line_bytes = 64U * 1024U,
@@ -1290,7 +1290,7 @@ static sulfur_status load_image(obj_parser *parser, sulfur_mesh_map *map)
     if (status != SULFUR_STATUS_SUCCESS) {
         return fail(parser, status, "cannot decode material texture within image limits");
     }
-    sulfur_image_info info;
+    sulfur_image_information info;
     bool alpha;
     status = asset_image_info(image,&info,&alpha);
     if (status != SULFUR_STATUS_SUCCESS) {
@@ -1525,7 +1525,7 @@ static sulfur_status open_source(obj_parser *parser, const char *path, bool mtl,
 }
 
 static sulfur_status load(const void *data, size_t size, const char *source_name, bool file, bool mtl,
-    const sulfur_obj_config *config, sulfur_obj_diagnostic *diagnostic, sulfur_obj **out)
+    const sulfur_obj_configuration *config, sulfur_obj_diagnostic *diagnostic, sulfur_obj **out)
 {
     if (diagnostic != NULL) {
         *diagnostic = (sulfur_obj_diagnostic){0};
@@ -1538,7 +1538,7 @@ static sulfur_status load(const void *data, size_t size, const char *source_name
         return fail(&parser, SULFUR_STATUS_INVALID_ARGUMENT, "output is required");
     }
     *out = NULL;
-    sulfur_obj_config_default(&parser.config);
+    sulfur_obj_configuration_default(&parser.config);
     if (config != NULL) {
         parser.config = *config;
     }
@@ -1633,7 +1633,7 @@ static sulfur_status load(const void *data, size_t size, const char *source_name
     return status;
 }
 
-static sulfur_status load_location(const char *path, const sulfur_obj_config *config, bool mtl,
+static sulfur_status load_location(const char *path, const sulfur_obj_configuration *config, bool mtl,
     sulfur_obj_diagnostic *diagnostic, sulfur_obj **out)
 {
     if (!asset_location_is_uri(path)) {
@@ -1655,8 +1655,8 @@ static sulfur_status load_location(const char *path, const sulfur_obj_config *co
         free(local);
         return status;
     }
-    sulfur_obj_config defaults;
-    sulfur_obj_config_default(&defaults);
+    sulfur_obj_configuration defaults;
+    sulfur_obj_configuration_default(&defaults);
     asset_load_scope scope = {0};
     const bool owner = asset_scope_begin(&scope);
     sulfur_asset_resource resource;
@@ -1674,14 +1674,14 @@ static sulfur_status load_location(const char *path, const sulfur_obj_config *co
     return status;
 }
 
-sulfur_status sulfur_obj_load_file(const char *path, const sulfur_obj_config *config,
+sulfur_status sulfur_obj_load_file(const char *path, const sulfur_obj_configuration *config,
     sulfur_obj_diagnostic *diagnostic, sulfur_obj **obj)
 {
     return load_location(path, config, false, diagnostic, obj);
 }
 
 sulfur_status sulfur_obj_load_memory(const void *data, size_t size, const char *source_name,
-    const sulfur_obj_config *config, sulfur_obj_diagnostic *diagnostic, sulfur_obj **obj)
+    const sulfur_obj_configuration *config, sulfur_obj_diagnostic *diagnostic, sulfur_obj **obj)
 {
     asset_load_scope scope = {0};
     const bool owner = asset_scope_begin(&scope);
@@ -1691,7 +1691,7 @@ sulfur_status sulfur_obj_load_memory(const void *data, size_t size, const char *
 }
 
 sulfur_status sulfur_obj_load_string(const char *text, const char *source_name,
-    const sulfur_obj_config *config, sulfur_obj_diagnostic *diagnostic, sulfur_obj **obj)
+    const sulfur_obj_configuration *config, sulfur_obj_diagnostic *diagnostic, sulfur_obj **obj)
 {
     size_t size = 0;
     if (text != NULL) {
@@ -1701,14 +1701,14 @@ sulfur_status sulfur_obj_load_string(const char *text, const char *source_name,
     return sulfur_obj_load_memory(text, size, source_name, config, diagnostic, obj);
 }
 
-sulfur_status sulfur_mtl_load_file(const char *path, const sulfur_obj_config *config,
+sulfur_status sulfur_mtl_load_file(const char *path, const sulfur_obj_configuration *config,
     sulfur_obj_diagnostic *diagnostic, sulfur_obj **library)
 {
     return load_location(path, config, true, diagnostic, library);
 }
 
 sulfur_status sulfur_mtl_load_memory(const void *data, size_t size, const char *source_name,
-    const sulfur_obj_config *config, sulfur_obj_diagnostic *diagnostic, sulfur_obj **library)
+    const sulfur_obj_configuration *config, sulfur_obj_diagnostic *diagnostic, sulfur_obj **library)
 {
     asset_load_scope scope = {0};
     const bool owner = asset_scope_begin(&scope);

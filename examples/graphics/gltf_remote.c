@@ -49,10 +49,10 @@ static const char *const supported_extensions[] = {
     "KHR_xmp_json_ld",
 };
 
-void gltf_remote_http_config(sulfur_http_config *config)
+void gltf_remote_http_config(sulfur_http_configuration *config)
 {
     static const char *const hosts[] = {"raw.githubusercontent.com"};
-    sulfur_http_config_default(config);
+    sulfur_http_configuration_default(config);
     config->require_https = true;
     config->no_cache = false;
     config->allowed_hosts = hosts;
@@ -875,7 +875,7 @@ static bool is_remote_url(const char *location)
         strncasecmp(location, "http:", 5U) == 0 || strncmp(location, "//", 2U) == 0);
 }
 
-sulfur_status gltf_catalog_fetch(const sulfur_http_config *http, const char *index_url,
+sulfur_status gltf_catalog_fetch(const sulfur_http_configuration *http, const char *index_url,
     bool (*cancelled)(void *), void *cancel_user, gltf_catalog *catalog, char diagnostic[256])
 {
     if (diagnostic != NULL) {
@@ -1531,14 +1531,14 @@ static sulfur_status load_document_from_root(gltf_remote_scene *job, size_t scen
     }
     const gltf_transfer_record *root = &job->transfers[0];
     const char *source = job->effective_url[0] != '\0' ? job->effective_url : job->source_url;
-    sulfur_gltf_config gltf_cfg;
-    sulfur_gltf_config_default(&gltf_cfg);
+    sulfur_gltf_configuration gltf_cfg;
+    sulfur_gltf_configuration_default(&gltf_cfg);
     gltf_cfg.limits.max_duration_ms = LOAD_DEADLINE_MS;
-    const sulfur_model_config model_cfg = {
+    const sulfur_model_configuration model_cfg = {
         .gltf = &gltf_cfg,
         .gltf_scene_selection = scene_selection,
     };
-    const sulfur_scene_document_config doc_cfg = {
+    const sulfur_scene_document_configuration doc_cfg = {
         .format = SULFUR_SCENE_DOCUMENT_AUTO,
         .model = &model_cfg,
         .resolver = {.relative = resolve_gallery_asset, .user = job},

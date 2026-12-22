@@ -475,7 +475,7 @@ sulfur_status sulfur_graphics_draw_font_text(
 
 
 static sulfur_status text_shadow_pass(sulfur_graphics_context *context, uint32_t width, uint32_t height,
-    const sulfur_graphics_filter_desc *filter, sulfur_graphics_texture **texture)
+    const sulfur_graphics_filter_description *filter, sulfur_graphics_texture **texture)
 {
     sulfur_graphics_target *pass = NULL;
     sulfur_status status = sulfur_graphics_offscreen_target_create(context, width, height, &pass);
@@ -543,7 +543,7 @@ static sulfur_status create_text_shadow(void *user, void **object, size_t *bytes
     if (status == SULFUR_STATUS_SUCCESS && radius != 0U) {
         status = sulfur_gaussian_kernel_f32(radius, request->sigma, weights);
     }
-    sulfur_graphics_filter_desc filter = {
+    sulfur_graphics_filter_description filter = {
         .op = SULFUR_GRAPHICS_FILTER_GAUSSIAN_BLUR_H, .in1 = sharp, .sampler_filter = SULFUR_GRAPHICS_FILTER_LINEAR,
         .subregion = {0.0f, 0.0f, (float)texture_width, (float)texture_height},
         .scalar_params = {(float)radius, 0.0f, 0.0f, 0.0f}, .params = weights, .param_count = 2U * (size_t)radius + 1U,
@@ -656,7 +656,7 @@ sulfur_status sulfur_graphics_draw_text_shadow(sulfur_graphics_target *target, s
     const float box_width = (max_width > 0.0f ? max_width : extent) + 2.0f * margin;
     const float box_height = fabsf(metrics.ascent) + fabsf(metrics.descent) + 2.0f * margin;
     const float pixel_scale = hypotf(target->mapping.m[0], target->mapping.m[4]) *
-        (float)(target->scale != 0U ? target->scale : 1U);
+        (target->scale > 0.0f ? target->scale : 1.0f);
     const float sigma = shadow->blur * 0.5f * pixel_scale;
     const uint32_t radius = (uint32_t)ceilf(sigma * 3.0f);
     const float pixel_width = ceilf(box_width * pixel_scale), pixel_height = ceilf(box_height * pixel_scale);

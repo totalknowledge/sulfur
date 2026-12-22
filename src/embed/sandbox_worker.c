@@ -132,13 +132,13 @@ static bool allow_module(const char *name, void *user)
 static int setup(const sulfur_execution_limits *limits, void *user)
 {
     script_worker *state = user;
-    sulfur_embed_config config = {.value_limits = &limits->values};
+    sulfur_embed_configuration config = {.value_limits = &limits->values};
 #ifdef SULFUR_SANDBOX_PYTHON
     (void)limits;
-    static const sulfur_embed_python_config runtime_config = {.skip_site = true};
+    static const sulfur_embed_python_configuration runtime_config = {.skip_site = true};
     const sulfur_embed_adapter *adapter = sulfur_embed_python_adapter();
 #elif defined(SULFUR_SANDBOX_WEBASSEMBLY)
-    static const sulfur_embed_webassembly_config runtime_config = {0};
+    static const sulfur_embed_webassembly_configuration runtime_config = {0};
     const sulfur_embed_adapter *adapter = sulfur_embed_webassembly_adapter();
     config.memory_limit_bytes = limits->memory_bytes / 2;
     config.allow_module = allow_module;
@@ -148,7 +148,7 @@ static int setup(const sulfur_execution_limits *limits, void *user)
     const sulfur_embed_adapter *adapter = sulfur_embed_java_adapter();
     config.adapter_config = &sulfur_embed_java_worker_thread;
 #else
-    static const sulfur_embed_javascript_config runtime_config = {.stack_limit_bytes = 256U << 10};
+    static const sulfur_embed_javascript_configuration runtime_config = {.stack_limit_bytes = 256U << 10};
     static sulfur_embed_adapter isolated;
     isolated = *sulfur_embed_javascript_adapter();
     isolated.capabilities |= SULFUR_EMBED_POLICY_ARTIFACTS;

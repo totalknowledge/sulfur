@@ -38,7 +38,7 @@ Use `sulfur_runtime` when coordinating input polling, fixed-step simulation, var
 
 ### Runtime Operations
 ```c
-sulfur_runtime_config cfg = {
+sulfur_runtime_configuration cfg = {
     .mode = SULFUR_RUNTIME_EVENT_DRIVEN,
     .fixed_delta_ns = 16666667ULL, /* ~60 Hz fixed update */
     .max_elapsed_ns = 100000000ULL,
@@ -60,7 +60,7 @@ sulfur_runtime_destroy(rt);
 ## 2. Shared Monotonic & Stream Clocks
 
 Sulfur aligns timing across all subsystems on a single timebase: **unsigned nanoseconds of `CLOCK_MONOTONIC`** (Linux):
-- **Event Loop & Runtime Clock**: `sulfur_event_loop_now_ns(loop)` reads the active clock. Supply `sulfur_event_loop_config.clock` / `sulfur_runtime_config.clock` (`uint64_t (*)(void *)`) for deterministic unit tests without sleeping.
+- **Event Loop & Runtime Clock**: `sulfur_event_loop_now_nanoseconds(loop)` reads the active clock. Supply `sulfur_event_loop_configuration.clock` / `sulfur_runtime_configuration.clock` (`uint64_t (*)(void *)`) for deterministic unit tests without sleeping.
 - **Input & UI Timestamps**: `sulfur_input_event.monotonic_ns`, `sulfur_input_clipboard_event.monotonic_ns`, and `sulfur_ui_*_event.monotonic_ns` use this same monotonic clock.
 - **Audio & Video Stream Clocks**: Audio streams expose `sulfur_audio_clock` (`sulfur_audio_stream_get_clock`, `sulfur_audio_clock_frame_at`, `sulfur_audio_clock_time_at`), pairing device audio frames with `CLOCK_MONOTONIC` nanoseconds. Video playback (`sulfur_video_playback_update`) and `sulfur_audio_video_sync` correlate presentation timestamps against the same monotonic clock (see [audio.md](audio.md) and [video.md](video.md)).
 
@@ -86,7 +86,7 @@ static const sulfur_event_type my_event_type = {
 ### Typed Endpoint Connections (Dataflow / Route Graphs)
 - Register addressable endpoints (`SULFUR_EVENT_INPUT`, `SULFUR_EVENT_OUTPUT`) with `sulfur_event_endpoint_{add,remove}` and wire them with `sulfur_event_connect` / `connect_new` / `disconnect` / `get_connection`.
 - Deliver timestamped payloads via `sulfur_event_publish` (fan-out from source) or `sulfur_event_send` (direct to destination). Follow-up publishes inside receivers inherit the originating `double timestamp`.
-- Configure limits (`endpoint_limit`, `connection_limit`, `connected_payload_bytes`, `cascade_limit`), `ordered_connected`, and `once_per_timestamp` (for cyclic graphs) in `sulfur_event_config`. Capture/replay cascades across async hops with `sulfur_event_capture[_pending]_cascade`, `sulfur_event_in_cascade`, and `sulfur_event_release_cascade`.
+- Configure limits (`endpoint_limit`, `connection_limit`, `connected_payload_bytes`, `cascade_limit`), `ordered_connected`, and `once_per_timestamp` (for cyclic graphs) in `sulfur_event_configuration`. Capture/replay cascades across async hops with `sulfur_event_capture[_pending]_cascade`, `sulfur_event_in_cascade`, and `sulfur_event_release_cascade`.
 
 ### Linux `epoll` / `timerfd` Event Loop (`sulfur_event_loop`)
 - **Lifecycle**: `sulfur_event_loop_create(borrowed_events, &cfg, &loop)` / `sulfur_event_loop_destroy(loop)`. Borrow its event bus with `sulfur_event_loop_get_events`.

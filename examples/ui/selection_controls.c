@@ -89,7 +89,7 @@ static sulfur_pane *add_pane(gallery *demo, sulfur_pane *parent, sulfur_pane_lay
     sulfur_pane *pane = NULL;
     sulfur_status status = demo->window == NULL
         ? sulfur_pane_create_detached(&pane)
-        : sulfur_pane_create(demo->window, &(sulfur_pane_config){.visible = true}, &pane);
+        : sulfur_pane_create(demo->window, &(sulfur_pane_configuration){.visible = true}, &pane);
     if (status == SULFUR_STATUS_SUCCESS && demo->window == NULL) {
         demo->owned_panes[demo->pane_count++] = pane;
     }
@@ -376,7 +376,7 @@ static sulfur_event_flow configured(const void *payload, void *user)
     return SULFUR_EVENT_CONTINUE;
 }
 
-static sulfur_status frame(gallery *demo, sulfur_graphics_target *target, sulfur_window_info info)
+static sulfur_status frame(gallery *demo, sulfur_graphics_target *target, sulfur_window_information info)
 {
     sulfur_status status = demo->window != NULL ? sulfur_window_frame_begin(demo->window, &target)
         : sulfur_graphics_begin(target, info.logical_width, info.logical_height, 1U);
@@ -393,7 +393,7 @@ static sulfur_status frame(gallery *demo, sulfur_graphics_target *target, sulfur
     return demo->status;
 }
 
-static sulfur_status headless_frames(gallery *demo, sulfur_graphics_target *target, sulfur_window_info info)
+static sulfur_status headless_frames(gallery *demo, sulfur_graphics_target *target, sulfur_window_information info)
 {
     keep(demo, sulfur_ui_set_animations_enabled(demo->ui, false));
     keep(demo, sulfur_pane_arrange(demo->root, (sulfur_layout_rect){0, 0, demo_width, demo_height}));
@@ -440,7 +440,7 @@ int main(int argc, char **argv)
     sulfur_window_context *windows = NULL;
     sulfur_graphics_context *graphics = NULL;
     sulfur_graphics_target *target = NULL;
-    sulfur_window_info info = {.logical_width = demo_width, .logical_height = demo_height, .display_scale = 1};
+    sulfur_window_information info = {.logical_width = demo_width, .logical_height = demo_height, .display_scale = 1};
     keep(&demo, sulfur_event_context_create(NULL, &events));
     keep(&demo, sulfur_event_loop_create(events, NULL, &loop));
     keep(&demo, sulfur_input_context_create(&demo.input));
@@ -453,23 +453,23 @@ int main(int argc, char **argv)
         keep(&demo, sulfur_window_context_create(&windows));
         keep(&demo, sulfur_window_attach_event_loop(windows, loop));
         keep(&demo, sulfur_window_attach_input(windows, demo.input));
-        sulfur_window_config config;
-        sulfur_window_config_default(&config);
+        sulfur_window_configuration config;
+        sulfur_window_configuration_default(&config);
         config.title = "Sulfur Selection Controls";
         config.width = demo_width;
         config.height = demo_height;
         config.min_width = 640;
         config.min_height = 340;
         keep(&demo, sulfur_window_create(windows, &config, &demo.window));
-        keep(&demo, sulfur_window_get_info(demo.window, &info));
+        keep(&demo, sulfur_window_get_information(demo.window, &info));
         keep(&demo, sulfur_window_context_get_graphics(windows, &graphics));
     }
-    keep(&demo, sulfur_input_device_register(demo.input, &(sulfur_input_device_info){
+    keep(&demo, sulfur_input_device_register(demo.input, &(sulfur_input_device_information){
         .backend = SULFUR_INPUT_BACKEND_APPLICATION, .classification = SULFUR_INPUT_CLASS_CONTROLLER,
         .name = "Gallery controller", .virtual_device = true,
     }, &(sulfur_input_control){.kind = SULFUR_INPUT_CONTROL_BUTTON, .native_code = BTN_DPAD_RIGHT}, 1, &demo.controller));
     demo.window_id = info.id;
-    keep(&demo, sulfur_ui_context_create(&(sulfur_ui_config){
+    keep(&demo, sulfur_ui_context_create(&(sulfur_ui_configuration){
         .events = events, .loop = loop, .graphics = graphics, .input = demo.input, .context_id = 1U,
         .window_id = info.id, .width = info.logical_width, .height = info.logical_height,
         .bindings = {.controller_activate = BTN_SOUTH, .controller_next = BTN_TR,
@@ -488,7 +488,7 @@ int main(int argc, char **argv)
     }
     uint32_t rendered = 0U;
     while (!headless && demo.status == SULFUR_STATUS_SUCCESS && !sulfur_window_should_close(demo.window)) {
-        keep(&demo, sulfur_window_get_info(demo.window, &info));
+        keep(&demo, sulfur_window_get_information(demo.window, &info));
         if (demo.status == SULFUR_STATUS_SUCCESS && !info.minimized &&
             (frames != 0U || demo.resized || sulfur_ui_is_dirty(demo.ui))) {
             if (demo.resized) {

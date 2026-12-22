@@ -118,7 +118,7 @@ sulfur_status sulfur_audio_graph_create_compressor(sulfur_audio_graph *graph, su
         SULFUR_AUDIO_PARAM_THRESHOLD, SULFUR_AUDIO_PARAM_KNEE,    SULFUR_AUDIO_PARAM_RATIO,
         SULFUR_AUDIO_PARAM_ATTACK,    SULFUR_AUDIO_PARAM_RELEASE,
     };
-    static const sulfur_audio_param_info infos[] = {
+    static const sulfur_audio_param_information infos[] = {
         {.default_value = -24.0f, .minimum = -100.0f, .maximum = 0.0f},
         {.default_value = 30.0f, .minimum = 0.0f, .maximum = 40.0f},
         {.default_value = 12.0f, .minimum = 1.0f, .maximum = 20.0f},

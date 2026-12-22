@@ -42,8 +42,8 @@ static void prepare(fixture *test)
 {
     assert_int_equal(sulfur_event_context_create(NULL, &test->events), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_event_loop_create(test->events,
-        &(sulfur_event_loop_config){.clock = fixture_clock, .clock_user = test}, &test->loop), SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_ui_context_create(&(sulfur_ui_config){
+        &(sulfur_event_loop_configuration){.clock = fixture_clock, .clock_user = test}, &test->loop), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_context_create(&(sulfur_ui_configuration){
         .events = test->events, .loop = test->loop, .context_id = 42U, .width = 500, .height = 320,
     }, &test->ui), SULFUR_STATUS_SUCCESS);
     sulfur_event_subscription subscription;
@@ -99,15 +99,15 @@ static void tabs_select_layout_and_ownership(void **state)
     assert_int_equal(sulfur_pane_set_layout(root, &(sulfur_pane_layout){
         .padding = {4, 3, 4, 3}, .border = {1, 1, 1, 1}, .overflow = SULFUR_LAYOUT_CLIP,
     }), SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_ui_tabs_create(test.ui, root, &(sulfur_ui_tabs_config){
+    assert_int_equal(sulfur_ui_tabs_create(test.ui, root, &(sulfur_ui_tabs_configuration){
         .edge = SULFUR_UI_PANE_TOP, .strip_size = 30.0, .tab_length = 90.0,
     }, &tabs), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_ui_tabs_insert(tabs, panels[0], 0U,
-        &(sulfur_ui_tab_config){.label = "First", .closable = true}), SULFUR_STATUS_SUCCESS);
+        &(sulfur_ui_tab_configuration){.label = "First", .closable = true}), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_ui_tabs_insert(tabs, panels[1], 1U,
-        &(sulfur_ui_tab_config){.label = "Disabled", .disabled = true}), SULFUR_STATUS_SUCCESS);
+        &(sulfur_ui_tab_configuration){.label = "Disabled", .disabled = true}), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_ui_tabs_insert(tabs, panels[2], 2U,
-        &(sulfur_ui_tab_config){.label = "Third"}), SULFUR_STATUS_SUCCESS);
+        &(sulfur_ui_tab_configuration){.label = "Third"}), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_pane_arrange(root, (sulfur_layout_rect){8, 10, 190, 160}), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_ui_tabs_selected(tabs), sulfur_pane_id(panels[0]));
     assert_true(sulfur_pane_layout_visible(panels[0]));
@@ -130,7 +130,7 @@ static void tabs_select_layout_and_ownership(void **state)
     assert_true(tab_bounds.x + tab_bounds.width <= 194.0);
     assert_int_equal(sulfur_ui_tabs_move(tabs, sulfur_pane_id(panels[2]), 0U), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_ui_tabs_select(tabs, sulfur_pane_id(panels[2])), SULFUR_STATUS_SUCCESS);
-    sulfur_ui_tab_info tab_info;
+    sulfur_ui_tab_information tab_info;
     assert_int_equal(sulfur_ui_tabs_get_tab(tabs, 0U, &tab_info), SULFUR_STATUS_SUCCESS);
     assert_int_equal(tab_info.pane_id, sulfur_pane_id(panels[2]));
     assert_ptr_equal(tab_info.pane, panels[2]);
@@ -178,7 +178,7 @@ static void splitter_constraints_preview_and_removal(void **state)
     assert_int_equal(sulfur_pane_insert_pane(root, other, 2U, &fill), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_pane_arrange(root, (sulfur_layout_rect){0, 0, 306, 90}), SULFUR_STATUS_SUCCESS);
     sulfur_ui_splitter *split = NULL;
-    assert_int_equal(sulfur_ui_splitter_create(test.ui, first, second, &(sulfur_ui_splitter_config){
+    assert_int_equal(sulfur_ui_splitter_create(test.ui, first, second, &(sulfur_ui_splitter_configuration){
         .thickness = 6, .hit_size = 16, .keyboard_step = 10, .preview = true, .collapsible = true, .resettable = true,
     }, &split), SULFUR_STATUS_SUCCESS);
     sulfur_ui_rect divider;
@@ -242,13 +242,13 @@ static void tabs_fill_after_resize_and_reorder(void **state)
     sulfur_pane *root = pane();
     sulfur_pane *panels[6];
     sulfur_ui_tabs *tabs = NULL;
-    assert_int_equal(sulfur_ui_tabs_create(test.ui, root, &(sulfur_ui_tabs_config){
+    assert_int_equal(sulfur_ui_tabs_create(test.ui, root, &(sulfur_ui_tabs_configuration){
         .strip_size = 42, .tab_length = SULFUR_UI_TAB_FILL, .drag_reorder = true,
     }, &tabs), SULFUR_STATUS_SUCCESS);
     for (size_t i = 0; i < 6; ++i) {
         panels[i] = pane();
         assert_int_equal(sulfur_ui_tabs_insert(tabs, panels[i], i,
-            &(sulfur_ui_tab_config){.label = i == 1 ? "Inputs and menus" : "Tab"}), SULFUR_STATUS_SUCCESS);
+            &(sulfur_ui_tab_configuration){.label = i == 1 ? "Inputs and menus" : "Tab"}), SULFUR_STATUS_SUCCESS);
     }
     const double widths[] = {960, 620, 1403};
     for (size_t n = 0; n < 3; ++n) {
@@ -256,7 +256,7 @@ static void tabs_fill_after_resize_and_reorder(void **state)
         assert_int_equal(sulfur_pane_arrange(root, (sulfur_layout_rect){0, 0, widths[n], 420}), SULFUR_STATUS_SUCCESS);
         double right = 0;
         for (size_t i = 0; i < 6; ++i) {
-            sulfur_ui_tab_info tab;
+            sulfur_ui_tab_information tab;
             sulfur_ui_rect rect;
             assert_int_equal(sulfur_ui_tabs_get_tab(tabs, i, &tab), SULFUR_STATUS_SUCCESS);
             assert_int_equal(sulfur_ui_control_get_bounds(tab.control, &rect), SULFUR_STATUS_SUCCESS);
@@ -284,12 +284,12 @@ static void tabs_inside_modal(void **state)
     assert_int_equal(sulfur_ui_modal_get_pane(modal, &root), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_ui_modal_set_fixed_size(modal, 280, 180), SULFUR_STATUS_SUCCESS);
     sulfur_ui_tabs *tabs = NULL;
-    assert_int_equal(sulfur_ui_tabs_create(test.ui, root, &(sulfur_ui_tabs_config){
+    assert_int_equal(sulfur_ui_tabs_create(test.ui, root, &(sulfur_ui_tabs_configuration){
         .edge = SULFUR_UI_PANE_RIGHT, .strip_size = 45, .tab_length = 56,
     }, &tabs), SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_ui_tabs_insert(tabs, first, 0U, &(sulfur_ui_tab_config){.label = "First"}),
+    assert_int_equal(sulfur_ui_tabs_insert(tabs, first, 0U, &(sulfur_ui_tab_configuration){.label = "First"}),
         SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_ui_tabs_insert(tabs, second, 1U, &(sulfur_ui_tab_config){.label = "Second"}),
+    assert_int_equal(sulfur_ui_tabs_insert(tabs, second, 1U, &(sulfur_ui_tab_configuration){.label = "Second"}),
         SULFUR_STATUS_SUCCESS);
     double measured_width, measured_height;
     assert_int_equal(sulfur_pane_measure(root, &measured_width, &measured_height), SULFUR_STATUS_SUCCESS);
@@ -337,7 +337,7 @@ static void splitter_touch_keyboard_and_reorder(void **state)
     fill.height.value = 2;
     assert_int_equal(sulfur_pane_insert_pane(root, second, 1U, &fill), SULFUR_STATUS_SUCCESS);
     sulfur_ui_splitter *splitter = NULL;
-    assert_int_equal(sulfur_ui_splitter_create(test.ui, first, second, &(sulfur_ui_splitter_config){
+    assert_int_equal(sulfur_ui_splitter_create(test.ui, first, second, &(sulfur_ui_splitter_configuration){
         .thickness = 6, .hit_size = 12, .keyboard_step = 10, .fixed = true, .resettable = true,
     }, &splitter), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_pane_arrange(root, (sulfur_layout_rect){0, 0, 90, 156}), SULFUR_STATUS_SUCCESS);
@@ -375,7 +375,7 @@ static void scrollbar_geometry_drag_and_events(void **state)
         .width = {SULFUR_LAYOUT_SIZE_FIXED, 310}, .height = {SULFUR_LAYOUT_SIZE_FIXED, 98},
     }), SULFUR_STATUS_SUCCESS);
     sulfur_ui_scrollbar *x = NULL, *y = NULL;
-    sulfur_ui_scrollbar_config config = {.thickness = 12.0, .minimum_thumb = 20.0, .thumb_inset = 1.0,
+    sulfur_ui_scrollbar_configuration config = {.thickness = 12.0, .minimum_thumb = 20.0, .thumb_inset = 1.0,
         .step = 10.0, .buttons = true};
     assert_int_equal(sulfur_ui_scrollbar_create(test.ui, root, false, &config, &x), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_ui_scrollbar_create(test.ui, root, true, &config, &y), SULFUR_STATUS_SUCCESS);
@@ -528,7 +528,7 @@ static void collapsible_layout_state_and_accordion(void **state)
             .height = {SULFUR_LAYOUT_SIZE_FIXED, 80}, .reserve_hidden = true,
         }), SULFUR_STATUS_SUCCESS);
         assert_int_equal(sulfur_ui_collapsible_create(test.ui, hosts[i], headers[i], bodies[i],
-            &(sulfur_ui_collapsible_config){.label = "Section", .expanded = true}, &areas[i]), SULFUR_STATUS_SUCCESS);
+            &(sulfur_ui_collapsible_configuration){.label = "Section", .expanded = true}, &areas[i]), SULFUR_STATUS_SUCCESS);
     }
     sulfur_ui_accordion *accordion = NULL;
     assert_int_equal(sulfur_ui_accordion_create(test.ui, root, false, SULFUR_UI_ACCORDION_REQUIRED_EXCLUSIVE, &accordion),
@@ -584,7 +584,7 @@ static void collapsible_horizontal_animation_and_reversal(void **state)
         .width = {SULFUR_LAYOUT_SIZE_FIXED, 110.0}, .height = {SULFUR_LAYOUT_SIZE_FIXED, 45.0},
     }), SULFUR_STATUS_SUCCESS);
     sulfur_ui_collapsible *area = NULL;
-    assert_int_equal(sulfur_ui_collapsible_create(test.ui, root, header, body, &(sulfur_ui_collapsible_config){
+    assert_int_equal(sulfur_ui_collapsible_create(test.ui, root, header, body, &(sulfur_ui_collapsible_configuration){
         .label = "Side panel", .horizontal = true, .transition_ns = UINT64_C(64000000),
     }, &area), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_pane_arrange(root, (sulfur_layout_rect){0, 0, 400, 160}), SULFUR_STATUS_SUCCESS);

@@ -148,7 +148,7 @@ static sulfur_status large_world(sulfur_graphics_target *target, sulfur_graphics
     for (uint32_t i = 0U; i < OBJECTS; ++i) {
         nodes[i] = sulfur_scene_node_default();
         const sulfur_vec3f point = {(float)(i % 16U) / 8.f - .9375f, (float)(i / 16U) / 4.f - .875f, .5f};
-        nodes[i].local = sulfur_mat4f_mul(sulfur_transform_translation_f32(point), sulfur_transform_scale_f32(scale));
+        nodes[i].local = sulfur_mat4f_multiply(sulfur_transform_translation_f32(point), sulfur_transform_scale_f32(scale));
     }
     const sulfur_scene_asset asset = {.nodes = nodes, .node_count = OBJECTS};
     sulfur_scene_instance *instance = NULL;
@@ -358,7 +358,7 @@ static sulfur_status shared_appearance(sulfur_graphics_context *context, sulfur_
             lighting.light_count = cached[i].count;
             const sulfur_vec3f offset = {((float)(i%6U)-2.5f)/3.f,((float)(i/6U)-1.5f)*.5f,0.f};
             const sulfur_graphics_mesh_draw draw = {.view=identity,
-                .projection=sulfur_mat4f_mul(sulfur_transform_translation_f32(offset),scale),.lighting=&lighting};
+                .projection=sulfur_mat4f_multiply(sulfur_transform_translation_f32(offset),scale),.lighting=&lighting};
             status = sulfur_graphics_draw_scene_mesh(target,variants[i],instance,2U*i,(sulfur_vec3d){0},&draw);
         }
         const sulfur_status end = sulfur_graphics_end(target);
@@ -416,8 +416,8 @@ static sulfur_status material_textures(sulfur_graphics_context *context, sulfur_
         status = sulfur_image_load_file(path, NULL, &image);
         decoding[i] = now() - start;
     }
-    sulfur_image_info info;
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_image_get_info(image, &info);
+    sulfur_image_information info;
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_image_get_information(image, &info);
     if (status == SULFUR_STATUS_SUCCESS) {
         qsort(decoding, REPEATS, sizeof(*decoding), compare);
         printf("%u x %u, %zu decoded pixel bytes, median file load and decode %.3f ms\n",
@@ -487,7 +487,7 @@ int main(int argc, char **argv)
     const float positions[] = {-1,-1,1,-1,1,1,-1,1};
     const float normals[] = {0,0,1,0,0,1,0,0,1,0,0,1};
     const uint32_t indices[] = {0,1,2,0,2,3};
-    const sulfur_graphics_geometry_desc geometry = {.positions = positions, .position_components = 2U,
+    const sulfur_graphics_geometry_description geometry = {.positions = positions, .position_components = 2U,
         .normals = normals, .indices = indices, .index_count = 6U, .vertex_count = 4U};
     sulfur_status status = sulfur_graphics_context_create(&context);
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_offscreen_target_create_hdr(context, SIDE, SIDE, &target);

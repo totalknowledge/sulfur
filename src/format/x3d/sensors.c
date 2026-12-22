@@ -134,7 +134,7 @@ static sulfur_status sensor_emit(sulfur_x3d_runtime *runtime,uint32_t index,cons
     const struct x3d_route_node *node = &runtime->model->route_nodes[index];
     const sulfur_x3d_field_definition *field = sulfur_x3d_find_field_definition(node->node_type,name,node->major);
     if (field == NULL) return sensor->config.kind == SENSOR_ANCHOR ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_INVALID_ARGUMENT;
-    sulfur_x3d_sensor_info *info = &sensor->info;
+    sulfur_x3d_sensor_information *info = &sensor->info;
     info->field = field->name;
     info->type = field->type;
     info->timestamp = timestamp;
@@ -356,7 +356,7 @@ uint32_t sulfur_x3d_runtime_sensor_count(const sulfur_x3d_runtime *runtime)
     return runtime == NULL ? 0 : runtime->interactive_count;
 }
 
-const sulfur_x3d_sensor_info *sulfur_x3d_runtime_sensor(const sulfur_x3d_runtime *runtime,uint32_t index)
+const sulfur_x3d_sensor_information *sulfur_x3d_runtime_sensor(const sulfur_x3d_runtime *runtime,uint32_t index)
 {
     return index < sulfur_x3d_runtime_sensor_count(runtime) ?
         &runtime->nodes[runtime->interactive_nodes[index]].interactive->info : NULL;

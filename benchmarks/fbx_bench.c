@@ -211,7 +211,7 @@ static sulfur_status measure_shared_geometry(sulfur_graphics_context *graphics, 
         const float y = ((float)(i / across) + .5f) * 4.f / (float)across - 2.f;
         const float size = 1.5f / (float)across;
         status = sulfur_scene_instance_set_local(instance, i,
-            sulfur_mat4f_mul(sulfur_transform_translation_f32((sulfur_vec3f){x,y,-3.f}),
+            sulfur_mat4f_multiply(sulfur_transform_translation_f32((sulfur_vec3f){x,y,-3.f}),
                 sulfur_transform_scale_f32((sulfur_vec3f){size,size,size})));
     }
     for (uint32_t i = submitted; i < count && status == SULFUR_STATUS_SUCCESS; ++i) {
@@ -395,8 +395,8 @@ int main(int argc, char **argv)
     const char *const files[] = {"examples/graphics/fbx_gallery.fbx","examples/graphics/fbx_motion.fbx"};
     sulfur_fbx *fbx = NULL;
     for (size_t i=0U;i<(shared ? 1U : 2U);++i) {
-        sulfur_fbx_config config;
-        sulfur_fbx_config_default(&config);
+        sulfur_fbx_configuration config;
+        sulfur_fbx_configuration_default(&config);
         sulfur_fbx_profile profile;
         config.profile = &profile;
         sulfur_fbx *loaded = NULL;

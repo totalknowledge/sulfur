@@ -562,8 +562,8 @@ static bool activate_scene_document(gallery *state, gltf_remote_scene *remote, b
     sulfur_graphics_scene_renderer *renderer = NULL;
     bool graphics_failed = false;
 
-    sulfur_scene_document_info info;
-    sulfur_status status = sulfur_scene_document_get_info(loaded, &info);
+    sulfur_scene_document_information info;
+    sulfur_status status = sulfur_scene_document_get_information(loaded, &info);
     const sulfur_scene_asset *source_asset = sulfur_scene_document_get_scene(loaded);
     const uint32_t authored_cameras = count_camera_occurrences(source_asset);
     if (status == SULFUR_STATUS_SUCCESS) {
@@ -573,8 +573,8 @@ static bool activate_scene_document(gallery *state, gltf_remote_scene *remote, b
         uint32_t default_cam = UINT32_MAX;
         status = sulfur_scene_instance_add_default_viewpoint(instance, &default_cam);
     }
-    sulfur_scene_document_runtime_config rt_cfg;
-    sulfur_scene_document_runtime_config_default(&rt_cfg);
+    sulfur_scene_document_runtime_configuration rt_cfg;
+    sulfur_scene_document_runtime_configuration_default(&rt_cfg);
     const double now = monotonic_now();
     rt_cfg.start_time = now;
     rt_cfg.event_loop = state->loop;
@@ -1319,10 +1319,10 @@ static sulfur_event_flow on_input_event(const void *payload, void *user)
         switch (event->control_index) {
         case KEY_F11:
             if (event->kind == SULFUR_INPUT_KEY_PRESSED) {
-                sulfur_window_info effective, requested;
-                sulfur_status status = sulfur_window_get_info(state->window, &effective);
+                sulfur_window_information effective, requested;
+                sulfur_status status = sulfur_window_get_information(state->window, &effective);
                 if (status == SULFUR_STATUS_SUCCESS) {
-                    status = sulfur_window_get_requested_info(state->window, &requested);
+                    status = sulfur_window_get_requested_information(state->window, &requested);
                 }
                 if (status == SULFUR_STATUS_SUCCESS) {
                     const bool pending = requested.fullscreen != effective.fullscreen;
@@ -1889,7 +1889,7 @@ static sulfur_status draw_loading_spinner(sulfur_graphics_target *target, sulfur
     return SULFUR_STATUS_SUCCESS;
 }
 
-static sulfur_status draw_chrome(gallery *state, sulfur_graphics_target *target, const sulfur_window_info *info)
+static sulfur_status draw_chrome(gallery *state, sulfur_graphics_target *target, const sulfur_window_information *info)
 {
     const float width = (float)info->logical_width;
     const float height = (float)info->logical_height;
@@ -2111,7 +2111,7 @@ static sulfur_status render_scene_pane(gallery *state)
     return status == SULFUR_STATUS_SUCCESS ? end : status;
 }
 
-static sulfur_status render_frame(gallery *state, sulfur_pane *pane, const sulfur_window_info *info, bool *presented)
+static sulfur_status render_frame(gallery *state, sulfur_pane *pane, const sulfur_window_information *info, bool *presented)
 {
     sulfur_graphics_target *target;
     const bool show_scene = state->scene_current && state->load == NULL &&
@@ -2177,7 +2177,7 @@ static sulfur_status setup_layout(gallery *state, sulfur_pane *root)
     sulfur_status status = sulfur_pane_set_layout(root, &root_layout);
     for (uint32_t i = 0; i < LAYOUT_PANES && status == SULFUR_STATUS_SUCCESS; ++i) {
         sulfur_pane *parent = panes[i].parent == LAYOUT_PANES ? root : state->layout[panes[i].parent];
-        const sulfur_pane_config cfg = {.visible = true, .buffered = i == PANE_VIEWPORT, .stacking_order = 1};
+        const sulfur_pane_configuration cfg = {.visible = true, .buffered = i == PANE_VIEWPORT, .stacking_order = 1};
         status = sulfur_pane_create(state->window, &cfg, &state->layout[i]);
         if (status == SULFUR_STATUS_SUCCESS) {
             status = sulfur_pane_set_layout(state->layout[i], panes[i].layout);
@@ -2219,7 +2219,7 @@ static sulfur_status setup_layout(gallery *state, sulfur_pane *root)
     return status;
 }
 
-static sulfur_status sync_layout_bounds(gallery *state, const sulfur_window_info *info)
+static sulfur_status sync_layout_bounds(gallery *state, const sulfur_window_information *info)
 {
     sulfur_status status = sulfur_ui_set_region(state->ui, info->id, 0, 0, info->logical_width, info->logical_height);
     for (size_t i = 0; i < LAYOUT_PANES && status == SULFUR_STATUS_SUCCESS; ++i) {
@@ -2469,9 +2469,9 @@ int main(int argc, char **argv)
     sulfur_window_context *windows = NULL;
     sulfur_input_context *input = NULL;
     sulfur_pane *pane = NULL;
-    sulfur_window_info info = {0};
-    sulfur_window_config window_cfg;
-    sulfur_window_config_default(&window_cfg);
+    sulfur_window_information info = {0};
+    sulfur_window_configuration window_cfg;
+    sulfur_window_configuration_default(&window_cfg);
     window_cfg.title = "Sulfur glTF / GLB Gallery";
     window_cfg.width = 1180U;
     window_cfg.height = 740U;
@@ -2492,10 +2492,10 @@ int main(int argc, char **argv)
     STEP(sulfur_window_get_default_pane(state.window, &pane));
     STEP(sulfur_graphics_get_default_font(state.graphics, &state.font));
     STEP(create_environments(&state));
-    STEP(sulfur_window_get_info(state.window, &info));
+    STEP(sulfur_window_get_information(state.window, &info));
     if (status == SULFUR_STATUS_SUCCESS) {
         state.window_id = info.id;
-        const sulfur_ui_config ui_cfg = {
+        const sulfur_ui_configuration ui_cfg = {
             .events = events, .loop = loop, .input = input, .graphics = state.graphics,
             .context_id = 1U, .window_id = info.id,
             .width = info.logical_width, .height = info.logical_height,
@@ -2553,8 +2553,8 @@ int main(int argc, char **argv)
 
     uint32_t frames = 0U;
     while (status == SULFUR_STATUS_SUCCESS && !sulfur_window_should_close(state.window)) {
-        const sulfur_window_info previous = info;
-        status = sulfur_window_get_info(state.window, &info);
+        const sulfur_window_information previous = info;
+        status = sulfur_window_get_information(state.window, &info);
         if (status == SULFUR_STATUS_SUCCESS &&
             (info.logical_width != previous.logical_width ||
              info.logical_height != previous.logical_height ||

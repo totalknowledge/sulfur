@@ -17,14 +17,14 @@ struct sulfur_video_encoder { video_codec_instance instance; };
 struct sulfur_video_decoder {
     video_codec_instance instance;
     sulfur_video_backend fallback;
-    sulfur_video_codec_config config;
+    sulfur_video_codec_configuration config;
     bool submitted;
 };
 
-void sulfur_video_codec_config_default(sulfur_video_codec_config *config)
+void sulfur_video_codec_configuration_default(sulfur_video_codec_configuration *config)
 {
     if (config) {
-        *config = (sulfur_video_codec_config){
+        *config = (sulfur_video_codec_configuration){
             .codec = SULFUR_VIDEO_CODEC_AV1,
             .frame = {.format = SULFUR_VIDEO_I420, .color = {2, 2, 2, 0, false}},
             .fps_numerator = 30, .fps_denominator = 1,
@@ -80,7 +80,7 @@ const sulfur_video_backend *sulfur_video_context_backend(const sulfur_video_cont
 }
 
 static sulfur_status open_codec(video_codec_instance *instance, const sulfur_video_context *context,
-    const sulfur_video_codec_config *config, const char *preferred, bool fallback, bool encode)
+    const sulfur_video_codec_configuration *config, const char *preferred, bool fallback, bool encode)
 {
     if (!context || !config || !config->max_width || !config->max_height ||
         !config->max_frame_bytes || !config->max_packet_bytes || !config->threads) {
@@ -124,7 +124,7 @@ static sulfur_status open_codec(video_codec_instance *instance, const sulfur_vid
     return SULFUR_STATUS_UNSUPPORTED;
 }
 
-sulfur_status sulfur_video_encoder_create(const sulfur_video_context *context, const sulfur_video_codec_config *config,
+sulfur_status sulfur_video_encoder_create(const sulfur_video_context *context, const sulfur_video_codec_configuration *config,
     const char *preferred_backend, bool allow_fallback, sulfur_video_encoder **encoder)
 {
     if (!encoder) {
@@ -144,7 +144,7 @@ sulfur_status sulfur_video_encoder_create(const sulfur_video_context *context, c
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_video_decoder_create(const sulfur_video_context *context, const sulfur_video_codec_config *config,
+sulfur_status sulfur_video_decoder_create(const sulfur_video_context *context, const sulfur_video_codec_configuration *config,
     const char *preferred_backend, bool allow_fallback, sulfur_video_decoder **decoder)
 {
     if (!decoder) {

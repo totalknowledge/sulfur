@@ -73,7 +73,7 @@ int main(void)
     printf("Discovered devices: %zu\n", count);
 
     for (size_t index = 0U; index < count; ++index) {
-        sulfur_device_info device;
+        sulfur_device_information device;
         const sulfur_status get_status = sulfur_device_get(context, index, &device);
         if (get_status != SULFUR_STATUS_SUCCESS) {
             fprintf(stderr, "Could not retrieve device %zu: %s\n", index,

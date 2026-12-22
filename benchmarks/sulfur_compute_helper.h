@@ -25,14 +25,14 @@ typedef struct sulfur_bench_step {
 } sulfur_bench_step;
 
 bool sulfur_bench_compute_create(int32_t gpu_index, bool require_fp64,
-                                 sulfur_bench_compute **out, sulfur_device_info *info_out,
+                                 sulfur_bench_compute **out, sulfur_device_information *info_out,
                                  char *err, size_t err_size);
 bool sulfur_bench_compute_create_features(int32_t gpu_index, bool require_fp64,
                                           bool require_int64, sulfur_bench_compute **out,
-                                          sulfur_device_info *info_out, char *err, size_t err_size);
+                                          sulfur_device_information *info_out, char *err, size_t err_size);
 void sulfur_bench_compute_destroy(sulfur_bench_compute *sc);
 sulfur_device *sulfur_bench_compute_device(sulfur_bench_compute *sc);
-const sulfur_device_info *sulfur_bench_compute_info(const sulfur_bench_compute *sc);
+const sulfur_device_information *sulfur_bench_compute_info(const sulfur_bench_compute *sc);
 
 bool sulfur_bench_buffer_create(sulfur_bench_compute *sc, uint64_t size, sulfur_buffer **out);
 bool sulfur_bench_upload(sulfur_bench_compute *sc, sulfur_buffer *dst, const void *src,
@@ -41,13 +41,13 @@ bool sulfur_bench_readback(sulfur_bench_compute *sc, sulfur_buffer *src, void *d
                            uint64_t size, double *elapsed_s);
 
 bool sulfur_bench_pipeline_create(sulfur_bench_compute *sc, const void *spirv, size_t spirv_size,
-                                  const sulfur_compute_binding_desc *bindings,
+                                  const sulfur_compute_binding_description *bindings,
                                   uint32_t binding_count, uint32_t push_constant_size,
                                   const uint32_t local_size[3], uint32_t shared_mem_bytes,
                                   bool fp64, sulfur_bench_pipeline *out);
 bool sulfur_bench_pipeline_create_features(sulfur_bench_compute *sc, const void *spirv,
                                            size_t spirv_size,
-                                           const sulfur_compute_binding_desc *bindings,
+                                           const sulfur_compute_binding_description *bindings,
                                            uint32_t binding_count, uint32_t push_constant_size,
                                            const uint32_t local_size[3], uint32_t shared_mem_bytes,
                                            bool fp64, bool int64, sulfur_bench_pipeline *out);

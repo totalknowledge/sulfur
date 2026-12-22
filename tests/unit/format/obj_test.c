@@ -140,8 +140,8 @@ static void test_materials_and_resolver(void **state)
     const char model[] = "mtllib \"materials/base #1.mtl\" extra.mtl\n"
         "v 0 0 0\nv 1 0 0\nv 0 1 0\ns 1\n"
         "usemtl Red Brick\nf 1 2 3\nusemtl Glass\nf 1 2 3\n";
-    sulfur_obj_config config;
-    sulfur_obj_config_default(&config);
+    sulfur_obj_configuration config;
+    sulfur_obj_configuration_default(&config);
     resolver_state resources = {0};
     config.resolve = resolve_sample;
     config.resolve_user = &resources;
@@ -249,8 +249,8 @@ static void test_malformed_and_limits(void **state)
     }
     const char nul[] = "v 0 0 0\0\np 1";
     assert_int_equal(sulfur_obj_load_memory(nul, sizeof(nul) - 1, NULL, NULL, NULL, &obj), SULFUR_STATUS_INVALID_RANGE);
-    sulfur_obj_config config;
-    sulfur_obj_config_default(&config);
+    sulfur_obj_configuration config;
+    sulfur_obj_configuration_default(&config);
     config.allow_nonplanar_polygons = true;
     const char warped[] = "s 4\nv 0 0 0\nv 1 0 0\nv 1 1 1\nv 0 1 0\nf 1 2 3 4\n";
     assert_int_equal(sulfur_obj_load_string(warped, NULL, &config, NULL, &obj), SULFUR_STATUS_SUCCESS);
@@ -260,16 +260,16 @@ static void test_malformed_and_limits(void **state)
     assert_float_equal(surface->bounds.box.max.z,1,1e-6);
     sulfur_obj_destroy(obj);
     obj = NULL;
-    sulfur_obj_config_default(&config);
+    sulfur_obj_configuration_default(&config);
     config.max_source_bytes = sizeof(triangle) - 2;
     assert_int_equal(sulfur_obj_load_string(triangle, NULL, &config, NULL, &obj), SULFUR_STATUS_INVALID_RANGE);
-    sulfur_obj_config_default(&config);
+    sulfur_obj_configuration_default(&config);
     config.max_vertices = 2;
     assert_int_equal(sulfur_obj_load_string(triangle, NULL, &config, NULL, &obj), SULFUR_STATUS_INVALID_RANGE);
-    sulfur_obj_config_default(&config);
+    sulfur_obj_configuration_default(&config);
     config.max_face_vertices = 2;
     assert_int_equal(sulfur_obj_load_string(triangle, NULL, &config, NULL, &obj), SULFUR_STATUS_INVALID_RANGE);
-    sulfur_obj_config_default(&config);
+    sulfur_obj_configuration_default(&config);
     config.max_retained_bytes = 64;
     assert_int_equal(sulfur_obj_load_string(triangle, NULL, &config, NULL, &obj), SULFUR_STATUS_INVALID_RANGE);
     const char malformed[] = "newmtl one\nKd .2 xyz .2\n";
@@ -311,8 +311,8 @@ static void test_file_boundary(void **state)
     write_file(library, "newmtl green\nKd 0 1 0\n");
     write_file(model, "mtllib good.mtl\nv 1 2 3\nusemtl green\np 1\n");
     assert_int_equal(symlink(library, link_path), 0);
-    sulfur_obj_config config;
-    sulfur_obj_config_default(&config);
+    sulfur_obj_configuration config;
+    sulfur_obj_configuration_default(&config);
     config.asset_root = directory;
     sulfur_obj_diagnostic diagnostic;
     sulfur_obj *obj = NULL;
@@ -371,8 +371,8 @@ static void test_additional_material_maps(void **state)
         "newmtl PBR\nmap_Pm -imfchan r ../maps/shared image.bmp\nillum 2\nPm .75\n"
         "map_Pr -imfchan g -s 3 2 ../maps/shared image.bmp\nPr .55\n"
         "newmtl Defaults\nmap_Pm ../maps/shared image.bmp\n";
-    sulfur_obj_config config;
-    sulfur_obj_config_default(&config);
+    sulfur_obj_configuration config;
+    sulfur_obj_configuration_default(&config);
     size_t requests = 0U;
     config.resolve = resolve_maps;
     config.resolve_user = &requests;

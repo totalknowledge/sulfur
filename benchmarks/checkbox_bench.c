@@ -20,7 +20,7 @@ static int run(size_t count)
     sulfur_ui_checkbox **checkboxes = calloc(count, sizeof(*checkboxes));
     if (checkboxes == NULL) return 1;
     sulfur_status status = sulfur_event_context_create(NULL, &events);
-    sulfur_ui_config config = {
+    sulfur_ui_configuration config = {
         .events = events, .context_id = 91U,
         .width = 1000.0, .height = 5000.0,
     };

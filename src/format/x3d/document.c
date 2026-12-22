@@ -91,8 +91,8 @@ typedef struct def_entry {
 
 struct sulfur_x3d_document {
     atomic_uint references;
-    sulfur_x3d_config config;
-    sulfur_x3d_info info;
+    sulfur_x3d_configuration config;
+    sulfur_x3d_information info;
     node_record *nodes;
     sulfur_x3d_field *fields;
     sulfur_x3d_metadata *metadata;
@@ -119,10 +119,10 @@ typedef struct parse_state {
     const sulfur_x3d_node *location;
 } parse_state;
 
-void sulfur_x3d_config_default(sulfur_x3d_config *config)
+void sulfur_x3d_configuration_default(sulfur_x3d_configuration *config)
 {
     if (config != NULL) {
-        *config = (sulfur_x3d_config){.limits = {
+        *config = (sulfur_x3d_configuration){.limits = {
             .max_bytes = 16U << 20, .max_parser_bytes = 32U << 20, .max_parser_allocations = 2000000,
             .max_retained_bytes = 128U << 20, .max_depth = 256, .max_nodes = 100000,
             .max_attributes = 128, .max_attribute_bytes = 8U << 20, .max_field_values = 2000000,
@@ -135,10 +135,10 @@ void sulfur_x3d_config_default(sulfur_x3d_config *config)
     }
 }
 
-static sulfur_x3d_config effective_config(const sulfur_x3d_config *requested)
+static sulfur_x3d_configuration effective_config(const sulfur_x3d_configuration *requested)
 {
-    sulfur_x3d_config config;
-    sulfur_x3d_config_default(&config);
+    sulfur_x3d_configuration config;
+    sulfur_x3d_configuration_default(&config);
     if (requested != NULL) {
 #define APPLY(member) if (requested->limits.member != 0) config.limits.member = requested->limits.member
         APPLY(max_bytes);
@@ -1593,7 +1593,7 @@ static proto_template *resolve_external_prototype(proto_expansion *exp,const pro
                         SULFUR_X3D_DIAGNOSTIC_IO,0,0,NULL,"url",reason);
             }
             if (result.effective_url[0] == '\0') {
-                const char *effective = library != NULL ? sulfur_x3d_get_info(library->document)->source : NULL;
+                const char *effective = library != NULL ? sulfur_x3d_get_information(library->document)->source : NULL;
                 snprintf(result.effective_url,sizeof(result.effective_url),"%s",effective != NULL ? effective : url);
             }
             const sulfur_x3d_node *declaration = sulfur_x3d_get_node(caller->document, declared->declaration);
@@ -2007,7 +2007,7 @@ const sulfur_x3d_document_diagnostic *x3d_document_proto_diagnostics(const sulfu
 }
 
 static sulfur_status parse_document(const void *data, size_t size, const char *source,
-    const sulfur_x3d_config *requested, sulfur_x3d_document_diagnostic *out_diagnostic, sulfur_x3d_document **out)
+    const sulfur_x3d_configuration *requested, sulfur_x3d_document_diagnostic *out_diagnostic, sulfur_x3d_document **out)
 {
     if (out_diagnostic != NULL) {
         *out_diagnostic = (sulfur_x3d_document_diagnostic){0};
@@ -2019,7 +2019,7 @@ static sulfur_status parse_document(const void *data, size_t size, const char *s
     if (data == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    sulfur_x3d_config config = effective_config(requested);
+    sulfur_x3d_configuration config = effective_config(requested);
     if (config.resolve == NULL && config.resolve_relative == NULL && asset_location_is_remote(source)) {
         config.resolve_relative = asset_resolve_location;
     }
@@ -2122,7 +2122,7 @@ struct x3d_document_parse_request {
     const void *data;
     size_t size;
     const char *source;
-    const sulfur_x3d_config *config;
+    const sulfur_x3d_configuration *config;
     sulfur_x3d_document_diagnostic *diagnostic;
 };
 
@@ -2151,7 +2151,7 @@ static void release_cached_document(void *object)
 }
 
 static sulfur_status load_document(const sulfur_asset_resource *resource, const void *data, size_t size,
-    const char *source, const sulfur_x3d_config *requested, sulfur_x3d_document_diagnostic *out_diagnostic,
+    const char *source, const sulfur_x3d_configuration *requested, sulfur_x3d_document_diagnostic *out_diagnostic,
     sulfur_x3d_document **out)
 {
     if (resource == NULL || data == NULL || out == NULL ||
@@ -2160,7 +2160,7 @@ static sulfur_status load_document(const sulfur_asset_resource *resource, const 
             requested->resolve_user != NULL || requested->cancelled != NULL || requested->cancel_user != NULL))) {
         return parse_document(data, size, source, requested, out_diagnostic, out);
     }
-    const sulfur_x3d_config config = effective_config(requested);
+    const sulfur_x3d_configuration config = effective_config(requested);
     const sulfur_x3d_document_limits *limits = &config.limits;
     const sulfur_x3d_composition_limits *composition = &config.composition;
     char variant[440];
@@ -2190,12 +2190,12 @@ static sulfur_status load_document(const sulfur_asset_resource *resource, const 
 }
 
 sulfur_status sulfur_x3d_document_load_memory(const void *data, size_t size, const char *source,
-    const sulfur_x3d_config *requested, sulfur_x3d_document_diagnostic *out_diagnostic, sulfur_x3d_document **out)
+    const sulfur_x3d_configuration *requested, sulfur_x3d_document_diagnostic *out_diagnostic, sulfur_x3d_document **out)
 {
     return load_document(asset_cache_document_source(data, size), data, size, source, requested, out_diagnostic, out);
 }
 
-sulfur_status sulfur_x3d_document_load_file(const char *path, const sulfur_x3d_config *requested,
+sulfur_status sulfur_x3d_document_load_file(const char *path, const sulfur_x3d_configuration *requested,
     sulfur_x3d_document_diagnostic *out_diagnostic, sulfur_x3d_document **out)
 {
     if (out_diagnostic != NULL) {
@@ -2208,7 +2208,7 @@ sulfur_status sulfur_x3d_document_load_file(const char *path, const sulfur_x3d_c
     if (path == NULL || *path == '\0') {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    sulfur_x3d_config config = effective_config(requested);
+    sulfur_x3d_configuration config = effective_config(requested);
     const asset_deadline deadline = asset_deadline_start(config.composition.max_duration_ms,
         config.cancelled, config.cancel_user);
     sulfur_asset_resource resource;
@@ -2233,7 +2233,7 @@ sulfur_status sulfur_x3d_document_load_file(const char *path, const sulfur_x3d_c
     return status;
 }
 
-const sulfur_x3d_info *sulfur_x3d_get_info(const sulfur_x3d_document *document)
+const sulfur_x3d_information *sulfur_x3d_get_information(const sulfur_x3d_document *document)
 {
     return document == NULL ? NULL : &document->info;
 }
@@ -2274,7 +2274,7 @@ sulfur_status sulfur_x3d_resolve_resource(const sulfur_x3d_document *document, u
     return sulfur_x3d_resolve_resource_at(document, id, url_index, max_bytes, resource, &location);
 }
 
-const sulfur_x3d_config *sulfur_x3d_get_config(const sulfur_x3d_document *document)
+const sulfur_x3d_configuration *sulfur_x3d_get_configuration(const sulfur_x3d_document *document)
 {
     return document != NULL ? &document->config : NULL;
 }
@@ -2284,7 +2284,7 @@ sulfur_status x3d_document_resolve_reference(const sulfur_x3d_document *document
 {
     if (document == NULL || reference == NULL || max_bytes == 0 || resource == NULL || location == NULL)
         return SULFUR_STATUS_INVALID_ARGUMENT;
-    const sulfur_x3d_config *config = &document->config;
+    const sulfur_x3d_configuration *config = &document->config;
     return asset_resolve(x3d_document_node_source(document,id),reference,max_bytes,true,
         config->resolve_relative,config->resolve,config->resolve_user,resource,location,NULL);
 }
@@ -2311,7 +2311,7 @@ sulfur_status sulfur_x3d_resolve_resource_at(const sulfur_x3d_document *document
         }
         if (url_index < field->count) {
             const char *source = x3d_document_url_source(document, node->id, field->name, NULL);
-            const sulfur_x3d_config *config = &document->config;
+            const sulfur_x3d_configuration *config = &document->config;
             return asset_resolve(source,field->value.strings[url_index],max_bytes,true,
                 config->resolve_relative,config->resolve,config->resolve_user,resource,location,NULL);
         }

@@ -107,7 +107,7 @@ sulfur_status sulfur_audio_graph_create_oscillator(sulfur_audio_graph *graph, su
     float nyquist = 0.5f * (float)graph->format.sample_rate;
     float detune_limit = 1200.0f * log2f(FLT_MAX);
     const sulfur_audio_param names[] = {SULFUR_AUDIO_PARAM_FREQUENCY, SULFUR_AUDIO_PARAM_DETUNE};
-    const sulfur_audio_param_info infos[] = {
+    const sulfur_audio_param_information infos[] = {
         {.default_value = 440.0f, .minimum = -nyquist, .maximum = nyquist, .audio_rate = true},
         {.default_value = 0.0f, .minimum = -detune_limit, .maximum = detune_limit, .audio_rate = true},
     };

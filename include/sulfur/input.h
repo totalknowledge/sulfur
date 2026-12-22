@@ -75,7 +75,7 @@ typedef struct sulfur_input_control {
     double maximum;
 } sulfur_input_control;
 
-typedef struct sulfur_input_device_info {
+typedef struct sulfur_input_device_information {
     sulfur_input_device_id id;
     sulfur_input_backend backend;
     sulfur_input_connection connection;
@@ -91,7 +91,7 @@ typedef struct sulfur_input_device_info {
     bool virtual_device;
     bool logical_source;
     size_t control_count;
-} sulfur_input_device_info;
+} sulfur_input_device_information;
 
 typedef enum sulfur_input_event_kind {
     SULFUR_INPUT_DEVICE_CONNECTED,
@@ -188,16 +188,16 @@ sulfur_status sulfur_input_backend_available(sulfur_input_backend backend,
 sulfur_status sulfur_input_backend_initialize(sulfur_input_context *context,
                                                sulfur_input_backend backend);
 sulfur_status sulfur_input_device_register(sulfur_input_context *context,
-    const sulfur_input_device_info *info, const sulfur_input_control *controls,
+    const sulfur_input_device_information *info, const sulfur_input_control *controls,
     size_t control_count, sulfur_input_device_id *device_id);
 sulfur_status sulfur_input_device_remove(sulfur_input_context *context,
                                          sulfur_input_device_id device_id);
 sulfur_status sulfur_input_device_count(const sulfur_input_context *context,
                                         size_t *count);
 sulfur_status sulfur_input_device_at(const sulfur_input_context *context,
-                                     size_t index, sulfur_input_device_info *info);
+                                     size_t index, sulfur_input_device_information *info);
 sulfur_status sulfur_input_device_get(const sulfur_input_context *context,
-    sulfur_input_device_id device_id, sulfur_input_device_info *info);
+    sulfur_input_device_id device_id, sulfur_input_device_information *info);
 sulfur_status sulfur_input_control_get(const sulfur_input_context *context,
     sulfur_input_device_id device_id, size_t index, sulfur_input_control *control);
 sulfur_status sulfur_input_state_get(const sulfur_input_context *context,
@@ -260,7 +260,7 @@ typedef struct sulfur_input_text_rect {
     double height;
 } sulfur_input_text_rect;
 
-typedef struct sulfur_input_text_config {
+typedef struct sulfur_input_text_configuration {
     sulfur_input_text_purpose purpose;
     uint32_t hints;
     const char *surrounding_text;
@@ -268,14 +268,14 @@ typedef struct sulfur_input_text_config {
     size_t selection_anchor_offset;
     sulfur_input_text_rect caret_rect;
     bool allow_surrounding_text;
-} sulfur_input_text_config;
+} sulfur_input_text_configuration;
 
 sulfur_status sulfur_input_text_session_start(sulfur_input_context *context,
-    uint64_t window_id, const sulfur_input_text_config *config,
+    uint64_t window_id, const sulfur_input_text_configuration *config,
     sulfur_input_text_session_id *session_id);
 sulfur_status sulfur_input_text_session_update(sulfur_input_context *context,
     sulfur_input_text_session_id session_id,
-    const sulfur_input_text_config *config);
+    const sulfur_input_text_configuration *config);
 sulfur_status sulfur_input_text_session_stop(sulfur_input_context *context,
                                                sulfur_input_text_session_id session_id);
 sulfur_status sulfur_input_text_session_cancel(sulfur_input_context *context,
@@ -283,10 +283,10 @@ sulfur_status sulfur_input_text_session_cancel(sulfur_input_context *context,
 sulfur_status sulfur_input_text_session_get_active(
     const sulfur_input_context *context, uint64_t window_id,
     sulfur_input_text_session_id *session_id);
-sulfur_status sulfur_input_text_session_get_config(
+sulfur_status sulfur_input_text_session_get_configuration(
     const sulfur_input_context *context,
     sulfur_input_text_session_id session_id,
-    sulfur_input_text_config *config);
+    sulfur_input_text_configuration *config);
 sulfur_status sulfur_input_text_session_available(
     const sulfur_input_context *context, uint64_t window_id,
     bool *available);

@@ -424,14 +424,14 @@ static sulfur_status lu_execute_resident(sulfur_math_context *context, bool fp64
     }
 
     const uint64_t elem = fp64 ? sizeof(double) : sizeof(float);
-    const sulfur_compute_binding_desc descs[4] = {
+    const sulfur_compute_binding_description descs[4] = {
         {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ_WRITE},
         {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ_WRITE},
         {.binding = 2U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ_WRITE},
         {.binding = 3U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ_WRITE},
     };
     const uint32_t smem = (uint32_t)((32U * 33U + 32U * 17U) * elem + 256U * sizeof(uint32_t));
-    const sulfur_compute_program_desc prog_desc = {
+    const sulfur_compute_program_description prog_desc = {
         .spirv = fp64 ? (const void *)sulfur_math_lu_ops_fp64_spirv
                       : (const void *)sulfur_math_lu_ops_fp32_spirv,
         .spirv_size = fp64 ? sizeof(sulfur_math_lu_ops_fp64_spirv)
@@ -472,7 +472,7 @@ static sulfur_status lu_execute_resident(sulfur_math_context *context, bool fp64
         return SULFUR_STATUS_UNSUPPORTED;
     }
 
-    const sulfur_device_info *dinfo = &context->scheduler->devices[dev_idx].info;
+    const sulfur_device_information *dinfo = &context->scheduler->devices[dev_idx].info;
     const uint64_t max_wg_x = (n - 1U) / 16U + 1U;
     const uint64_t max_wg_y = (n - 1U) / 32U + 1U;
     const uint64_t rhs_wg_x = op == LU_GPU_FACTOR ? 1U : ((nrhs - 1U) / 16U + 1U);

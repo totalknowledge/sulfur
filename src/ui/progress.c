@@ -8,19 +8,19 @@
 
 struct sulfur_ui_progress {
     sulfur_ui_binary binary;
-    sulfur_ui_progress_config config;
+    sulfur_ui_progress_configuration config;
     sulfur_ui_transition transition;
 };
 
 const sulfur_event_type sulfur_ui_progress_event_type = {.size = sizeof(sulfur_ui_progress_event)};
 
-static double fraction(const sulfur_ui_progress_config *config)
+static double fraction(const sulfur_ui_progress_configuration *config)
 {
     return (double)(((long double)config->value - config->minimum) /
         ((long double)config->maximum - config->minimum));
 }
 
-static bool active(const sulfur_ui_progress_config *config)
+static bool active(const sulfur_ui_progress_configuration *config)
 {
     return config->running && config->mode != SULFUR_UI_PROGRESS_DETERMINATE &&
         config->state != SULFUR_UI_PROGRESS_PAUSED && config->state != SULFUR_UI_PROGRESS_COMPLETED &&
@@ -128,7 +128,7 @@ static sulfur_status draw_progress_bar(sulfur_ui_progress *progress, const sulfu
     if (status == SULFUR_STATUS_SUCCESS && !drawn) {
         status = sulfur_ui_indicator_draw_surface(r, style->radius, 1, style, target);
     }
-    const sulfur_ui_progress_config *config = &progress->config;
+    const sulfur_ui_progress_configuration *config = &progress->config;
     if (status != SULFUR_STATUS_SUCCESS || (config->mode != SULFUR_UI_PROGRESS_DETERMINATE && !active(config))) {
         return status;
     }
@@ -181,7 +181,7 @@ static sulfur_status draw_progress_bar(sulfur_ui_progress *progress, const sulfu
 static sulfur_status progress_render(sulfur_ui_control *control, sulfur_graphics_target *target, double scale)
 {
     sulfur_ui_progress *progress = (sulfur_ui_progress *)control->binary;
-    sulfur_ui_progress_config config = progress->config;
+    sulfur_ui_progress_configuration config = progress->config;
     sulfur_status status = start_activity(progress);
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
@@ -297,7 +297,7 @@ sulfur_ui_control *sulfur_ui_progress_control(sulfur_ui_progress *progress)
     return progress == NULL ? NULL : &progress->binary.control;
 }
 
-sulfur_status sulfur_ui_progress_configure(sulfur_ui_progress *progress, const sulfur_ui_progress_config *config)
+sulfur_status sulfur_ui_progress_configure(sulfur_ui_progress *progress, const sulfur_ui_progress_configuration *config)
 {
     if (progress == NULL || config == NULL || config->mode < SULFUR_UI_PROGRESS_DETERMINATE ||
         config->mode > SULFUR_UI_PROGRESS_SPINNER || config->state < SULFUR_UI_PROGRESS_NORMAL ||
@@ -309,7 +309,7 @@ sulfur_status sulfur_ui_progress_configure(sulfur_ui_progress *progress, const s
     }
     sulfur_ui_control *control = &progress->binary.control;
     sulfur_ui_context *context = control->context;
-    const sulfur_ui_progress_config old = progress->config;
+    const sulfur_ui_progress_configuration old = progress->config;
     bool semantic = old.minimum != config->minimum || old.maximum != config->maximum || old.value != config->value ||
         old.state != config->state || old.running != config->running || old.mode != config->mode;
     bool value_changed = fraction(&old) != fraction(config);
@@ -344,12 +344,12 @@ sulfur_status sulfur_ui_progress_set_value(sulfur_ui_progress *progress, double 
     if (progress == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    sulfur_ui_progress_config config = progress->config;
+    sulfur_ui_progress_configuration config = progress->config;
     config.value = value;
     return sulfur_ui_progress_configure(progress, &config);
 }
 
-sulfur_status sulfur_ui_progress_get_config(const sulfur_ui_progress *progress, sulfur_ui_progress_config *config)
+sulfur_status sulfur_ui_progress_get_configuration(const sulfur_ui_progress *progress, sulfur_ui_progress_configuration *config)
 {
     if (progress == NULL || config == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;

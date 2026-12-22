@@ -432,8 +432,8 @@ static sulfur_status build_common_pair(sulfur_graphics_context *graphics,
         "f 1 2 4\n"
         "f 2 3 4\n"
         "f 3 1 4\n";
-    sulfur_obj_config config;
-    sulfur_obj_config_default(&config);
+    sulfur_obj_configuration config;
+    sulfur_obj_configuration_default(&config);
     config.resolve = resolve_pair_mtl;
     sulfur_status status = sulfur_obj_load_string(obj, "pair.obj", &config, NULL, &demo->imported);
     if (status != SULFUR_STATUS_SUCCESS) {

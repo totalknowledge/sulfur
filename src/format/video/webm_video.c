@@ -21,10 +21,10 @@ struct sulfur_webm_video_stream {
 };
 
 sulfur_status sulfur_webm_video_stream_create(sulfur_webm_reader *reader, uint64_t track,
-    const sulfur_video_context *context, const sulfur_video_codec_config *config,
+    const sulfur_video_context *context, const sulfur_video_codec_configuration *config,
     const char *preferred_backend, bool allow_fallback, sulfur_webm_video_stream **stream)
 {
-    const sulfur_webm_info *info = sulfur_webm_reader_info(reader);
+    const sulfur_webm_information *info = sulfur_webm_reader_information(reader);
     if (!info || !stream || !context || !config) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
@@ -56,7 +56,7 @@ sulfur_status sulfur_webm_video_stream_create(sulfur_webm_reader *reader, uint64
         created->configuration_size = selected->codec_private_size - 4;
         created->needs_configuration = true;
     }
-    sulfur_video_codec_config requested = *config;
+    sulfur_video_codec_configuration requested = *config;
     requested.codec = SULFUR_VIDEO_CODEC_AV1;
     requested.frame.width = selected->width;
     requested.frame.height = selected->height;
@@ -211,7 +211,7 @@ static sulfur_status read_video(void *user, sulfur_video_frame **frame, bool *eo
         if (status != SULFUR_STATUS_SUCCESS || !*frame) {
             return status;
         }
-        const sulfur_video_frame_desc *desc = sulfur_video_frame_description(*frame);
+        const sulfur_video_frame_description *desc = sulfur_video_frame_get_description(*frame);
         const uint64_t duration = desc->duration_ns ? desc->duration_ns : source->frame_duration;
         if (desc->timestamp_ns >= source->minimum_time || source->minimum_time - desc->timestamp_ns < duration) {
             return SULFUR_STATUS_SUCCESS;
@@ -255,7 +255,7 @@ static sulfur_status initialize_playback(webm_playback *source, const sulfur_web
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
-    const sulfur_webm_info *info = sulfur_webm_reader_info(source->video_reader);
+    const sulfur_webm_information *info = sulfur_webm_reader_information(source->video_reader);
     const sulfur_webm_track *video = NULL, *audio = NULL;
     for (size_t i = 0; i < info->track_count; ++i) {
         const sulfur_webm_track *track = sulfur_webm_reader_track(source->video_reader, i);
@@ -273,8 +273,8 @@ static sulfur_status initialize_playback(webm_playback *source, const sulfur_web
     sulfur_video_context *context = NULL;
     status = sulfur_video_av1_context_create(&context);
     if (status == SULFUR_STATUS_SUCCESS) {
-        sulfur_video_codec_config codec;
-        sulfur_video_codec_config_default(&codec);
+        sulfur_video_codec_configuration codec;
+        sulfur_video_codec_configuration_default(&codec);
         status = sulfur_webm_video_stream_create(source->video_reader, video->number, context, &codec, NULL, true,
             &source->video);
     }
@@ -287,7 +287,7 @@ static sulfur_status initialize_playback(webm_playback *source, const sulfur_web
     const sulfur_video_playback_source input = {
         .read_video = read_video, .read_audio = audio ? read_audio : NULL, .destroy = close_playback,
     };
-    status = sulfur_video_playback_create_with_source(&(sulfur_video_playback_config){
+    status = sulfur_video_playback_create_with_source(&(sulfur_video_playback_configuration){
         .queue_frames = 4, .preload_frames = 2,
         .duration_ns = info->duration_ns, .default_frame_duration_ns = source->frame_duration,
         .seek = seek_playback, .user = source,

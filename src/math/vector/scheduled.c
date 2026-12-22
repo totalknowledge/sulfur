@@ -170,12 +170,12 @@ static sulfur_status vec3_array_run(sulfur_math_context *context, uint32_t opcod
     const double work_ops = (double)count * ops_per;
     const uint64_t xfer = in_bytes * (binary ? 2U : 1U) + out_bytes;
     if (sulfur_math_should_schedule(context, SULFUR_MATH_CLASS_VECTOR, fp64, work_ops, xfer)) {
-        const sulfur_compute_binding_desc descs[3] = {
+        const sulfur_compute_binding_description descs[3] = {
             {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
             {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
             {.binding = 2U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_WRITE},
         };
-        const sulfur_compute_program_desc prog_desc = {
+        const sulfur_compute_program_description prog_desc = {
             .spirv = fp64 ? (const void *)sulfur_math_vector_op_fp64_spirv :
                             (const void *)sulfur_math_vector_op_fp32_spirv,
             .spirv_size = fp64 ? sizeof(sulfur_math_vector_op_fp64_spirv) :

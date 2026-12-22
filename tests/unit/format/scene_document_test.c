@@ -75,8 +75,8 @@ static void test_x3d_document(void **state)
     sulfur_scene_document_diagnostic diagnostic;
     assert_int_equal(sulfur_scene_document_load_memory(x3d_scene, sizeof(x3d_scene) - 1U, "memory://unified.x3d",
         NULL, &diagnostic, &document), SUCCESS);
-    sulfur_scene_document_info info;
-    assert_int_equal(sulfur_scene_document_get_info(document, &info), SUCCESS);
+    sulfur_scene_document_information info;
+    assert_int_equal(sulfur_scene_document_get_information(document, &info), SUCCESS);
     assert_int_equal(info.format, SULFUR_SCENE_DOCUMENT_X3D);
     assert_string_equal(info.source, "memory://unified.x3d");
     assert_string_equal(info.title, "Unified");
@@ -176,7 +176,7 @@ static void test_deferred_document_load(void **state)
     (void)state;
     const char xml[] = "<X3D profile='Immersive' version='3.3'><Scene>"
         "<Inline DEF='Portal' load='false' url='&quot;child.x3d&quot;'/></Scene></X3D>";
-    const sulfur_scene_document_config config = {.resolver.relative = resolve_deferred};
+    const sulfur_scene_document_configuration config = {.resolver.relative = resolve_deferred};
     sulfur_scene_document *document;
     sulfur_scene_instance *instance;
     sulfur_scene_document_runtime *runtime;
@@ -186,7 +186,7 @@ static void test_deferred_document_load(void **state)
     assert_int_equal(sulfur_scene_document_runtime_create(document, instance, NULL, &runtime), SUCCESS);
     assert_int_equal(sulfur_scene_document_runtime_step(runtime, 0, 1), SUCCESS);
     sulfur_x3d_runtime *x3d = sulfur_scene_document_runtime_get_x3d(runtime);
-    sulfur_x3d_inline_info inline_info;
+    sulfur_x3d_inline_information inline_info;
     assert_int_equal(sulfur_x3d_runtime_get_inline(x3d, 0, &inline_info), SUCCESS);
     assert_int_equal(sulfur_x3d_runtime_send(x3d, inline_info.node.scope, inline_info.node.source_node, "set_load",
         SULFUR_X3D_SFBOOL, (const double[]){1}, 1), SUCCESS);
@@ -256,8 +256,8 @@ static void test_obj_document(void **state)
     sulfur_scene_document *document;
     assert_int_equal(sulfur_scene_document_load_memory(obj_scene, sizeof(obj_scene) - 1U, NULL, NULL, NULL, &document),
         SUCCESS);
-    sulfur_scene_document_info info;
-    assert_int_equal(sulfur_scene_document_get_info(document, &info), SUCCESS);
+    sulfur_scene_document_information info;
+    assert_int_equal(sulfur_scene_document_get_information(document, &info), SUCCESS);
     assert_int_equal(info.format, SULFUR_SCENE_DOCUMENT_OBJ);
     assert_null(info.source);
     assert_null(info.title);
@@ -386,8 +386,8 @@ static void test_gltf_document(void **state)
     sulfur_scene_document *document;
     assert_int_equal(sulfur_scene_document_load_memory(gltf_scene, sizeof(gltf_scene) - 1U, "scene.gltf", NULL, NULL,
         &document), SUCCESS);
-    sulfur_scene_document_info info;
-    assert_int_equal(sulfur_scene_document_get_info(document, &info), SUCCESS);
+    sulfur_scene_document_information info;
+    assert_int_equal(sulfur_scene_document_get_information(document, &info), SUCCESS);
     assert_int_equal(info.format, SULFUR_SCENE_DOCUMENT_GLTF);
     assert_int_equal(info.viewpoint_count, 1U);
     assert_int_equal(info.initial_viewpoint, 0U);
@@ -401,8 +401,8 @@ static void test_gltf_document(void **state)
     assert_true(bound < asset->node_count);
     assert_int_not_equal(asset->nodes[bound].camera, UINT32_MAX);
 
-    sulfur_scene_document_runtime_config config;
-    sulfur_scene_document_runtime_config_default(&config);
+    sulfur_scene_document_runtime_configuration config;
+    sulfur_scene_document_runtime_configuration_default(&config);
     config.animation = 0U;
     sulfur_scene_document_runtime *runtime;
     assert_int_equal(sulfur_scene_document_runtime_create(document, instance, &config, &runtime), SUCCESS);
@@ -466,8 +466,8 @@ static void test_resolver(void **state)
 {
     (void)state;
     struct resolver_calls calls = {0};
-    sulfur_scene_document_config config;
-    sulfur_scene_document_config_default(&config);
+    sulfur_scene_document_configuration config;
+    sulfur_scene_document_configuration_default(&config);
     config.resolver = (sulfur_asset_resolver){.relative = resolve_buffer, .user = &calls};
     sulfur_scene_document *document;
     sulfur_scene_document_diagnostic diagnostic;
@@ -551,8 +551,8 @@ static void test_provider_loading(void **state)
     sulfur_scene_document *document;
     sulfur_scene_document_diagnostic diagnostic;
     assert_int_equal(sulfur_scene_load("fixture://store/entry", &document), SUCCESS);
-    sulfur_scene_document_info info;
-    assert_int_equal(sulfur_scene_document_get_info(document, &info), SUCCESS);
+    sulfur_scene_document_information info;
+    assert_int_equal(sulfur_scene_document_get_information(document, &info), SUCCESS);
     assert_string_equal(info.source, "fixture://store/world/main.x3d");
     assert_int_equal(info.diagnostic_count, 0);
     assert_int_equal(calls.root, 1);
@@ -799,7 +799,7 @@ static void test_shared_cache_deferred_worker(void **state)
     assert_int_equal(sulfur_scene_document_runtime_create(document, instance, NULL, &runtime), SUCCESS);
     assert_int_equal(sulfur_scene_document_runtime_step(runtime, 0, 1), SUCCESS);
     sulfur_x3d_runtime *x3d = sulfur_scene_document_runtime_get_x3d(runtime);
-    sulfur_x3d_inline_info inline_info;
+    sulfur_x3d_inline_information inline_info;
     assert_int_equal(sulfur_x3d_runtime_get_inline(x3d, 0, &inline_info), SUCCESS);
     assert_int_equal(sulfur_x3d_runtime_send(x3d, inline_info.node.scope, inline_info.node.source_node, "set_load",
         SULFUR_X3D_SFBOOL, (const double[]){1}, 1), SUCCESS);
@@ -836,7 +836,7 @@ static void test_inline_fbx(void **state)
     (void)state;
     const char xml[] = "<X3D profile='Immersive' version='3.3'><Scene>"
         "<Inline url='&quot;motion.fbx&quot;'/></Scene></X3D>";
-    const sulfur_scene_document_config config = {.resolver.relative = resolve_inline_fbx};
+    const sulfur_scene_document_configuration config = {.resolver.relative = resolve_inline_fbx};
     sulfur_scene_document *document = NULL;
     sulfur_scene_document_diagnostic diagnostic;
     const sulfur_status status = sulfur_scene_document_load_memory(xml, sizeof(xml) - 1U, "gallery.x3d",
@@ -845,8 +845,8 @@ static void test_inline_fbx(void **state)
         fprintf(stderr, "%s at %s\n", diagnostic.reason, diagnostic.source);
         assert_int_equal(status, SUCCESS);
     }
-    sulfur_scene_document_info info;
-    assert_int_equal(sulfur_scene_document_get_info(document, &info), SUCCESS);
+    sulfur_scene_document_information info;
+    assert_int_equal(sulfur_scene_document_get_information(document, &info), SUCCESS);
     assert_int_equal(info.diagnostic_count, 0);
     const sulfur_scene_asset *scene = sulfur_scene_document_get_scene(document);
     bool found = false;
@@ -865,8 +865,8 @@ static void test_fbx_file(void **state)
     sulfur_scene_document_diagnostic diagnostic;
     assert_int_equal(sulfur_scene_document_load_file("examples/graphics/fbx_motion.fbx", NULL, &diagnostic, &document),
         SUCCESS);
-    sulfur_scene_document_info info;
-    assert_int_equal(sulfur_scene_document_get_info(document, &info), SUCCESS);
+    sulfur_scene_document_information info;
+    assert_int_equal(sulfur_scene_document_get_information(document, &info), SUCCESS);
     assert_int_equal(info.format, SULFUR_SCENE_DOCUMENT_FBX);
     assert_string_equal(info.source, "examples/graphics/fbx_motion.fbx");
     assert_true(info.animation_count >= 1U);
@@ -914,15 +914,15 @@ static void test_failures(void **state)
 
     const char over_budget[] = "{\"asset\":{\"version\":\"2.0\"},"
         "\"buffers\":[{\"uri\":\"data:application/octet-stream;base64,AAAAAAAAAAA=\",\"byteLength\":8}]}";
-    const sulfur_gltf_config gltf_limits = {.limits.max_resource_bytes = 4};
-    const sulfur_model_config model_limits = {.gltf = &gltf_limits};
-    const sulfur_scene_document_config bounded = {.model = &model_limits};
+    const sulfur_gltf_configuration gltf_limits = {.limits.max_resource_bytes = 4};
+    const sulfur_model_configuration model_limits = {.gltf = &gltf_limits};
+    const sulfur_scene_document_configuration bounded = {.model = &model_limits};
     assert_int_equal(sulfur_scene_document_load_memory(over_budget, sizeof(over_budget) - 1U, "budget.gltf",
         &bounded, &diagnostic, &document), SULFUR_STATUS_INVALID_RANGE);
     assert_int_equal(diagnostic.kind, SULFUR_SCENE_DOCUMENT_DIAGNOSTIC_LIMIT);
     assert_string_equal(diagnostic.subject, "buffers");
 
-    const sulfur_scene_document_config forced = {.format = SULFUR_SCENE_DOCUMENT_OBJ};
+    const sulfur_scene_document_configuration forced = {.format = SULFUR_SCENE_DOCUMENT_OBJ};
     assert_int_not_equal(sulfur_scene_document_load_memory(x3d_scene, sizeof(x3d_scene) - 1U, NULL, &forced, &diagnostic,
         &document), SUCCESS);
     assert_int_equal(diagnostic.format, SULFUR_SCENE_DOCUMENT_OBJ);

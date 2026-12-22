@@ -254,14 +254,14 @@ static bool reduction_init_backend(void *raw, bench_backend_id kind, void **poin
                 return false;
             }
         } else {
-            sulfur_device_info device;
+            sulfur_device_information device;
             if (!sulfur_bench_compute_create(bench->cfg.gpu_index, bench->wide,
                                              &backend->compute, &device,
                                              reason, reason_size)) {
                 reduction_cleanup_backend(raw, kind, backend);
                 return false;
             }
-            const sulfur_compute_binding_desc bindings[3] = {
+            const sulfur_compute_binding_description bindings[3] = {
                 {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER,
                  .access = SULFUR_COMPUTE_READ},
                 {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER,

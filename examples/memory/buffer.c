@@ -14,7 +14,7 @@ int main(void)
     for (size_t i = 0U; i < ELEMENT_COUNT; ++i) {
         original[i] = (uint32_t)(i * 17U + 3U);
     }
-    const sulfur_buffer_desc preferred = {
+    const sulfur_buffer_description preferred = {
         .size = sizeof(original),
         .usage = SULFUR_BUFFER_STORAGE,
         .preference = SULFUR_MEMORY_DEVICE,
@@ -30,8 +30,8 @@ int main(void)
         fprintf(stderr, "Buffer creation failed: %s\n", sulfur_status_string(status));
         goto failure;
     }
-    sulfur_buffer_info info;
-    status = sulfur_buffer_get_info(source, &info);
+    sulfur_buffer_information info;
+    status = sulfur_buffer_get_information(source, &info);
     if (status != SULFUR_STATUS_SUCCESS) {
         goto failure;
     }
@@ -59,7 +59,7 @@ int main(void)
     }
     puts("Device to host: Passed");
 
-    const sulfur_buffer_desc host_desc = {
+    const sulfur_buffer_description host_desc = {
         .size = sizeof(original),
         .usage = SULFUR_BUFFER_STORAGE,
         .preference = SULFUR_MEMORY_HOST,

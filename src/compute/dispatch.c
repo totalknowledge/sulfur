@@ -26,7 +26,7 @@ sulfur_status sulfur_compute_validate_placement(const sulfur_compute_program *pr
         }
     }
     for (uint32_t i = 0U; i < program->binding_count; ++i) {
-        const sulfur_compute_binding_desc *expected = &program->bindings[i];
+        const sulfur_compute_binding_description *expected = &program->bindings[i];
         const sulfur_compute_buffer_binding *actual = NULL;
         for (uint32_t j = 0U; j < dispatch->binding_count; ++j) {
             if (dispatch->bindings[j].binding == expected->binding) {

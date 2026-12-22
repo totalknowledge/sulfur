@@ -40,7 +40,7 @@ typedef struct javascript_export javascript_export;
 
 typedef struct javascript_state {
     sulfur_embed_context *context;
-    sulfur_embed_config config;
+    sulfur_embed_configuration config;
     JSRuntime *runtime;
     JSContext *js;
     JSValue object_prototype;
@@ -61,7 +61,7 @@ typedef struct javascript_reference {
 } javascript_reference;
 
 typedef struct javascript_callback {
-    sulfur_embed_native_fn call;
+    sulfur_embed_native_function call;
     void *user;
     const sulfur_embed_native_class *constructor;
     sulfur_embed_value receiver;
@@ -201,7 +201,7 @@ static JSValue new_capsule(JSContext *js, const sulfur_embed_value *receiver)
     return capsule;
 }
 
-static JSValue make_callback(JSContext *js, sulfur_embed_native_fn call, void *user,
+static JSValue make_callback(JSContext *js, sulfur_embed_native_function call, void *user,
     const sulfur_embed_value *receiver, const sulfur_embed_native_class *constructor, int arity)
 {
     JSValue capsule = new_capsule(js, receiver);
@@ -849,7 +849,7 @@ static JSModuleDef *load_native_module(JSContext *js, const char *name, void *us
     return module;
 }
 
-static sulfur_status create(sulfur_embed_context *context, const sulfur_embed_config *config,
+static sulfur_status create(sulfur_embed_context *context, const sulfur_embed_configuration *config,
                              void **state, sulfur_embed_diagnostic *diagnostic)
 {
     (void)diagnostic;
@@ -952,7 +952,7 @@ static sulfur_status initialize(void *user, sulfur_embed_diagnostic *diagnostic)
     if (state->config.memory_limit_bytes != 0U) {
         JS_SetMemoryLimit(state->runtime, state->config.memory_limit_bytes);
     }
-    const sulfur_embed_javascript_config *config = state->config.adapter_config;
+    const sulfur_embed_javascript_configuration *config = state->config.adapter_config;
     if (config != NULL && config->stack_limit_bytes != 0) {
         JS_SetMaxStackSize(state->runtime, config->stack_limit_bytes);
     }

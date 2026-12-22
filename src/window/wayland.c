@@ -99,8 +99,8 @@ struct wayland_output {
     struct wl_list link;
     struct wl_output *output;
     uint32_t global;
-    sulfur_window_display_info pending;
-    sulfur_window_display_info info;
+    sulfur_window_display_information pending;
+    sulfur_window_display_information info;
 };
 
 struct sulfur_wayland_context {
@@ -376,7 +376,7 @@ static void add_output(struct sulfur_wayland_context *context, uint32_t name, ui
         return;
     }
     display->global = name;
-    display->info = (sulfur_window_display_info){.id = ++context->next_display_id, .scale = 1U};
+    display->info = (sulfur_window_display_information){.id = ++context->next_display_id, .scale = 1U};
     display->pending = display->info;
 }
 
@@ -564,7 +564,7 @@ sulfur_status sulfur_window_wayland_attach_input(sulfur_window_context *context)
                 .maximum = 1.0,
             };
         }
-        const sulfur_input_device_info info = {
+        const sulfur_input_device_information info = {
             .backend = SULFUR_INPUT_BACKEND_WAYLAND,
             .classification = devices[i].classification,
             .name = devices[i].name, .seat_id = 1U, .logical_source = true,
@@ -1098,7 +1098,7 @@ static uint32_t constrain_dimension(uint32_t size, uint32_t minimum, uint32_t ma
 static void set_size_limits(sulfur_window *window)
 {
     struct sulfur_wayland_window *native = window->native;
-    const sulfur_window_info *requested = &window->requested;
+    const sulfur_window_information *requested = &window->requested;
     uint32_t border = decoration_border(window, window->confirmed.maximized);
     uint32_t extra_width = 2U * border;
     uint32_t extra_height = native->client_decoration ? DECORATION_TITLE + border : 0U;
@@ -1202,9 +1202,9 @@ static void xdg_surface_configure_event(void *data, struct xdg_surface *xdg_surf
             native->presentation_status = create_graphics_surface(
                 context, native->content_surface, &native->vulkan_content_surface,
                 &native->graphics_content_target);
-            sulfur_graphics_presentation_info presentation;
+            sulfur_graphics_presentation_information presentation;
             if (native->presentation_status == SULFUR_STATUS_SUCCESS) {
-                native->presentation_status = sulfur_graphics_target_get_presentation_info(
+                native->presentation_status = sulfur_graphics_target_get_presentation_information(
                     native->graphics_target, &presentation);
             }
             if (native->presentation_status == SULFUR_STATUS_SUCCESS) {
@@ -1241,7 +1241,7 @@ static void xdg_surface_configure_event(void *data, struct xdg_surface *xdg_surf
         }
     }
     if (apply_requested_size) {
-        const sulfur_window_info *request = &window->requested;
+        const sulfur_window_information *request = &window->requested;
         content_width = constrain_dimension(request->logical_width, request->min_width, request->max_width);
         content_height = constrain_dimension(request->logical_height, request->min_height, request->max_height);
     }
@@ -2029,7 +2029,7 @@ static void libdecor_configure(struct libdecor_frame *frame,
     }
     bool apply_requested_size = floating && native->size_pending;
     if (apply_requested_size) {
-        const sulfur_window_info *request = &window->requested;
+        const sulfur_window_information *request = &window->requested;
         width = (int)constrain_dimension(request->logical_width, request->min_width, request->max_width);
         height = (int)constrain_dimension(request->logical_height, request->min_height, request->max_height);
     }
@@ -2162,7 +2162,7 @@ static sulfur_status create_content_surface(sulfur_window *window)
         ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_INITIALIZATION_FAILED;
 }
 
-static sulfur_status create_libdecor_window(sulfur_window *window, const sulfur_window_config *config)
+static sulfur_status create_libdecor_window(sulfur_window *window, const sulfur_window_configuration *config)
 {
     struct sulfur_wayland_context *context = window->context->native;
     struct sulfur_wayland_window *native = window->native;
@@ -2224,7 +2224,7 @@ static sulfur_status present_libdecor_window(sulfur_window *window, bool visible
 }
 
 sulfur_status sulfur_window_wayland_create(sulfur_window *window,
-                                           const sulfur_window_config *config)
+                                           const sulfur_window_configuration *config)
 {
     struct sulfur_wayland_context *context = window->context->native;
     if (context == NULL || context->compositor == NULL || context->wm_base == NULL) {
@@ -2243,7 +2243,7 @@ sulfur_status sulfur_window_wayland_create(sulfur_window *window,
         config->decoration_mode == SULFUR_WINDOW_DECORATION_LIBDECOR;
     sulfur_window_decoration_mode mode = prefer_native ? SULFUR_WINDOW_DECORATION_AUTO : config->decoration_mode;
     if (prefer_native && context->decoration_manager == NULL) {
-        const sulfur_window_info initial = window->confirmed;
+        const sulfur_window_information initial = window->confirmed;
         sulfur_status status = create_libdecor_window(window, config);
         if (status == SULFUR_STATUS_SUCCESS) {
             return present_libdecor_window(window, config->visible);
@@ -2867,7 +2867,7 @@ static sulfur_status redraw_decoration(sulfur_window *window)
         return SULFUR_STATUS_SUCCESS;
     }
     sulfur_graphics_target *target = native->graphics_target;
-    uint32_t scale = (uint32_t)window->confirmed.display_scale;
+    float scale = (float)window->confirmed.display_scale;
     sulfur_status status = sulfur_graphics_begin(target, native->outer_width, native->outer_height, scale);
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
@@ -2921,9 +2921,9 @@ sulfur_status sulfur_window_set_title_icon(sulfur_window *window, const sulfur_i
 
 static sulfur_status create_icon_buffer(struct wl_shm *shm, const sulfur_image *image, struct wl_buffer **buffer)
 {
-    sulfur_image_info info;
+    sulfur_image_information info;
     const uint8_t *pixels;
-    sulfur_status status = sulfur_image_get_info(image, &info);
+    sulfur_status status = sulfur_image_get_information(image, &info);
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_image_get_pixels(image, &pixels);
     }
@@ -3028,7 +3028,7 @@ sulfur_status sulfur_window_wayland_present_solid(sulfur_window *window,
     struct sulfur_wayland_window *native = window->native;
     sulfur_graphics_target *target = native->content_surface != NULL
         ? native->graphics_content_target : native->graphics_target;
-    uint32_t scale = (uint32_t)window->confirmed.display_scale;
+    float scale = (float)window->confirmed.display_scale;
     uint32_t width = window->confirmed.logical_width;
     uint32_t height = window->confirmed.logical_height;
     sulfur_status status = sulfur_graphics_begin(target, width, height, scale);
@@ -3075,7 +3075,7 @@ size_t sulfur_window_display_count(const sulfur_window_context *context)
 }
 
 sulfur_status sulfur_window_get_display(const sulfur_window_context *context,
-    size_t index, sulfur_window_display_info *info)
+    size_t index, sulfur_window_display_information *info)
 {
     if (context == NULL || context->native == NULL || info == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -3119,7 +3119,7 @@ sulfur_status sulfur_window_frame_begin(sulfur_window *window,
     }
     sulfur_status status = sulfur_graphics_begin(content,
         window->confirmed.logical_width, window->confirmed.logical_height,
-        (uint32_t)window->confirmed.display_scale);
+        (float)window->confirmed.display_scale);
     if (status == SULFUR_STATUS_SUCCESS) {
         for (size_t i = 0U; i < window->pane_count; ++i) {
             sulfur_pane *pane = window->panes[i];
@@ -3165,7 +3165,7 @@ sulfur_status sulfur_window_frame_present(sulfur_window *window, bool *presented
     }
     if (sulfur_graphics_target_cancel_stale_frame(target,
         window->confirmed.logical_width, window->confirmed.logical_height,
-        (uint32_t)window->confirmed.display_scale)) {
+        (float)window->confirmed.display_scale)) {
         return flush_window(window);
     }
     if (wl_surface_get_version(surface) >= 3U) {
@@ -3221,17 +3221,17 @@ static sulfur_graphics_target *wayland_pane_window_target(sulfur_pane *pane)
                                           : native->graphics_target;
 }
 
-sulfur_status sulfur_window_get_presentation_info(const sulfur_window *window,
-    sulfur_graphics_presentation_info *info)
+sulfur_status sulfur_window_get_presentation_information(const sulfur_window *window,
+    sulfur_graphics_presentation_information *info)
 {
     if (window == NULL || window->native == NULL || info == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     const struct sulfur_wayland_window *native = window->native;
-    sulfur_status status = sulfur_graphics_target_get_presentation_info(native->graphics_target, info);
+    sulfur_status status = sulfur_graphics_target_get_presentation_information(native->graphics_target, info);
     if (status == SULFUR_STATUS_SUCCESS && native->graphics_content_target != NULL) {
         bool frame_pending = info->change_pending;
-        status = sulfur_graphics_target_get_presentation_info(native->graphics_content_target, info);
+        status = sulfur_graphics_target_get_presentation_information(native->graphics_content_target, info);
         if (status == SULFUR_STATUS_SUCCESS) {
             info->change_pending |= frame_pending;
         }
@@ -3249,8 +3249,8 @@ sulfur_status sulfur_window_set_presentation_preference(sulfur_window *window,
         return SULFUR_STATUS_RESOURCE_BUSY;
     }
     struct sulfur_wayland_window *native = window->native;
-    sulfur_graphics_presentation_info frame_info;
-    sulfur_status status = sulfur_graphics_target_get_presentation_info(native->graphics_target, &frame_info);
+    sulfur_graphics_presentation_information frame_info;
+    sulfur_status status = sulfur_graphics_target_get_presentation_information(native->graphics_target, &frame_info);
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
@@ -3260,8 +3260,8 @@ sulfur_status sulfur_window_set_presentation_preference(sulfur_window *window,
     }
     bool changed = frame_info.requested != preference;
     if (native->graphics_content_target != NULL) {
-        sulfur_graphics_presentation_info content_info;
-        status = sulfur_graphics_target_get_presentation_info(native->graphics_content_target, &content_info);
+        sulfur_graphics_presentation_information content_info;
+        status = sulfur_graphics_target_get_presentation_information(native->graphics_content_target, &content_info);
         if (status == SULFUR_STATUS_SUCCESS) {
             status = sulfur_graphics_target_set_presentation_preference(native->graphics_content_target, preference);
         }
@@ -3399,7 +3399,7 @@ static void context_remove_window(sulfur_window_context *context, sulfur_window 
 }
 
 sulfur_status sulfur_window_create(sulfur_window_context *context,
-                                   const sulfur_window_config *config,
+                                   const sulfur_window_configuration *config,
                                    sulfur_window **window)
 {
     if (context == NULL || window == NULL) {
@@ -3409,7 +3409,7 @@ sulfur_status sulfur_window_create(sulfur_window_context *context,
     if (context->next_window_id == UINT64_MAX) {
         return SULFUR_STATUS_INVALID_RANGE;
     }
-    sulfur_window_config effective;
+    sulfur_window_configuration effective;
     sulfur_status status = sulfur_window_config_resolve(config, &effective);
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
@@ -3573,7 +3573,7 @@ sulfur_status sulfur_window_request_size(sulfur_window *window, uint32_t width, 
     if (window->confirmed.close_requested) {
         return SULFUR_STATUS_RESOURCE_BUSY;
     }
-    const sulfur_window_info *requested = &window->requested;
+    const sulfur_window_information *requested = &window->requested;
     struct sulfur_wayland_window *native = window->native;
     uint32_t border = native->content_surface != NULL ? DECORATION_BORDER : 0U;
     uint32_t title = native->content_surface != NULL ? DECORATION_TITLE : 0U;

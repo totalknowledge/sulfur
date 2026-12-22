@@ -19,7 +19,7 @@ static sulfur_status open_physics(draw_state *demo)
     }
     status = sulfur_physics_world_create(context, NULL, &demo->world);
     sulfur_physics_context_destroy(context);
-    sulfur_physics_body_desc body = sulfur_physics_body_defaults(SULFUR_PHYSICS_STATIC);
+    sulfur_physics_body_description body = sulfur_physics_body_defaults(SULFUR_PHYSICS_STATIC);
     const sulfur_physics_shape floor = {.kind = SULFUR_PHYSICS_PLANE, .plane = {{0, 1, 0}, -1.5}};
     body.shapes = &floor;
     body.shape_count = 1;
@@ -69,7 +69,7 @@ static sulfur_status open_demo(const showcase_frame *frame, unsigned mode, void 
         1U, 2U, 6U, 1U, 6U, 5U,
         0U, 4U, 7U, 0U, 7U, 3U,
     };
-    const sulfur_graphics_geometry_desc desc = {
+    const sulfur_graphics_geometry_description desc = {
         .positions = &positions[0][0],
         .position_components = 3U,
         .vertex_count = 8U,
@@ -95,11 +95,11 @@ static sulfur_status draw_physics(const draw_state *demo, const showcase_frame *
     sulfur_mat4f projection, sulfur_graphics_depth_state depth)
 {
     sulfur_mat4f view;
-    const sulfur_mat4f camera = sulfur_mat4f_mul(sulfur_transform_rotate_y_f32(0.36f),
-        sulfur_mat4f_mul(sulfur_transform_rotate_x_f32(-0.28f),
+    const sulfur_mat4f camera = sulfur_mat4f_multiply(sulfur_transform_rotate_y_f32(0.36f),
+        sulfur_mat4f_multiply(sulfur_transform_rotate_x_f32(-0.28f),
             sulfur_transform_translation_f32((sulfur_vec3f){0, 0.8f, 8.5f})));
     sulfur_status status = sulfur_transform_inverse_f32(camera, &view);
-    const sulfur_mat4f floor = sulfur_mat4f_mul(sulfur_transform_translation_f32((sulfur_vec3f){0, -1.56f, 0}),
+    const sulfur_mat4f floor = sulfur_mat4f_multiply(sulfur_transform_translation_f32((sulfur_vec3f){0, -1.56f, 0}),
         sulfur_transform_scale_f32((sulfur_vec3f){3.5f, 0.06f, 2.15f}));
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_graphics_draw_spatial(frame->target, demo->cube,
@@ -117,9 +117,9 @@ static sulfur_status draw_physics(const draw_state *demo, const showcase_frame *
         status = sulfur_transform_from_quat_f32((sulfur_quatf){(float)q.x, (float)q.y, (float)q.z, (float)q.w},
             &rotation);
         if (status == SULFUR_STATUS_SUCCESS) {
-            const sulfur_mat4f model = sulfur_mat4f_mul(
+            const sulfur_mat4f model = sulfur_mat4f_multiply(
                 sulfur_transform_translation_f32((sulfur_vec3f){(float)p.x, (float)p.y, (float)p.z}),
-                sulfur_mat4f_mul(rotation, sulfur_transform_scale_uniform_f32(0.44f)));
+                sulfur_mat4f_multiply(rotation, sulfur_transform_scale_uniform_f32(0.44f)));
             status = sulfur_graphics_draw_spatial(frame->target, demo->cube,
                 (sulfur_graphics_color){1, 1, 1, 1}, model, view, projection, depth);
         }

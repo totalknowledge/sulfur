@@ -43,7 +43,7 @@ int main(void)
     runtime_input_state state = {0};
     sulfur_input_context *input = NULL;
     sulfur_event_loop *loop = NULL;
-    sulfur_runtime_config config = {
+    sulfur_runtime_configuration config = {
         .mode = SULFUR_RUNTIME_EVENT_DRIVEN,
         .render_on_demand = true,
     };
@@ -61,7 +61,7 @@ int main(void)
         status = sulfur_input_attach_event_loop(input, loop);
     }
     sulfur_input_control control = {.kind = SULFUR_INPUT_CONTROL_BUTTON};
-    sulfur_input_device_info info = {
+    sulfur_input_device_information info = {
         .backend = SULFUR_INPUT_BACKEND_APPLICATION,
         .virtual_device = true,
     };

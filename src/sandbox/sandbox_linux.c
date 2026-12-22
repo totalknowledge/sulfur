@@ -34,11 +34,11 @@ struct sulfur_sandbox {
     uint64_t request_broker_calls, request_output_bytes;
     uint64_t launched_ns;
     uint32_t sequence;
-    sulfur_sandbox_handler_fn broker;
+    sulfur_sandbox_handler_function broker;
     void *broker_user;
     sulfur_event_loop *loop;
     sulfur_event_source source;
-    sulfur_sandbox_ready_fn ready;
+    sulfur_sandbox_ready_function ready;
     void *ready_user;
     void *request_state;
     void (*release_request_state)(void *);
@@ -653,7 +653,7 @@ sulfur_status sulfur_sandbox_take_reply(sulfur_sandbox *sandbox, sulfur_sandbox_
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_sandbox_set_broker(sulfur_sandbox *sandbox, sulfur_sandbox_handler_fn broker, void *user)
+sulfur_status sulfur_sandbox_set_broker(sulfur_sandbox *sandbox, sulfur_sandbox_handler_function broker, void *user)
 {
     if (sandbox == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -673,7 +673,7 @@ static sulfur_status socket_ready(void *user, uint32_t readiness)
     const sulfur_sandbox_state before = sandbox->state;
     const sulfur_sandbox_state after = sulfur_sandbox_poll(sandbox);
     if (after == SULFUR_SANDBOX_STOPPED) {
-        sulfur_sandbox_ready_fn ready = sandbox->ready;
+        sulfur_sandbox_ready_function ready = sandbox->ready;
         void *ready_user = sandbox->ready_user;
         const sulfur_status status = sulfur_sandbox_detach(sandbox);
         if (status != SULFUR_STATUS_SUCCESS) {
@@ -687,7 +687,7 @@ static sulfur_status socket_ready(void *user, uint32_t readiness)
 }
 
 sulfur_status sulfur_sandbox_attach(sulfur_sandbox *sandbox, sulfur_event_loop *loop,
-    sulfur_sandbox_ready_fn ready, void *user)
+    sulfur_sandbox_ready_function ready, void *user)
 {
     if (sandbox == NULL || ready == NULL || !sulfur_event_loop_is_owner_thread(loop)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;

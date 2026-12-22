@@ -12,9 +12,9 @@ static uint64_t test_clock(void *user)
     return *(uint64_t *)user;
 }
 
-static void render(sulfur_ui_context *ui, sulfur_graphics_target *target, double scale, uint8_t *pixels)
+static void render(sulfur_ui_context *ui, sulfur_graphics_target *target, float scale, uint8_t *pixels)
 {
-    assert_int_equal(sulfur_graphics_begin(target, width, height, 1U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_begin(target, width, height, 1.0f), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_graphics_clear(target, (sulfur_graphics_color){0, 0, 0, 1}), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_graphics_set_orthographic(target, 0.0f, width, 0.0f, height), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_ui_render(ui, target, scale), SULFUR_STATUS_SUCCESS);
@@ -73,10 +73,10 @@ static void selection_pixels(void **state)
     sulfur_pane *row = NULL;
     uint64_t now = 100000000U;
     assert_int_equal(sulfur_event_context_create(NULL, &events), SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_event_loop_create(events, &(sulfur_event_loop_config){
+    assert_int_equal(sulfur_event_loop_create(events, &(sulfur_event_loop_configuration){
         .clock = test_clock, .clock_user = &now,
     }, &loop), SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_ui_context_create(&(sulfur_ui_config){
+    assert_int_equal(sulfur_ui_context_create(&(sulfur_ui_configuration){
         .events = events, .loop = loop, .graphics = graphics, .context_id = 42U, .width = width, .height = height,
     }, &ui), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_pane_create_detached(&root), SULFUR_STATUS_SUCCESS);
@@ -273,7 +273,7 @@ static void connected_button_pixels(void **state)
     sulfur_pane *pane = NULL;
     assert_int_equal(sulfur_graphics_offscreen_target_create(graphics, width, height, &target), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_event_context_create(NULL, &events), SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_ui_context_create(&(sulfur_ui_config){
+    assert_int_equal(sulfur_ui_context_create(&(sulfur_ui_configuration){
         .events = events, .graphics = graphics, .context_id = 43U, .width = width, .height = height,
     }, &ui), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_pane_create_detached(&pane), SULFUR_STATUS_SUCCESS);
@@ -381,7 +381,7 @@ static void label_background_skin_pixels(void **state)
     sulfur_event_context *events = NULL;
     sulfur_ui_context *ui = NULL;
     assert_int_equal(sulfur_event_context_create(NULL, &events), SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_ui_context_create(&(sulfur_ui_config){
+    assert_int_equal(sulfur_ui_context_create(&(sulfur_ui_configuration){
         .events = events, .graphics = graphics, .context_id = 44U, .width = width, .height = height,
     }, &ui), SULFUR_STATUS_SUCCESS);
 

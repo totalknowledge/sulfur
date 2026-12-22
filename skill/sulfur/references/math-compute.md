@@ -107,7 +107,7 @@ Use `sulfur_scheduler` for custom 1D host-resident, data-parallel SPIR-V workloa
 - Prefer direct `sulfur_compute_*` over `sulfur_scheduler` when data stays device-resident across frames or has global barriers between stages.
 
 ### Explicit Device Inspection (`<sulfur/device.h>`, `//:sulfur`)
-- Diagnostics/benchmarking only: `sulfur_device_init(&ctx)`, `sulfur_device_count`, `sulfur_device_get` (`sulfur_device_info` capabilities, limits, memory heaps, `specialized` coop-matrix/ray-query properties), `sulfur_device_open` / `sulfur_device_close`, `sulfur_device_enabled_features`, `sulfur_device_memory_stats`, `sulfur_compute_device_stats`.
+- Diagnostics/benchmarking only: `sulfur_device_init(&ctx)`, `sulfur_device_count`, `sulfur_device_get` (`sulfur_device_information` capabilities, limits, memory heaps, `specialized` coop-matrix/ray-query properties), `sulfur_device_open` / `sulfur_device_close`, `sulfur_device_enabled_features`, `sulfur_device_memory_stats`, `sulfur_compute_device_stats`.
 - `VkInstance`, `VkDevice`, and `VkBuffer` stay opaque here; Graphics interop lives in [graphics.md](graphics.md).
 
 ## 5. Resource Lifetime & Thread-Safety Rules

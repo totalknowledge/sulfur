@@ -7,7 +7,7 @@
 
 typedef struct sulfur_event_registration {
     const sulfur_event_type *type;
-    sulfur_event_handler_fn handler;
+    sulfur_event_handler_function handler;
     void *user;
     sulfur_event_subscription id;
     int priority;
@@ -30,7 +30,7 @@ typedef struct sulfur_event_connected_payload {
 } sulfur_event_connected_payload;
 
 typedef struct sulfur_event_endpoint_record {
-    sulfur_event_endpoint_desc description;
+    sulfur_event_endpoint_description description;
     sulfur_event_endpoint id;
 } sulfur_event_endpoint_record;
 
@@ -57,7 +57,7 @@ struct sulfur_event_context {
     sulfur_event_loop *loop;
     pthread_t owner;
     sulfur_event_endpoint_record *endpoints;
-    sulfur_event_connection_info *connections;
+    sulfur_event_connection_information *connections;
     size_t endpoint_count, endpoint_capacity, endpoint_limit;
     size_t connection_count, connection_capacity, connection_limit;
     size_t retained_bytes, retained_limit, cascade_limit;

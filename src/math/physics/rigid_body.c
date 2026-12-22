@@ -16,7 +16,7 @@ struct sulfur_physics_context {
 
 struct sulfur_physics_world {
     sulfur_physics_context *context;
-    sulfur_physics_world_config config;
+    sulfur_physics_world_configuration config;
     sulfur_event_context *events;
     sulfur_math_context *math;
     rigid_buffer bodies, joints, backup, bounds, bounds_f32, pairs, detected, contacts, previous;
@@ -134,9 +134,9 @@ static void sleep_body(rigid_body *body)
     body->torque = (sulfur_vec3d){0};
 }
 
-sulfur_physics_world_config sulfur_physics_world_defaults(sulfur_physics_dimension dimension)
+sulfur_physics_world_configuration sulfur_physics_world_defaults(sulfur_physics_dimension dimension)
 {
-    return (sulfur_physics_world_config){.dimension = dimension, .gravity = {0, -9.80665, 0},
+    return (sulfur_physics_world_configuration){.dimension = dimension, .gravity = {0, -9.80665, 0},
         .axes = {1, 2, 3}, .meters_per_unit = 1, .kilograms_per_unit = 1, .seconds_per_unit = 1,
         .fixed_step = 1.0 / 60, .contact_tolerance = 1e-6, .sleep_time = 0.5,
         .sleep_linear_speed = 0.05, .sleep_angular_speed = 0.05, .max_steps = 8,
@@ -164,13 +164,13 @@ void sulfur_physics_context_destroy(sulfur_physics_context *context)
 }
 
 sulfur_status sulfur_physics_world_create(sulfur_physics_context *context,
-    const sulfur_physics_world_config *config, sulfur_physics_world **output)
+    const sulfur_physics_world_configuration *config, sulfur_physics_world **output)
 {
     if (context == NULL || output == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     *output = NULL;
-    const sulfur_physics_world_config defaults = sulfur_physics_world_defaults(SULFUR_PHYSICS_3D);
+    const sulfur_physics_world_configuration defaults = sulfur_physics_world_defaults(SULFUR_PHYSICS_3D);
     if (config == NULL) {
         config = &defaults;
     }
@@ -235,7 +235,7 @@ uint64_t sulfur_physics_world_id(const sulfur_physics_world *world)
     return world != NULL ? world->id : 0;
 }
 
-sulfur_status sulfur_physics_world_get_config(const sulfur_physics_world *world, sulfur_physics_world_config *config)
+sulfur_status sulfur_physics_world_get_configuration(const sulfur_physics_world *world, sulfur_physics_world_configuration *config)
 {
     if (world == NULL || config == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -282,9 +282,9 @@ sulfur_status sulfur_physics_world_get_contacts(const sulfur_physics_world *worl
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_physics_body_desc sulfur_physics_body_defaults(sulfur_physics_motion motion)
+sulfur_physics_body_description sulfur_physics_body_defaults(sulfur_physics_motion motion)
 {
-    return (sulfur_physics_body_desc){.motion = motion, .pose.rotation = {0, 0, 0, 1},
+    return (sulfur_physics_body_description){.motion = motion, .pose.rotation = {0, 0, 0, 1},
         .mass = 1, .material.friction = 0.5, .layers = 1, .mask = UINT64_MAX, .allow_sleep = true};
 }
 
@@ -368,7 +368,7 @@ static sulfur_status copy_shapes(const sulfur_physics_world *world, rigid_body *
 }
 
 sulfur_status sulfur_physics_body_add(sulfur_physics_world *world,
-    const sulfur_physics_body_desc *desc, sulfur_physics_body *id)
+    const sulfur_physics_body_description *desc, sulfur_physics_body *id)
 {
     if (world == NULL || desc == NULL || id == NULL || desc->shapes == NULL ||
         desc->shape_count == 0 || SIZE_MAX / desc->shape_count < sizeof(rigid_shape) ||
@@ -653,7 +653,7 @@ sulfur_status sulfur_physics_body_set_velocity(sulfur_physics_world *world, sulf
 static sulfur_vec3d inertia_product(const rigid_body *body, sulfur_vec3d vector, sulfur_vec3d diagonal)
 {
     const sulfur_quatd rotation = body->state.pose.rotation;
-    return sulfur_rigid_rotate(rotation, sulfur_vec3d_mul(diagonal,
+    return sulfur_rigid_rotate(rotation, sulfur_vec3d_multiply(diagonal,
         sulfur_rigid_rotate(sulfur_quatd_conjugate(rotation), vector)));
 }
 
@@ -768,7 +768,7 @@ sulfur_status sulfur_physics_body_set_sleeping(sulfur_physics_world *world, sulf
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_physics_joint_add(sulfur_physics_world *world, const sulfur_physics_joint_desc *desc,
+sulfur_status sulfur_physics_joint_add(sulfur_physics_world *world, const sulfur_physics_joint_description *desc,
     sulfur_physics_joint *id)
 {
     if (world == NULL || desc == NULL || id == NULL || desc->a == desc->b ||
@@ -784,7 +784,7 @@ sulfur_status sulfur_physics_joint_add(sulfur_physics_world *world, const sulfur
     if (world->busy) {
         return SULFUR_STATUS_RESOURCE_BUSY;
     }
-    rigid_joint joint = {.description = *desc, .relative_rotation = sulfur_quatd_mul(
+    rigid_joint joint = {.description = *desc, .relative_rotation = sulfur_quatd_multiply(
         sulfur_quatd_conjugate(a->state.pose.rotation), b->state.pose.rotation)};
     if (desc->kind == SULFUR_PHYSICS_HINGE || desc->kind == SULFUR_PHYSICS_SLIDER) {
         const bool angular = desc->kind == SULFUR_PHYSICS_HINGE;
@@ -867,7 +867,7 @@ static void prepare_velocity(void *user, uint64_t first, uint64_t end, uint32_t 
                     sulfur_vec3d_sub(body->target.position, state->pose.position), 1 / duration);
                 sulfur_vec3d axis = {0};
                 double angle = 0;
-                (void)sulfur_quatd_to_axis_angle(sulfur_quatd_mul(body->target.rotation,
+                (void)sulfur_quatd_to_axis_angle(sulfur_quatd_multiply(body->target.rotation,
                     sulfur_quatd_conjugate(state->pose.rotation)), &axis, &angle);
                 state->angular_velocity = planar(world, sulfur_vec3d_scale(axis, angle / duration), true);
             }
@@ -903,7 +903,7 @@ static void advance_pose(void *user, uint64_t first, uint64_t end, uint32_t work
             sulfur_quatd rotation;
             if (sulfur_quatd_from_axis_angle(state->angular_velocity, speed * work->dt, &rotation)
                     == SULFUR_STATUS_SUCCESS) {
-                (void)sulfur_quatd_normalize(sulfur_quatd_mul(rotation, state->pose.rotation), &state->pose.rotation);
+                (void)sulfur_quatd_normalize(sulfur_quatd_multiply(rotation, state->pose.rotation), &state->pose.rotation);
             }
         }
     }
@@ -1160,7 +1160,7 @@ static void angular_row(rigid_body *a, rigid_body *b, sulfur_vec3d axis, double 
 }
 
 static void joint_row(rigid_body *a, rigid_body *b, sulfur_vec3d ra, sulfur_vec3d rb,
-    sulfur_vec3d axis, double error, double dt, const sulfur_physics_joint_desc *spring)
+    sulfur_vec3d axis, double error, double dt, const sulfur_physics_joint_description *spring)
 {
     const double response = linear_response(a, b, ra, rb, axis);
     if (response > 0) {
@@ -1176,7 +1176,7 @@ static void joint_row(rigid_body *a, rigid_body *b, sulfur_vec3d ra, sulfur_vec3
 
 static void solve_joint(sulfur_physics_world *world, const rigid_joint *joint, double dt, uint32_t iteration)
 {
-    const sulfur_physics_joint_desc *desc = &joint->description;
+    const sulfur_physics_joint_description *desc = &joint->description;
     const bool spring = desc->kind == SULFUR_PHYSICS_SPRING;
     if (spring && iteration != 0) {
         return;
@@ -1240,8 +1240,8 @@ static void solve_joint(sulfur_physics_world *world, const rigid_joint *joint, d
         }
         return;
     }
-    const sulfur_quatd expected = sulfur_quatd_mul(rotation_a, joint->relative_rotation);
-    const sulfur_quatd error = sulfur_quatd_mul(rotation_b, sulfur_quatd_conjugate(expected));
+    const sulfur_quatd expected = sulfur_quatd_multiply(rotation_a, joint->relative_rotation);
+    const sulfur_quatd error = sulfur_quatd_multiply(rotation_b, sulfur_quatd_conjugate(expected));
     sulfur_vec3d axis;
     double angle;
     if (sulfur_quatd_to_axis_angle(error, &axis, &angle) == SULFUR_STATUS_SUCCESS) {

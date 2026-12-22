@@ -210,7 +210,7 @@ static sulfur_status open_demo(const showcase_frame *frame, unsigned mode, void 
         const float uv[] = {0.0f, 0.0f, 1.0f, 0.0f,
                             1.0f, 1.0f, 0.0f, 1.0f};
         const uint32_t indices[] = {0U, 1U, 2U, 0U, 2U, 3U};
-        const sulfur_graphics_geometry_desc desc = {
+        const sulfur_graphics_geometry_description desc = {
             .positions = positions, .position_components = 2U,
             .vertex_count = 4U, .texcoords = uv,
             .indices = indices, .index_count = 6U,

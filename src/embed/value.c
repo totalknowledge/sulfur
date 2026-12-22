@@ -7,13 +7,13 @@
 
 struct sulfur_embed_owner {
     atomic_size_t references;
-    sulfur_embed_release_fn release;
+    sulfur_embed_release_function release;
     void *user;
     sulfur_embed_context *context;
 };
 
 void *sulfur_embed_value_owner_data(const sulfur_embed_value *value, sulfur_embed_context *context,
-                                     sulfur_embed_release_fn release)
+                                     sulfur_embed_release_function release)
 {
     sulfur_embed_owner *owner = value->owner;
     return owner != NULL && owner->context == context && owner->release == release
@@ -113,7 +113,7 @@ sulfur_status sulfur_embed_buffer_contiguous(const sulfur_embed_buffer *buffer, 
 }
 
 sulfur_status sulfur_embed_value_own(sulfur_embed_value *value,
-    sulfur_embed_release_fn release, void *user)
+    sulfur_embed_release_function release, void *user)
 {
     if (value == NULL || value->owner != NULL || release == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -129,7 +129,7 @@ sulfur_status sulfur_embed_value_own(sulfur_embed_value *value,
 }
 
 sulfur_status sulfur_embed_value_own_context(sulfur_embed_context *context,
-    sulfur_embed_value *value, sulfur_embed_release_fn release, void *user)
+    sulfur_embed_value *value, sulfur_embed_release_function release, void *user)
 {
     if (!sulfur_embed_context_is_owner(context) || context->destroying) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -146,7 +146,7 @@ sulfur_status sulfur_embed_value_own_context(sulfur_embed_context *context,
 }
 
 sulfur_status sulfur_embed_value_runtime_object(sulfur_embed_context *context,
-    sulfur_embed_value_kind kind, void *object, sulfur_embed_release_fn release,
+    sulfur_embed_value_kind kind, void *object, sulfur_embed_release_function release,
     void *user, sulfur_embed_value *value)
 {
     if ((kind != SULFUR_EMBED_RUNTIME_OBJECT && kind != SULFUR_EMBED_CALLABLE) ||

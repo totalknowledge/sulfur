@@ -53,7 +53,7 @@ static sulfur_mat4f rotate_around(float pivot_x, float pivot_y, float radians)
     sulfur_mat4f rotation = sulfur_transform_rotate_z_f32(radians);
     sulfur_mat4f back = sulfur_transform_translation_f32(
         (sulfur_vec3f){pivot_x, pivot_y, 0.0f});
-    return sulfur_mat4f_mul(back, sulfur_mat4f_mul(rotation, to_origin));
+    return sulfur_mat4f_multiply(back, sulfur_mat4f_multiply(rotation, to_origin));
 }
 
 typedef struct text_demo {
@@ -66,12 +66,12 @@ typedef struct text_demo {
 
 static const char *const headline = "Sulfur Text — Café • π ≈ 3.14";
 
-static const sulfur_pane_config back_config = {
+static const sulfur_pane_configuration back_config = {
         .bounds = {.x = 48, .y = 280, .width = 500U, .height = 310U},
         .stacking_order = 1,
         .visible = true,
     };
-static const sulfur_pane_config front_config = {
+static const sulfur_pane_configuration front_config = {
         .bounds = {.x = 420, .y = 330, .width = 490U, .height = 270U},
         .stacking_order = 2,
         .visible = true,
@@ -116,7 +116,7 @@ static sulfur_status open_demo(const showcase_frame *frame, unsigned mode, void 
         0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 1.0f, 0.0f, 1.0f,
     };
     const uint32_t quad_indices[] = {0U, 1U, 2U, 0U, 2U, 3U};
-    const sulfur_graphics_geometry_desc quad_desc = {
+    const sulfur_graphics_geometry_description quad_desc = {
         .positions = quad_positions,
         .position_components = 2U,
         .vertex_count = 4U,

@@ -41,7 +41,7 @@ static sulfur_pane *new_pane(gallery *demo, sulfur_pane_layout layout, sulfur_gr
 {
     sulfur_pane *pane = NULL;
     keep(demo, demo->window == NULL ? sulfur_pane_create_detached(&pane)
-        : sulfur_pane_create(demo->window, &(sulfur_pane_config){.visible = true}, &pane));
+        : sulfur_pane_create(demo->window, &(sulfur_pane_configuration){.visible = true}, &pane));
     if (pane != NULL) {
         demo->panes[demo->count++] = pane;
     }
@@ -127,7 +127,7 @@ static void setup(gallery *demo)
     label(demo, inspect, "Drag divider to resize", 13);
     label(demo, inspect, "Home / End collapse", 13);
     label(demo, inspect, "Space restores", 13);
-    keep(demo, sulfur_ui_splitter_create(demo->ui, workspace, inspect, &(sulfur_ui_splitter_config){
+    keep(demo, sulfur_ui_splitter_create(demo->ui, workspace, inspect, &(sulfur_ui_splitter_configuration){
         .thickness = 6, .hit_size = 18, .keyboard_step = 12, .collapsible = true, .resettable = true,
     }, &demo->horizontal));
     keep(demo, sulfur_svg_load_memory(artwork_svg, sizeof artwork_svg - 1U, &demo->artwork));
@@ -138,13 +138,13 @@ static void setup(gallery *demo)
     demo->notes = new_pane(demo, column, card);
     label(demo, demo->notes, "Notes", 20);
     label(demo, demo->notes, "The signal pane retains its scroll position.", 14);
-    keep(demo, sulfur_ui_tabs_create(demo->ui, workspace, &(sulfur_ui_tabs_config){
+    keep(demo, sulfur_ui_tabs_create(demo->ui, workspace, &(sulfur_ui_tabs_configuration){
         .edge = SULFUR_UI_PANE_TOP, .strip_size = 37, .drag_reorder = true,
     }, &demo->outer_tabs));
-    keep(demo, sulfur_ui_tabs_insert(demo->outer_tabs, signals, 0, &(sulfur_ui_tab_config){
+    keep(demo, sulfur_ui_tabs_insert(demo->outer_tabs, signals, 0, &(sulfur_ui_tab_configuration){
         .label = "Signals", .icon = demo->artwork,
     }));
-    keep(demo, sulfur_ui_tabs_insert(demo->outer_tabs, demo->notes, 1, &(sulfur_ui_tab_config){
+    keep(demo, sulfur_ui_tabs_insert(demo->outer_tabs, demo->notes, 1, &(sulfur_ui_tab_configuration){
         .label = "Notes", .closable = true,
     }));
     sulfur_pane *details = new_pane(demo, (sulfur_pane_layout){.min_height = 115, .padding = {3, 3, 3, 3}}, clear);
@@ -159,7 +159,7 @@ static void setup(gallery *demo)
         .width = {SULFUR_LAYOUT_SIZE_FILL, 1}, .height = {SULFUR_LAYOUT_SIZE_FILL, 3},
     });
     append(demo, signals, summary, fill);
-    keep(demo, sulfur_ui_splitter_create(demo->ui, details, summary, &(sulfur_ui_splitter_config){
+    keep(demo, sulfur_ui_splitter_create(demo->ui, details, summary, &(sulfur_ui_splitter_configuration){
         .thickness = 6, .hit_size = 16, .keyboard_step = 10, .preview = true, .resettable = true,
     }, &demo->vertical));
     sulfur_pane_layout graph_layout = {.preferred_width = 690, .preferred_height = 330,
@@ -171,14 +171,14 @@ static void setup(gallery *demo)
     graph_layout.preferred_width = 395;
     graph_layout.preferred_height = 250;
     demo->samples = new_pane(demo, graph_layout, chart);
-    keep(demo, sulfur_ui_tabs_create(demo->ui, details, &(sulfur_ui_tabs_config){
+    keep(demo, sulfur_ui_tabs_create(demo->ui, details, &(sulfur_ui_tabs_configuration){
         .edge = SULFUR_UI_PANE_LEFT, .strip_size = 105, .tab_length = 38,
     }, &demo->inner_tabs));
-    keep(demo, sulfur_ui_tabs_insert(demo->inner_tabs, demo->plot, 0, &(sulfur_ui_tab_config){.label = "Waveform"}));
-    keep(demo, sulfur_ui_tabs_insert(demo->inner_tabs, demo->samples, 1, &(sulfur_ui_tab_config){.label = "Samples"}));
+    keep(demo, sulfur_ui_tabs_insert(demo->inner_tabs, demo->plot, 0, &(sulfur_ui_tab_configuration){.label = "Waveform"}));
+    keep(demo, sulfur_ui_tabs_insert(demo->inner_tabs, demo->samples, 1, &(sulfur_ui_tab_configuration){.label = "Samples"}));
     sulfur_ui_scrollbar *x = NULL;
     sulfur_ui_scrollbar *y = NULL;
-    sulfur_ui_scrollbar_config bar = {.thickness = 13, .minimum_thumb = 24, .thumb_inset = 2,
+    sulfur_ui_scrollbar_configuration bar = {.thickness = 13, .minimum_thumb = 24, .thumb_inset = 2,
         .step = 28, .buttons = true};
     keep(demo, sulfur_ui_scrollbar_create(demo->ui, demo->plot, false, &bar, &x));
     bar.overlay = true;
@@ -225,7 +225,7 @@ static sulfur_status draw_signal(sulfur_pane *pane, sulfur_graphics_target *targ
     return status == SULFUR_STATUS_SUCCESS ? restored : status;
 }
 
-static sulfur_status frame(gallery *demo, sulfur_graphics_target *target, sulfur_window_info info)
+static sulfur_status frame(gallery *demo, sulfur_graphics_target *target, sulfur_window_information info)
 {
     sulfur_status status = demo->window == NULL ? sulfur_graphics_begin(target, width, height, 1)
         : sulfur_window_frame_begin(demo->window, &target);
@@ -236,8 +236,8 @@ static sulfur_status frame(gallery *demo, sulfur_graphics_target *target, sulfur
     keep(demo, sulfur_graphics_clear(target, (sulfur_graphics_color){0.08f, 0.12f, 0.16f, 1}));
     for (size_t i = 0; i < demo->count && demo->status == SULFUR_STATUS_SUCCESS; ++i) {
         sulfur_pane *pane = demo->panes[i];
-        sulfur_pane_info pane_info;
-        keep(demo, sulfur_pane_get_info(pane, &pane_info));
+        sulfur_pane_information pane_info;
+        keep(demo, sulfur_pane_get_information(pane, &pane_info));
         if (!pane_info.visible) {
             continue;
         }
@@ -262,10 +262,10 @@ static sulfur_status frame(gallery *demo, sulfur_graphics_target *target, sulfur
         }
     }
     sulfur_ui_splitter_state split = {0};
-    sulfur_ui_tab_info tab = {0};
+    sulfur_ui_tab_information tab = {0};
     keep(demo, sulfur_ui_splitter_get_state(demo->horizontal, &split));
     for (size_t i = 0; i < sulfur_ui_tabs_count(demo->outer_tabs) && demo->status == SULFUR_STATUS_SUCCESS; ++i) {
-        sulfur_ui_tab_info info_at;
+        sulfur_ui_tab_information info_at;
         keep(demo, sulfur_ui_tabs_get_tab(demo->outer_tabs, i, &info_at));
         if (info_at.selected) {
             tab = info_at;
@@ -322,7 +322,7 @@ int main(int argc, char **argv)
     sulfur_window_context *windows = NULL;
     sulfur_graphics_context *graphics = NULL;
     sulfur_graphics_target *offscreen = NULL;
-    sulfur_window_info info = {.logical_width = width, .logical_height = height, .display_scale = 1};
+    sulfur_window_information info = {.logical_width = width, .logical_height = height, .display_scale = 1};
     keep(&demo, sulfur_event_context_create(NULL, &events));
     keep(&demo, sulfur_event_loop_create(events, NULL, &loop));
     if (headless) {
@@ -333,18 +333,18 @@ int main(int argc, char **argv)
         keep(&demo, sulfur_window_context_create(&windows));
         keep(&demo, sulfur_window_attach_event_loop(windows, loop));
         keep(&demo, sulfur_window_attach_input(windows, input));
-        sulfur_window_config config;
-        sulfur_window_config_default(&config);
+        sulfur_window_configuration config;
+        sulfur_window_configuration_default(&config);
         config.title = "Sulfur Pane Decorations";
         config.width = width;
         config.height = height;
         config.min_width = 460;
         config.min_height = 330;
         keep(&demo, sulfur_window_create(windows, &config, &demo.window));
-        keep(&demo, sulfur_window_get_info(demo.window, &info));
+        keep(&demo, sulfur_window_get_information(demo.window, &info));
         keep(&demo, sulfur_window_context_get_graphics(windows, &graphics));
     }
-    keep(&demo, sulfur_ui_context_create(&(sulfur_ui_config){
+    keep(&demo, sulfur_ui_context_create(&(sulfur_ui_configuration){
         .events = events, .loop = loop, .input = input, .graphics = graphics, .context_id = 1,
         .window_id = info.id, .width = info.logical_width, .height = info.logical_height,
     }, &demo.ui));
@@ -372,7 +372,7 @@ int main(int argc, char **argv)
     }
     uint32_t frames = 0;
     while (!headless && demo.status == SULFUR_STATUS_SUCCESS && !sulfur_window_should_close(demo.window)) {
-        keep(&demo, sulfur_window_get_info(demo.window, &info));
+        keep(&demo, sulfur_window_get_information(demo.window, &info));
         if (!info.minimized && (limit != 0 || demo.resized || sulfur_ui_is_dirty(demo.ui))) {
             if (demo.resized) {
                 keep(&demo, sulfur_ui_set_region(demo.ui, info.id, 0, 0, info.logical_width, info.logical_height));

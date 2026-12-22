@@ -174,7 +174,7 @@ static void sine_block(float *left, float *right, size_t frames, uint64_t first,
 static void test_limiter(void **state)
 {
     (void)state;
-    sulfur_audio_limiter_desc desc = sulfur_audio_limiter_desc_default();
+    sulfur_audio_limiter_description desc = sulfur_audio_limiter_description_default();
     assert_float_equal(desc.threshold_dbtp, -1.0, 0.0);
     sulfur_audio_limiter *limiter = NULL;
     assert_int_equal(sulfur_audio_limiter_create(&desc, 2U, SAMPLE_RATE, &limiter), SULFUR_STATUS_SUCCESS);
@@ -229,7 +229,7 @@ static void test_limiter(void **state)
     assert_int_equal(sulfur_audio_limiter_process(limiter, &view), SULFUR_STATUS_UNSUPPORTED);
     sulfur_audio_limiter_destroy(limiter);
 
-    sulfur_audio_limiter_desc invalid = desc;
+    sulfur_audio_limiter_description invalid = desc;
     invalid.threshold_dbtp = 1.0;
     assert_int_equal(sulfur_audio_limiter_create(&invalid, 2U, SAMPLE_RATE, &limiter), SULFUR_STATUS_INVALID_ARGUMENT);
     invalid = desc;
@@ -341,7 +341,7 @@ static void test_final_mix(void **state)
     sulfur_audio_spherical_head head = sulfur_audio_spherical_head_default();
     sulfur_audio_hrtf *hrtf = NULL;
     assert_int_equal(sulfur_audio_hrtf_create_spherical_head(&head, SAMPLE_RATE, &hrtf), SULFUR_STATUS_SUCCESS);
-    sulfur_audio_binaural_desc binaural = {.hrtf = hrtf, .order = 1U};
+    sulfur_audio_binaural_description binaural = {.hrtf = hrtf, .order = 1U};
     assert_int_equal(sulfur_audio_renderer_create_binaural(&binaural, SAMPLE_RATE, 1U, &renderer),
                      SULFUR_STATUS_SUCCESS);
     post = sulfur_audio_post_processing_default();

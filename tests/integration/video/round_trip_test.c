@@ -36,7 +36,7 @@ static bool hardware_encode_available(uint32_t width, uint32_t height)
     size_t count;
     CHECK(sulfur_device_count(devices, &count));
     for (size_t i = 0; i < count; ++i) {
-        sulfur_device_info device;
+        sulfur_device_information device;
         CHECK(sulfur_device_get(devices, i, &device));
         if (device.type == SULFUR_DEVICE_TYPE_CPU) {
             continue;
@@ -60,8 +60,8 @@ static bool hardware_encode_available(uint32_t width, uint32_t height)
 
 static void verify_recording_backends(const char *path)
 {
-    sulfur_video_recording_config config;
-    sulfur_video_recording_config_default(&config);
+    sulfur_video_recording_configuration config;
+    sulfur_video_recording_configuration_default(&config);
     config.video.frame.width = 640;
     config.video.frame.height = 384;
     config.video.keyframe_interval = 3;
@@ -76,7 +76,7 @@ static void verify_recording_backends(const char *path)
         assert(!getenv("SULFUR_TEST_REQUIRE_AV1_ENCODE"));
     }
     for (unsigned i = 0; i < 5; ++i) {
-        sulfur_video_frame_desc desc = config.video.frame;
+        sulfur_video_frame_description desc = config.video.frame;
         desc.timestamp_ns = i * 40000000ULL;
         desc.duration_ns = 40000000;
         sulfur_video_frame *source = NULL;
@@ -105,7 +105,7 @@ static void verify_recording_backends(const char *path)
         bool eof = false;
         CHECK(sulfur_webm_video_stream_read(stream, 8, &frame, &eof));
         assert(frame && !eof);
-        const sulfur_video_frame_desc *desc = sulfur_video_frame_description(frame);
+        const sulfur_video_frame_description *desc = sulfur_video_frame_get_description(frame);
         assert(desc->timestamp_ns == i * 40000000ULL && desc->duration_ns == 40000000);
         sulfur_video_plane planes[3];
         assert(sulfur_video_frame_planes(frame, planes) == 3);
@@ -131,13 +131,13 @@ static void verify_recording_backends(const char *path)
     CHECK(sulfur_video_load(path, &playback));
     assert(!sulfur_video_playback_has_audio(playback));
     CHECK(sulfur_video_playback_step(playback, &end));
-    assert(end && sulfur_video_frame_description(end)->timestamp_ns == 0);
+    assert(end && sulfur_video_frame_get_description(end)->timestamp_ns == 0);
     sulfur_video_frame_release(end);
     fprintf(stderr, "AV1 playback backend: %s\n", sulfur_video_playback_backend(playback));
     assert(strcmp(sulfur_video_playback_backend(playback), decoding_available ? "vulkan-av1-decode" : "libaom") == 0);
     CHECK(sulfur_video_playback_seek(playback, 160000000));
     CHECK(sulfur_video_playback_step(playback, &end));
-    assert(end && sulfur_video_frame_description(end)->timestamp_ns == 160000000);
+    assert(end && sulfur_video_frame_get_description(end)->timestamp_ns == 160000000);
     sulfur_video_frame_release(end);
     sulfur_video_playback_destroy(playback);
 }
@@ -157,8 +157,8 @@ static void verify_hardware_decode(void)
     sulfur_video_context *context = NULL;
     sulfur_video_encoder *encoder = NULL;
     sulfur_video_decoder *decoder = NULL;
-    sulfur_video_codec_config codec;
-    sulfur_video_codec_config_default(&codec);
+    sulfur_video_codec_configuration codec;
+    sulfur_video_codec_configuration_default(&codec);
     codec.frame.width = 160;
     codec.frame.height = 128;
     codec.rate_control = SULFUR_VIDEO_RATE_LOSSLESS;
@@ -175,7 +175,7 @@ static void verify_hardware_decode(void)
             const float positions[] = {0, 0, 160, 0, 160, 128, 0, 128};
             const float texcoords[] = {0, 0, 1, 0, 1, 1, 0, 1};
             const uint32_t indices[] = {0, 1, 2, 0, 2, 3};
-            const sulfur_graphics_geometry_desc shape = {.positions = positions, .position_components = 2,
+            const sulfur_graphics_geometry_description shape = {.positions = positions, .position_components = 2,
                 .vertex_count = 4, .texcoords = texcoords, .indices = indices, .index_count = 6,
                 .topology = SULFUR_GRAPHICS_TRIANGLES};
             CHECK(sulfur_graphics_geometry_create(graphics, &shape, &quad));
@@ -184,7 +184,7 @@ static void verify_hardware_decode(void)
         }
     }
     for (unsigned i = 0; i < 5; ++i) {
-        sulfur_video_frame_desc desc = codec.frame;
+        sulfur_video_frame_description desc = codec.frame;
         desc.timestamp_ns = i * 40000000ULL;
         desc.duration_ns = 40000000;
         sulfur_video_frame *source = NULL;
@@ -207,7 +207,7 @@ static void verify_hardware_decode(void)
         sulfur_video_frame *decoded = NULL;
         CHECK(sulfur_video_decoder_receive(decoder, &decoded));
         assert(strcmp(sulfur_video_decoder_backend(decoder), available ? "vulkan-av1-decode" : "libaom") == 0);
-        const sulfur_video_frame_desc *result = sulfur_video_frame_description(decoded);
+        const sulfur_video_frame_description *result = sulfur_video_frame_get_description(decoded);
         assert(result->timestamp_ns == desc.timestamp_ns && result->duration_ns == desc.duration_ns);
         if (display) {
             assert(sulfur_video_frame_native(decoded));
@@ -327,11 +327,11 @@ static void verify_inputs(const char *path, sulfur_webm_limits limits)
     assert(sulfur_video_playback_duration(playback) == 125000000);
     sulfur_video_frame *frame = NULL;
     CHECK(sulfur_video_playback_step(playback, &frame));
-    assert(frame && sulfur_video_frame_description(frame)->timestamp_ns == 0);
+    assert(frame && sulfur_video_frame_get_description(frame)->timestamp_ns == 0);
     sulfur_video_frame_release(frame);
     CHECK(sulfur_video_playback_seek(playback, 67000000));
     CHECK(sulfur_video_playback_step(playback, &frame));
-    assert(frame && sulfur_video_frame_description(frame)->timestamp_ns == 67000000);
+    assert(frame && sulfur_video_frame_get_description(frame)->timestamp_ns == 67000000);
     sulfur_video_frame_release(frame);
     sulfur_video_playback_destroy(playback);
     CHECK(sulfur_asset_provider_unregister("video-test"));
@@ -344,8 +344,8 @@ static void round_trip(const char *path, sulfur_video_pixel_format format)
     sulfur_video_context *context = NULL;
     sulfur_video_encoder *encoder = NULL;
     sulfur_video_decoder *decoder = NULL;
-    sulfur_video_codec_config codec;
-    sulfur_video_codec_config_default(&codec);
+    sulfur_video_codec_configuration codec;
+    sulfur_video_codec_configuration_default(&codec);
     codec.frame.width = 64;
     codec.frame.height = 48;
     codec.frame.format = format;
@@ -376,7 +376,7 @@ static void round_trip(const char *path, sulfur_video_pixel_format format)
     const sulfur_video_pixel_format decoded_format = interleaved ?
         (high ? SULFUR_VIDEO_I010 : SULFUR_VIDEO_I420) : format;
     for (size_t i = 0; i < frames; ++i) {
-        sulfur_video_frame_desc desc = codec.frame;
+        sulfur_video_frame_description desc = codec.frame;
         desc.timestamp_ns = times[i];
         desc.duration_ns = times[i + 1] - times[i];
         sulfur_video_frame *frame = NULL;
@@ -417,7 +417,7 @@ static void round_trip(const char *path, sulfur_video_pixel_format format)
 
     sulfur_webm_reader *reader = NULL;
     CHECK(sulfur_webm_reader_open_file(path, &limits, &reader));
-    const sulfur_webm_info *info = sulfur_webm_reader_info(reader);
+    const sulfur_webm_information *info = sulfur_webm_reader_information(reader);
     assert(info && info->duration_ns == times[frames] && info->track_count == 1);
     const sulfur_webm_track *discovered = sulfur_webm_reader_track(reader, 0);
     assert(discovered && discovered->codec == SULFUR_WEBM_AV1 && discovered->width == codec.frame.width);
@@ -431,7 +431,7 @@ static void round_trip(const char *path, sulfur_video_pixel_format format)
         CHECK(sulfur_video_decoder_submit(decoder, &coded));
         sulfur_video_frame *frame = NULL;
         CHECK(sulfur_video_decoder_receive(decoder, &frame));
-        const sulfur_video_frame_desc *desc = sulfur_video_frame_description(frame);
+        const sulfur_video_frame_description *desc = sulfur_video_frame_get_description(frame);
         assert(desc->format == decoded_format && desc->timestamp_ns == times[i]);
         sulfur_video_plane planes[3];
         assert(sulfur_video_frame_planes(frame, planes) == 3);

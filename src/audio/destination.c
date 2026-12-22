@@ -13,7 +13,7 @@ struct sulfur_audio_destination {
     sulfur_audio_format format;
     sulfur_audio_stream *stream;
     sulfur_audio_buffer_view target;
-    sulfur_audio_destination_write_fn write;
+    sulfur_audio_destination_write_function write;
     void *user;
     sulfur_audio_buffer *block;
     sulfur_audio_buffer_view block_view;
@@ -84,7 +84,7 @@ sulfur_status sulfur_audio_destination_create_buffer(const sulfur_audio_buffer_v
 }
 
 sulfur_status sulfur_audio_destination_create_callback(const sulfur_audio_format *format, size_t block_frames,
-                                                       sulfur_audio_destination_write_fn write, void *user,
+                                                       sulfur_audio_destination_write_function write, void *user,
                                                        sulfur_audio_destination **destination)
 {
     if (destination != NULL) {

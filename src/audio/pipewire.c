@@ -355,7 +355,7 @@ static sulfur_status pipewire_enumerate_devices(void *opaque, sulfur_audio_devic
     }
     for (size_t index = 0U; status == SULFUR_STATUS_SUCCESS && index < discovery.count; index++) {
         const pipewire_node *node = &discovery.nodes[index];
-        const sulfur_audio_device_info info = {
+        const sulfur_audio_device_information info = {
             .id = node->serial,
             .name = node->name,
             .description = node->description,
@@ -762,7 +762,7 @@ static sulfur_status open_stream(pipewire_state *state, sulfur_audio_device_id d
     return status;
 }
 
-static sulfur_status pipewire_open_playback(void *opaque, const sulfur_audio_playback_desc *desc,
+static sulfur_status pipewire_open_playback(void *opaque, const sulfur_audio_playback_description *desc,
                                             sulfur_audio_render_fn render, sulfur_audio_stream_lost_fn lost,
                                             void *target, void **result)
 {
@@ -780,7 +780,7 @@ static sulfur_status pipewire_open_playback(void *opaque, const sulfur_audio_pla
     return status;
 }
 
-static sulfur_status pipewire_open_capture(void *opaque, const sulfur_audio_capture_desc *desc,
+static sulfur_status pipewire_open_capture(void *opaque, const sulfur_audio_capture_description *desc,
                                            sulfur_audio_capture_fn capture, sulfur_audio_stream_lost_fn lost,
                                            void *target, void **result)
 {

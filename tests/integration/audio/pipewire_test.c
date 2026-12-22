@@ -26,7 +26,7 @@ static size_t check_snapshot(const sulfur_audio_context *context)
     check(sulfur_audio_device_count(context, &count) == SULFUR_STATUS_SUCCESS, "device count");
     uint32_t defaults = 0U;
     for (size_t index = 0U; index < count; index++) {
-        sulfur_audio_device_info info;
+        sulfur_audio_device_information info;
         check(sulfur_audio_device_at(context, index, &info) == SULFUR_STATUS_SUCCESS, "device at index");
         check(info.name != NULL && info.name[0] != '\0', "device name");
         check(info.description != NULL && info.description[0] != '\0', "device description");
@@ -36,7 +36,7 @@ static size_t check_snapshot(const sulfur_audio_context *context)
         check((info.default_directions & ~info.directions) == 0U, "default directions");
         check((defaults & info.default_directions) == 0U, "one default device per direction");
         defaults |= info.default_directions;
-        sulfur_audio_device_info found;
+        sulfur_audio_device_information found;
         check(sulfur_audio_device_get(context, info.id, &found) == SULFUR_STATUS_SUCCESS &&
               found.name == info.name, "device lookup by id");
         printf("%" PRIu64 " %s%s%s%s \"%s\" (%s)\n", info.id,
@@ -45,7 +45,7 @@ static size_t check_snapshot(const sulfur_audio_context *context)
                (info.directions & SULFUR_AUDIO_DEVICE_CAPTURE) != 0U ? "capture" : "",
                info.default_directions != 0U ? " default" : "", info.description, info.name);
     }
-    sulfur_audio_device_info info;
+    sulfur_audio_device_information info;
     check(sulfur_audio_device_at(context, count, &info) == SULFUR_STATUS_INVALID_RANGE, "index past end");
     return count;
 }
@@ -113,7 +113,7 @@ static void check_playback(sulfur_audio_context *context, sulfur_audio_device_id
                            sulfur_audio_sample_layout layout, const char *label)
 {
     enum { RATE = 48000, TOTAL = RATE / 4, CHUNK = 256 };
-    sulfur_audio_playback_desc desc = {
+    sulfur_audio_playback_description desc = {
         .device = device,
         .format = {.sample_type = layout == SULFUR_AUDIO_PLANAR ? SULFUR_AUDIO_SAMPLE_S16 : SULFUR_AUDIO_SAMPLE_F32,
                    .layout = layout, .sample_rate = RATE, .channel_count = 2U,
@@ -183,7 +183,7 @@ static void check_capture(sulfur_audio_context *context, sulfur_audio_device_id 
                           sulfur_audio_sample_layout layout, const char *label)
 {
     enum { RATE = 48000, TOTAL = RATE / 4, CHUNK = 256 };
-    sulfur_audio_capture_desc desc = {
+    sulfur_audio_capture_description desc = {
         .device = device,
         .format = {.sample_type = layout == SULFUR_AUDIO_PLANAR ? SULFUR_AUDIO_SAMPLE_S16 : SULFUR_AUDIO_SAMPLE_F32,
                    .layout = layout, .sample_rate = RATE, .channel_count = 2U,
@@ -248,7 +248,7 @@ int main(void)
         return EXIT_FAILURE;
     }
 
-    sulfur_audio_playback_desc probe = {
+    sulfur_audio_playback_description probe = {
         .format = {.sample_rate = 48000U, .sample_type = SULFUR_AUDIO_SAMPLE_F32,
             .layout = SULFUR_AUDIO_INTERLEAVED, .channel_count = 2U,
             .channels = {SULFUR_AUDIO_CHANNEL_FRONT_LEFT, SULFUR_AUDIO_CHANNEL_FRONT_RIGHT}},
@@ -310,7 +310,7 @@ int main(void)
     check_playback(second, SULFUR_AUDIO_DEFAULT_DEVICE, SULFUR_AUDIO_INTERLEAVED,
                    "interleaved F32 playback on the default device");
     for (size_t index = 0U; index < second_count; index++) {
-        sulfur_audio_device_info info;
+        sulfur_audio_device_information info;
         if (sulfur_audio_device_at(second, index, &info) == SULFUR_STATUS_SUCCESS &&
             (info.default_directions & SULFUR_AUDIO_DEVICE_PLAYBACK) != 0U) {
             check_playback(second, info.id, SULFUR_AUDIO_PLANAR, "planar S16 playback on the named default sink");
@@ -321,7 +321,7 @@ int main(void)
                   "interleaved F32 capture using automatic PipeWire");
     check(sulfur_audio_context_backend(first) == backend, "capture automatically selected PipeWire");
     for (size_t index = 0U; index < second_count; index++) {
-        sulfur_audio_device_info info;
+        sulfur_audio_device_information info;
         if (sulfur_audio_device_at(second, index, &info) == SULFUR_STATUS_SUCCESS &&
             (info.default_directions & SULFUR_AUDIO_DEVICE_CAPTURE) != 0U) {
             check_capture(second, info.id, SULFUR_AUDIO_PLANAR, "planar S16 capture from the named default source");

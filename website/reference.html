@@ -25,6 +25,7 @@
 <li><a href="#embed">Embed</a></li>
 <li><a href="#network">Network</a></li>
 <li><a href="#core">Core</a></li>
+<li><a href="#api-conventions">API conventions</a></li>
 <li><a href="#loading-and-ownership-contracts">Loading and ownership contracts</a></li>
 <li><a href="#detailed-technical-guides">Detailed technical guides</a></li>
 </ul>
@@ -65,7 +66,7 @@
 <p><strong>Foundational API.</strong> Use video frames and codec-independent playback for custom producers. <a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/format/video/recording.h">Create a recording</a> in <code>&lt;sulfur/format/video/recording.h&gt;</code> with optional Audio inputs. Capture timestamped frames or submit them directly. Finalize the recording before destroying it.</p>
 <p><strong>Specialized API.</strong> Use the Graphics-Video bridge, WebM packets and AV1 or Opus interfaces when operating at those boundaries. <a href="video.html">Playback and recording guide</a></p>
 <h2 id="embed">Embed</h2>
-<p><strong>Start with <a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/embed.h">sulfur_embed_load</a></strong> in <code>&lt;sulfur/embed.h&gt;</code> and <code>sulfur-embed</code>. Provide a trusted script location, or bytes plus a language identifier. Install the corresponding language companion. For bindings before execution use <a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/embed.h">sulfur_embed_context_open</a>, then register common bindings.</p>
+<p><strong>Start with <a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/embed.h">sulfur_embed_load</a></strong> in <code>&lt;sulfur/embed.h&gt;</code> and <code>sulfur-embed</code>. Provide a trusted script location, or bytes plus a language identifier. Install the corresponding language companion. For bindings before execution, resolve a language by name with <a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/embed.h">sulfur_embed_context_open</a> (or pass an explicit <code>sulfur_embed_adapter</code> to <code>sulfur_embed_context_create</code>), then register common bindings.</p>
 <p><strong>Foundational API.</strong> Inspect errors with diagnostics, release runtime-owned values before context destruction, and perform ordinary context operations on its owner thread. An execution failure can leave a context for inspection and cleanup. Use host-owned policies and dedicated workers for restricted execution. <a href="technical-reference.html#execution-policy-and-linux-workers">Permissions and worker lifecycle</a></p>
 <p><strong>Specialized API.</strong> Use adapter-specific artifact, policy or configuration APIs when required by the host.</p>
 <h2 id="network">Network</h2>
@@ -73,6 +74,25 @@
 <p><strong>Foundational API.</strong> Use <code>&lt;sulfur/network.h&gt;</code> and <code>sulfur-network</code> for HTTP limits, request result ownership and cancellation. Use <code>&lt;sulfur/webtransport.h&gt;</code> with the <code>sulfur-network-webtransport</code> companion for sessions, streams and datagrams. <a href="technical-reference.html#http-and-https-client">HTTP and WebTransport</a></p>
 <h2 id="core">Core</h2>
 <p>Use <code>sulfur-core</code> for statuses, events, the optional Runtime and native scheduling. Report fallible operations using <a href="https://github.com/totalknowledge/sulfur/blob/main/include/sulfur/status.h">sulfur_status_string</a>. A context or event loop can be used independently when its capability is needed. Preserve handler and payload lifetimes where events are queued. The generated SDK header included by <code>&lt;sulfur/version.h&gt;</code> exposes <code>SULFUR_VERSION_MAJOR</code>, <code>SULFUR_VERSION_YEAR</code>, <code>SULFUR_VERSION_MONTH</code>, <code>SULFUR_VERSION_DAY</code> and <code>SULFUR_VERSION_STRING</code> from the module version. <a href="technical-reference.html#event-system-and-runtime">Event and Runtime lifecycle</a></p>
+<h2 id="api-conventions">API conventions</h2>
+<h3><code>*_destroy</code> return types</h3>
+<ul>
+<li><strong>Return <code>void</code></strong> when teardown is infallible (for example, freeing host memory, decrementing refcounts, or releasing handles whose errors are already surfaced elsewhere).</li>
+<li><strong>Return <code>sulfur_status</code></strong> only when teardown can genuinely fail with an actionable status (for example, flushing or joining async work, tearing down GPU/driver resources, or shutting down an embedded VM).</li>
+<li><strong>Check the header, don&rsquo;t assume:</strong> Always check the declaration in the relevant header and capture or propagate <code>sulfur_status</code> when present.</li>
+<li><strong>Never introduce a separate <code>*_close</code> before <code>*_destroy</code></strong> solely to make <code>_destroy</code> return <code>void</code>.</li>
+</ul>
+<h3><code>*_configuration</code> vs. <code>*_description</code></h3>
+<ul>
+<li><strong><code>*_configuration</code></strong> configures behavioral settings or policies (often paired with <code>*_configuration_default</code>).</li>
+<li><strong><code>*_description</code></strong> describes the shape or layout of a resource being allocated (such as buffers, compute programs, or audio playback/capture streams).</li>
+</ul>
+<h3>Naming and render scale conventions</h3>
+<ul>
+<li>Public identifiers spell out <code>_configuration</code>, <code>_description</code>, <code>_information</code>, <code>_function</code>, trailing <code>_multiply</code>, and <code>_nanoseconds</code> / <code>_milliseconds</code> (for function names and parameter names).</li>
+<li><code>sulfur_graphics_begin</code> and <code>sulfur_ui_render</code> both accept <code>float scale</code> so fractional HiDPI scales match <code>sulfur_graphics_draw_visual</code> coordinate/size types.</li>
+<li><code>sulfur_embed_context_create</code> constructs a context from an explicit <code>const sulfur_embed_adapter *</code>; <code>sulfur_embed_context_open</code> resolves a language by name and opens a session (matching <code>sulfur_embed_load</code> and <code>sulfur_embed_load_memory</code>).</li>
+</ul>
 <h2 id="loading-and-ownership-contracts">Loading and ownership contracts</h2>
 <table>
 <thead>

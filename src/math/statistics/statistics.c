@@ -184,11 +184,11 @@ static sulfur_status random_walk_run(sulfur_math_context *context, bool fp64, ui
 
     if (sulfur_math_should_schedule(context, SULFUR_MATH_CLASS_STATISTICS, fp64,
                                     work_ops, partial_bytes)) {
-        const sulfur_compute_binding_desc descs[1] = {
+        const sulfur_compute_binding_description descs[1] = {
             {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_WRITE},
         };
         const uint64_t elem = fp64 ? sizeof(double) : sizeof(float);
-        const sulfur_compute_program_desc prog_desc = {
+        const sulfur_compute_program_description prog_desc = {
             .spirv = fp64 ? (const void *)sulfur_math_random_walk_fp64_spirv :
                             (const void *)sulfur_math_random_walk_fp32_spirv,
             .spirv_size = fp64 ? sizeof(sulfur_math_random_walk_fp64_spirv) :

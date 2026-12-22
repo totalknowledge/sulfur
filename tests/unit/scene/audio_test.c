@@ -338,7 +338,7 @@ static void test_emitters_hear_through_walls(void **state)
                      SULFUR_STATUS_SUCCESS);
     assert_float_equal(bands[5], 1.0f, 0.0f);
     listener.position = (sulfur_vec3d){0.0, 0.0, 0.0};
-    sulfur_scene_acoustic_occlusion_desc broken = sulfur_scene_acoustic_occlusion_desc_default();
+    sulfur_scene_acoustic_occlusion_description broken = sulfur_scene_acoustic_occlusion_description_default();
     broken.probe_count = 0U;
     assert_int_equal(sulfur_scene_audio_set_acoustics(bridge, geometry, &broken), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_scene_audio_update(bridge, &listener), SULFUR_STATUS_INVALID_ARGUMENT);

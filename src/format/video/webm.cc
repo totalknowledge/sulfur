@@ -168,7 +168,7 @@ struct sulfur_webm_reader {
     input source;
     std::unique_ptr<mkvparser::Segment> segment;
     sulfur_webm_limits limits{};
-    sulfur_webm_info info{};
+    sulfur_webm_information info{};
     std::vector<sulfur_webm_track> tracks;
     std::vector<unsigned char> packet;
     std::vector<seek_point> index;
@@ -472,7 +472,7 @@ extern "C" void sulfur_webm_reader_destroy(sulfur_webm_reader *reader)
     delete reader;
 }
 
-extern "C" const sulfur_webm_info *sulfur_webm_reader_info(const sulfur_webm_reader *reader)
+extern "C" const sulfur_webm_information *sulfur_webm_reader_information(const sulfur_webm_reader *reader)
 {
     return reader ? &reader->info : nullptr;
 }

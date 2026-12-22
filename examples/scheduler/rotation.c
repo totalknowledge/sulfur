@@ -263,11 +263,11 @@ int main(int argc, char **argv)
             }
         }
     }
-    const sulfur_compute_binding_desc descriptors[2] = {
+    const sulfur_compute_binding_description descriptors[2] = {
         {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
         {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_WRITE},
     };
-    const sulfur_compute_program_desc program_desc = {
+    const sulfur_compute_program_description program_desc = {
         .spirv = options.fp64 ? (const void *)sulfur_rotation_fp64_spirv :
                                   (const void *)sulfur_rotation_fp32_spirv,
         .spirv_size = options.fp64 ? sizeof(sulfur_rotation_fp64_spirv) :

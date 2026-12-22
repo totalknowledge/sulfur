@@ -58,12 +58,12 @@ static sulfur_status sha256_partition(void *user, uint64_t first, uint32_t count
 static sulfur_status sha256_get_program(sulfur_math_context *context,
                                         sulfur_compute_program **program)
 {
-    static const sulfur_compute_binding_desc bindings[3] = {
+    static const sulfur_compute_binding_description bindings[3] = {
         {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
         {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
         {.binding = 2U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_WRITE},
     };
-    const sulfur_compute_program_desc desc = {
+    const sulfur_compute_program_description desc = {
         .spirv = sulfur_math_sha256_spirv,
         .spirv_size = sizeof(sulfur_math_sha256_spirv),
         .entry_point = "main",

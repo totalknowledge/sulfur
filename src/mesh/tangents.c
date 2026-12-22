@@ -111,7 +111,7 @@ sulfur_status sulfur_mesh_generate_tangents(sulfur_mesh *mesh, const uint32_t *s
         if (status != SULFUR_STATUS_SUCCESS) {
             break;
         }
-        const sulfur_surface_tangent_desc desc = {.positions = asset->positions, .normals = asset->normals,
+        const sulfur_surface_tangent_description desc = {.positions = asset->positions, .normals = asset->normals,
             .texcoords = uv.data, .vertex_count = vertices, .indices = asset->indices + section->first_index,
             .index_count = section->index_count, .max_temporary_bytes = max_temporary};
         status = sulfur_surface_tangents_generate(&desc, corners);

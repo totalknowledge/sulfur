@@ -120,7 +120,7 @@ typedef struct iamf_substream {
 } iamf_substream;
 
 typedef struct iamf_codec_entry {
-    sulfur_iamf_codec_config config;
+    sulfur_iamf_codec_configuration config;
     const unsigned char *decoder_config;
     size_t decoder_config_size;
 } iamf_codec_entry;

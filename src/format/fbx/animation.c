@@ -184,7 +184,7 @@ sulfur_status fbx_convert_animation(fbx_import *import)
     sulfur_animation_clip *clips = fbx_alloc(import, stacks.count, sizeof(*clips));
     import->asset->scene.clips = clips;
     import->asset->scene.clip_count = (uint32_t)stacks.count;
-    const sulfur_fbx_config *config = &import->config;
+    const sulfur_fbx_configuration *config = &import->config;
     const ufbx_allocator_opts memory = {.memory_limit = config->max_parser_bytes / 2U,
         .allocation_limit = config->max_parser_allocations};
     const ufbx_bake_opts options = {.temp_allocator = memory, .result_allocator = memory,

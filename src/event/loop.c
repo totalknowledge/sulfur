@@ -24,9 +24,9 @@ typedef struct loop_source {
     int fd;
     uint32_t interest;
     uint32_t readiness;
-    sulfur_event_source_prepare_fn prepare;
-    sulfur_event_source_ready_fn ready;
-    sulfur_event_source_cancel_fn cancel;
+    sulfur_event_source_prepare_function prepare;
+    sulfur_event_source_ready_function ready;
+    sulfur_event_source_cancel_function cancel;
     void *user;
     bool active;
     bool prepared;
@@ -37,7 +37,7 @@ typedef struct loop_timer {
     sulfur_event_timer id;
     uint64_t deadline;
     uint64_t interval;
-    sulfur_event_timer_fn callback;
+    sulfur_event_timer_function callback;
     void *user;
     bool active;
 } loop_timer;
@@ -48,13 +48,13 @@ struct sulfur_event_loop {
 #ifdef _WIN32
     HANDLE wake;
     sulfur_status message_status;
-    sulfur_event_clock_fn clock;
+    sulfur_event_clock_function clock;
     void *clock_user;
 #else
     int epoll_fd;
     int wake_fd;
     int timer_fd;
-    sulfur_event_clock_fn clock;
+    sulfur_event_clock_function clock;
     void *clock_user;
     loop_source *sources;
     size_t source_count;
@@ -179,7 +179,7 @@ static sulfur_status process_timers(sulfur_event_loop *loop)
         if (due == NULL) {
             break;
         }
-        sulfur_event_timer_fn callback = due->callback;
+        sulfur_event_timer_function callback = due->callback;
         void *user = due->user;
         if (due->interval == 0U) {
             due->active = false;
@@ -193,7 +193,7 @@ static sulfur_status process_timers(sulfur_event_loop *loop)
 }
 
 sulfur_status sulfur_event_loop_create(sulfur_event_context *context,
-                                        const sulfur_event_loop_config *config,
+                                        const sulfur_event_loop_configuration *config,
                                         sulfur_event_loop **loop)
 {
     if (context == NULL || loop == NULL) {
@@ -299,7 +299,7 @@ void sulfur_event_loop_destroy(sulfur_event_loop *loop)
     free(loop);
 }
 
-uint64_t sulfur_event_loop_now_ns(const sulfur_event_loop *loop)
+uint64_t sulfur_event_loop_now_nanoseconds(const sulfur_event_loop *loop)
 {
     return owner_thread(loop) ? loop->clock(loop->clock_user) : 0U;
 }
@@ -316,8 +316,8 @@ sulfur_status sulfur_event_loop_get_events(sulfur_event_loop *loop,
 
 #ifdef _WIN32
 sulfur_status sulfur_event_loop_add_source(sulfur_event_loop *loop, int fd,
-    uint32_t interest, sulfur_event_source_prepare_fn prepare,
-    sulfur_event_source_ready_fn ready, sulfur_event_source_cancel_fn cancel,
+    uint32_t interest, sulfur_event_source_prepare_function prepare,
+    sulfur_event_source_ready_function ready, sulfur_event_source_cancel_function cancel,
     void *user, sulfur_event_source *source)
 {
     (void)fd;
@@ -389,8 +389,8 @@ static sulfur_status collect_messages(sulfur_event_loop *loop, int timeout_ms)
 
 #else
 sulfur_status sulfur_event_loop_add_source(sulfur_event_loop *loop, int fd,
-    uint32_t interest, sulfur_event_source_prepare_fn prepare,
-    sulfur_event_source_ready_fn ready, sulfur_event_source_cancel_fn cancel,
+    uint32_t interest, sulfur_event_source_prepare_function prepare,
+    sulfur_event_source_ready_function ready, sulfur_event_source_cancel_function cancel,
     void *user, sulfur_event_source *source)
 {
     if (!owner_thread(loop) || fd < 0 || ready == NULL || source == NULL ||
@@ -637,7 +637,7 @@ bool sulfur_event_loop_stopped(const sulfur_event_loop *loop)
 }
 
 static sulfur_status add_timer(sulfur_event_loop *loop, uint64_t delay_ns,
-    uint64_t interval_ns, sulfur_event_timer_fn callback, void *user,
+    uint64_t interval_ns, sulfur_event_timer_function callback, void *user,
     sulfur_event_timer *timer)
 {
     if (!owner_thread(loop) || callback == NULL || timer == NULL ||
@@ -687,13 +687,13 @@ static sulfur_status add_timer(sulfur_event_loop *loop, uint64_t delay_ns,
 }
 
 sulfur_status sulfur_event_loop_after(sulfur_event_loop *loop, uint64_t delay_ns,
-    sulfur_event_timer_fn callback, void *user, sulfur_event_timer *timer)
+    sulfur_event_timer_function callback, void *user, sulfur_event_timer *timer)
 {
     return add_timer(loop, delay_ns, 0U, callback, user, timer);
 }
 
 sulfur_status sulfur_event_loop_every(sulfur_event_loop *loop, uint64_t interval_ns,
-    sulfur_event_timer_fn callback, void *user, sulfur_event_timer *timer)
+    sulfur_event_timer_function callback, void *user, sulfur_event_timer *timer)
 {
     if (interval_ns == 0U) {
         return SULFUR_STATUS_INVALID_ARGUMENT;

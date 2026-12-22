@@ -44,7 +44,7 @@ static int compare_registration(const void *left, const void *right)
     return a->id < b->id ? -1 : a->id > b->id;
 }
 
-sulfur_status sulfur_event_context_create(const sulfur_event_config *config,
+sulfur_status sulfur_event_context_create(const sulfur_event_configuration *config,
                                            sulfur_event_context **context)
 {
     if (context == NULL) {
@@ -107,7 +107,7 @@ void sulfur_event_context_destroy(sulfur_event_context *context)
 }
 
 static sulfur_status register_handler(sulfur_event_context *context,
-    const sulfur_event_type *type, int priority, sulfur_event_handler_fn handler,
+    const sulfur_event_type *type, int priority, sulfur_event_handler_function handler,
     void *user, bool once, sulfur_event_subscription *subscription)
 {
     if (context == NULL || type == NULL || handler == NULL ||
@@ -159,7 +159,7 @@ static sulfur_status register_handler(sulfur_event_context *context,
 
 sulfur_status sulfur_event_on(sulfur_event_context *context,
                               const sulfur_event_type *type, int priority,
-                              sulfur_event_handler_fn handler, void *user,
+                              sulfur_event_handler_function handler, void *user,
                               sulfur_event_subscription *subscription)
 {
     return register_handler(context, type, priority, handler, user, false,
@@ -168,7 +168,7 @@ sulfur_status sulfur_event_on(sulfur_event_context *context,
 
 sulfur_status sulfur_event_once(sulfur_event_context *context,
                                 const sulfur_event_type *type, int priority,
-                                sulfur_event_handler_fn handler, void *user,
+                                sulfur_event_handler_function handler, void *user,
                                 sulfur_event_subscription *subscription)
 {
     return register_handler(context, type, priority, handler, user, true,
@@ -345,7 +345,7 @@ static sulfur_event_endpoint_record *find_endpoint(sulfur_event_context *context
     return first < context->endpoint_count && context->endpoints[first].id == id ? &context->endpoints[first] : NULL;
 }
 
-static sulfur_event_connection_info *find_connection(sulfur_event_context *context, sulfur_event_connection id)
+static sulfur_event_connection_information *find_connection(sulfur_event_context *context, sulfur_event_connection id)
 {
     size_t first = 0, last = context->connection_count;
     while (first < last) {
@@ -388,7 +388,7 @@ static bool connection_owner(const sulfur_event_context *context)
 }
 
 sulfur_status sulfur_event_endpoint_add(sulfur_event_context *context,
-    const sulfur_event_endpoint_desc *description, sulfur_event_endpoint *endpoint)
+    const sulfur_event_endpoint_description *description, sulfur_event_endpoint *endpoint)
 {
     if (!connection_owner(context) || description == NULL || endpoint == NULL || description->owner == NULL ||
         !valid_type(description->type,description) ||
@@ -424,7 +424,7 @@ sulfur_status sulfur_event_endpoint_remove(sulfur_event_context *context, sulfur
     memmove(record,record+1,(context->endpoint_count-(size_t)(record-context->endpoints))*sizeof(*record));
     size_t count = 0;
     for (size_t i = 0; i < context->connection_count; ++i) {
-        const sulfur_event_connection_info current = context->connections[i];
+        const sulfur_event_connection_information current = context->connections[i];
         if (current.source != endpoint && current.destination != endpoint) {
             context->connections[count++] = current;
         }
@@ -445,7 +445,7 @@ static sulfur_status connect_endpoints(sulfur_event_context *context, sulfur_eve
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     for (size_t i = 0; i < context->connection_count; ++i) {
-        const sulfur_event_connection_info *item = &context->connections[i];
+        const sulfur_event_connection_information *item = &context->connections[i];
         if (item->source == source && item->destination == destination) {
             if (unique) return SULFUR_STATUS_RESOURCE_BUSY;
             *connection = item->id;
@@ -462,7 +462,7 @@ static sulfur_status connect_endpoints(sulfur_event_context *context, sulfur_eve
         context->connections = storage;
         *connection = context->next_connection++;
         context->connections[context->connection_count++] =
-            (sulfur_event_connection_info){*connection,source,destination,from->description.type};
+            (sulfur_event_connection_information){*connection,source,destination,from->description.type};
     }
     return status;
 }
@@ -484,7 +484,7 @@ sulfur_status sulfur_event_disconnect(sulfur_event_context *context, sulfur_even
     if (!connection_owner(context)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    sulfur_event_connection_info *record = find_connection(context,connection);
+    sulfur_event_connection_information *record = find_connection(context,connection);
     if (record == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
@@ -494,12 +494,12 @@ sulfur_status sulfur_event_disconnect(sulfur_event_context *context, sulfur_even
 }
 
 sulfur_status sulfur_event_get_connection(sulfur_event_context *context, sulfur_event_connection connection,
-    sulfur_event_connection_info *info)
+    sulfur_event_connection_information *info)
 {
     if (!connection_owner(context) || info == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    const sulfur_event_connection_info *record = find_connection(context,connection);
+    const sulfur_event_connection_information *record = find_connection(context,connection);
     if (record == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
@@ -518,7 +518,7 @@ static size_t seen_index(const uint64_t *seen, size_t capacity, uint64_t connect
 
 static sulfur_status deliver_connected(sulfur_event_context *context, const sulfur_event_queued *entry)
 {
-    const sulfur_event_connection_info *connection = find_connection(context, entry->connection);
+    const sulfur_event_connection_information *connection = find_connection(context, entry->connection);
     if (entry->connection != 0 && connection == NULL) {
         return SULFUR_STATUS_SUCCESS;
     }

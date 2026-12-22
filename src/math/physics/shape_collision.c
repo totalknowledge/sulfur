@@ -129,7 +129,7 @@ rigid_proxy sulfur_rigid_proxy(const sulfur_physics_shape *shape, sulfur_physics
 {
     return (rigid_proxy){.shape = shape, .pose = {
         sulfur_vec3d_add(pose.position, sulfur_rigid_rotate(pose.rotation, shape->local.position)),
-        sulfur_quatd_mul(pose.rotation, shape->local.rotation)}, .dimensions = dimensions};
+        sulfur_quatd_multiply(pose.rotation, shape->local.rotation)}, .dimensions = dimensions};
 }
 
 static const sulfur_vec3d *vertices_for(const rigid_proxy *proxy, uint32_t *count)
@@ -413,7 +413,7 @@ static rigid_proxy advance_proxy(rigid_proxy start, rigid_motion motion, double 
             == SULFUR_STATUS_SUCCESS) {
         start.pose.position = sulfur_vec3d_add(motion.pivot, sulfur_rigid_rotate(rotation,
             sulfur_vec3d_sub(start.pose.position, motion.pivot)));
-        start.pose.rotation = sulfur_quatd_mul(rotation, start.pose.rotation);
+        start.pose.rotation = sulfur_quatd_multiply(rotation, start.pose.rotation);
     }
     start.pose.position = sulfur_vec3d_add(start.pose.position, translation);
     return start;

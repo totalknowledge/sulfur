@@ -7,9 +7,9 @@
 extern "C" {
 #endif
 
-typedef struct sulfur_embed_webassembly_config {
+typedef struct sulfur_embed_webassembly_configuration {
     uint32_t stack_bytes, memory_pages, instruction_limit;
-} sulfur_embed_webassembly_config;
+} sulfur_embed_webassembly_configuration;
 
 const sulfur_embed_adapter *sulfur_embed_webassembly_adapter(void);
 sulfur_status sulfur_embed_webassembly_register_import(sulfur_embed_context *context,

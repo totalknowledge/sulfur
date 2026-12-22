@@ -19,7 +19,7 @@ extern "C" {
 typedef struct sulfur_scene_document sulfur_scene_document;
 typedef struct sulfur_scene_document_runtime sulfur_scene_document_runtime;
 typedef struct sulfur_scene_document_load sulfur_scene_document_load;
-typedef void (*sulfur_scene_document_load_notify_fn)(void *user);
+typedef void (*sulfur_scene_document_load_notify_function)(void *user);
 
 typedef enum sulfur_scene_document_format {
     SULFUR_SCENE_DOCUMENT_AUTO,
@@ -54,17 +54,17 @@ typedef struct sulfur_scene_document_diagnostic {
     bool recovered;
 } sulfur_scene_document_diagnostic;
 
-typedef struct sulfur_scene_document_config {
+typedef struct sulfur_scene_document_configuration {
     sulfur_scene_document_format format;
     sulfur_asset_resolver resolver;
     bool (*cancelled)(void *user);
     void *cancel_user;
     bool retain_scripts;
-    const sulfur_x3d_config *x3d;
-    const sulfur_model_config *model;
-} sulfur_scene_document_config;
+    const sulfur_x3d_configuration *x3d;
+    const sulfur_model_configuration *model;
+} sulfur_scene_document_configuration;
 
-typedef struct sulfur_scene_document_info {
+typedef struct sulfur_scene_document_information {
     sulfur_scene_document_format format;
     const char *source;
     const char *title;
@@ -73,7 +73,7 @@ typedef struct sulfur_scene_document_info {
     uint32_t animation_count;
     size_t diagnostic_count, omitted_diagnostic_count;
     bool interactive;
-} sulfur_scene_document_info;
+} sulfur_scene_document_information;
 
 typedef struct sulfur_scene_document_physics_collection {
     const char *name;
@@ -85,7 +85,7 @@ typedef struct sulfur_scene_document_physics_collection {
 
 typedef struct sulfur_scene_document_physics_visitor {
     sulfur_status (*collection)(void *user, const sulfur_scene_document_physics_collection *collection);
-    sulfur_status (*body)(void *user, const char *name, const sulfur_physics_body_desc *body);
+    sulfur_status (*body)(void *user, const char *name, const sulfur_physics_body_description *body);
     void *user;
 } sulfur_scene_document_physics_visitor;
 
@@ -96,7 +96,7 @@ typedef enum sulfur_scene_document_pointer_phase {
     SULFUR_SCENE_DOCUMENT_POINTER_LEAVE,
 } sulfur_scene_document_pointer_phase;
 
-typedef struct sulfur_scene_document_runtime_config {
+typedef struct sulfur_scene_document_runtime_configuration {
     double start_time;
     uint32_t animation;
     sulfur_animation_playback playback;
@@ -108,7 +108,7 @@ typedef struct sulfur_scene_document_runtime_config {
     sulfur_audio_renderer *audio_renderer;
     uint32_t audio_sample_rate;
     uint64_t script_request_timeout_ns;
-} sulfur_scene_document_runtime_config;
+} sulfur_scene_document_runtime_configuration;
 
 typedef struct sulfur_scene_document_runtime_state {
     double evaluation_deadline;
@@ -122,8 +122,8 @@ typedef struct sulfur_scene_document_script_permissions {
     void *user;
 } sulfur_scene_document_script_permissions;
 
-void sulfur_scene_document_config_default(sulfur_scene_document_config *config);
-void sulfur_scene_document_runtime_config_default(sulfur_scene_document_runtime_config *config);
+void sulfur_scene_document_configuration_default(sulfur_scene_document_configuration *config);
+void sulfur_scene_document_runtime_configuration_default(sulfur_scene_document_runtime_configuration *config);
 
 sulfur_status sulfur_scene_document_identify(const void *data, size_t size, const char *source,
     sulfur_scene_document_format *format);
@@ -131,14 +131,14 @@ const char *sulfur_scene_document_format_name(sulfur_scene_document_format forma
 
 sulfur_status sulfur_scene_load(const char *location, sulfur_scene_document **document);
 sulfur_status sulfur_scene_document_load_memory(const void *data, size_t size, const char *source,
-    const sulfur_scene_document_config *config, sulfur_scene_document_diagnostic *diagnostic,
+    const sulfur_scene_document_configuration *config, sulfur_scene_document_diagnostic *diagnostic,
     sulfur_scene_document **document);
-sulfur_status sulfur_scene_document_load_location(const char *location, const sulfur_scene_document_config *config,
+sulfur_status sulfur_scene_document_load_location(const char *location, const sulfur_scene_document_configuration *config,
     sulfur_scene_document_diagnostic *diagnostic, sulfur_scene_document **document);
-sulfur_status sulfur_scene_document_load_file(const char *path, const sulfur_scene_document_config *config,
+sulfur_status sulfur_scene_document_load_file(const char *path, const sulfur_scene_document_configuration *config,
     sulfur_scene_document_diagnostic *diagnostic, sulfur_scene_document **document);
 
-sulfur_status sulfur_scene_document_get_info(const sulfur_scene_document *document, sulfur_scene_document_info *info);
+sulfur_status sulfur_scene_document_get_information(const sulfur_scene_document *document, sulfur_scene_document_information *info);
 sulfur_status sulfur_scene_document_get_diagnostic(const sulfur_scene_document *document, size_t index,
     sulfur_scene_document_diagnostic *diagnostic);
 const sulfur_scene_asset *sulfur_scene_document_get_scene(const sulfur_scene_document *document);
@@ -150,10 +150,10 @@ sulfur_status sulfur_scene_document_instance_create(const sulfur_scene_document 
     sulfur_scene_instance **instance);
 
 sulfur_status sulfur_scene_document_runtime_create(const sulfur_scene_document *document,
-    sulfur_scene_instance *instance, const sulfur_scene_document_runtime_config *config,
+    sulfur_scene_instance *instance, const sulfur_scene_document_runtime_configuration *config,
     sulfur_scene_document_runtime **runtime);
 sulfur_status sulfur_scene_document_runtime_create_with_script_permissions(const sulfur_scene_document *document,
-    sulfur_scene_instance *instance, const sulfur_scene_document_runtime_config *config,
+    sulfur_scene_instance *instance, const sulfur_scene_document_runtime_configuration *config,
     const sulfur_scene_document_script_permissions *permissions, sulfur_scene_document_runtime **runtime);
 sulfur_status sulfur_scene_document_runtime_step(sulfur_scene_document_runtime *runtime, double time, float aspect);
 sulfur_status sulfur_scene_document_runtime_evaluate_instance(void *runtime, sulfur_scene_instance *instance, double time);
@@ -199,7 +199,7 @@ sulfur_status sulfur_scene_document_runtime_take_load(sulfur_scene_document_runt
 sulfur_status sulfur_scene_document_load_run(sulfur_scene_document_load *load);
 sulfur_status sulfur_scene_document_load_submit(sulfur_scene_document_load *load);
 sulfur_status sulfur_scene_document_load_submit_notify(sulfur_scene_document_load *load,
-    sulfur_scene_document_load_notify_fn notify, void *user);
+    sulfur_scene_document_load_notify_function notify, void *user);
 bool sulfur_scene_document_load_poll(sulfur_scene_document_load *load, sulfur_status *status);
 sulfur_status sulfur_scene_document_load_join(sulfur_scene_document_load *load, sulfur_status *status);
 void sulfur_scene_document_load_cancel(sulfur_scene_document_load *load);

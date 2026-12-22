@@ -76,7 +76,7 @@ static void pixels_and_retention(void **state)
     sulfur_event_context *events = NULL;
     sulfur_ui_context *ui = NULL;
     assert_int_equal(sulfur_event_context_create(NULL, &events), SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_ui_context_create(&(sulfur_ui_config){
+    assert_int_equal(sulfur_ui_context_create(&(sulfur_ui_configuration){
         .events = events, .graphics = graphics, .context_id = 9, .width = width, .height = height,
     }, &ui), SULFUR_STATUS_SUCCESS);
     sulfur_pane *root = detached(), *first = detached(), *second = detached();
@@ -88,11 +88,11 @@ static void pixels_and_retention(void **state)
         .border = {0, 0, 1, 1}, .background = {0, 0, 0, 1}, .opacity = 1,
     }), SULFUR_STATUS_SUCCESS);
     sulfur_ui_tabs *tabs = NULL;
-    assert_int_equal(sulfur_ui_tabs_create(ui, root, &(sulfur_ui_tabs_config){
+    assert_int_equal(sulfur_ui_tabs_create(ui, root, &(sulfur_ui_tabs_configuration){
         .edge = SULFUR_UI_PANE_TOP, .strip_size = 28, .tab_length = 83,
     }, &tabs), SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_ui_tabs_insert(tabs, first, 0, &(sulfur_ui_tab_config){0}), SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_ui_tabs_insert(tabs, second, 1, &(sulfur_ui_tab_config){0}), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_tabs_insert(tabs, first, 0, &(sulfur_ui_tab_configuration){0}), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_tabs_insert(tabs, second, 1, &(sulfur_ui_tab_configuration){0}), SULFUR_STATUS_SUCCESS);
     sulfur_ui_control *tab = sulfur_ui_tabs_control(tabs, sulfur_pane_id(first));
     sulfur_ui_artwork skin = {.layer = SULFUR_UI_ARTWORK_BACKGROUND, .selected = true};
     assert_int_equal(sulfur_ui_control_set_skin_memory(tab, &skin, pink_svg, sizeof pink_svg - 1U),
@@ -148,10 +148,10 @@ static void pixels_and_retention(void **state)
         .height = {SULFUR_LAYOUT_SIZE_FIXED, 32},
     }), SULFUR_STATUS_SUCCESS);
     sulfur_ui_tabs *nested_tabs = NULL;
-    assert_int_equal(sulfur_ui_tabs_create(ui, nested_host, &(sulfur_ui_tabs_config){
+    assert_int_equal(sulfur_ui_tabs_create(ui, nested_host, &(sulfur_ui_tabs_configuration){
         .edge = SULFUR_UI_PANE_TOP, .strip_size = 14, .tab_length = 42,
     }, &nested_tabs), SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_ui_tabs_insert(nested_tabs, nested_page, 0U, &(sulfur_ui_tab_config){0}),
+    assert_int_equal(sulfur_ui_tabs_insert(nested_tabs, nested_page, 0U, &(sulfur_ui_tab_configuration){0}),
         SULFUR_STATUS_SUCCESS);
     sulfur_ui_artwork nested_skin = {.layer = SULFUR_UI_ARTWORK_BACKGROUND, .selected = true};
     assert_int_equal(sulfur_ui_control_set_skin_memory(sulfur_ui_tabs_control(nested_tabs, sulfur_pane_id(nested_page)),
@@ -217,7 +217,7 @@ static void card_skin_replaces_default_appearance(void **state)
     sulfur_event_context *events = NULL;
     sulfur_ui_context *ui = NULL;
     assert_int_equal(sulfur_event_context_create(NULL, &events), SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_ui_context_create(&(sulfur_ui_config){
+    assert_int_equal(sulfur_ui_context_create(&(sulfur_ui_configuration){
         .events = events, .graphics = graphics, .context_id = 11, .width = width, .height = height,
     }, &ui), SULFUR_STATUS_SUCCESS);
     sulfur_pane *card = detached(), *header = detached(), *body = detached();

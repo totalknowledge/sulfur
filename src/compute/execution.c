@@ -193,7 +193,7 @@ static sulfur_status submit_prepared_batch(const sulfur_compute_batch *batch, co
             ++device->compute_descriptor_set_reuses;
         }
         for (uint32_t i = 0U; i < count; ++i) {
-            const sulfur_compute_binding_desc *expected = &pipe->program->bindings[i];
+            const sulfur_compute_binding_description *expected = &pipe->program->bindings[i];
             const sulfur_compute_buffer_binding *actual = NULL;
             for (uint32_t j = 0U; j < count; ++j) {
                 if (stage->dispatch.bindings[j].binding == expected->binding) {
@@ -574,7 +574,7 @@ static sulfur_status place_binding(struct sulfur_compute_placement *placement, s
                 }
             }
         }
-        const sulfur_buffer_desc desc = {.size = needed, .usage = original->usage,
+        const sulfur_buffer_description desc = {.size = needed, .usage = original->usage,
             .preference = SULFUR_MEMORY_DEVICE};
         const sulfur_status status = sulfur_buffer_create_on_device(device, &desc, &replica);
         if (status != SULFUR_STATUS_SUCCESS) {
@@ -630,7 +630,7 @@ static sulfur_status place_compute_batch(sulfur_device *device, void *user)
             stage->dispatch.bindings = bindings;
             next_binding += program->binding_count;
             for (uint32_t j = 0U; j < program->binding_count && status == SULFUR_STATUS_SUCCESS; ++j) {
-                const sulfur_compute_binding_desc *desc = &program->bindings[j];
+                const sulfur_compute_binding_description *desc = &program->bindings[j];
                 uint32_t slot = 0U;
                 while (bindings[slot].binding != desc->binding) {
                     ++slot;

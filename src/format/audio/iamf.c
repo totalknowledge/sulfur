@@ -332,7 +332,7 @@ static sulfur_status codec_rate(iamf_codec_entry *entry)
 {
     const unsigned char *config = entry->decoder_config;
     size_t size = entry->decoder_config_size;
-    sulfur_iamf_codec_config *info = &entry->config;
+    sulfur_iamf_codec_configuration *info = &entry->config;
     switch (info->codec) {
     case SULFUR_IAMF_CODEC_OPUS:
         info->sample_rate = OPUS_RATE;
@@ -1338,12 +1338,12 @@ static uint64_t substream_frames(const sulfur_iamf_document *document, const iam
     return total;
 }
 
-sulfur_status sulfur_iamf_document_get_info(const sulfur_iamf_document *document, sulfur_iamf_info *info)
+sulfur_status sulfur_iamf_document_get_information(const sulfur_iamf_document *document, sulfur_iamf_information *info)
 {
     if (document == NULL || info == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    *info = (sulfur_iamf_info){
+    *info = (sulfur_iamf_information){
         .primary_profile = document->primary_profile,
         .additional_profile = document->additional_profile,
         .codec_config_count = document->codec_count,
@@ -1362,8 +1362,8 @@ sulfur_status sulfur_iamf_document_get_info(const sulfur_iamf_document *document
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_iamf_document_get_codec_config(const sulfur_iamf_document *document, size_t index,
-                                                    sulfur_iamf_codec_config *config)
+sulfur_status sulfur_iamf_document_get_codec_configuration(const sulfur_iamf_document *document, size_t index,
+                                                    sulfur_iamf_codec_configuration *config)
 {
     if (document == NULL || config == NULL || index >= document->codec_count) {
         return SULFUR_STATUS_INVALID_ARGUMENT;

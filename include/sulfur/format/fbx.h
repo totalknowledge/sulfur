@@ -57,7 +57,7 @@ typedef struct sulfur_fbx_profile {
     size_t retained_bytes;
 } sulfur_fbx_profile;
 
-typedef struct sulfur_fbx_config {
+typedef struct sulfur_fbx_configuration {
     size_t max_source_bytes;
     size_t max_parser_bytes;
     size_t max_retained_bytes;
@@ -94,17 +94,17 @@ typedef struct sulfur_fbx_config {
     bool load_lights;
     bool load_morphs;
     const char *asset_root;
-    sulfur_asset_resolve_fn resolve;
+    sulfur_asset_resolve_function resolve;
     void *resolve_user;
     sulfur_fbx_profile *profile;
-    sulfur_asset_resolve_relative_fn resolve_relative;
-} sulfur_fbx_config;
+    sulfur_asset_resolve_relative_function resolve_relative;
+} sulfur_fbx_configuration;
 
-void sulfur_fbx_config_default(sulfur_fbx_config *config);
-sulfur_status sulfur_fbx_load_file(const char *path, const sulfur_fbx_config *config,
+void sulfur_fbx_configuration_default(sulfur_fbx_configuration *config);
+sulfur_status sulfur_fbx_load_file(const char *path, const sulfur_fbx_configuration *config,
     sulfur_fbx_diagnostic *diagnostic, sulfur_fbx **fbx);
 sulfur_status sulfur_fbx_load_memory(const void *data, size_t size, const char *source_name,
-    const sulfur_fbx_config *config, sulfur_fbx_diagnostic *diagnostic, sulfur_fbx **fbx);
+    const sulfur_fbx_configuration *config, sulfur_fbx_diagnostic *diagnostic, sulfur_fbx **fbx);
 const sulfur_scene_asset *sulfur_fbx_get_scene(const sulfur_fbx *fbx);
 void sulfur_fbx_destroy(sulfur_fbx *fbx);
 

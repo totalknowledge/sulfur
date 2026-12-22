@@ -137,7 +137,7 @@ int main(void)
         const float positions[] = {-1,-1,0, 1,-1,0, 1,1,0, -1,1,0};
         const float normals[] = {0,0,1, 0,0,1, 0,0,1, 0,0,1};
         const uint32_t indices[] = {0,1,2, 0,2,3};
-        const sulfur_graphics_geometry_desc desc = {.positions = positions, .position_components = 3, .vertex_count = 4,
+        const sulfur_graphics_geometry_description desc = {.positions = positions, .position_components = 3, .vertex_count = 4,
             .indices = indices, .index_count = 6, .normals = normals};
         status = sulfur_graphics_geometry_create(context, &desc, &quad);
     }

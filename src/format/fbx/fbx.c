@@ -119,10 +119,10 @@ sulfur_status fbx_ufbx_error(fbx_import *import, const ufbx_error *error, sulfur
     }
 }
 
-void sulfur_fbx_config_default(sulfur_fbx_config *config)
+void sulfur_fbx_configuration_default(sulfur_fbx_configuration *config)
 {
     if (config != NULL) {
-        *config = (sulfur_fbx_config){
+        *config = (sulfur_fbx_configuration){
             .max_source_bytes = 128U << 20U, .max_parser_bytes = 256U << 20U, .max_retained_bytes = 512U << 20U,
             .max_external_bytes = 128U << 20U, .max_embedded_bytes = 128U << 20U, .max_decoded_bytes = 256U << 20U,
             .max_parser_allocations = 1000000U, .max_bake_samples = 4000000U, .max_nodes = 32768U, .max_depth = 128U,
@@ -263,7 +263,7 @@ static sulfur_status fbx_convert(fbx_import *import)
 {
     const ufbx_scene *source = import->source;
     sulfur_scene_asset *scene = &import->asset->scene;
-    const sulfur_fbx_config *config = &import->config;
+    const sulfur_fbx_configuration *config = &import->config;
     if (source->nodes.count > config->max_nodes || source->meshes.count > config->max_meshes ||
         (config->load_materials && source->materials.count > config->max_materials) ||
         (config->load_textures && source->textures.count > config->max_textures) ||
@@ -366,7 +366,7 @@ static bool fbx_axes(sulfur_fbx_axes user, ufbx_coordinate_axes *axes)
 
 static sulfur_status fbx_load(fbx_import *import, const void *data, size_t size, sulfur_fbx **out)
 {
-    const sulfur_fbx_config *config = &import->config;
+    const sulfur_fbx_configuration *config = &import->config;
     if (data == NULL || size == 0U || !isfinite(config->target_unit_meters) || config->target_unit_meters < 0.0 ||
         !isfinite(config->bake_rate) || config->bake_rate <= 0.0 || config->max_parser_bytes < 2U || config->max_depth == 0U || config->max_parser_allocations == 0U) {
         return fbx_fail(import, SULFUR_STATUS_INVALID_ARGUMENT, SULFUR_FBX_DIAGNOSTIC_PARSER, "invalid FBX input or configuration");
@@ -436,11 +436,11 @@ sulfur_status fbx_read(int fd, size_t limit, sulfur_asset_resource *resource)
     return asset_file_resource_cached(fd,NULL,limit,false,NULL,resource,NULL);
 }
 
-static fbx_import fbx_init(const sulfur_fbx_config *config, sulfur_fbx_diagnostic *diagnostic, const char *name)
+static fbx_import fbx_init(const sulfur_fbx_configuration *config, sulfur_fbx_diagnostic *diagnostic, const char *name)
 {
     fbx_import import = {.diagnostic = diagnostic, .name = name == NULL ? "<memory>" : name, .root = -1};
     if (config == NULL) {
-        sulfur_fbx_config_default(&import.config);
+        sulfur_fbx_configuration_default(&import.config);
     } else {
         import.config = *config;
     }
@@ -466,7 +466,7 @@ static char *resource_prefix(const char *source_name)
     return strndup(source_name, (size_t)(slash - source_name));
 }
 
-sulfur_status sulfur_fbx_load_memory(const void *data, size_t size, const char *name, const sulfur_fbx_config *config,
+sulfur_status sulfur_fbx_load_memory(const void *data, size_t size, const char *name, const sulfur_fbx_configuration *config,
     sulfur_fbx_diagnostic *diagnostic, sulfur_fbx **out)
 {
     if (out == NULL) {
@@ -494,7 +494,7 @@ sulfur_status sulfur_fbx_load_memory(const void *data, size_t size, const char *
     return status;
 }
 
-sulfur_status sulfur_fbx_load_file(const char *path, const sulfur_fbx_config *config, sulfur_fbx_diagnostic *diagnostic,
+sulfur_status sulfur_fbx_load_file(const char *path, const sulfur_fbx_configuration *config, sulfur_fbx_diagnostic *diagnostic,
     sulfur_fbx **out)
 {
     if (out == NULL) {

@@ -65,7 +65,7 @@ static sulfur_model_format identify(const void *data, size_t size, const char *p
 static sulfur_status resolve_obj(const char *path, size_t max_bytes, void *user, sulfur_obj_resource *out)
 {
     sulfur_asset_resource resource = {0};
-    const sulfur_model_config *config = user;
+    const sulfur_model_configuration *config = user;
     const sulfur_status status = config->resolve(path, max_bytes, config->resolve_user, &resource);
     *out = (sulfur_obj_resource){resource.data, resource.size, resource.release, resource.user};
     return status;
@@ -109,14 +109,14 @@ static sulfur_status obj_scene(sulfur_obj *obj, sulfur_scene **out)
 }
 
 static sulfur_status load(const void *data, size_t size, const char *name, bool file, sulfur_model_format format,
-    const sulfur_model_config *config, sulfur_model_diagnostic *diagnostic, sulfur_model **out)
+    const sulfur_model_configuration *config, sulfur_model_diagnostic *diagnostic, sulfur_model **out)
 {
     if (diagnostic != NULL) {
         *diagnostic = (sulfur_model_diagnostic){.format = format};
     }
     if (format == SULFUR_MODEL_GLTF || format == SULFUR_MODEL_GLB) {
-        sulfur_gltf_config opts;
-        sulfur_gltf_config_default(&opts);
+        sulfur_gltf_configuration opts;
+        sulfur_gltf_configuration_default(&opts);
         if (config != NULL) {
             if (config->gltf != NULL) {
                 opts = *config->gltf;
@@ -165,8 +165,8 @@ static sulfur_status load(const void *data, size_t size, const char *name, bool 
     sulfur_status status;
     const bool has_provider = config != NULL && (config->resolve != NULL || config->resolve_relative != NULL);
     if (format == SULFUR_MODEL_FBX) {
-        sulfur_fbx_config opts;
-        if (config == NULL || config->fbx == NULL) sulfur_fbx_config_default(&opts);
+        sulfur_fbx_configuration opts;
+        if (config == NULL || config->fbx == NULL) sulfur_fbx_configuration_default(&opts);
         else opts = *config->fbx;
         if (has_provider) {
             opts.resolve = config->resolve;
@@ -177,8 +177,8 @@ static sulfur_status load(const void *data, size_t size, const char *name, bool 
         status = file ? sulfur_fbx_load_file(name, &opts, details, &model->fbx) :
             sulfur_fbx_load_memory(data, size, name, &opts, details, &model->fbx);
     } else {
-        sulfur_obj_config opts;
-        if (config == NULL || config->obj == NULL) sulfur_obj_config_default(&opts);
+        sulfur_obj_configuration opts;
+        if (config == NULL || config->obj == NULL) sulfur_obj_configuration_default(&opts);
         else opts = *config->obj;
         if (has_provider) {
             opts.resolve = config->resolve != NULL && config->resolve_relative == NULL ? resolve_obj : NULL;
@@ -198,7 +198,7 @@ static sulfur_status load(const void *data, size_t size, const char *name, bool 
     return status;
 }
 
-sulfur_status sulfur_model_load_file(const char *path, const sulfur_model_config *config,
+sulfur_status sulfur_model_load_file(const char *path, const sulfur_model_configuration *config,
     sulfur_model_diagnostic *diagnostic, sulfur_model **out)
 {
     if (diagnostic != NULL) {
@@ -226,8 +226,8 @@ sulfur_status sulfur_model_load_file(const char *path, const sulfur_model_config
         if (count <= 0) return SULFUR_STATUS_TRANSFER_FAILED;
         format = identify(prefix,(size_t)count,path);
         if (format == SULFUR_MODEL_AUTO && starts_json(prefix, (size_t)count)) {
-            sulfur_gltf_config defaults;
-            sulfur_gltf_config_default(&defaults);
+            sulfur_gltf_configuration defaults;
+            sulfur_gltf_configuration_default(&defaults);
             const size_t configured = config != NULL && config->gltf != NULL ? config->gltf->limits.max_source_bytes : 0;
             sulfur_asset_resource bytes;
             sulfur_status status = asset_file_resource_cached(open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK), path,
@@ -245,7 +245,7 @@ sulfur_status sulfur_model_load_file(const char *path, const sulfur_model_config
     return load(NULL, 0U, path, true, format, config, diagnostic, out);
 }
 
-sulfur_status sulfur_model_load(const char *location, const sulfur_model_config *config,
+sulfur_status sulfur_model_load(const char *location, const sulfur_model_configuration *config,
     sulfur_model_diagnostic *diagnostic, sulfur_model **out)
 {
     if (!asset_location_is_uri(location)) {
@@ -305,7 +305,7 @@ sulfur_status sulfur_model_load(const char *location, const sulfur_model_config 
     return status;
 }
 
-sulfur_status sulfur_model_load_memory(const void *data, size_t size, const char *name, const sulfur_model_config *config,
+sulfur_status sulfur_model_load_memory(const void *data, size_t size, const char *name, const sulfur_model_configuration *config,
     sulfur_model_diagnostic *diagnostic, sulfur_model **out)
 {
     if (diagnostic != NULL) {

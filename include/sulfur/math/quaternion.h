@@ -28,7 +28,7 @@ sulfur_quatf sulfur_quatf_identity(void);
 sulfur_quatf sulfur_quatf_add(sulfur_quatf a, sulfur_quatf b);
 sulfur_quatf sulfur_quatf_sub(sulfur_quatf a, sulfur_quatf b);
 sulfur_quatf sulfur_quatf_scale(sulfur_quatf q, float s);
-sulfur_quatf sulfur_quatf_mul(sulfur_quatf a, sulfur_quatf b);
+sulfur_quatf sulfur_quatf_multiply(sulfur_quatf a, sulfur_quatf b);
 float sulfur_quatf_length_sq(sulfur_quatf q);
 float sulfur_quatf_length(sulfur_quatf q);
 sulfur_status sulfur_quatf_normalize(sulfur_quatf q, sulfur_quatf *out);
@@ -50,7 +50,7 @@ sulfur_quatd sulfur_quatd_identity(void);
 sulfur_quatd sulfur_quatd_add(sulfur_quatd a, sulfur_quatd b);
 sulfur_quatd sulfur_quatd_sub(sulfur_quatd a, sulfur_quatd b);
 sulfur_quatd sulfur_quatd_scale(sulfur_quatd q, double s);
-sulfur_quatd sulfur_quatd_mul(sulfur_quatd a, sulfur_quatd b);
+sulfur_quatd sulfur_quatd_multiply(sulfur_quatd a, sulfur_quatd b);
 double sulfur_quatd_length_sq(sulfur_quatd q);
 double sulfur_quatd_length(sulfur_quatd q);
 sulfur_status sulfur_quatd_normalize(sulfur_quatd q, sulfur_quatd *out);
@@ -68,9 +68,9 @@ sulfur_status sulfur_quatd_nlerp(sulfur_quatd a, sulfur_quatd b, double t, sulfu
 sulfur_status sulfur_quatd_slerp(sulfur_quatd a, sulfur_quatd b, double t, sulfur_quatd *out);
 bool sulfur_quatd_approx_equal(sulfur_quatd a, sulfur_quatd b, double abs_tol, double rel_tol);
 
-sulfur_status sulfur_quatf_batch_mul(sulfur_math_context *context, const sulfur_quatf *a,
+sulfur_status sulfur_quatf_batch_multiply(sulfur_math_context *context, const sulfur_quatf *a,
                                      const sulfur_quatf *b, sulfur_quatf *out, uint64_t count);
-sulfur_status sulfur_quatd_batch_mul(sulfur_math_context *context, const sulfur_quatd *a,
+sulfur_status sulfur_quatd_batch_multiply(sulfur_math_context *context, const sulfur_quatd *a,
                                      const sulfur_quatd *b, sulfur_quatd *out, uint64_t count);
 sulfur_status sulfur_quatf_batch_rotate_vec3(sulfur_math_context *context, const sulfur_quatf *q,
                                              const sulfur_vec3f *v, sulfur_vec3f *out,

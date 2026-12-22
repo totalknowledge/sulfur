@@ -163,17 +163,17 @@ typedef enum sulfur_ui_text_wrap {
     SULFUR_UI_TEXT_WRAP_NONE,
 } sulfur_ui_text_wrap;
 
-typedef sulfur_status (*sulfur_ui_text_validate_fn)(const char *text, void *user);
+typedef sulfur_status (*sulfur_ui_text_validate_function)(const char *text, void *user);
 
 /* All values must fit the given precision (0–9 decimal places), with a positive
    step and at most 15 significant decimal digits after scaling to integers. */
-typedef struct sulfur_ui_numeric_config {
+typedef struct sulfur_ui_numeric_configuration {
     double minimum, maximum, step, value;
     unsigned decimal_places;
     unsigned minimum_digits; /* Pad the integer part with leading zeros, up to 15 digits. */
-} sulfur_ui_numeric_config;
+} sulfur_ui_numeric_configuration;
 
-typedef struct sulfur_ui_text_field_config {
+typedef struct sulfur_ui_text_field_configuration {
     bool multiline;
     bool read_only;
     bool insert_tab;
@@ -183,16 +183,16 @@ typedef struct sulfur_ui_text_field_config {
     double line_height;
     sulfur_ui_text_wrap wrap;
     const char *placeholder;
-    sulfur_ui_text_validate_fn validate;
+    sulfur_ui_text_validate_function validate;
     void *validate_user;
     /* Copied when configured. Numeric mode supplies its own single-line validation. */
-    const sulfur_ui_numeric_config *numeric;
+    const sulfur_ui_numeric_configuration *numeric;
     /* Single-line display modes. Passwords hide each grapheme. A digit format
        uses # for a visible digit, * for a masked digit and punctuation for
        separators. The field copies the pattern. Choose one mode per field. */
     bool password;
     const char *digit_format;
-} sulfur_ui_text_field_config;
+} sulfur_ui_text_field_configuration;
 
 /* A colored range of a text field's text: length bytes starting at byte offset. */
 typedef struct sulfur_ui_text_range {
@@ -204,7 +204,7 @@ typedef struct sulfur_ui_text_range {
 sulfur_status sulfur_ui_text_field_create(sulfur_ui_context *context, sulfur_ui_text_field **field);
 void sulfur_ui_text_field_destroy(sulfur_ui_text_field *field);
 sulfur_ui_control *sulfur_ui_text_field_control(sulfur_ui_text_field *field);
-sulfur_status sulfur_ui_text_field_configure(sulfur_ui_text_field *field, const sulfur_ui_text_field_config *config);
+sulfur_status sulfur_ui_text_field_configure(sulfur_ui_text_field *field, const sulfur_ui_text_field_configuration *config);
 sulfur_status sulfur_ui_text_field_set_text(sulfur_ui_text_field *field, const char *text);
 /* Returns the raw value, including hidden characters. Selection offsets refer
    to this text. A formatted digit field stores only digits. */

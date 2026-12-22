@@ -45,7 +45,7 @@ struct sulfur_gltf_document {
     gltf_buffer *buffers;
     gltf_decoded_accessor *decoded_accessors;
     gltf_images *images;
-    sulfur_gltf_info info;
+    sulfur_gltf_information info;
     sulfur_gltf_diagnostic warning;
     asset_budget budget;
     const char *source;
@@ -56,11 +56,11 @@ struct sulfur_gltf_document {
 sulfur_status gltf_failure(sulfur_gltf_diagnostic *diagnostic, sulfur_gltf_diagnostic_kind kind,
     size_t index, const char *property, sulfur_asset_failure failure, sulfur_status status, const char *reason);
 sulfur_status gltf_checkpoint(const sulfur_gltf_document *document, sulfur_gltf_diagnostic *diagnostic);
-sulfur_status gltf_load_buffers(sulfur_gltf_document *document, const sulfur_gltf_config *config,
+sulfur_status gltf_load_buffers(sulfur_gltf_document *document, const sulfur_gltf_configuration *config,
     bool file, const uint8_t *bin, size_t bin_size, sulfur_gltf_diagnostic *diagnostic);
 sulfur_status gltf_decode_meshopt(sulfur_gltf_document *document, sulfur_gltf_diagnostic *diagnostic);
 sulfur_status gltf_decode_draco(sulfur_gltf_document *document, sulfur_gltf_diagnostic *diagnostic);
-sulfur_status gltf_load_images(sulfur_gltf_document *document, const sulfur_gltf_config *config,
+sulfur_status gltf_load_images(sulfur_gltf_document *document, const sulfur_gltf_configuration *config,
     bool file, sulfur_gltf_diagnostic *diagnostic);
 void gltf_release_images(void *resource);
 sulfur_status gltf_load_textures(sulfur_gltf_document *document, sulfur_gltf_diagnostic *diagnostic);

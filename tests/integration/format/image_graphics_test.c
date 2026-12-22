@@ -32,7 +32,7 @@ static int setup(void **state)
     const float vertices[] = {0,0, 1,0, 1,1, 0,1};
     const float normals[] = {0,0,1, 0,0,1, 0,0,1, 0,0,1};
     const uint32_t indices[] = {0,1,2, 0,2,3};
-    const sulfur_graphics_geometry_desc quad = {.positions = vertices, .position_components = 2U, .vertex_count = 4U,
+    const sulfur_graphics_geometry_description quad = {.positions = vertices, .position_components = 2U, .vertex_count = 4U,
         .texcoords = vertices, .normals = normals, .indices = indices, .index_count = 6U};
     assert_int_equal(sulfur_graphics_geometry_create(fixture.graphics, &quad, &fixture.quad), SULFUR_STATUS_SUCCESS);
     return 0;
@@ -211,7 +211,7 @@ static void test_ktx2_authored_bc_mips(void **state)
         "AAgAAAAAAAAACAAAAAAAAACwAAAAAAAAAAgAAAAAAAAACAAAAAAAAAAsAAAAAAAAAAIAKACAAQIAAwMAAAgAAAAAAAAAAAA/AAAAAAAAAAAA/////wAAAADgBwAAAAAAAAD4AAAAAAAA";
     sulfur_image *image;
     assert_int_equal(sulfur_image_decode_data_uri_with_limits(encoded, NULL, &image), SULFUR_STATUS_SUCCESS);
-    sulfur_image_info info;
+    sulfur_image_information info;
     const void *bytes;
     assert_int_equal(sulfur_image_get_mip_level(image, 1, &info, &bytes), SULFUR_STATUS_SUCCESS);
     assert_int_equal(info.pixel_format, SULFUR_IMAGE_BC1_RGB);
@@ -444,7 +444,7 @@ static void test_compressed_texture_regions(void **state)
     for (size_t i = 0; i < sizeof(red_blocks); i += 8) {
         red_blocks[i + 1] = 0xf8;
     }
-    const sulfur_image_info base = {.width = 9, .height = 7, .stride = 24, .byte_count = sizeof(red_blocks),
+    const sulfur_image_information base = {.width = 9, .height = 7, .stride = 24, .byte_count = sizeof(red_blocks),
         .pixel_format = SULFUR_IMAGE_BC1_RGB, .color_encoding = SULFUR_IMAGE_COLOR_SRGB};
     sulfur_image *image;
     assert_int_equal(sulfur_image_create(&base, red_blocks, NULL, &image), SULFUR_STATUS_SUCCESS);
@@ -456,7 +456,7 @@ static void test_compressed_texture_regions(void **state)
     assert_int_equal(status, SULFUR_STATUS_SUCCESS);
 
     const uint8_t green_blocks[16] = {0xe0,0x07,0,0,0,0,0,0, 0xe0,0x07,0,0,0,0,0,0};
-    sulfur_image_info tile = base;
+    sulfur_image_information tile = base;
     tile.width = 5;
     tile.height = 3;
     tile.stride = sizeof(green_blocks);

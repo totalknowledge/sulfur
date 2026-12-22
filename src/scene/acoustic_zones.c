@@ -22,7 +22,7 @@ sulfur_scene_acoustic_zone sulfur_scene_acoustic_zone_default(void)
     sulfur_scene_acoustic_zone zone = {.occurrence = UINT32_MAX,
                                        .shape = {.type = SULFUR_SDF_BOX, .p1 = {1.0, 1.0, 1.0}},
                                        .fade = 1.0,
-                                       .reverb = sulfur_audio_reverb_desc_default()};
+                                       .reverb = sulfur_audio_reverb_description_default()};
     for (uint32_t band = 0U; band < SULFUR_AUDIO_ACOUSTIC_BANDS; band++) {
         zone.transmission[band] = 1.0f;
     }
@@ -43,8 +43,8 @@ static bool valid_zone(const sulfur_scene_acoustic_zones *zones, const sulfur_sc
             return false;
         }
     }
-    sulfur_audio_reverb_desc ignored;
-    return sulfur_audio_reverb_desc_from_room(zone->reverb.decay_seconds, 1.0, &ignored) == SULFUR_STATUS_SUCCESS &&
+    sulfur_audio_reverb_description ignored;
+    return sulfur_audio_reverb_description_from_room(zone->reverb.decay_seconds, 1.0, &ignored) == SULFUR_STATUS_SUCCESS &&
            isfinite(zone->reverb.pre_delay_seconds) && zone->reverb.pre_delay_seconds >= 0.0 &&
            isfinite(zone->reverb.wet) && zone->reverb.wet >= 0.0f && isfinite(zone->reverb.dry) &&
            zone->reverb.dry >= 0.0f;
@@ -219,7 +219,7 @@ sulfur_status sulfur_scene_acoustic_zones_weights(const sulfur_scene_acoustic_zo
     return SULFUR_STATUS_SUCCESS;
 }
 
-static void blend_reverb(sulfur_audio_reverb_desc *sum, const sulfur_audio_reverb_desc *part, float weight)
+static void blend_reverb(sulfur_audio_reverb_description *sum, const sulfur_audio_reverb_description *part, float weight)
 {
     if (weight <= 0.0f) {
         return;
@@ -233,14 +233,14 @@ static void blend_reverb(sulfur_audio_reverb_desc *sum, const sulfur_audio_rever
 }
 
 sulfur_status sulfur_scene_acoustic_zones_reverb(const sulfur_scene_acoustic_zones *zones, sulfur_vec3d point,
-                                                 const sulfur_audio_reverb_desc *outside,
-                                                 sulfur_audio_reverb_desc *desc)
+                                                 const sulfur_audio_reverb_description *outside,
+                                                 sulfur_audio_reverb_description *desc)
 {
     if (zones == NULL || outside == NULL || desc == NULL || !isfinite(point.x) || !isfinite(point.y) ||
         !isfinite(point.z)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    sulfur_audio_reverb_desc blended = {.size = outside->size};
+    sulfur_audio_reverb_description blended = {.size = outside->size};
     float remaining = 1.0f;
     for (uint32_t rank = 0U; rank < zones->ranked; rank++) {
         const sulfur_scene_acoustic_zone *zone = &zones->slots[zones->order[rank]].zone;
@@ -290,14 +290,14 @@ sulfur_status sulfur_scene_acoustic_zones_estimate(sulfur_scene_acoustic_zones *
     }
     sulfur_scene_acoustic_room room;
     double seconds[SULFUR_AUDIO_ACOUSTIC_BANDS];
-    sulfur_audio_reverb_desc estimated;
+    sulfur_audio_reverb_description estimated;
     sulfur_status status = sulfur_scene_acoustic_geometry_room_within(geometry, slot->zone.occurrence,
                                                                       &slot->zone.shape, surfaces, capacity, &room);
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_audio_acoustic_reverberation_time(surfaces, room.surface_count, room.volume, formula, seconds);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_audio_reverb_desc_from_room(seconds, room.volume, &estimated);
+        status = sulfur_audio_reverb_description_from_room(seconds, room.volume, &estimated);
     }
     free(surfaces);
     if (status != SULFUR_STATUS_SUCCESS) {

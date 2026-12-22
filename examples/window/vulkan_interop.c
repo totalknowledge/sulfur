@@ -208,7 +208,7 @@ static sulfur_status make_geometry(sulfur_graphics_context *graphics,
         {0.24f, 0.74f, 1.0f, 1.0f},
     };
     const uint32_t indices[] = {0U, 1U, 2U};
-    const sulfur_graphics_geometry_desc desc = {
+    const sulfur_graphics_geometry_description desc = {
         .positions = &positions[0][0], .position_components = 3U,
         .vertex_count = 3U, .colors = &colors[0][0],
         .indices = indices, .index_count = 3U,

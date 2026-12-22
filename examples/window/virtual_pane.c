@@ -64,7 +64,7 @@ static sulfur_status open_demo(const showcase_frame *frame, unsigned mode, void 
         0.25f, 0.92f, 0.62f, 1.0f,
         0.28f, 0.62f, 1.0f, 1.0f,
     };
-    const sulfur_graphics_geometry_desc spinner_desc = {
+    const sulfur_graphics_geometry_description spinner_desc = {
         .positions = spinner_pos,
         .position_components = 2U,
         .vertex_count = 3U,
@@ -84,7 +84,7 @@ static sulfur_status open_demo(const showcase_frame *frame, unsigned mode, void 
         0.0f, 1.0f,
     };
     const uint32_t quad_indices[] = {0U, 1U, 2U, 0U, 2U, 3U};
-    const sulfur_graphics_geometry_desc quad_desc = {
+    const sulfur_graphics_geometry_description quad_desc = {
         .positions = quad_pos,
         .position_components = 2U,
         .vertex_count = 4U,

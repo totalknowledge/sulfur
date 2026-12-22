@@ -8,7 +8,7 @@ static sulfur_physics_world *world_create(sulfur_physics_dimension dimensions, s
 {
     sulfur_physics_context *context;
     sulfur_physics_world *world;
-    sulfur_physics_world_config config = sulfur_physics_world_defaults(dimensions);
+    sulfur_physics_world_configuration config = sulfur_physics_world_defaults(dimensions);
     config.gravity = gravity;
     config.precision = precision;
     config.fixed_step = 0.01;
@@ -22,7 +22,7 @@ static sulfur_physics_world *world_create(sulfur_physics_dimension dimensions, s
 static sulfur_physics_body add(sulfur_physics_world *world, sulfur_physics_motion motion,
     const sulfur_physics_shape *shape, sulfur_vec3d position)
 {
-    sulfur_physics_body_desc desc = sulfur_physics_body_defaults(motion);
+    sulfur_physics_body_description desc = sulfur_physics_body_defaults(motion);
     desc.pose.position = position;
     desc.shapes = shape;
     desc.shape_count = 1;
@@ -134,7 +134,7 @@ static void queries_and_compound(void)
         {.kind = SULFUR_PHYSICS_CAPSULE, .local.position = {-2, 0, 0}, .capsule = {0.5, 0.7}},
         {.kind = SULFUR_PHYSICS_SPHERE, .local.position = {2, 0, 0}, .radius = 0.5},
     };
-    sulfur_physics_body_desc desc = sulfur_physics_body_defaults(SULFUR_PHYSICS_STATIC);
+    sulfur_physics_body_description desc = sulfur_physics_body_defaults(SULFUR_PHYSICS_STATIC);
     desc.shapes = shapes;
     desc.shape_count = 2;
     desc.layers = 2;
@@ -175,7 +175,7 @@ static void joints(void)
         const sulfur_physics_body a = add(world, SULFUR_PHYSICS_STATIC, &ball, (sulfur_vec3d){0});
         const sulfur_physics_body b = add(world, SULFUR_PHYSICS_DYNAMIC, &ball, (sulfur_vec3d){2, 0, 0});
         const bool hinge = kind == SULFUR_PHYSICS_HINGE;
-        const sulfur_physics_joint_desc desc = {.kind = kind, .a = a, .b = b, .distance = 2,
+        const sulfur_physics_joint_description desc = {.kind = kind, .a = a, .b = b, .distance = 2,
             .anchor_a = kind == SULFUR_PHYSICS_FIXED || hinge ? (sulfur_vec3d){2, 0, 0} : (sulfur_vec3d){0},
             .axis_a = hinge ? (sulfur_vec3d){0, 0, 1} : (sulfur_vec3d){1, 0, 0},
             .axis_b = {0, 0, 1}, .stiffness = 150, .damping = 18};

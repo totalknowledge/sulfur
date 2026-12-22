@@ -7,11 +7,11 @@
 extern "C" {
 #endif
 
-typedef struct sulfur_embed_python_config {
+typedef struct sulfur_embed_python_configuration {
     const char *home;
     bool allow_threads;
     bool skip_site;
-} sulfur_embed_python_config;
+} sulfur_embed_python_configuration;
 
 const sulfur_embed_adapter *sulfur_embed_python_adapter(void);
 sulfur_status sulfur_embed_python_finalize(void);

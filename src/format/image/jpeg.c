@@ -44,7 +44,7 @@ typedef struct jpeg_component {
 typedef struct jpeg_decoder {
     jpeg_stream stream;
     const asset_deadline *deadline;
-    sulfur_image_jpeg_info info;
+    sulfur_image_jpeg_information info;
     jpeg_component components[JPEG_CHANNELS];
     jpeg_huffman huffman[2][JPEG_TABLES];
     uint16_t quantization[JPEG_TABLES][JPEG_BLOCK];
@@ -863,7 +863,7 @@ static double jpeg_sample(const jpeg_decoder *decoder, unsigned channel, size_t 
     return a + v * (b - a);
 }
 
-static size_t jpeg_pixel_offset(const sulfur_image_jpeg_info *info, size_t x, size_t y)
+static size_t jpeg_pixel_offset(const sulfur_image_jpeg_information *info, size_t x, size_t y)
 {
     const size_t width = info->source_width, height = info->source_height;
     switch (info->orientation) {

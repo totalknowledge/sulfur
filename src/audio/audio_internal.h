@@ -12,7 +12,7 @@ sulfur_status sulfur_audio_playback_queue(const sulfur_audio_stream *stream, uin
                                           size_t *queued, size_t *writable);
 
 typedef sulfur_status (*sulfur_audio_device_report_fn)(void *target,
-                                                       const sulfur_audio_device_info *info);
+                                                       const sulfur_audio_device_information *info);
 
 typedef void (*sulfur_audio_render_fn)(void *target, const sulfur_audio_buffer_view *destination,
                                        uint64_t presentation_ns);
@@ -28,10 +28,10 @@ struct sulfur_audio_backend {
     void (*shutdown)(void *state);
     sulfur_status (*enumerate_devices)(void *state, sulfur_audio_device_report_fn report, void *target);
     sulfur_status (*watch_devices)(void *state, sulfur_audio_devices_changed_fn changed, void *target);
-    sulfur_status (*open_playback)(void *state, const sulfur_audio_playback_desc *desc,
+    sulfur_status (*open_playback)(void *state, const sulfur_audio_playback_description *desc,
                                    sulfur_audio_render_fn render, sulfur_audio_stream_lost_fn lost, void *target,
                                    void **stream);
-    sulfur_status (*open_capture)(void *state, const sulfur_audio_capture_desc *desc,
+    sulfur_status (*open_capture)(void *state, const sulfur_audio_capture_description *desc,
                                   sulfur_audio_capture_fn capture, sulfur_audio_stream_lost_fn lost, void *target,
                                   void **stream);
     sulfur_status (*start_stream)(void *stream);
@@ -40,7 +40,7 @@ struct sulfur_audio_backend {
     void *user;
 };
 
-sulfur_audio_object_position_fn sulfur_audio_element_position_provider(const sulfur_audio_element *element,
+sulfur_audio_object_position_function sulfur_audio_element_position_provider(const sulfur_audio_element *element,
                                                                        void **user);
 
 #endif

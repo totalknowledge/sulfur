@@ -151,9 +151,9 @@ sulfur_status x3d_internal_background_from_document(struct conversion *conversio
         }
     }
     for (unsigned i = 0; i < SULFUR_ENVIRONMENT_FACE_COUNT; ++i) {
-        sulfur_image_info info;
+        sulfur_image_information info;
         if (background->backdrop.faces[i] != NULL &&
-            sulfur_image_get_info(background->backdrop.faces[i],&info) == SULFUR_STATUS_SUCCESS) {
+            sulfur_image_get_information(background->backdrop.faces[i],&info) == SULFUR_STATUS_SUCCESS) {
             const unsigned extent = info.width > info.height ? info.width : info.height;
             while (face_size < extent && face_size < 512) face_size *= 2;
         }
@@ -287,7 +287,7 @@ sulfur_status x3d_internal_viewpoint_from_document(struct conversion *conversion
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
-    occurrence.local = sulfur_mat4f_mul(sulfur_transform_translation_f32(occurrence.rest.translation), occurrence.local);
+    occurrence.local = sulfur_mat4f_multiply(sulfur_transform_translation_f32(occurrence.rest.translation), occurrence.local);
 
     uint32_t count = model->description_count;
     struct x3d_viewpoint *viewpoints = x3d_internal_grow(model->viewpoints, count, &model->viewpoint_capacity, sizeof(*viewpoints));

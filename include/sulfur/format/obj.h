@@ -24,7 +24,7 @@ typedef struct sulfur_obj_resource {
     void *user;
 } sulfur_obj_resource;
 
-typedef sulfur_status (*sulfur_obj_resolve_fn)(const char *path, size_t max_bytes,
+typedef sulfur_status (*sulfur_obj_resolve_function)(const char *path, size_t max_bytes,
     void *user, sulfur_obj_resource *resource);
 
 typedef struct sulfur_obj_profile {
@@ -38,7 +38,7 @@ typedef struct sulfur_obj_profile {
     size_t retained_bytes;
 } sulfur_obj_profile;
 
-typedef struct sulfur_obj_config {
+typedef struct sulfur_obj_configuration {
     size_t max_source_bytes;
     size_t max_external_bytes;
     size_t max_line_bytes;
@@ -59,23 +59,23 @@ typedef struct sulfur_obj_config {
     bool load_textures;
     bool allow_nonplanar_polygons;
     const char *asset_root;
-    sulfur_obj_resolve_fn resolve;
+    sulfur_obj_resolve_function resolve;
     void *resolve_user;
     sulfur_obj_profile *profile;
-    sulfur_asset_resolve_relative_fn resolve_relative;
-} sulfur_obj_config;
+    sulfur_asset_resolve_relative_function resolve_relative;
+} sulfur_obj_configuration;
 
-void sulfur_obj_config_default(sulfur_obj_config *config);
-sulfur_status sulfur_obj_load_file(const char *path, const sulfur_obj_config *config,
+void sulfur_obj_configuration_default(sulfur_obj_configuration *config);
+sulfur_status sulfur_obj_load_file(const char *path, const sulfur_obj_configuration *config,
     sulfur_obj_diagnostic *diagnostic, sulfur_obj **obj);
 sulfur_status sulfur_obj_load_memory(const void *data, size_t size, const char *source_name,
-    const sulfur_obj_config *config, sulfur_obj_diagnostic *diagnostic, sulfur_obj **obj);
+    const sulfur_obj_configuration *config, sulfur_obj_diagnostic *diagnostic, sulfur_obj **obj);
 sulfur_status sulfur_obj_load_string(const char *text, const char *source_name,
-    const sulfur_obj_config *config, sulfur_obj_diagnostic *diagnostic, sulfur_obj **obj);
-sulfur_status sulfur_mtl_load_file(const char *path, const sulfur_obj_config *config,
+    const sulfur_obj_configuration *config, sulfur_obj_diagnostic *diagnostic, sulfur_obj **obj);
+sulfur_status sulfur_mtl_load_file(const char *path, const sulfur_obj_configuration *config,
     sulfur_obj_diagnostic *diagnostic, sulfur_obj **library);
 sulfur_status sulfur_mtl_load_memory(const void *data, size_t size, const char *source_name,
-    const sulfur_obj_config *config, sulfur_obj_diagnostic *diagnostic, sulfur_obj **library);
+    const sulfur_obj_configuration *config, sulfur_obj_diagnostic *diagnostic, sulfur_obj **library);
 const sulfur_mesh_asset *sulfur_obj_get_mesh(const sulfur_obj *obj);
 const char *const *sulfur_obj_get_material_libraries(const sulfur_obj *obj, uint32_t *count);
 void sulfur_obj_destroy(sulfur_obj *obj);
