@@ -1941,7 +1941,9 @@ is excluded from layout and focus traversal. Subscribe to
 with the body. To control each independently, leave the footer out of that
 attachment and give it a separate disclosure in the same header.
 Use <code>sulfur_ui_card_set_skin_svg</code> for a borrowed SVG background. The skin
-follows the card's arranged size as the body and footer expand or collapse.</p>
+replaces the card's default fill, border, and shadow, and follows the card's
+arranged size as the body and footer expand or collapse. Pass <code>NULL</code> to
+restore the appearance from <code>sulfur_ui_card_configure</code>.</p>
 <p>Create an accordion on the pane whose direct children are the collapsible
 hosts. The independent and multiple policies let each member toggle on its
 own. Exclusive permits an empty group and required exclusive keeps a member

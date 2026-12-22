@@ -2106,10 +2106,17 @@ static sulfur_status render_card_skin(void *data, sulfur_graphics_target *target
         NULL, (float)bounds.x, (float)bounds.y, (float)bounds.width, (float)bounds.height);
 }
 
+static bool card_skin_replaces_appearance(void *data)
+{
+    const decorations *owner = data;
+    return owner->card_skin != NULL;
+}
+
 static const sulfur_pane_decoration_ops decoration_ops = {
     .insets = occupied_insets, .arrange = arrange_decorations,
     .child_removed = decoration_child_removed, .child_order_changed = decoration_child_order_changed,
     .allows_parent = decoration_allows_parent,
     .location_changed = decoration_location_changed, .destroy = destroy_decorations,
+    .replaces_appearance = card_skin_replaces_appearance,
     .render_background = render_card_skin, .render = render_decorations,
 };

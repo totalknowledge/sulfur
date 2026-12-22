@@ -987,7 +987,7 @@ static void embedded_card(gallery *demo, sulfur_pane *parent, sulfur_pane **card
         .border_thickness = 1, .corner_radius = 10, .padding = {10, 4, 10, 6}, .shadow = true}));
     if (skinned) keep(demo, sulfur_ui_card_set_skin_svg(demo->ui, *card, demo->card_art));
     sulfur_ui_control *labels[] = {caption(demo, header, title, 14),
-        caption(demo, content, skinned ? "The same card with SVG artwork behind it." : "Cards sit in the ordinary pane layout.", 13)};
+        caption(demo, content, skinned ? "The same card with SVG artwork replacing the default look." : "Cards sit in the ordinary pane layout.", 13)};
     for (size_t i = 0; skinned && i < 2; ++i) {
         sulfur_ui_style style;
         sulfur_ui_style_init(&style, SULFUR_UI_STYLE_FLAT);

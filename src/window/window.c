@@ -2100,11 +2100,14 @@ static sulfur_status pane_render_layout_body(sulfur_pane *pane, sulfur_graphics_
         border.alpha *= appearance->opacity;
         double x = outer.x - offset_x, y = outer.y - offset_y;
         float radius = (float)fmin(appearance->radius, fmin(outer.width, outer.height) * 0.5);
-        if (pane->appearance_shadow) {
+        bool replace_appearance = pane->decoration_ops != NULL &&
+            pane->decoration_ops->replaces_appearance != NULL &&
+            pane->decoration_ops->replaces_appearance(pane->decoration);
+        if (!replace_appearance && pane->appearance_shadow) {
             status = sulfur_graphics_fill_rounded_rect(target, (float)x + 2, (float)y + 4,
                 (float)outer.width, (float)outer.height, radius, (sulfur_graphics_color){0, 0, 0, 0.24f});
         }
-        if (status == SULFUR_STATUS_SUCCESS && background.alpha > 0.0f) {
+        if (!replace_appearance && status == SULFUR_STATUS_SUCCESS && background.alpha > 0.0f) {
             status = sulfur_graphics_fill_rounded_rect(target, (float)x, (float)y, (float)outer.width,
                 (float)outer.height, radius, background);
         }
@@ -2124,7 +2127,7 @@ static sulfur_status pane_render_layout_body(sulfur_pane *pane, sulfur_graphics_
             {x, y + bt, bl, outer.height - bt - bb},
             {x + outer.width - br, y + bt, br, outer.height - bt - bb},
         };
-        for (size_t i = 0; status == SULFUR_STATUS_SUCCESS && border.alpha > 0.0f &&
+        for (size_t i = 0; !replace_appearance && status == SULFUR_STATUS_SUCCESS && border.alpha > 0.0f &&
             i < sizeof boxes / sizeof boxes[0]; ++i) {
             sulfur_layout_rect b = boxes[i];
             if (b.width > 0 && b.height > 0) {

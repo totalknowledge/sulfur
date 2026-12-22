@@ -182,8 +182,81 @@ static void pixels_and_retention(void **state)
     assert_int_equal(sulfur_graphics_context_destroy(graphics), SULFUR_STATUS_SUCCESS);
 }
 
+static const char card_skin_svg[] =
+    "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16' preserveAspectRatio='none'>"
+    "<rect width='16' height='16' fill='#ff00ff'/></svg>";
+
+static void draw_card_background(sulfur_graphics_target *target, sulfur_pane *card, uint8_t *pixels)
+{
+    assert_int_equal(sulfur_graphics_begin(target, width, height, 1), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_clear(target, (sulfur_graphics_color){0, 0, 0, 1}), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_set_orthographic(target, 0, width, 0, height), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_pane_arrange(card, (sulfur_layout_rect){20, 20, 160, 100}), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_pane_draw_background(card, target), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_end(target), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_target_read_rgba8(target, pixels, width * height * 4U), SULFUR_STATUS_SUCCESS);
+}
+
+static void card_skin_replaces_default_appearance(void **state)
+{
+    (void)state;
+    sulfur_graphics_context *graphics = NULL;
+    sulfur_graphics_target *target = NULL;
+    sulfur_status status = sulfur_graphics_context_create(&graphics);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_offscreen_target_create(graphics, width, height, &target);
+    }
+    if (status == SULFUR_STATUS_NO_VULKAN_IMPLEMENTATION || status == SULFUR_STATUS_NO_PHYSICAL_DEVICES ||
+        status == SULFUR_STATUS_UNSUPPORTED_VULKAN_VERSION) {
+        if (graphics != NULL) {
+            assert_int_equal(sulfur_graphics_context_destroy(graphics), SULFUR_STATUS_SUCCESS);
+        }
+        skip();
+    }
+    assert_int_equal(status, SULFUR_STATUS_SUCCESS);
+    sulfur_event_context *events = NULL;
+    sulfur_ui_context *ui = NULL;
+    assert_int_equal(sulfur_event_context_create(NULL, &events), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_context_create(&(sulfur_ui_config){
+        .events = events, .graphics = graphics, .context_id = 11, .width = width, .height = height,
+    }, &ui), SULFUR_STATUS_SUCCESS);
+    sulfur_pane *card = detached(), *header = detached(), *body = detached();
+    assert_int_equal(sulfur_ui_card_configure(card, header, body, NULL, &(sulfur_ui_modal_appearance){
+        .background = {1, 0, 0, 1}, .border = {0, 1, 0, 1}, .border_thickness = 8,
+        .corner_radius = 0, .padding = {4, 4, 4, 4},
+    }), SULFUR_STATUS_SUCCESS);
+    uint8_t pixels[width * height * 4];
+    draw_card_background(target, card, pixels);
+    check_rgba(pixel(pixels, width, 24, 24), false, true, false);
+    check_rgba(pixel(pixels, width, 100, 70), true, false, false);
+
+    sulfur_svg *skin = NULL;
+    assert_int_equal(sulfur_svg_load_memory(card_skin_svg, sizeof card_skin_svg - 1U, &skin), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_card_set_skin_svg(ui, card, skin), SULFUR_STATUS_SUCCESS);
+    draw_card_background(target, card, pixels);
+    check_rgba(pixel(pixels, width, 24, 24), true, false, true);
+    check_rgba(pixel(pixels, width, 100, 70), true, false, true);
+
+    assert_int_equal(sulfur_ui_card_set_skin_svg(ui, card, NULL), SULFUR_STATUS_SUCCESS);
+    draw_card_background(target, card, pixels);
+    check_rgba(pixel(pixels, width, 24, 24), false, true, false);
+    check_rgba(pixel(pixels, width, 100, 70), true, false, false);
+
+    sulfur_svg_destroy(skin);
+    sulfur_ui_context_destroy(ui);
+    sulfur_event_context_destroy(events);
+    sulfur_pane_destroy(card);
+    sulfur_pane_destroy(header);
+    sulfur_pane_destroy(body);
+    sulfur_graphics_target_destroy(target);
+    assert_int_equal(sulfur_graphics_context_destroy(graphics), SULFUR_STATUS_SUCCESS);
+}
+
 int main(void)
 {
-    const struct CMUnitTest tests[] = {cmocka_unit_test(pixels_and_retention)};
+    const struct CMUnitTest tests[] = {
+        cmocka_unit_test(pixels_and_retention),
+        cmocka_unit_test(card_skin_replaces_default_appearance),
+    };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

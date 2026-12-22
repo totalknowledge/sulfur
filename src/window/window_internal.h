@@ -76,6 +76,7 @@ typedef struct sulfur_pane_decoration_ops {
     bool (*allows_parent)(void *decoration, const sulfur_pane *parent);
     void (*location_changed)(void *decoration);
     void (*destroy)(void *decoration);
+    bool (*replaces_appearance)(void *decoration);
     sulfur_status (*render_background)(void *decoration, sulfur_graphics_target *target, sulfur_layout_rect bounds);
     sulfur_status (*render)(void *decoration, sulfur_graphics_target *target, double scale,
         double offset_x, double offset_y);
