@@ -175,6 +175,139 @@ static sulfur_status test_color_selector(sulfur_graphics_context *graphics, sulf
     return status;
 }
 
+static sulfur_status render_readback(sulfur_ui_context *ui, sulfur_graphics_target *target,
+    uint32_t width, uint32_t height, uint8_t *pixels, size_t size)
+{
+    sulfur_status status = sulfur_graphics_begin(target, width, height, 1U);
+    bool active = status == SULFUR_STATUS_SUCCESS;
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_clear(target, (sulfur_graphics_color){0.0f, 0.0f, 0.0f, 1.0f});
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_set_orthographic(target, 0.0f, (float)width, 0.0f, (float)height);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_render(ui, target, 1.0);
+    }
+    if (active) {
+        sulfur_status end = sulfur_graphics_end(target);
+        if (status == SULFUR_STATUS_SUCCESS) status = end;
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_target_read_rgba8(target, pixels, size);
+    }
+    return status;
+}
+
+static sulfur_status test_preview_render_pixels(sulfur_graphics_context *graphics,
+    sulfur_event_context *events)
+{
+    enum { width = 160, height = 80 };
+    sulfur_ui_context *ui = NULL;
+    sulfur_graphics_target *target = NULL;
+    sulfur_ui_button *normal = NULL;
+    sulfur_ui_button *hidden = NULL;
+    sulfur_ui_button *visible = NULL;
+    sulfur_status status = sulfur_ui_context_create(&(sulfur_ui_config){
+        .events = events, .graphics = graphics, .context_id = 73U,
+        .width = width, .height = height,
+    }, &ui);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_set_theme(ui, SULFUR_UI_THEME_DARK);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_offscreen_target_create(graphics, width, height, &target);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_button_create(ui, &normal);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_button_create(ui, &hidden);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_button_create(ui, &visible);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_button_set_bounds(normal, (sulfur_ui_rect){10, 10, 40, 40});
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_button_set_bounds(hidden, (sulfur_ui_rect){60, 10, 40, 40});
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_button_set_bounds(visible, (sulfur_ui_rect){110, 10, 40, 40});
+    }
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_button_set_visible(hidden, false);
+
+    uint8_t base[width * height * 4];
+    uint8_t hovered[width * height * 4];
+    uint8_t pressed[width * height * 4];
+    uint8_t focused[width * height * 4];
+    uint8_t revealed[width * height * 4];
+
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = render_readback(ui, target, width, height, base, sizeof base);
+    }
+    /* Theme-derived hovered/pressed/focus visual-state overrides render distinctly. */
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_control_set_visual_state_override(
+            sulfur_ui_button_control(normal), true, SULFUR_UI_VISUAL_HOVERED);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = render_readback(ui, target, width, height, hovered, sizeof hovered);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_control_set_visual_state_override(
+            sulfur_ui_button_control(normal), true, SULFUR_UI_VISUAL_PRESSED);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = render_readback(ui, target, width, height, pressed, sizeof pressed);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_control_set_visual_state_override(
+            sulfur_ui_button_control(normal), true, SULFUR_UI_VISUAL_FOCUS);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = render_readback(ui, target, width, height, focused, sizeof focused);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_control_set_visual_state_override(
+            sulfur_ui_button_control(normal), false, SULFUR_UI_VISUAL_NORMAL);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_set_preview_options(ui,
+            &(sulfur_ui_preview_options){.show_hidden = true});
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = render_readback(ui, target, width, height, revealed, sizeof revealed);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        const uint8_t *base_normal = base + (30 * width + 30) * 4;
+        const uint8_t *hover_normal = hovered + (30 * width + 30) * 4;
+        const uint8_t *press_normal = pressed + (30 * width + 30) * 4;
+        const uint8_t *base_edge = base + (11 * width + 30) * 4;
+        const uint8_t *focus_edge = focused + (11 * width + 30) * 4;
+        const uint8_t *base_hidden = base + (30 * width + 80) * 4;
+        const uint8_t *rev_hidden = revealed + (30 * width + 80) * 4;
+        const uint8_t *base_visible = base + (30 * width + 130) * 4;
+        const uint8_t *rev_visible = revealed + (30 * width + 130) * 4;
+        bool ok = hover_normal[0] > base_normal[0] &&
+            press_normal[0] < base_normal[0] &&
+            focus_edge[2] > base_edge[2] + 30 &&
+            base_hidden[0] < 10 &&
+            rev_hidden[0] > 10 && rev_hidden[0] < rev_visible[0] &&
+            rev_visible[0] == base_visible[0] &&
+            rev_visible[1] == base_visible[1] &&
+            rev_visible[2] == base_visible[2];
+        if (!ok) {
+            fprintf(stderr,
+                "preview render mismatch: base=%u hover=%u press=%u edge=%u->%u "
+                "hidden=%u->%u visible=%u->%u\n",
+                base_normal[0], hover_normal[0], press_normal[0],
+                base_edge[2], focus_edge[2],
+                base_hidden[0], rev_hidden[0],
+                base_visible[0], rev_visible[0]);
+            status = SULFUR_STATUS_INITIALIZATION_FAILED;
+        }
+    }
+    sulfur_ui_context_destroy(ui);
+    sulfur_graphics_target_destroy(target);
+    return status;
+}
+
 int main(void)
 {
     sulfur_graphics_context *graphics = NULL;
@@ -199,6 +332,9 @@ int main(void)
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_event_context_create(NULL, &events);
     if (status == SULFUR_STATUS_SUCCESS) {
         status = test_color_selector(graphics, events);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = test_preview_render_pixels(graphics, events);
     }
     sulfur_ui_config config = {
         .events = events, .graphics = graphics,

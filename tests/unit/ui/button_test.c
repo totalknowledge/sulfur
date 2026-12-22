@@ -834,6 +834,214 @@ static void test_logical_scaling(void **state)
     assert_float_equal(presentation.scale_x, 1.0, 0.0);
 }
 
+static bool always_hit_callback(const sulfur_ui_control *control,
+    double local_x, double local_y, void *user)
+{
+    (void)control;
+    (void)local_x;
+    (void)local_y;
+    (void)user;
+    return true;
+}
+
+static void test_preview_options_and_visual_state_override(void **state)
+{
+    fixture *test = *state;
+    sulfur_ui_control *first = sulfur_ui_button_control(test->first);
+    sulfur_ui_control *second = sulfur_ui_button_control(test->second);
+
+    /* Visual-state override validation and default state. */
+    bool override_enabled = true;
+    sulfur_ui_visual_state override_state = SULFUR_UI_VISUAL_HOVERED;
+    assert_int_equal(sulfur_ui_control_set_visual_state_override(NULL, true, SULFUR_UI_VISUAL_HOVERED),
+        SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_ui_control_get_visual_state_override(NULL, &override_enabled, &override_state),
+        SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_ui_control_set_visual_state_override(first, true, SULFUR_UI_VISUAL_STATE_COUNT),
+        SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_ui_control_get_visual_state_override(first, &override_enabled, &override_state),
+        SULFUR_STATUS_SUCCESS);
+    assert_false(override_enabled);
+    assert_int_equal(override_state, SULFUR_UI_VISUAL_NORMAL);
+
+    /* Overriding visual state updates resolved visual, theme colors, and skin slot
+       without mutating semantic button or accessibility state. */
+    sulfur_ui_style_values normal_values = {0};
+    sulfur_ui_style_values hovered_values = {0};
+    sulfur_ui_style_values pressed_values = {0};
+    sulfur_ui_style_values disabled_values = {0};
+    sulfur_ui_visual normal_visual = sulfur_ui_control_visual(first, false, false);
+    sulfur_ui_style_resolve(SULFUR_UI_THEME_DARK, first->style, &normal_visual, &normal_values);
+
+    const sulfur_ui_visual_state states[] = {
+        SULFUR_UI_VISUAL_NORMAL,
+        SULFUR_UI_VISUAL_SELECTED,
+        SULFUR_UI_VISUAL_HOVERED,
+        SULFUR_UI_VISUAL_PRESSED,
+        SULFUR_UI_VISUAL_DISABLED,
+        SULFUR_UI_VISUAL_SELECTED_HOVERED,
+        SULFUR_UI_VISUAL_SELECTED_PRESSED,
+        SULFUR_UI_VISUAL_FOCUS,
+    };
+    for (size_t i = 0U; i < sizeof(states) / sizeof(states[0]); ++i) {
+        assert_int_equal(sulfur_ui_control_set_visual_state_override(first, true, states[i]),
+            SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_ui_control_get_visual_state_override(first, &override_enabled, &override_state),
+            SULFUR_STATUS_SUCCESS);
+        assert_true(override_enabled);
+        assert_int_equal(override_state, states[i]);
+
+        sulfur_ui_visual visual = sulfur_ui_control_visual(first, false, false);
+        assert_int_equal(visual.enabled, states[i] != SULFUR_UI_VISUAL_DISABLED);
+        assert_int_equal(visual.hovered, states[i] == SULFUR_UI_VISUAL_HOVERED ||
+            states[i] == SULFUR_UI_VISUAL_SELECTED_HOVERED);
+        assert_int_equal(visual.pressed, states[i] == SULFUR_UI_VISUAL_PRESSED ||
+            states[i] == SULFUR_UI_VISUAL_SELECTED_PRESSED);
+        assert_int_equal(visual.selected, states[i] == SULFUR_UI_VISUAL_SELECTED ||
+            states[i] == SULFUR_UI_VISUAL_SELECTED_HOVERED ||
+            states[i] == SULFUR_UI_VISUAL_SELECTED_PRESSED);
+        assert_int_equal(visual.focus_visible, states[i] == SULFUR_UI_VISUAL_FOCUS);
+
+        if (states[i] == SULFUR_UI_VISUAL_HOVERED) {
+            sulfur_ui_style_resolve(SULFUR_UI_THEME_DARK, first->style, &visual, &hovered_values);
+        } else if (states[i] == SULFUR_UI_VISUAL_PRESSED) {
+            sulfur_ui_style_resolve(SULFUR_UI_THEME_DARK, first->style, &visual, &pressed_values);
+        } else if (states[i] == SULFUR_UI_VISUAL_DISABLED) {
+            sulfur_ui_style_resolve(SULFUR_UI_THEME_DARK, first->style, &visual, &disabled_values);
+        }
+    }
+    assert_true(hovered_values.background.red > normal_values.background.red);
+    assert_true(pressed_values.background.red < normal_values.background.red);
+    assert_true(disabled_values.opacity < normal_values.opacity);
+
+    sulfur_ui_button_state btn_state = {0};
+    assert_int_equal(sulfur_ui_button_get_state(test->first, &btn_state), SULFUR_STATUS_SUCCESS);
+    assert_true(btn_state.enabled);
+    assert_false(btn_state.focused);
+    assert_false(btn_state.hovered);
+    assert_false(btn_state.pressed);
+
+    assert_int_equal(sulfur_ui_control_set_visual_state_override(first, false, SULFUR_UI_VISUAL_NORMAL),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_control_get_visual_state_override(first, &override_enabled, &override_state),
+        SULFUR_STATUS_SUCCESS);
+    assert_false(override_enabled);
+    assert_int_equal(override_state, SULFUR_UI_VISUAL_NORMAL);
+
+    /* Preview options defaults and validation. */
+    sulfur_ui_preview_options opts = {0};
+    assert_int_equal(sulfur_ui_set_preview_options(NULL, &opts), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_ui_get_preview_options(NULL, &opts), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_ui_get_preview_options(test->ui, NULL), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_ui_set_preview_options(test->ui,
+        &(sulfur_ui_preview_options){.hidden_opacity = -0.1f}), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_ui_set_preview_options(test->ui,
+        &(sulfur_ui_preview_options){.hidden_opacity = 1.1f}), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_ui_get_preview_options(test->ui, &opts), SULFUR_STATUS_SUCCESS);
+    assert_false(opts.show_hidden);
+    assert_false(opts.hit_test_disabled);
+    assert_float_equal(opts.hidden_opacity, 0.35, 1e-6);
+
+    /* Disabled button hit-testing opt-in does not affect live input or non-hit-testable controls. */
+    assert_int_equal(sulfur_ui_button_set_bounds(test->first, (sulfur_ui_rect){10.0, 10.0, 80.0, 40.0}),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_button_set_enabled(test->first, false), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_control_set_hit_testable(first, true), SULFUR_STATUS_SUCCESS);
+    sulfur_ui_control *hit = NULL;
+    assert_int_equal(sulfur_ui_hit_test(test->ui, 20.0, 20.0, &hit), SULFUR_STATUS_SUCCESS);
+    assert_null(hit);
+
+    assert_int_equal(sulfur_ui_set_preview_options(test->ui,
+        &(sulfur_ui_preview_options){.hit_test_disabled = true}), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_hit_test(test->ui, 20.0, 20.0, &hit), SULFUR_STATUS_SUCCESS);
+    assert_ptr_equal(hit, first);
+
+    /* Custom hit callback honors allow_disabled in preview mode. */
+    assert_int_equal(sulfur_ui_control_set_hit_callback(first, always_hit_callback, NULL),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_hit_test(test->ui, 20.0, 20.0, &hit), SULFUR_STATUS_SUCCESS);
+    assert_ptr_equal(hit, first);
+    assert_int_equal(sulfur_ui_control_set_hit_shape(first, SULFUR_UI_HIT_RECTANGLE, 0.0),
+        SULFUR_STATUS_SUCCESS);
+
+    /* Live pointer input still ignores disabled control. */
+    test->received_count = 0U;
+    input(test, SULFUR_INPUT_POINTER_MOVED, 0U, 20.0, 20.0, 0U);
+    input(test, SULFUR_INPUT_BUTTON_PRESSED, 272U, 20.0, 20.0, 0U);
+    input(test, SULFUR_INPUT_BUTTON_RELEASED, 272U, 20.0, 20.0, 0U);
+    dispatch(test);
+    assert_int_equal(count_kind(test, SULFUR_UI_ACTIVATED), 0U);
+    assert_int_equal(count_kind(test, SULFUR_UI_POINTER_ENTER), 0U);
+
+    /* Respect hit_testable == false even when hit_test_disabled is enabled. */
+    assert_int_equal(sulfur_ui_control_set_hit_testable(first, false), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_hit_test(test->ui, 20.0, 20.0, &hit), SULFUR_STATUS_SUCCESS);
+    assert_null(hit);
+    assert_int_equal(sulfur_ui_control_set_hit_testable(first, true), SULFUR_STATUS_SUCCESS);
+
+    /* Hidden control reveal includes control in layout & hit-testing without mutating visibility. */
+    sulfur_pane *row = NULL;
+    assert_int_equal(sulfur_pane_create_detached(&row), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_pane_set_layout(row, &(sulfur_pane_layout){
+        .mode = SULFUR_PANE_LAYOUT_ROW, .gap = 10.0,
+    }), SULFUR_STATUS_SUCCESS);
+    const sulfur_layout_item fixed_item = {
+        .width = {SULFUR_LAYOUT_SIZE_FIXED, 60.0},
+        .height = {SULFUR_LAYOUT_SIZE_FIXED, 30.0},
+    };
+    assert_int_equal(sulfur_pane_insert_control(row, first, 0U, &fixed_item), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_pane_insert_control(row, second, 1U, &fixed_item), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_button_set_visible(test->first, false), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_pane_arrange(row, (sulfur_layout_rect){0.0, 0.0, 200.0, 60.0}),
+        SULFUR_STATUS_SUCCESS);
+
+    sulfur_ui_rect second_bounds = {0};
+    assert_int_equal(sulfur_ui_control_get_bounds(second, &second_bounds), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(second_bounds.x, 0.0, 1e-6);
+
+    assert_int_equal(sulfur_ui_set_preview_options(test->ui, &(sulfur_ui_preview_options){
+        .show_hidden = true,
+        .hit_test_disabled = true,
+        .hidden_opacity = 0.0f,
+    }), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_get_preview_options(test->ui, &opts), SULFUR_STATUS_SUCCESS);
+    assert_true(opts.show_hidden);
+    assert_true(opts.hit_test_disabled);
+    assert_float_equal(opts.hidden_opacity, 0.35, 1e-6);
+
+    sulfur_ui_rect first_bounds = {0};
+    assert_int_equal(sulfur_ui_control_get_bounds(first, &first_bounds), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(first_bounds.width, 60.0, 1e-6);
+    assert_int_equal(sulfur_ui_control_get_bounds(second, &second_bounds), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(second_bounds.x, 70.0, 1e-6);
+
+    /* Semantic state remains hidden and disabled, unfocusable, and non-activatable. */
+    sulfur_ui_accessibility acc = {0};
+    assert_int_equal(sulfur_ui_control_get_accessibility(first, &acc), SULFUR_STATUS_SUCCESS);
+    assert_false(acc.visible);
+    assert_false(acc.enabled);
+    assert_int_equal(sulfur_ui_button_get_state(test->first, &btn_state), SULFUR_STATUS_SUCCESS);
+    assert_false(btn_state.visible);
+    assert_false(btn_state.enabled);
+    assert_int_equal(sulfur_ui_focus_control(test->ui, first, true), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_ui_control_activate(first), SULFUR_STATUS_INVALID_ARGUMENT);
+
+    /* Preview hit-testing returns the revealed hidden+disabled control. */
+    assert_int_equal(sulfur_ui_hit_test(test->ui, 15.0, 15.0, &hit), SULFUR_STATUS_SUCCESS);
+    assert_ptr_equal(hit, first);
+
+    /* Clearing preview options collapses hidden control and disables hit-testing disabled controls. */
+    assert_int_equal(sulfur_ui_set_preview_options(test->ui, NULL), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_get_preview_options(test->ui, &opts), SULFUR_STATUS_SUCCESS);
+    assert_false(opts.show_hidden);
+    assert_false(opts.hit_test_disabled);
+    assert_int_equal(sulfur_ui_control_get_bounds(second, &second_bounds), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(second_bounds.x, 0.0, 1e-6);
+    assert_int_equal(sulfur_ui_hit_test(test->ui, 15.0, 15.0, &hit), SULFUR_STATUS_SUCCESS);
+    assert_ptr_equal(hit, second);
+    sulfur_pane_destroy(row);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -855,6 +1063,7 @@ int main(void)
         cmocka_unit_test_setup_teardown(test_pointer_departure_cancels_capture, setup, teardown),
         cmocka_unit_test_setup_teardown(test_style_resolution, setup, teardown),
         cmocka_unit_test_setup_teardown(test_logical_scaling, setup, teardown),
+        cmocka_unit_test_setup_teardown(test_preview_options_and_visual_state_override, setup, teardown),
         cmocka_unit_test(test_explicit_repeat),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);

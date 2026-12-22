@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "ui/ui_internal.h"
+#include "graphics/graphics_internal.h"
 #include <sulfur/graphics_svg.h>
 
 #include <math.h>
@@ -125,7 +126,8 @@ static sulfur_status measure_layout_control(void *object, sulfur_pane_layout_met
     *metrics = (sulfur_pane_layout_metrics){
         .min_width = control->min_width, .min_height = control->min_height,
         .max_width = control->max_width, .max_height = control->max_height,
-        .margin = control->margin, .visible = control->visible,
+        .margin = control->margin,
+        .visible = control->visible || control->context->preview.show_hidden,
     };
     if (control->layout_measure_valid) {
         metrics->width = control->layout_width;
@@ -277,12 +279,23 @@ static sulfur_layout_rect control_clip(const sulfur_ui_control *control)
     return clip;
 }
 
+static bool control_self_or_owner_hidden(const sulfur_ui_control *control)
+{
+    for (const sulfur_ui_control *current = control; current != NULL; current = current->viewport_owner) {
+        if (!current->visible) {
+            return true;
+        }
+    }
+    return false;
+}
+
 sulfur_status sulfur_ui_render_control_offset(sulfur_ui_control *control, sulfur_graphics_target *target,
     double scale, double offset_x, double offset_y)
 {
     sulfur_ui_modal *modal = sulfur_ui_control_modal(control);
-    if ((!sulfur_ui_control_visible(control) && !(control->visible && modal != NULL && !modal->open &&
-        sulfur_ui_modal_is_drawing(modal) && sulfur_pane_layout_visible(control->layout_parent))) ||
+    bool modal_drawing = control->visible && modal != NULL && !modal->open &&
+        sulfur_ui_modal_is_drawing(modal) && sulfur_pane_layout_visible(control->layout_parent);
+    if ((!sulfur_ui_control_preview_visible(control) && !modal_drawing) ||
         control->ops->render == NULL) {
         return SULFUR_STATUS_SUCCESS;
     }
@@ -293,14 +306,31 @@ sulfur_status sulfur_ui_render_control_offset(sulfur_ui_control *control, sulfur
     if (animated != SULFUR_STATUS_SUCCESS) {
         return animated;
     }
+    bool dim_hidden = control->context->preview.show_hidden && target != NULL &&
+        control_self_or_owner_hidden(control);
+    float hidden_modulate[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+    if (dim_hidden) {
+        sulfur_graphics_get_modulation(target, hidden_modulate);
+        sulfur_graphics_set_modulation(target,
+            hidden_modulate[0], hidden_modulate[1], hidden_modulate[2],
+            hidden_modulate[3] * control->context->preview.hidden_opacity);
+    }
     if ((control->layout_parent == NULL && control->layout_border_color.alpha <= 0.0f) || pose.rotation != 0.0) {
         sulfur_status drawn = control->ops->render(control, target, scale);
+        if (dim_hidden) {
+            sulfur_graphics_set_modulation(target,
+                hidden_modulate[0], hidden_modulate[1], hidden_modulate[2], hidden_modulate[3]);
+        }
         sulfur_status ended = sulfur_ui_animation_end_draw(target, &animation_state);
         return drawn == SULFUR_STATUS_SUCCESS ? ended : drawn;
     }
     float old[4];
     sulfur_status status = sulfur_graphics_get_clip_mapped(target, old, old + 1, old + 2, old + 3);
     if (status != SULFUR_STATUS_SUCCESS) {
+        if (dim_hidden) {
+            sulfur_graphics_set_modulation(target,
+                hidden_modulate[0], hidden_modulate[1], hidden_modulate[2], hidden_modulate[3]);
+        }
         (void)sulfur_ui_animation_end_draw(target, &animation_state);
         return status;
     }
@@ -312,6 +342,10 @@ sulfur_status sulfur_ui_render_control_offset(sulfur_ui_control *control, sulfur
         double right = fmin(old[0] + old[2], clip.x + clip.width);
         double bottom = fmin(old[1] + old[3], clip.y + clip.height);
         if (right <= left || bottom <= top) {
+            if (dim_hidden) {
+                sulfur_graphics_set_modulation(target,
+                    hidden_modulate[0], hidden_modulate[1], hidden_modulate[2], hidden_modulate[3]);
+            }
             (void)sulfur_ui_animation_end_draw(target, &animation_state);
             return SULFUR_STATUS_SUCCESS;
         }
@@ -342,6 +376,10 @@ sulfur_status sulfur_ui_render_control_offset(sulfur_ui_control *control, sulfur
                 (float)side.width, (float)side.height, control->layout_border_color);
         }
     }
+    if (dim_hidden) {
+        sulfur_graphics_set_modulation(target,
+            hidden_modulate[0], hidden_modulate[1], hidden_modulate[2], hidden_modulate[3]);
+    }
     sulfur_status restored = sulfur_graphics_set_clip_mapped(target, old[0], old[1], old[2], old[3]);
     sulfur_status ended = sulfur_ui_animation_end_draw(target, &animation_state);
     if (status == SULFUR_STATUS_SUCCESS) {
@@ -366,6 +404,15 @@ bool sulfur_ui_control_visible(const sulfur_ui_control *control)
         (control->viewport_owner == NULL || sulfur_ui_control_visible(control->viewport_owner));
 }
 
+bool sulfur_ui_control_preview_visible(const sulfur_ui_control *control)
+{
+    const sulfur_ui_modal *modal = sulfur_ui_control_modal(control);
+    bool self_visible = control->visible || control->context->preview.show_hidden;
+    return self_visible && (modal == NULL || modal->open) &&
+        sulfur_pane_layout_visible(control->layout_parent) &&
+        (control->viewport_owner == NULL || sulfur_ui_control_preview_visible(control->viewport_owner));
+}
+
 void sulfur_ui_control_invalidate(sulfur_ui_control *control)
 {
     if (control->layout_parent != NULL) {
@@ -388,6 +435,28 @@ void sulfur_ui_control_release_graphics(sulfur_ui_control *control)
 sulfur_ui_visual sulfur_ui_control_visual(const sulfur_ui_control *control,
     bool pressed, bool selected)
 {
+    if (control->visual_state_override_enabled) {
+        switch (control->visual_state_override) {
+        case SULFUR_UI_VISUAL_NORMAL:
+            return (sulfur_ui_visual){.enabled = true};
+        case SULFUR_UI_VISUAL_SELECTED:
+            return (sulfur_ui_visual){.enabled = true, .selected = true};
+        case SULFUR_UI_VISUAL_HOVERED:
+            return (sulfur_ui_visual){.enabled = true, .hovered = true};
+        case SULFUR_UI_VISUAL_PRESSED:
+            return (sulfur_ui_visual){.enabled = true, .pressed = true};
+        case SULFUR_UI_VISUAL_DISABLED:
+            return (sulfur_ui_visual){.enabled = false};
+        case SULFUR_UI_VISUAL_SELECTED_HOVERED:
+            return (sulfur_ui_visual){.enabled = true, .selected = true, .hovered = true};
+        case SULFUR_UI_VISUAL_SELECTED_PRESSED:
+            return (sulfur_ui_visual){.enabled = true, .selected = true, .pressed = true};
+        case SULFUR_UI_VISUAL_FOCUS:
+            return (sulfur_ui_visual){.enabled = true, .focus_visible = true};
+        case SULFUR_UI_VISUAL_STATE_COUNT:
+            break;
+        }
+    }
     return (sulfur_ui_visual){
         .enabled = control->enabled,
         .hovered = control->context->hovered == control,
@@ -395,6 +464,41 @@ sulfur_ui_visual sulfur_ui_control_visual(const sulfur_ui_control *control,
         .selected = selected,
         .focus_visible = control->focus_visible,
     };
+}
+
+sulfur_status sulfur_ui_control_set_visual_state_override(sulfur_ui_control *control,
+    bool enabled, sulfur_ui_visual_state state)
+{
+    if (control == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (enabled && (state < SULFUR_UI_VISUAL_NORMAL || state >= SULFUR_UI_VISUAL_STATE_COUNT)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_ui_visual_state next_state = enabled ? state : SULFUR_UI_VISUAL_NORMAL;
+    if (control->visual_state_override_enabled == enabled &&
+        control->visual_state_override == next_state) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    control->visual_state_override_enabled = enabled;
+    control->visual_state_override = next_state;
+    sulfur_ui_control_invalidate(control);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_ui_control_get_visual_state_override(const sulfur_ui_control *control,
+    bool *enabled, sulfur_ui_visual_state *state)
+{
+    if (control == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (enabled != NULL) {
+        *enabled = control->visual_state_override_enabled;
+    }
+    if (state != NULL) {
+        *state = control->visual_state_override;
+    }
+    return SULFUR_STATUS_SUCCESS;
 }
 
 sulfur_status sulfur_ui_control_activate(sulfur_ui_control *control)
@@ -453,7 +557,7 @@ sulfur_status sulfur_ui_press_interact(sulfur_ui_control *control, sulfur_ui_pre
     if (!inside && (interaction->kind == SULFUR_UI_INTERACTION_MOVE ||
                     interaction->kind == SULFUR_UI_INTERACTION_RELEASE)) {
         status = sulfur_ui_hit_control(control, interaction->x - control->bounds.x,
-            interaction->y - control->bounds.y, &inside);
+            interaction->y - control->bounds.y, false, false, &inside);
         if (control->destroying || !press->pressed) {
             *handled = false;
             return status;
@@ -877,7 +981,7 @@ sulfur_status sulfur_ui_control_set_hit_svg(sulfur_ui_control *control,
 }
 
 sulfur_status sulfur_ui_hit_control(sulfur_ui_control *control,
-    double local_x, double local_y, bool *inside)
+    double local_x, double local_y, bool allow_hidden, bool allow_disabled, bool *inside)
 {
     if (control == NULL || inside == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
     *inside = false;
@@ -893,14 +997,18 @@ sulfur_status sulfur_ui_hit_control(sulfur_ui_control *control,
             y >= control->bounds.y + control->bounds.height - pose.clip.bottom + control->hit_slop_y)) {
         return SULFUR_STATUS_SUCCESS;
     }
-    if (!sulfur_ui_control_visible(control) || (control->viewport_owner != NULL && !control->viewport_owner->enabled) ||
+    bool visible = allow_hidden ? sulfur_ui_control_preview_visible(control)
+        : sulfur_ui_control_visible(control);
+    if (!visible ||
+        (!allow_disabled && control->viewport_owner != NULL && !control->viewport_owner->enabled) ||
         x < clip.x || y < clip.y ||
         x >= clip.x + clip.width || y >= clip.y + clip.height) {
         return SULFUR_STATUS_SUCCESS;
     }
     double width = control->bounds.width;
     double height = control->bounds.height;
-    if (!control->visible || !control->enabled || !control->hit_testable || local_x < -control->hit_slop_x ||
+    if ((!allow_hidden && !control->visible) || (!allow_disabled && !control->enabled) ||
+        !control->hit_testable || local_x < -control->hit_slop_x ||
         local_y < -control->hit_slop_y || local_x >= width + control->hit_slop_x ||
         local_y >= height + control->hit_slop_y) {
         return SULFUR_STATUS_SUCCESS;
@@ -920,8 +1028,10 @@ sulfur_status sulfur_ui_hit_control(sulfur_ui_control *control,
         *inside = dx * dx + dy * dy <= radius * radius;
     } else if (control->hit_shape == SULFUR_UI_HIT_CALLBACK) {
         bool hit = control->hit_callback(control, local_x, local_y, control->hit_user);
-        *inside = hit && !control->destroying && control->visible &&
-            control->enabled && control->hit_testable;
+        *inside = hit && !control->destroying &&
+            (allow_hidden || control->visible) &&
+            (allow_disabled || control->enabled) &&
+            control->hit_testable;
     } else if (control->hit_shape == SULFUR_UI_HIT_SVG_ALPHA) {
         if (control->context->config.graphics == NULL) {
             return SULFUR_STATUS_UNSUPPORTED;

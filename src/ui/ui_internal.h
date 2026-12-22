@@ -180,6 +180,8 @@ struct sulfur_ui_control {
     bool destroying;
     bool focused;
     bool focus_visible;
+    bool visual_state_override_enabled;
+    sulfur_ui_visual_state visual_state_override;
     char *accessible_name;
     char *description;
     void *user_data;
@@ -452,6 +454,7 @@ struct sulfur_ui_context {
     double render_scale;
     sulfur_ui_scaling scaling;
     bool scaling_enabled;
+    sulfur_ui_preview_options preview;
     double present_width, present_height;
     double logical_scale_x, logical_scale_y;
     double logical_offset_x, logical_offset_y;
@@ -491,6 +494,7 @@ void sulfur_ui_scroll_control_into_view(sulfur_ui_control *control);
 
 bool sulfur_ui_can_focus(const sulfur_ui_context *context, const sulfur_ui_control *control);
 bool sulfur_ui_control_visible(const sulfur_ui_control *control);
+bool sulfur_ui_control_preview_visible(const sulfur_ui_control *control);
 sulfur_ui_modal *sulfur_ui_pane_modal(const sulfur_pane *pane);
 uint64_t sulfur_ui_monotonic_ns(void);
 double sulfur_ui_transition_value(const sulfur_ui_transition *transition);
@@ -584,7 +588,7 @@ sulfur_status sulfur_ui_press_input(sulfur_ui_control *control, const sulfur_inp
 void sulfur_ui_control_invalidate(sulfur_ui_control *control);
 bool sulfur_ui_valid_insets(sulfur_ui_insets insets);
 sulfur_status sulfur_ui_hit_control(sulfur_ui_control *control,
-    double local_x, double local_y, bool *inside);
+    double local_x, double local_y, bool allow_hidden, bool allow_disabled, bool *inside);
 void sulfur_ui_skin_release(sulfur_ui_skin *skin);
 void sulfur_ui_skin_release_texture(sulfur_ui_skin *skin);
 sulfur_ui_skin *sulfur_ui_skin_active(const sulfur_ui_visual *state, sulfur_ui_skin *slots);
