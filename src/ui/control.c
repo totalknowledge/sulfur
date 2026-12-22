@@ -11,16 +11,19 @@ typedef struct ui_label {
     sulfur_ui_control control;
     sulfur_ui_content content;
     sulfur_ui_style style;
+    sulfur_ui_layer_skins skins;
 } ui_label;
 
 static void label_release_graphics(sulfur_ui_control *control)
 {
+    sulfur_ui_layer_skins_release(control->skins, false);
     sulfur_ui_content_release_texture(control->content);
 }
 
 static void label_destroy(sulfur_ui_control *control)
 {
-    label_release_graphics(control);
+    sulfur_ui_layer_skins_release(control->skins, true);
+    sulfur_ui_content_release_texture(control->content);
     free(control->content->text);
 }
 
@@ -40,7 +43,12 @@ static sulfur_status label_render(sulfur_ui_control *control, sulfur_graphics_ta
     const sulfur_ui_visual state = sulfur_ui_control_visual(control, false, false);
     sulfur_ui_style_values values;
     sulfur_ui_style_resolve(control->context->theme, control->style, &state, &values);
-    const sulfur_status status = sulfur_ui_indicator_draw_surface(bounds, values.radius, 1.0, &values, target);
+    bool drawn = false;
+    sulfur_status status = sulfur_ui_layer_skins_draw(control->context, control->skins,
+        SULFUR_UI_ARTWORK_BACKGROUND, &state, bounds, target, scale, values.opacity, &drawn);
+    if (status == SULFUR_STATUS_SUCCESS && !drawn) {
+        status = sulfur_ui_indicator_draw_surface(bounds, values.radius, 1.0, &values, target);
+    }
     return status == SULFUR_STATUS_SUCCESS ?
         sulfur_ui_content_draw(control, control->content, bounds, sulfur_ui_control_padding(control), target, scale, &values) :
         status;
@@ -82,6 +90,8 @@ sulfur_status sulfur_ui_label_create(sulfur_ui_context *context, sulfur_ui_contr
     }
     created->control.content = &created->content;
     created->control.style = &created->style;
+    created->control.skins = &created->skins;
+    created->control.artwork_layers = 1U << SULFUR_UI_ARTWORK_BACKGROUND;
     created->content.vertical_alignment = SULFUR_UI_ALIGN_CENTER;
     sulfur_ui_style_init(&created->style, SULFUR_UI_STYLE_FLAT);
     *label = &created->control;
@@ -1209,8 +1219,8 @@ sulfur_status sulfur_ui_skin_draw(sulfur_ui_context *context,
         skin->raster_width, skin->raster_height};
     const sulfur_graphics_image_region *region = NULL;
     if (skin->sizing == SULFUR_UI_SKIN_COVER) {
-        double factor_x = bounds.width / width;
-        double factor_y = bounds.height / height;
+        double factor_x = fmin(1.0, bounds.width / width);
+        double factor_y = fmin(1.0, bounds.height / height);
         crop.width = (uint32_t)lround(skin->raster_width * factor_x);
         crop.height = (uint32_t)lround(skin->raster_height * factor_y);
         crop.width = crop.width == 0U ? 1U : crop.width;

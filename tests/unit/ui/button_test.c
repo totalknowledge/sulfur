@@ -734,7 +734,38 @@ static void test_static_label(void **state)
     assert_int_equal(sulfur_ui_control_set_accessibility(label, "Readiness", NULL), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_ui_control_get_accessibility(label, &info), SULFUR_STATUS_SUCCESS);
     assert_string_equal(info.name, "Readiness");
+    const char ppm[] = "P6\n2 1\n255\n\xff\x00\x00\x00\xff\x00";
+    const char svg[] = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 20 10\">"
+        "<rect width=\"20\" height=\"10\" fill=\"#00ff00\"/></svg>";
+    sulfur_visual *raster = NULL;
+    sulfur_visual *vector = NULL;
+    assert_int_equal(sulfur_visual_load_memory(ppm, sizeof ppm - 1U, NULL, &raster), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_visual_load_memory(svg, sizeof svg - 1U, NULL, &vector), SULFUR_STATUS_SUCCESS);
+    sulfur_ui_artwork cover = {.layer = SULFUR_UI_ARTWORK_BACKGROUND, .sizing = SULFUR_UI_SKIN_COVER};
+    sulfur_ui_artwork contain = {.layer = SULFUR_UI_ARTWORK_BACKGROUND, .sizing = SULFUR_UI_SKIN_CONTAIN};
+    assert_int_equal(sulfur_ui_control_set_skin(label, &cover, raster), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_control_set_skin(label, &contain, vector), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_control_set_skin_memory(label, &cover, ppm, sizeof ppm - 1U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_control_set_skin_svg(label, &contain, sulfur_visual_get_svg(vector)),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_control_invalidate_skins(label), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_control_set_skin(label, &(sulfur_ui_artwork){
+        .layer = SULFUR_UI_ARTWORK_OVERLAY, .sizing = SULFUR_UI_SKIN_COVER,
+    }, raster), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_ui_control_set_skin(label, &(sulfur_ui_artwork){
+        .layer = SULFUR_UI_ARTWORK_FOCUS, .sizing = SULFUR_UI_SKIN_CONTAIN,
+    }, vector), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_ui_control_set_skin(label, &(sulfur_ui_artwork){
+        .layer = SULFUR_UI_ARTWORK_INDICATOR, .sizing = SULFUR_UI_SKIN_COVER,
+    }, raster), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_ui_control_set_indicator_placement(label, SULFUR_UI_INDICATOR_TRAILING),
+        SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_ui_control_get_accessibility(label, &info), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(info.role, SULFUR_UI_ROLE_LABEL);
+    assert_false(info.can_activate);
     sulfur_ui_label_destroy(label);
+    sulfur_visual_destroy(raster);
+    sulfur_visual_destroy(vector);
     assert_int_equal(sulfur_ui_hit_test(test->ui, 20, 20, &hit), SULFUR_STATUS_SUCCESS);
     assert_ptr_equal(hit, sulfur_ui_button_control(test->first));
 }
