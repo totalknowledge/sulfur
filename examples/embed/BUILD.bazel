@@ -54,7 +54,7 @@ genrule(
     name = "webassembly_workload",
     srcs = ["workload.c"],
     outs = ["workload.wasm"],
-    cmd = "clang --target=wasm32 -O2 -nostdlib -Wl,--no-entry,--export=add,--export=through_host,--export=grow,--export=spin,--max-memory=1048576 $(location workload.c) -o $@",
+    cmd = "clang --target=wasm32 -O2 -nostdlib -Wl,--no-entry,--export=add,--export=through_host,--export=grow,--export=count,--export=spin,--max-memory=1048576 $(location workload.c) -o $@",
     target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
     visibility = ["//visibility:public"],
 )

@@ -1089,6 +1089,44 @@ static sulfur_status wasm_double(sulfur_embed_context *context, void *object, co
     return double_value(NULL, object, args, count, result, diagnostic, user);
 }
 
+static void test_webassembly_default_instruction_limit(void **unused)
+{
+    (void)unused;
+    FILE *file = fopen(workload_path, "rb");
+    assert_non_null(file);
+    unsigned char program[4096];
+    const size_t size = fread(program, 1, sizeof(program), file);
+    assert_true(size > 8 && size < sizeof(program));
+    assert_int_equal(fclose(file), 0);
+    sulfur_embed_context *context = NULL;
+    assert_int_equal(sulfur_embed_context_create(sulfur_embed_webassembly_adapter(), NULL, &context, NULL),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_embed_context_initialize(context), SULFUR_STATUS_SUCCESS);
+    size_t calls = 0;
+    const sulfur_embed_binding binding = {.kind = SULFUR_EMBED_BIND_FUNCTION, .name = "double", .space = "test",
+        .as.function = {.call = wasm_double, .user = &calls}};
+    assert_int_equal(sulfur_embed_webassembly_register_import(context, &binding, "(i)i"), SULFUR_STATUS_SUCCESS);
+    const sulfur_embed_request request = {.operation = SULFUR_EMBED_LOAD_ARTIFACT, .as.artifact = {program, size}};
+    assert_int_equal(sulfur_embed_execute(context, &request, NULL), SULFUR_STATUS_SUCCESS);
+    // Each iteration takes several instructions, so one call needs more than one million
+    // and the repeated calls together need more than the ten million default.
+    const sulfur_embed_value iterations = {.kind = SULFUR_EMBED_I64, .as.i64 = 500000};
+    sulfur_embed_request call = {.operation = SULFUR_EMBED_CALL, .as.call = {.name = "count",
+        .arguments = &iterations, .count = 1}};
+    for (unsigned i = 0; i < 10; ++i) {
+        sulfur_embed_value result = {0};
+        assert_int_equal(sulfur_embed_execute(context, &call, &result), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(result.as.i64, iterations.as.i64);
+        sulfur_embed_value_release(&result);
+    }
+    call.as.call.name = "spin";
+    call.as.call.arguments = NULL;
+    call.as.call.count = 0;
+    assert_int_equal(sulfur_embed_execute(context, &call, NULL), SULFUR_STATUS_INVALID_PROGRAM);
+    assert_non_null(strstr(sulfur_embed_last_diagnostic(context)->message, "instruction"));
+    assert_int_equal(sulfur_embed_context_destroy(context), SULFUR_STATUS_SUCCESS);
+}
+
 static void test_webassembly(void **unused)
 {
     (void)unused;
@@ -1697,7 +1735,7 @@ int main(void)
         cmocka_unit_test(test_persistent_rate_and_output), cmocka_unit_test(test_persistent_timeouts),
         cmocka_unit_test(test_application_output_limit),
         cmocka_unit_test(test_typed_broker), cmocka_unit_test(test_script_workers), cmocka_unit_test(test_portable_worker_values),
-        cmocka_unit_test(test_webassembly),
+        cmocka_unit_test(test_webassembly), cmocka_unit_test(test_webassembly_default_instruction_limit),
         cmocka_unit_test(test_typed_wasm_contexts), cmocka_unit_test(test_typed_dynamic_contexts),
         cmocka_unit_test(test_java_contexts), cmocka_unit_test(test_java),
         cmocka_unit_test(test_structured_interoperability), cmocka_unit_test(test_value_budgets),
