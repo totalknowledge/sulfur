@@ -112,21 +112,22 @@ genrule(
     srcs = ["src/embed/SulfurJavaBridge.java"],
     outs = ["src/embed/java_bridge.h"],
     cmd = """
-if python3 -c '' >/dev/null 2>&1; then py=python3; else py=python; fi
-"$$py" -c 'import pathlib, subprocess, sys, tempfile
-javac, src, out = sys.argv[1:]
-with tempfile.TemporaryDirectory() as directory:
-    subprocess.run([javac, "--release", "25", "-d", directory, src], check=True)
-    parts = []
-    for name, cls in [("sulfur_java_bridge", "SulfurJavaBridge.class"), ("sulfur_java_typed_buffer", "SulfurJavaBridge$$TypedBuffer.class")]:
-        data = (pathlib.Path(directory) / cls).read_bytes()
-        rows = [", ".join(f"0x{b:02x}" for b in data[i:i + 12]) for i in range(0, len(data), 12)]
-        parts.append(f"unsigned char {name}[] = {{\\n  " + ",\\n  ".join(rows) + f"\\n}};\\nunsigned int {name}_len = {len(data)};\\n")
-    pathlib.Path(out).write_text("\\n".join(parts), encoding="ascii")
-' """ + select({
+java_dir=$$(mktemp -d ./java_bridge.XXXXXX)
+trap 'rm -rf "$$java_dir"' EXIT
+""" + select({
         "@platforms//os:windows": "$(execpath @windows_temurin_embed//:bin/javac.exe)",
         "//conditions:default": "$(execpath @temurin_embed//:bin/javac)",
-    }) + " $(location src/embed/SulfurJavaBridge.java) $@",
+    }) + """ --release 25 -d "$$java_dir" $(location src/embed/SulfurJavaBridge.java)
+emit() {
+    printf 'unsigned char %s[] = {\\n' "$$1"
+    od -An -tx1 -v "$$2" | awk -v name="$$1" '{ for (i = 1; i <= NF; i++) { printf "%s0x%s", (n++ ? (n % 12 == 1 ? ",\\n  " : ", ") : "  "), $$i } } END { printf "\\n};\\nunsigned int %s_len = %d;\\n", name, n }'
+}
+{
+    emit sulfur_java_bridge "$$java_dir/SulfurJavaBridge.class"
+    printf '\\n'
+    emit sulfur_java_typed_buffer "$$java_dir/"'SulfurJavaBridge$$TypedBuffer.class'
+} > $@
+""",
     tools = select({
         "@platforms//os:windows": ["@windows_temurin_embed//:bin/javac.exe", "@windows_temurin_embed//:compiler"],
         "//conditions:default": ["@temurin_embed//:bin/javac", "@temurin_embed//:compiler"],
