@@ -66,8 +66,19 @@ sulfur_status sulfur_event_emit(sulfur_event_context *context,
 sulfur_status sulfur_event_enqueue(sulfur_event_context *context,
                                    const sulfur_event_type *type,
                                    const void *payload);
+typedef struct sulfur_event_batch_entry {
+    const sulfur_event_type *type;
+    const void *payload;
+    size_t size;
+} sulfur_event_batch_entry;
+
 sulfur_status sulfur_event_dispatch(sulfur_event_context *context,
                                     size_t limit, size_t *dispatched);
+sulfur_status sulfur_event_drain(sulfur_event_context *context,
+                                 sulfur_event_batch_entry *entries, size_t capacity,
+                                 void *payload_buffer, size_t payload_capacity,
+                                 size_t *drained, size_t *payload_bytes);
+void sulfur_event_drain_release(const sulfur_event_batch_entry *entries, size_t count);
 sulfur_status sulfur_event_pending(sulfur_event_context *context,
                                    size_t *pending, size_t *capacity);
 

@@ -58,8 +58,15 @@ sulfur_status sulfur_graphics_mesh_create_with_shared_images(sulfur_graphics_mes
     sulfur_graphics_mesh **mesh);
 sulfur_status sulfur_graphics_mesh_create_material_variant(sulfur_graphics_mesh *mesh, const sulfur_mesh_asset *asset,
     const uint32_t *section_materials, uint32_t section_count, sulfur_graphics_mesh **variant);
+typedef struct sulfur_graphics_mesh_batch_item {
+    const sulfur_graphics_mesh *mesh;
+    const sulfur_graphics_mesh_draw *draw;
+} sulfur_graphics_mesh_batch_item;
+
 sulfur_status sulfur_graphics_draw_mesh(sulfur_graphics_target *target,
     const sulfur_graphics_mesh *mesh, const sulfur_graphics_mesh_draw *draw);
+sulfur_status sulfur_graphics_draw_mesh_batch(sulfur_graphics_target *target,
+    const sulfur_graphics_mesh_batch_item *items, size_t item_count);
 sulfur_status sulfur_graphics_draw_mesh_instances(sulfur_graphics_target *target, const sulfur_graphics_mesh *mesh,
     const sulfur_graphics_mesh_draw *draw, const sulfur_mat4f *models, uint32_t count);
 sulfur_status sulfur_graphics_draw_scene_mesh(sulfur_graphics_target *target,

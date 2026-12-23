@@ -1347,6 +1347,182 @@ static void test_post_process(void **state)
     assert_int_equal(sulfur_graphics_context_destroy(graphics), SULFUR_STATUS_SUCCESS);
 }
 
+static void noop_native_record(const sulfur_graphics_recording *recording, void *user)
+{
+    (void)recording;
+    (void)user;
+}
+
+static void test_batched_commands_and_command_lists(void **state)
+{
+    (void)state;
+    enum { SIZE = 64 };
+    sulfur_graphics_context *context = NULL;
+    sulfur_status status = sulfur_graphics_context_create(&context);
+    if (status == SULFUR_STATUS_NO_VULKAN_IMPLEMENTATION || status == SULFUR_STATUS_NO_PHYSICAL_DEVICES ||
+        status == SULFUR_STATUS_UNSUPPORTED_VULKAN_VERSION) {
+        skip();
+    }
+    assert_int_equal(status, SULFUR_STATUS_SUCCESS);
+
+    sulfur_graphics_target *target = NULL;
+    sulfur_graphics_target *scaled_target = NULL;
+    sulfur_graphics_target *hdr_target = NULL;
+    assert_int_equal(sulfur_graphics_offscreen_target_create(context, SIZE, SIZE, &target), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_offscreen_target_create(context, SIZE * 2, SIZE * 2, &scaled_target),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_offscreen_target_create_hdr(context, SIZE, SIZE, &hdr_target),
+                     SULFUR_STATUS_SUCCESS);
+
+    const uint8_t red_texel[4] = {255, 0, 0, 255};
+    sulfur_graphics_texture *texture = NULL;
+    assert_int_equal(sulfur_graphics_texture_create(context, 1, 1, red_texel, &texture),
+                     SULFUR_STATUS_SUCCESS);
+    const float quad_positions[] = {0.0f, 0.0f, (float)SIZE, 0.0f, (float)SIZE, (float)SIZE, 0.0f, (float)SIZE};
+    const float quad_texcoords[] = {0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 1.0f, 0.0f, 1.0f};
+    const uint32_t quad_indices[6] = {0, 1, 2, 0, 2, 3};
+    sulfur_graphics_geometry *quad = NULL;
+    assert_int_equal(sulfur_graphics_geometry_create(context, &(const sulfur_graphics_geometry_description){
+        .positions = quad_positions, .position_components = 2U, .vertex_count = 4U,
+        .texcoords = quad_texcoords, .indices = quad_indices, .index_count = 6U,
+        .topology = SULFUR_GRAPHICS_TRIANGLES}, &quad), SULFUR_STATUS_SUCCESS);
+
+    /* Record a batch of 2D + textured commands and snapshot into a replayable command list. */
+    const sulfur_graphics_command commands[] = {
+        {.kind = SULFUR_GRAPHICS_COMMAND_CLEAR, .as.clear = {0.0f, 0.0f, 0.0f, 1.0f}},
+        {.kind = SULFUR_GRAPHICS_COMMAND_PUSH_STATE},
+        {.kind = SULFUR_GRAPHICS_COMMAND_SET_CLIP, .as.clip = {0.0f, 0.0f, 32.0f, 64.0f}},
+        {.kind = SULFUR_GRAPHICS_COMMAND_DRAW_TEXTURED, .as.draw_textured = {
+            .geometry = quad, .texture = texture, .filter = SULFUR_GRAPHICS_FILTER_NEAREST,
+            .color = {1.0f, 1.0f, 1.0f, 1.0f}}},
+        {.kind = SULFUR_GRAPHICS_COMMAND_POP_STATE},
+        {.kind = SULFUR_GRAPHICS_COMMAND_FILL_RECT, .as.rect = {
+            .x = 32.0f, .y = 0.0f, .width = 32.0f, .height = 64.0f, .color = {0.0f, 1.0f, 0.0f, 1.0f}}},
+    };
+    assert_int_equal(sulfur_graphics_begin(target, SIZE, SIZE, 1.0f), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_submit_commands(target, commands, sizeof(commands) / sizeof(commands[0])),
+                     SULFUR_STATUS_SUCCESS);
+    sulfur_graphics_command_list *list = NULL;
+    assert_int_equal(sulfur_graphics_command_list_capture(target, &list), SULFUR_STATUS_SUCCESS);
+    assert_non_null(list);
+    assert_int_equal(sulfur_graphics_end(target), SULFUR_STATUS_SUCCESS);
+
+    /* Live command list retains referenced geometry and texture. */
+    assert_int_equal(sulfur_graphics_texture_destroy(texture), SULFUR_STATUS_RESOURCE_BUSY);
+    assert_int_equal(sulfur_graphics_geometry_destroy(quad), SULFUR_STATUS_RESOURCE_BUSY);
+
+    /* Verify direct batched submission output. */
+    uint8_t pixels[SIZE][SIZE][4];
+    assert_int_equal(sulfur_graphics_target_read_rgba8(target, &pixels[0][0][0], sizeof(pixels)),
+                     SULFUR_STATUS_SUCCESS);
+    assert_true(pixels[32][16][0] > 230 && pixels[32][16][1] < 20 && pixels[32][16][2] < 20);
+    assert_true(pixels[32][48][0] < 20 && pixels[32][48][1] > 230 && pixels[32][48][2] < 20);
+
+    /* Replay onto a fresh frame on the same target via submit_commands. */
+    const sulfur_graphics_command replay_cmd = {
+        .kind = SULFUR_GRAPHICS_COMMAND_DRAW_COMMAND_LIST, .as.command_list = list};
+    assert_int_equal(sulfur_graphics_begin(target, SIZE, SIZE, 1.0f), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_clear(target, (sulfur_graphics_color){0.0f, 0.0f, 1.0f, 1.0f}),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_submit_commands(target, &replay_cmd, 1U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_end(target), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_target_read_rgba8(target, &pixels[0][0][0], sizeof(pixels)),
+                     SULFUR_STATUS_SUCCESS);
+    assert_true(pixels[32][16][0] > 230 && pixels[32][16][1] < 20);
+    assert_true(pixels[32][48][1] > 230 && pixels[32][48][0] < 20);
+
+    /* Replay onto a differently sized and scaled offscreen target. */
+    assert_int_equal(sulfur_graphics_begin(scaled_target, SIZE, SIZE, 2.0f), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_clear(scaled_target, (sulfur_graphics_color){0.0f, 0.0f, 0.0f, 1.0f}),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_command_list_replay(scaled_target, list), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_end(scaled_target), SULFUR_STATUS_SUCCESS);
+    uint8_t scaled_pixels[SIZE * 2][SIZE * 2][4];
+    assert_int_equal(sulfur_graphics_target_read_rgba8(scaled_target, &scaled_pixels[0][0][0], sizeof(scaled_pixels)),
+                     SULFUR_STATUS_SUCCESS);
+    assert_true(scaled_pixels[64][32][0] > 230 && scaled_pixels[64][32][1] < 20);
+    assert_true(scaled_pixels[64][96][1] > 230 && scaled_pixels[64][96][0] < 20);
+
+    /* Replay onto an HDR offscreen target. */
+    assert_int_equal(sulfur_graphics_begin(hdr_target, SIZE, SIZE, 1.0f), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_clear(hdr_target, (sulfur_graphics_color){0.0f, 0.0f, 0.0f, 1.0f}),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_command_list_replay(hdr_target, list), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_end(hdr_target), SULFUR_STATUS_SUCCESS);
+    float hdr_pixels[SIZE][SIZE][4];
+    assert_int_equal(sulfur_graphics_target_read_rgba32f(hdr_target, &hdr_pixels[0][0][0],
+                                                         (size_t)SIZE * SIZE * 4U), SULFUR_STATUS_SUCCESS);
+    assert_true(hdr_pixels[32][16][0] > 0.9f && hdr_pixels[32][48][1] > 0.9f);
+
+    /* Reject non-replayable native Vulkan record callbacks. */
+    assert_int_equal(sulfur_graphics_begin(target, SIZE, SIZE, 1.0f), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_draw_native(target, noop_native_record, NULL), SULFUR_STATUS_SUCCESS);
+    sulfur_graphics_command_list *rejected = NULL;
+    assert_int_equal(sulfur_graphics_command_list_capture(target, &rejected), SULFUR_STATUS_UNSUPPORTED);
+    assert_null(rejected);
+    assert_int_equal(sulfur_graphics_end(target), SULFUR_STATUS_SUCCESS);
+
+    /* Heterogeneous mesh batch submission. */
+    const sulfur_primitive_plane_description plane = {2.0f, 2.0f, 1, 1, {0, 0, 1}, {0, 1, 0}, false};
+    sulfur_primitive_mesh *prim = NULL;
+    assert_int_equal(sulfur_primitive_plane(&plane, NULL, &prim), SULFUR_STATUS_SUCCESS);
+    sulfur_mesh_section section = {0};
+    sulfur_mesh_material red_mat = sulfur_mesh_material_default(SULFUR_SHADING_UNLIT);
+    red_mat.diffuse = (sulfur_vec3f){1, 0, 0};
+    sulfur_mesh_material blue_mat = sulfur_mesh_material_default(SULFUR_SHADING_UNLIT);
+    blue_mat.diffuse = (sulfur_vec3f){0, 0, 1};
+    sulfur_mesh_asset asset = {0};
+    assert_int_equal(sulfur_mesh_asset_from_primitive(prim, &section, 1, &asset), SULFUR_STATUS_SUCCESS);
+    section.material = 0;
+    asset.materials = &red_mat;
+    asset.material_count = 1;
+    sulfur_graphics_mesh *red_mesh = NULL;
+    sulfur_graphics_mesh *blue_mesh = NULL;
+    assert_int_equal(sulfur_graphics_mesh_create(context, &asset, &red_mesh), SULFUR_STATUS_SUCCESS);
+    asset.materials = &blue_mat;
+    assert_int_equal(sulfur_graphics_mesh_create(context, &asset, &blue_mesh), SULFUR_STATUS_SUCCESS);
+    sulfur_mat4f proj;
+    assert_int_equal(sulfur_transform_orthographic_f32(-2, 2, -2, 2, 0.1f, 10.0f, &proj), SULFUR_STATUS_SUCCESS);
+    const sulfur_graphics_mesh_draw red_draw = {
+        .model = sulfur_transform_translation_f32((sulfur_vec3f){-1.0f, 0.0f, 0.0f}),
+        .view = sulfur_transform_translation_f32((sulfur_vec3f){0.0f, 0.0f, -4.0f}),
+        .projection = proj, .depth = {.test = true, .write = true}, .unlit = true,
+    };
+    const sulfur_graphics_mesh_draw blue_draw = {
+        .model = sulfur_transform_translation_f32((sulfur_vec3f){1.0f, 0.0f, 0.0f}),
+        .view = sulfur_transform_translation_f32((sulfur_vec3f){0.0f, 0.0f, -4.0f}),
+        .projection = proj, .depth = {.test = true, .write = true}, .unlit = true,
+    };
+    const sulfur_graphics_mesh_batch_item mesh_batch[] = {
+        {.mesh = red_mesh, .draw = &red_draw},
+        {.mesh = blue_mesh, .draw = &blue_draw},
+    };
+    assert_int_equal(sulfur_graphics_begin(target, SIZE, SIZE, 1.0f), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_clear(target, (sulfur_graphics_color){0, 0, 0, 1}), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_draw_mesh_batch(target, mesh_batch, 2U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_end(target), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_target_read_rgba8(target, &pixels[0][0][0], sizeof(pixels)),
+                     SULFUR_STATUS_SUCCESS);
+    assert_true(pixels[32][16][0] > 230 && pixels[32][16][2] < 20);
+    assert_true(pixels[32][48][2] > 230 && pixels[32][48][0] < 20);
+
+    /* Validate compute batch argument checks. */
+    assert_int_equal(sulfur_graphics_shader_dispatch_compute_batch(context, NULL, 0U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_shader_dispatch_compute_batch(context, NULL, 1U), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_graphics_shader_dispatch_compute_batch(NULL, NULL, 0U), SULFUR_STATUS_INVALID_ARGUMENT);
+
+    sulfur_graphics_command_list_destroy(list);
+    assert_int_equal(sulfur_graphics_mesh_destroy(blue_mesh), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_mesh_destroy(red_mesh), SULFUR_STATUS_SUCCESS);
+    sulfur_primitive_mesh_destroy(prim);
+    assert_int_equal(sulfur_graphics_texture_destroy(texture), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_geometry_destroy(quad), SULFUR_STATUS_SUCCESS);
+    sulfur_graphics_target_destroy(hdr_target);
+    sulfur_graphics_target_destroy(scaled_target);
+    sulfur_graphics_target_destroy(target);
+    assert_int_equal(sulfur_graphics_context_destroy(context), SULFUR_STATUS_SUCCESS);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -1364,6 +1540,7 @@ int main(void)
         cmocka_unit_test(test_soft_fade),
         cmocka_unit_test(test_soft_particles),
         cmocka_unit_test(test_post_process),
+        cmocka_unit_test(test_batched_commands_and_command_lists),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

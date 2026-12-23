@@ -646,6 +646,101 @@ static void test_connected_limits_and_payload(void **user)
     sulfur_event_context_destroy(context);
 }
 
+static void test_ring_buffer_and_batch_drain(void **user)
+{
+    (void)user;
+    const sulfur_event_configuration config = {.queue_capacity = 4U, .dispatch_limit = 2U};
+    sulfur_event_context *context = NULL;
+    assert_int_equal(sulfur_event_context_create(&config, &context), SULFUR_STATUS_SUCCESS);
+
+    handler_state state = {.events = context};
+    sulfur_event_subscription sub = 0U;
+    assert_int_equal(sulfur_event_on(context, &score_type, 0, high_handler, &state, &sub),
+                     SULFUR_STATUS_SUCCESS);
+
+    for (int round = 0; round < 5; ++round) {
+        for (int i = 0; i < 4; ++i) {
+            const score_event event = {.value = round * 10 + i};
+            assert_int_equal(sulfur_event_enqueue(context, &score_type, &event), SULFUR_STATUS_SUCCESS);
+        }
+        const score_event extra = {.value = 999};
+        assert_int_equal(sulfur_event_enqueue(context, &score_type, &extra), SULFUR_STATUS_RESOURCE_BUSY);
+
+        sulfur_event_batch_entry entries[4];
+        alignas(max_align_t) unsigned char payload_buffer[4 * 32];
+        size_t drained = 0U;
+        size_t bytes = 0U;
+        assert_int_equal(sulfur_event_drain(context, entries, 4U, payload_buffer, sizeof(payload_buffer),
+                                            &drained, &bytes), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(drained, 4U);
+        assert_true(bytes >= 4U * sizeof(score_event));
+        assert_int_equal(state.count, 0U);
+        for (size_t i = 0U; i < drained; ++i) {
+            assert_ptr_equal(entries[i].type, &score_type);
+            assert_int_equal(entries[i].size, sizeof(score_event));
+            assert_int_equal(((const score_event *)entries[i].payload)->value, round * 10 + (int)i);
+        }
+        sulfur_event_drain_release(entries, drained);
+    }
+
+    size_t pending = 99U;
+    assert_int_equal(sulfur_event_pending(context, &pending, NULL), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(pending, 0U);
+
+    ownership_tracker tracker = {0};
+    const sulfur_event_type owned_type = {
+        .size = sizeof(owned_payload),
+        .copy = owned_copy,
+        .destroy = owned_destroy,
+        .user = &tracker,
+    };
+    char first_text[] = "alpha";
+    char second_text[] = "beta";
+    assert_int_equal(sulfur_event_enqueue(context, &owned_type, &(owned_payload){.text = first_text}),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_event_enqueue(context, &owned_type, &(owned_payload){.text = second_text}),
+                     SULFUR_STATUS_SUCCESS);
+    first_text[0] = 'X';
+
+    sulfur_event_batch_entry owned_entries[2];
+    alignas(max_align_t) unsigned char tiny[1];
+    size_t drained = 0U;
+    size_t needed = 0U;
+    assert_int_equal(sulfur_event_drain(context, owned_entries, 2U, tiny, sizeof(tiny), &drained, &needed),
+                     SULFUR_STATUS_INVALID_RANGE);
+    assert_int_equal(drained, 0U);
+    assert_int_equal(needed, sizeof(owned_payload));
+
+    alignas(max_align_t) unsigned char owned_buffer[2 * 32];
+    assert_int_equal(sulfur_event_drain(context, owned_entries, 2U, owned_buffer, sizeof(owned_buffer),
+                                        &drained, &needed), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(drained, 2U);
+    assert_string_equal(((const owned_payload *)owned_entries[0].payload)->text, "alpha");
+    assert_string_equal(((const owned_payload *)owned_entries[1].payload)->text, "beta");
+    assert_int_equal(tracker.copies, 2U);
+    assert_int_equal(tracker.destroys, 0U);
+    sulfur_event_drain_release(owned_entries, drained);
+    assert_int_equal(tracker.destroys, 2U);
+
+    sulfur_event_endpoint input = 0U;
+    assert_int_equal(sulfur_event_endpoint_add(context,
+        &(const sulfur_event_endpoint_description){&score_type, SULFUR_EVENT_INPUT, receive_owned, &tracker},
+        &input), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_event_enqueue(context, &score_type, &(score_event){.value = 7}),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_event_send(context, input, 1.0, &(score_event){.value = 8}),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_event_drain(context, owned_entries, 2U, owned_buffer, sizeof(owned_buffer),
+                                        &drained, &needed), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(drained, 1U);
+    assert_int_equal(((const score_event *)owned_entries[0].payload)->value, 7);
+    assert_int_equal(sulfur_event_drain(context, owned_entries, 2U, owned_buffer, sizeof(owned_buffer),
+                                        &drained, &needed), SULFUR_STATUS_UNSUPPORTED);
+    assert_int_equal(drained, 0U);
+
+    sulfur_event_context_destroy(context);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -658,6 +753,7 @@ int main(void)
         cmocka_unit_test(test_cross_thread_submission),
         cmocka_unit_test(test_payload_ownership_and_independent_contexts),
         cmocka_unit_test(test_timer_reschedule_prepare_and_idle_cpu),
+        cmocka_unit_test(test_ring_buffer_and_batch_drain),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

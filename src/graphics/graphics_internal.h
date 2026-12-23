@@ -68,6 +68,7 @@ struct sulfur_graphics_context {
     uint32_t cached_texture_count, cached_geometry_count;
     uint32_t shader_count;
     sulfur_graphics_shader *active_shader;
+    uint64_t batch_submission;
     uint64_t resource_revision;
     VkDescriptorSetLayout texture_descriptor_layout;
     VkDescriptorSetLayout material_descriptor_layout[GRAPHICS_MATERIAL_LAYOUT_COUNT];
@@ -236,6 +237,8 @@ struct sulfur_graphics_pane_cache {
     uint32_t pane_width;
     uint32_t pane_height;
     float scale;
+    bool retain_textures;
+    bool full_frame;
 };
 
 enum sulfur_graphics_geometry_pipeline {

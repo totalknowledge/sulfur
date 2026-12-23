@@ -3638,6 +3638,7 @@ struct sulfur_graphics_shader {
     sulfur_compute_pipeline *resident;
     sulfur_compute_pipeline *placed;
     sulfur_compute_execution *execution;
+    uint64_t batched_submission;
     sulfur_graphics_shader_image_layout image_layouts[SULFUR_GRAPHICS_SHADER_TEXTURES];
     sulfur_graphics_texture *active_images[SULFUR_GRAPHICS_SHADER_TEXTURES];
     uint32_t image_count;
@@ -3996,10 +3997,17 @@ sulfur_status sulfur_graphics_shader_wait(sulfur_graphics_shader *shader)
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     if (shader->execution == NULL) {
+        if (shader->batched_submission != 0U && shader->context->active_shader != NULL &&
+            shader->context->active_shader != shader &&
+            shader->context->active_shader->batched_submission == shader->batched_submission) {
+            return sulfur_graphics_shader_wait(shader->context->active_shader);
+        }
+        shader->batched_submission = 0U;
         return SULFUR_STATUS_SUCCESS;
     }
     sulfur_status status = sulfur_compute_execution_destroy(shader->execution);
     shader->execution = NULL;
+    shader->batched_submission = 0U;
     shader->context->active_shader = NULL;
     for (uint32_t i = 0; i < shader->image_count; ++i) {
         sulfur_graphics_texture *texture = shader->active_images[i];
@@ -4154,6 +4162,120 @@ sulfur_status sulfur_graphics_shader_dispatch_compute(sulfur_graphics_shader *sh
             }
         }
     }
+    free(bindings);
+    return status;
+}
+
+sulfur_status sulfur_graphics_shader_dispatch_compute_batch(sulfur_graphics_context *context,
+    const sulfur_graphics_compute_stage *stages, size_t stage_count)
+{
+    if (context == NULL || (stage_count != 0U && stages == NULL) || stage_count > UINT32_MAX) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (stage_count == 0U) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    bool all_resident_buffers = true;
+    size_t total_bindings = 0U;
+    for (size_t i = 0U; i < stage_count; ++i) {
+        const sulfur_graphics_compute_stage *stage = &stages[i];
+        const sulfur_graphics_shader *shader = stage->shader;
+        const sulfur_graphics_shader_dispatch *dispatch = &stage->dispatch;
+        if (shader == NULL || shader->context != context ||
+            shader->kind != SULFUR_GRAPHICS_SHADER_COMPUTE ||
+            (stage->dependencies & ~SULFUR_COMPUTE_DEPENDENCY_ALL) != 0U ||
+            dispatch->buffer_count != shader->compute->binding_count ||
+            (dispatch->buffer_count != 0U && dispatch->buffers == NULL) ||
+            dispatch->image_count != shader->image_count ||
+            (dispatch->image_count != 0U && dispatch->images == NULL)) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        if (shader->image_count != 0U || shader->resident == NULL) {
+            all_resident_buffers = false;
+        }
+        for (uint32_t j = 0U; j < dispatch->buffer_count; ++j) {
+            if (dispatch->buffers[j].buffer == NULL) {
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            }
+            if (!sulfur_device_shares_queue(dispatch->buffers[j].buffer->device, context->device)) {
+                all_resident_buffers = false;
+            }
+        }
+        if (dispatch->buffer_count > SIZE_MAX - total_bindings) {
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+        total_bindings += dispatch->buffer_count;
+    }
+    if (!all_resident_buffers) {
+        for (size_t i = 0U; i < stage_count; ++i) {
+            sulfur_status status = sulfur_graphics_shader_dispatch_compute(stages[i].shader, &stages[i].dispatch);
+            if (status != SULFUR_STATUS_SUCCESS) {
+                return status;
+            }
+        }
+        return SULFUR_STATUS_SUCCESS;
+    }
+    sulfur_status status = sulfur_graphics_flush_shader_work(context);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    sulfur_compute_stage *compute_stages = calloc(stage_count, sizeof(*compute_stages));
+    sulfur_compute_buffer_binding *bindings = total_bindings != 0U
+        ? calloc(total_bindings, sizeof(*bindings)) : NULL;
+    if (compute_stages == NULL || (total_bindings != 0U && bindings == NULL)) {
+        free(compute_stages);
+        free(bindings);
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    size_t offset = 0U;
+    for (size_t i = 0U; i < stage_count; ++i) {
+        const sulfur_graphics_compute_stage *stage = &stages[i];
+        const sulfur_graphics_shader_dispatch *dispatch = &stage->dispatch;
+        for (uint32_t j = 0U; j < dispatch->buffer_count; ++j) {
+            const sulfur_graphics_shader_buffer_binding *binding = &dispatch->buffers[j];
+            bindings[offset + j] = (sulfur_compute_buffer_binding){
+                binding->binding, binding->buffer, binding->offset, binding->size};
+        }
+        compute_stages[i] = (sulfur_compute_stage){
+            .pipeline = stage->shader->resident,
+            .dispatch = {
+                .bindings = dispatch->buffer_count != 0U ? bindings + offset : NULL,
+                .binding_count = dispatch->buffer_count,
+                .push_constants = dispatch->push_constants,
+                .push_constant_size = dispatch->push_constant_size,
+            },
+            .dependencies = stage->dependencies,
+        };
+        memcpy(compute_stages[i].dispatch.workgroups, dispatch->workgroup_count,
+               sizeof(compute_stages[i].dispatch.workgroups));
+        offset += dispatch->buffer_count;
+    }
+    const sulfur_compute_batch batch = {
+        .stages = compute_stages,
+        .stage_count = (uint32_t)stage_count,
+    };
+    sulfur_graphics_shader *leader = stages[0].shader;
+    status = sulfur_compute_submit_batch(&batch, &leader->execution);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        const uint64_t id = ++context->batch_submission;
+        context->active_shader = leader;
+        for (size_t i = 0U; i < stage_count; ++i) {
+            stages[i].shader->batched_submission = id;
+            const sulfur_compute_dispatch *work = &compute_stages[i].dispatch;
+            for (uint32_t j = 0U; j < work->binding_count; ++j) {
+                const sulfur_compute_binding_description *layout = &stages[i].shader->compute->bindings[j];
+                if ((layout->access & SULFUR_COMPUTE_WRITE) != 0U) {
+                    for (uint32_t k = 0U; k < work->binding_count; ++k) {
+                        if (work->bindings[k].binding == layout->binding) {
+                            ++work->bindings[k].buffer->content_revision;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    free(compute_stages);
     free(bindings);
     return status;
 }
@@ -6296,12 +6418,43 @@ sulfur_status sulfur_graphics_watch_draw_textures(sulfur_graphics_target *target
     return SULFUR_STATUS_SUCCESS;
 }
 
+struct sulfur_graphics_command_list {
+    struct sulfur_graphics_pane_cache cache;
+};
+
+static void graphics_release_draw_textures(struct sulfur_graphics_draw *draw)
+{
+    if (draw->texture != NULL) {
+        graphics_release_texture_reference(draw->texture);
+    }
+    if (draw->texture2 != NULL) {
+        graphics_release_texture_reference(draw->texture2);
+    }
+    if (draw->shader != NULL) {
+        for (uint32_t j = 0U; j < draw->shader->texture_count; ++j) {
+            if (draw->shader_inputs.textures[j].texture != NULL) {
+                graphics_release_texture_reference(draw->shader_inputs.textures[j].texture);
+            }
+        }
+    }
+    if (draw->use_material) {
+        for (size_t map = 0U; map < SULFUR_GRAPHICS_MATERIAL_REFERENCE_COUNT; ++map) {
+            if (draw->material_maps[map].texture != NULL) {
+                graphics_release_texture_reference(draw->material_maps[map].texture);
+            }
+        }
+    }
+}
+
 void sulfur_graphics_pane_cache_destroy(struct sulfur_graphics_pane_cache *cache)
 {
     if (cache == NULL) {
         return;
     }
     for (size_t i = 0U; i < cache->draw_count; ++i) {
+        if (cache->retain_textures) {
+            graphics_release_draw_textures(&cache->draws[i]);
+        }
         if (cache->draws[i].shader != NULL) {
             --cache->draws[i].shader->references;
         }
@@ -6326,27 +6479,29 @@ enum {
     SULFUR_AUX_TAG_PATTERN_ROW = 5U,
 };
 
-sulfur_status sulfur_graphics_pane_cache_capture(sulfur_graphics_target *target,
-    struct sulfur_graphics_pane_cache **cache)
+static sulfur_status graphics_snapshot_capture_range(sulfur_graphics_target *target,
+    size_t primitive_start, size_t primitive_end,
+    size_t edge_start, size_t edge_end,
+    size_t aux_start, size_t aux_end,
+    size_t draw_start, size_t draw_end,
+    int32_t x, int32_t y, uint32_t width, uint32_t height,
+    bool retain_textures, bool full_frame,
+    struct sulfur_graphics_pane_cache *created)
 {
-    if (target == NULL || cache == NULL || target->pane_segment_count == 0U ||
-        target->active_pane != NULL) {
-        return SULFUR_STATUS_INVALID_ARGUMENT;
-    }
-    *cache = NULL;
-    const struct sulfur_graphics_pane_segment *segment =
-        &target->pane_segments[target->pane_segment_count - 1U];
-    for (size_t i = segment->draw_start; i < segment->draw_end; ++i) {
+    for (size_t i = draw_start; i < draw_end; ++i) {
         const struct sulfur_graphics_draw *draw = &target->draws[i];
+        if (draw->native_record != NULL) {
+            return SULFUR_STATUS_UNSUPPORTED;
+        }
         if ((draw->geometry != NULL && draw->geometry->release_pending) ||
             (draw->texture != NULL && draw->texture->frame_owned) ||
             (draw->texture2 != NULL && draw->texture2->frame_owned)) {
-            return SULFUR_STATUS_SUCCESS;
+            return SULFUR_STATUS_RESOURCE_BUSY;
         }
         if (draw->shader != NULL) {
             for (uint32_t j = 0U; j < draw->shader->texture_count; ++j) {
                 if (draw->shader_inputs.textures[j].texture->frame_owned) {
-                    return SULFUR_STATUS_SUCCESS;
+                    return SULFUR_STATUS_RESOURCE_BUSY;
                 }
             }
         }
@@ -6354,26 +6509,24 @@ sulfur_status sulfur_graphics_pane_cache_capture(sulfur_graphics_target *target,
             for (size_t map = 0U; map < SULFUR_GRAPHICS_MATERIAL_REFERENCE_COUNT; ++map) {
                 if (draw->material_maps[map].texture != NULL &&
                     draw->material_maps[map].texture->frame_owned) {
-                    return SULFUR_STATUS_SUCCESS;
+                    return SULFUR_STATUS_RESOURCE_BUSY;
                 }
             }
         }
     }
-    struct sulfur_graphics_pane_cache *created = calloc(1U, sizeof(*created));
-    if (created == NULL) {
-        return SULFUR_STATUS_ALLOCATION_FAILED;
-    }
-    created->primitive_count = segment->primitive_end - segment->primitive_start;
-    created->edge_count = segment->edge_end - segment->edge_start;
-    created->aux_count = segment->aux_end - segment->aux_start;
-    created->draw_count = segment->draw_end - segment->draw_start;
-    created->x = segment->x;
-    created->y = segment->y;
-    created->pane_width = segment->width;
-    created->pane_height = segment->height;
+    created->primitive_count = primitive_end - primitive_start;
+    created->edge_count = edge_end - edge_start;
+    created->aux_count = aux_end - aux_start;
+    created->draw_count = draw_end - draw_start;
+    created->x = x;
+    created->y = y;
+    created->pane_width = width;
+    created->pane_height = height;
     created->frame_width = target->width;
     created->frame_height = target->height;
     created->scale = target->scale;
+    created->retain_textures = retain_textures;
+    created->full_frame = full_frame;
     if (created->primitive_count != 0U) {
         created->primitives = malloc(created->primitive_count * sizeof(*created->primitives));
     }
@@ -6392,66 +6545,126 @@ sulfur_status sulfur_graphics_pane_cache_capture(sulfur_graphics_target *target,
         (created->aux_count != 0U && (created->aux == NULL || created->aux_tags == NULL)) ||
         (created->draw_count != 0U && created->draws == NULL)) {
         created->draw_count = 0U;
-        sulfur_graphics_pane_cache_destroy(created);
+        free(created->primitives);
+        free(created->edges);
+        free(created->aux);
+        free(created->aux_tags);
+        free(created->draws);
+        *created = (struct sulfur_graphics_pane_cache){0};
         return SULFUR_STATUS_ALLOCATION_FAILED;
     }
     if (created->primitive_count != 0U) {
-        memcpy(created->primitives, target->primitives + segment->primitive_start,
+        memcpy(created->primitives, target->primitives + primitive_start,
                created->primitive_count * sizeof(*created->primitives));
         for (size_t i = 0U; i < created->primitive_count; ++i) {
             if ((uint32_t)created->primitives[i].extra[0] == 3U) {
-                created->primitives[i].detail[0] -= (float)segment->edge_start;
+                created->primitives[i].detail[0] -= (float)edge_start;
             }
             if (created->primitives[i].extra[2] > 0.5f) {
-                created->primitives[i].extra[2] -= (float)segment->aux_start;
+                created->primitives[i].extra[2] -= (float)aux_start;
             }
             if (created->primitives[i].extra[3] > 0.5f) {
-                created->primitives[i].extra[3] -= (float)segment->aux_start;
+                created->primitives[i].extra[3] -= (float)aux_start;
             }
         }
     }
     if (created->edge_count != 0U) {
-        memcpy(created->edges, target->edges + segment->edge_start,
+        memcpy(created->edges, target->edges + edge_start,
                created->edge_count * sizeof(*created->edges));
     }
     if (created->aux_count != 0U) {
-        memcpy(created->aux, target->aux + segment->aux_start,
+        memcpy(created->aux, target->aux + aux_start,
                created->aux_count * sizeof(*created->aux));
-        memcpy(created->aux_tags, target->aux_tags + segment->aux_start,
+        memcpy(created->aux_tags, target->aux_tags + aux_start,
                created->aux_count * sizeof(*created->aux_tags));
         for (size_t i = 0U; i < created->aux_count; ++i) {
             if (created->aux_tags[i] == SULFUR_AUX_TAG_CLIP_HDR &&
                 created->aux[i].v[1] > 0.5f) {
-                created->aux[i].v[1] -= (float)segment->aux_start;
+                created->aux[i].v[1] -= (float)aux_start;
             } else if (created->aux_tags[i] == SULFUR_AUX_TAG_CLIP_SHAPE) {
-                created->aux[i].v[0] -= (float)segment->edge_start;
+                created->aux[i].v[0] -= (float)edge_start;
                 if (created->aux[i].v[3] > 0.5f) {
-                    created->aux[i].v[3] -= (float)segment->aux_start;
+                    created->aux[i].v[3] -= (float)aux_start;
                 }
             }
         }
     }
     if (created->draw_count != 0U) {
-        memcpy(created->draws, target->draws + segment->draw_start,
+        memcpy(created->draws, target->draws + draw_start,
                created->draw_count * sizeof(*created->draws));
         for (size_t i = 0U; i < created->draw_count; ++i) {
-            created->draws[i].primitive_end -= (uint32_t)segment->primitive_start;
-            if (created->draws[i].use_material) {
-                created->draws[i].aux_offset -= (uint32_t)segment->aux_start;
+            struct sulfur_graphics_draw *draw = &created->draws[i];
+            draw->primitive_end -= (uint32_t)primitive_start;
+            if (draw->use_material) {
+                draw->aux_offset -= (uint32_t)aux_start;
             }
-            if (created->draws[i].composite_mode != 0U) {
-                created->draws[i].aux_offset -= (uint32_t)segment->aux_start;
-                if (created->draws[i].clip_head != 0U) {
-                    created->draws[i].clip_head -= (uint32_t)segment->aux_start;
+            if (draw->composite_mode != 0U) {
+                draw->aux_offset -= (uint32_t)aux_start;
+                if (draw->clip_head != 0U) {
+                    draw->clip_head -= (uint32_t)aux_start;
                 }
             }
-            if (created->draws[i].geometry != NULL) {
-                ++created->draws[i].geometry->frame_references;
+            if (draw->geometry != NULL) {
+                ++draw->geometry->frame_references;
             }
-            if (created->draws[i].shader != NULL) {
-                ++created->draws[i].shader->references;
+            if (draw->shader != NULL) {
+                ++draw->shader->references;
+                if (retain_textures) {
+                    for (uint32_t j = 0U; j < draw->shader->texture_count; ++j) {
+                        if (draw->shader_inputs.textures[j].texture != NULL) {
+                            ++draw->shader_inputs.textures[j].texture->frame_references;
+                        }
+                    }
+                }
+            }
+            if (retain_textures) {
+                if (draw->texture != NULL) {
+                    ++draw->texture->frame_references;
+                }
+                if (draw->texture2 != NULL) {
+                    ++draw->texture2->frame_references;
+                }
+                if (draw->use_material) {
+                    for (size_t map = 0U; map < SULFUR_GRAPHICS_MATERIAL_REFERENCE_COUNT; ++map) {
+                        if (draw->material_maps[map].texture != NULL) {
+                            ++draw->material_maps[map].texture->frame_references;
+                        }
+                    }
+                }
             }
         }
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_graphics_pane_cache_capture(sulfur_graphics_target *target,
+    struct sulfur_graphics_pane_cache **cache)
+{
+    if (target == NULL || cache == NULL || target->pane_segment_count == 0U ||
+        target->active_pane != NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *cache = NULL;
+    const struct sulfur_graphics_pane_segment *segment =
+        &target->pane_segments[target->pane_segment_count - 1U];
+    struct sulfur_graphics_pane_cache *created = calloc(1U, sizeof(*created));
+    if (created == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    sulfur_status status = graphics_snapshot_capture_range(target,
+        segment->primitive_start, segment->primitive_end,
+        segment->edge_start, segment->edge_end,
+        segment->aux_start, segment->aux_end,
+        segment->draw_start, segment->draw_end,
+        segment->x, segment->y, segment->width, segment->height,
+        false, false, created);
+    if (status == SULFUR_STATUS_RESOURCE_BUSY || status == SULFUR_STATUS_UNSUPPORTED) {
+        free(created);
+        return SULFUR_STATUS_SUCCESS;
+    }
+    if (status != SULFUR_STATUS_SUCCESS) {
+        free(created);
+        return status;
     }
     *cache = created;
     return SULFUR_STATUS_SUCCESS;
@@ -6461,16 +6674,19 @@ sulfur_status sulfur_graphics_pane_cache_replay(sulfur_graphics_target *target,
     const struct sulfur_graphics_pane_cache *cache)
 {
     if (target == NULL || cache == NULL || !target->frame_active ||
-        target->active_pane == NULL || target->width != cache->frame_width ||
-        target->height != cache->frame_height || target->scale != cache->scale ||
-        target->width == 0U || target->height == 0U ||
-        (uint32_t)target->pane_size[0] != cache->pane_width ||
-        (uint32_t)target->pane_size[1] != cache->pane_height ||
-        ((cache->x < 0 || cache->y < 0 ||
-          (int64_t)cache->x + cache->pane_width > cache->frame_width ||
-          (int64_t)cache->y + cache->pane_height > cache->frame_height) &&
-         (target->pane_origin[0] != (float)cache->x ||
-          target->pane_origin[1] != (float)cache->y))) {
+        target->width == 0U || target->height == 0U) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    if (!cache->full_frame &&
+        (target->active_pane == NULL || target->width != cache->frame_width ||
+         target->height != cache->frame_height || target->scale != cache->scale ||
+         (uint32_t)target->pane_size[0] != cache->pane_width ||
+         (uint32_t)target->pane_size[1] != cache->pane_height ||
+         ((cache->x < 0 || cache->y < 0 ||
+           (int64_t)cache->x + cache->pane_width > cache->frame_width ||
+           (int64_t)cache->y + cache->pane_height > cache->frame_height) &&
+          (target->pane_origin[0] != (float)cache->x ||
+           target->pane_origin[1] != (float)cache->y)))) {
         return SULFUR_STATUS_RESOURCE_BUSY;
     }
     size_t primitive_start = target->primitive_count;
@@ -6513,22 +6729,30 @@ sulfur_status sulfur_graphics_pane_cache_replay(sulfur_graphics_target *target,
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
-    float shift_x = (target->pane_origin[0] - (float)cache->x) * target->scale;
-    float shift_y = (target->pane_origin[1] - (float)cache->y) * target->scale;
+    const float origin_x = target->active_pane != NULL ? target->pane_origin[0] : 0.0f;
+    const float origin_y = target->active_pane != NULL ? target->pane_origin[1] : 0.0f;
+    const float ratio = (cache->full_frame && cache->scale > 0.0f && target->scale > 0.0f)
+        ? target->scale / cache->scale : 1.0f;
+    const float shift_x = (origin_x - (float)cache->x) * target->scale;
+    const float shift_y = (origin_y - (float)cache->y) * target->scale;
+    const float *active_clip = target->active_pane != NULL ? target->pane_clip : target->clip;
     for (size_t i = 0U; i < cache->primitive_count; ++i) {
         struct sulfur_graphics_primitive *primitive =
             &target->primitives[primitive_start + i];
         *primitive = cache->primitives[i];
-        primitive->bounds[0] += shift_x;
-        primitive->bounds[1] += shift_y;
+        primitive->bounds[0] = primitive->bounds[0] * ratio + shift_x;
+        primitive->bounds[1] = primitive->bounds[1] * ratio + shift_y;
         if ((uint32_t)primitive->extra[0] >= 2U) {
-            primitive->bounds[2] += shift_x;
-            primitive->bounds[3] += shift_y;
+            primitive->bounds[2] = primitive->bounds[2] * ratio + shift_x;
+            primitive->bounds[3] = primitive->bounds[3] * ratio + shift_y;
+        } else {
+            primitive->bounds[2] *= ratio;
+            primitive->bounds[3] *= ratio;
         }
-        primitive->clip[0] = fmaxf(target->pane_clip[0], primitive->clip[0] + shift_x);
-        primitive->clip[1] = fmaxf(target->pane_clip[1], primitive->clip[1] + shift_y);
-        primitive->clip[2] = fminf(target->pane_clip[2], primitive->clip[2] + shift_x);
-        primitive->clip[3] = fminf(target->pane_clip[3], primitive->clip[3] + shift_y);
+        primitive->clip[0] = fmaxf(active_clip[0], primitive->clip[0] * ratio + shift_x);
+        primitive->clip[1] = fmaxf(active_clip[1], primitive->clip[1] * ratio + shift_y);
+        primitive->clip[2] = fminf(active_clip[2], primitive->clip[2] * ratio + shift_x);
+        primitive->clip[3] = fminf(active_clip[3], primitive->clip[3] * ratio + shift_y);
         if ((uint32_t)primitive->extra[0] == 3U) {
             primitive->detail[0] += (float)edge_start;
         }
@@ -6542,10 +6766,10 @@ sulfur_status sulfur_graphics_pane_cache_replay(sulfur_graphics_target *target,
     for (size_t i = 0U; i < cache->edge_count; ++i) {
         struct sulfur_graphics_edge *edge = &target->edges[edge_start + i];
         *edge = cache->edges[i];
-        edge->x1 += shift_x;
-        edge->y1 += shift_y;
-        edge->x2 += shift_x;
-        edge->y2 += shift_y;
+        edge->x1 = edge->x1 * ratio + shift_x;
+        edge->y1 = edge->y1 * ratio + shift_y;
+        edge->x2 = edge->x2 * ratio + shift_x;
+        edge->y2 = edge->y2 * ratio + shift_y;
     }
     for (size_t i = 0U; i < cache->aux_count; ++i) {
         struct sulfur_graphics_aux_vec4 *av = &target->aux[aux_start + i];
@@ -6553,37 +6777,40 @@ sulfur_status sulfur_graphics_pane_cache_replay(sulfur_graphics_target *target,
         *av = cache->aux[i];
         target->aux_tags[aux_start + i] = tag;
         if (tag == SULFUR_AUX_TAG_ORIGIN_ZW) {
-            av->v[2] += shift_x;
-            av->v[3] += shift_y;
+            av->v[2] = av->v[2] * ratio + shift_x;
+            av->v[3] = av->v[3] * ratio + shift_y;
         } else if (tag == SULFUR_AUX_TAG_CLIP_HDR && av->v[1] > 0.5f) {
             av->v[1] += (float)aux_start;
         } else if (tag == SULFUR_AUX_TAG_CLIP_RECT) {
-            av->v[0] += shift_x;
-            av->v[1] += shift_y;
-            av->v[2] += shift_x;
-            av->v[3] += shift_y;
+            av->v[0] = av->v[0] * ratio + shift_x;
+            av->v[1] = av->v[1] * ratio + shift_y;
+            av->v[2] = av->v[2] * ratio + shift_x;
+            av->v[3] = av->v[3] * ratio + shift_y;
         } else if (tag == SULFUR_AUX_TAG_CLIP_SHAPE) {
             av->v[0] += (float)edge_start;
             if (av->v[3] > 0.5f) {
                 av->v[3] += (float)aux_start;
             }
         } else if (tag == SULFUR_AUX_TAG_PATTERN_ROW) {
+            av->v[0] /= ratio;
+            av->v[1] /= ratio;
             av->v[2] -= av->v[0] * shift_x + av->v[1] * shift_y;
         }
     }
     sulfur_mat4f movement = sulfur_transform_translation_f32((sulfur_vec3f){
-        2.0f * (target->pane_origin[0] - cache->x) / target->width,
-        2.0f * (target->pane_origin[1] - cache->y) / target->height, 0.0f});
+        2.0f * (origin_x - (float)cache->x) / (float)target->width,
+        2.0f * (origin_y - (float)cache->y) / (float)target->height, 0.0f});
     for (size_t i = 0U; i < cache->draw_count; ++i) {
         struct sulfur_graphics_draw *draw = &target->draws[draw_start + i];
         *draw = cache->draws[i];
         draw->primitive_end += (uint32_t)primitive_start;
-        if (draw->geometry != NULL || draw->shader != NULL) {
+        if ((draw->geometry != NULL || draw->shader != NULL) &&
+            (origin_x != (float)cache->x || origin_y != (float)cache->y)) {
             draw->transform = sulfur_transform_compose_f32(movement, draw->transform);
         }
         if (draw->shader != NULL) {
-            draw->composite_rect[0] += shift_x;
-            draw->composite_rect[1] += shift_y;
+            draw->composite_rect[0] = draw->composite_rect[0] * ratio + shift_x;
+            draw->composite_rect[1] = draw->composite_rect[1] * ratio + shift_y;
             graphics_shader_ref(draw->shader, &draw->shader_inputs);
         }
         if (draw->composite_mode != 0U) {
@@ -6591,13 +6818,13 @@ sulfur_status sulfur_graphics_pane_cache_replay(sulfur_graphics_target *target,
             if (draw->clip_head != 0U) {
                 draw->clip_head += (uint32_t)aux_start;
             }
-            draw->composite_rect[0] += shift_x;
-            draw->composite_rect[1] += shift_y;
+            draw->composite_rect[0] = draw->composite_rect[0] * ratio + shift_x;
+            draw->composite_rect[1] = draw->composite_rect[1] * ratio + shift_y;
         }
-        draw->clip[0] = fmaxf(target->pane_clip[0], draw->clip[0] + shift_x);
-        draw->clip[1] = fmaxf(target->pane_clip[1], draw->clip[1] + shift_y);
-        draw->clip[2] = fminf(target->pane_clip[2], draw->clip[2] + shift_x);
-        draw->clip[3] = fminf(target->pane_clip[3], draw->clip[3] + shift_y);
+        draw->clip[0] = fmaxf(active_clip[0], draw->clip[0] * ratio + shift_x);
+        draw->clip[1] = fmaxf(active_clip[1], draw->clip[1] * ratio + shift_y);
+        draw->clip[2] = fminf(active_clip[2], draw->clip[2] * ratio + shift_x);
+        draw->clip[3] = fminf(active_clip[3], draw->clip[3] * ratio + shift_y);
         if (draw->geometry != NULL) {
             ++draw->geometry->frame_references;
         }
@@ -6620,6 +6847,217 @@ sulfur_status sulfur_graphics_pane_cache_replay(sulfur_graphics_target *target,
     target->edge_count += cache->edge_count;
     target->aux_count += cache->aux_count;
     target->draw_count += cache->draw_count;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_graphics_command_list_capture(sulfur_graphics_target *target,
+    sulfur_graphics_command_list **list)
+{
+    if (target == NULL || list == NULL || !target->frame_active) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *list = NULL;
+    sulfur_graphics_command_list *created = calloc(1U, sizeof(*created));
+    if (created == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    sulfur_status status = graphics_snapshot_capture_range(target,
+        0U, target->primitive_count,
+        0U, target->edge_count,
+        0U, target->aux_count,
+        0U, target->draw_count,
+        0, 0, target->width, target->height,
+        true, true, &created->cache);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        free(created);
+        return status;
+    }
+    *list = created;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_graphics_command_list_replay(sulfur_graphics_target *target,
+    const sulfur_graphics_command_list *list)
+{
+    if (target == NULL || list == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (!target->frame_active || target->width == 0U || target->height == 0U) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    return sulfur_graphics_pane_cache_replay(target, &list->cache);
+}
+
+void sulfur_graphics_command_list_destroy(sulfur_graphics_command_list *list)
+{
+    if (list == NULL) {
+        return;
+    }
+    sulfur_graphics_pane_cache_destroy(&list->cache);
+}
+
+sulfur_status sulfur_graphics_submit_commands(sulfur_graphics_target *target,
+    const sulfur_graphics_command *commands, size_t command_count)
+{
+    if (target == NULL || (command_count != 0U && commands == NULL)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (!target->frame_active) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    for (size_t i = 0U; i < command_count; ++i) {
+        const sulfur_graphics_command *command = &commands[i];
+        sulfur_status status = SULFUR_STATUS_INVALID_ARGUMENT;
+        switch (command->kind) {
+        case SULFUR_GRAPHICS_COMMAND_CLEAR:
+            status = sulfur_graphics_clear(target, command->as.clear);
+            break;
+        case SULFUR_GRAPHICS_COMMAND_PUSH_STATE:
+            status = sulfur_graphics_push_state(target);
+            break;
+        case SULFUR_GRAPHICS_COMMAND_POP_STATE:
+            status = sulfur_graphics_pop_state(target);
+            break;
+        case SULFUR_GRAPHICS_COMMAND_SET_MAPPING:
+            status = sulfur_graphics_set_mapping(target, command->as.transform);
+            break;
+        case SULFUR_GRAPHICS_COMMAND_APPLY_TRANSFORM:
+            status = sulfur_graphics_apply_transform(target, command->as.transform);
+            break;
+        case SULFUR_GRAPHICS_COMMAND_SET_ORTHOGRAPHIC:
+            status = sulfur_graphics_set_orthographic(target,
+                command->as.orthographic.left, command->as.orthographic.right,
+                command->as.orthographic.top, command->as.orthographic.bottom);
+            break;
+        case SULFUR_GRAPHICS_COMMAND_SET_CLIP:
+            status = sulfur_graphics_set_clip(target,
+                command->as.clip.x, command->as.clip.y,
+                command->as.clip.width, command->as.clip.height);
+            break;
+        case SULFUR_GRAPHICS_COMMAND_SET_CLIP_MAPPED:
+            status = sulfur_graphics_set_clip_mapped(target,
+                command->as.clip.x, command->as.clip.y,
+                command->as.clip.width, command->as.clip.height);
+            break;
+        case SULFUR_GRAPHICS_COMMAND_FILL_RECT:
+            status = sulfur_graphics_fill_rect(target,
+                command->as.rect.x, command->as.rect.y,
+                command->as.rect.width, command->as.rect.height,
+                command->as.rect.color);
+            break;
+        case SULFUR_GRAPHICS_COMMAND_FILL_ROUNDED_RECT:
+            status = sulfur_graphics_fill_rounded_rect(target,
+                command->as.rect.x, command->as.rect.y,
+                command->as.rect.width, command->as.rect.height,
+                command->as.rect.radius, command->as.rect.color);
+            break;
+        case SULFUR_GRAPHICS_COMMAND_FILL_ELLIPSE:
+            status = sulfur_graphics_fill_ellipse(target,
+                command->as.rect.x, command->as.rect.y,
+                command->as.rect.width, command->as.rect.height,
+                command->as.rect.color);
+            break;
+        case SULFUR_GRAPHICS_COMMAND_STROKE_LINE:
+            status = sulfur_graphics_stroke_line(target,
+                command->as.line.x1, command->as.line.y1,
+                command->as.line.x2, command->as.line.y2,
+                command->as.line.thickness, command->as.line.color);
+            break;
+        case SULFUR_GRAPHICS_COMMAND_STROKE_RECT:
+            status = sulfur_graphics_stroke_rect(target,
+                command->as.stroke_rect.x, command->as.stroke_rect.y,
+                command->as.stroke_rect.width, command->as.stroke_rect.height,
+                command->as.stroke_rect.thickness, command->as.stroke_rect.color);
+            break;
+        case SULFUR_GRAPHICS_COMMAND_DRAW:
+            status = sulfur_graphics_draw(target,
+                command->as.draw.geometry, command->as.draw.color);
+            break;
+        case SULFUR_GRAPHICS_COMMAND_DRAW_TEXTURED:
+            status = sulfur_graphics_draw_textured(target,
+                command->as.draw_textured.geometry, command->as.draw_textured.texture,
+                command->as.draw_textured.region, command->as.draw_textured.filter,
+                command->as.draw_textured.color);
+            break;
+        case SULFUR_GRAPHICS_COMMAND_DRAW_SPATIAL:
+            status = sulfur_graphics_draw_spatial(target,
+                command->as.draw_spatial.geometry, command->as.draw_spatial.color,
+                command->as.draw_spatial.model, command->as.draw_spatial.view,
+                command->as.draw_spatial.projection, command->as.draw_spatial.depth);
+            break;
+        case SULFUR_GRAPHICS_COMMAND_DRAW_SPATIAL_NORMALS:
+            status = sulfur_graphics_draw_spatial_normals(target,
+                command->as.draw_spatial_normals.geometry,
+                command->as.draw_spatial_normals.model,
+                command->as.draw_spatial_normals.view,
+                command->as.draw_spatial_normals.projection,
+                command->as.draw_spatial_normals.depth);
+            break;
+        case SULFUR_GRAPHICS_COMMAND_DRAW_SPATIAL_TEXTURED:
+            status = sulfur_graphics_draw_spatial_textured(target,
+                command->as.draw_spatial_textured.geometry,
+                command->as.draw_spatial_textured.texture,
+                command->as.draw_spatial_textured.region,
+                command->as.draw_spatial_textured.filter,
+                command->as.draw_spatial_textured.color,
+                command->as.draw_spatial_textured.model,
+                command->as.draw_spatial_textured.view,
+                command->as.draw_spatial_textured.projection,
+                command->as.draw_spatial_textured.depth);
+            break;
+        case SULFUR_GRAPHICS_COMMAND_DRAW_SPATIAL_MATERIAL:
+            status = sulfur_graphics_draw_spatial_material_lights(target,
+                command->as.draw_spatial_material.geometry,
+                command->as.draw_spatial_material.material,
+                command->as.draw_spatial_material.lights,
+                command->as.draw_spatial_material.light_count,
+                command->as.draw_spatial_material.model,
+                command->as.draw_spatial_material.view,
+                command->as.draw_spatial_material.projection,
+                command->as.draw_spatial_material.depth);
+            break;
+        case SULFUR_GRAPHICS_COMMAND_DRAW_SPATIAL_LIT:
+            status = sulfur_graphics_draw_spatial_lit(target,
+                command->as.draw_spatial_lit.geometry,
+                command->as.draw_spatial_lit.material,
+                command->as.draw_spatial_lit.lighting,
+                command->as.draw_spatial_lit.model,
+                command->as.draw_spatial_lit.view,
+                command->as.draw_spatial_lit.projection,
+                command->as.draw_spatial_lit.depth);
+            break;
+        case SULFUR_GRAPHICS_COMMAND_DRAW_SHADER:
+            status = sulfur_graphics_draw_shader(target,
+                command->as.draw_shader.geometry,
+                command->as.draw_shader.material);
+            break;
+        case SULFUR_GRAPHICS_COMMAND_DRAW_SPATIAL_SHADER:
+            status = sulfur_graphics_draw_spatial_shader(target,
+                command->as.draw_spatial_shader.geometry,
+                command->as.draw_spatial_shader.material,
+                command->as.draw_spatial_shader.model,
+                command->as.draw_spatial_shader.view,
+                command->as.draw_spatial_shader.projection,
+                command->as.draw_spatial_shader.depth);
+            break;
+        case SULFUR_GRAPHICS_COMMAND_DRAW_TEXT:
+            status = sulfur_graphics_draw_text(target,
+                command->as.draw_text.text,
+                command->as.draw_text.x, command->as.draw_text.baseline,
+                command->as.draw_text.size, command->as.draw_text.max_width,
+                command->as.draw_text.color);
+            break;
+        case SULFUR_GRAPHICS_COMMAND_DRAW_COMMAND_LIST:
+            status = sulfur_graphics_command_list_replay(target, command->as.command_list);
+            break;
+        default:
+            status = SULFUR_STATUS_INVALID_ARGUMENT;
+            break;
+        }
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+    }
     return SULFUR_STATUS_SUCCESS;
 }
 
