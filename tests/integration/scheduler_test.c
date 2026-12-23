@@ -101,9 +101,9 @@ static int verify_transfers(void *user)
     sulfur_buffer *upload = NULL, *readback = NULL;
     const uint32_t value = UINT32_C(0x12765483);
     uint32_t read = 0U;
-    const sulfur_buffer_desc up = {.size = sizeof(value), .usage = SULFUR_BUFFER_TRANSFER_SOURCE,
+    const sulfur_buffer_description up = {.size = sizeof(value), .usage = SULFUR_BUFFER_TRANSFER_SOURCE,
         .preference = SULFUR_MEMORY_UPLOAD};
-    const sulfur_buffer_desc down = {.size = sizeof(read), .usage = SULFUR_BUFFER_TRANSFER_DESTINATION,
+    const sulfur_buffer_description down = {.size = sizeof(read), .usage = SULFUR_BUFFER_TRANSFER_DESTINATION,
         .preference = SULFUR_MEMORY_READBACK};
     bool passed = sulfur_buffer_create_on_device(device, &up, &upload) == SULFUR_STATUS_SUCCESS &&
         sulfur_buffer_create_on_device(device, &down, &readback) == SULFUR_STATUS_SUCCESS;
@@ -238,12 +238,12 @@ int main(void)
         sulfur_scheduler_destroy(scheduler);
         return 1;
     }
-    const sulfur_compute_binding_desc descriptors[3] = {
+    const sulfur_compute_binding_description descriptors[3] = {
         {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
         {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_WRITE},
         {.binding = 2U, .kind = SULFUR_COMPUTE_UNIFORM_BUFFER, .access = SULFUR_COMPUTE_READ},
     };
-    const sulfur_compute_program_desc description = {
+    const sulfur_compute_program_description description = {
         .spirv = sulfur_test_spirv,
         .spirv_size = sizeof(sulfur_test_spirv),
         .entry_point = "main",

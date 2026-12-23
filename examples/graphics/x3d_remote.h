@@ -8,7 +8,7 @@
     "https://sourceforge.net/p/x3d/code/HEAD/tree/www.web3d.org/x3d/content/examples/"
 
 typedef struct x3d_remote_scene {
-    sulfur_http_config http;
+    sulfur_http_configuration http;
     bool (*cancelled)(void *user);
     bool disable_scripts;
     void *cancel_user;
@@ -18,7 +18,7 @@ typedef struct x3d_remote_scene {
     sulfur_scene_document *document;
 } x3d_remote_scene;
 
-void x3d_remote_http_config(sulfur_http_config *config);
+void x3d_remote_http_config(sulfur_http_configuration *config);
 sulfur_status x3d_remote_open(x3d_remote_scene *scene, const char *url);
 void x3d_remote_close(x3d_remote_scene *scene);
 

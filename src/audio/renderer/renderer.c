@@ -115,7 +115,7 @@ void sulfur_audio_renderer_destroy(sulfur_audio_renderer *renderer)
     free(renderer);
 }
 
-static sulfur_status prepare_binaural(sulfur_audio_renderer *renderer, const sulfur_audio_binaural_desc *desc)
+static sulfur_status prepare_binaural(sulfur_audio_renderer *renderer, const sulfur_audio_binaural_description *desc)
 {
     renderer->field_order = desc->order;
     renderer->field_channels = (desc->order + 1U) * (desc->order + 1U);
@@ -136,7 +136,7 @@ static sulfur_status prepare_binaural(sulfur_audio_renderer *renderer, const sul
 }
 
 static sulfur_status create_renderer(const sulfur_audio_layout *layout, uint32_t sample_rate, size_t element_capacity,
-                                     const sulfur_audio_binaural_desc *binaural, sulfur_audio_renderer **renderer)
+                                     const sulfur_audio_binaural_description *binaural, sulfur_audio_renderer **renderer)
 {
     if (element_capacity > SIZE_MAX / sizeof(rendered_element)) {
         return SULFUR_STATUS_ALLOCATION_FAILED;
@@ -196,16 +196,16 @@ sulfur_status sulfur_audio_renderer_create(const sulfur_audio_layout *layout, ui
     return create_renderer(layout, sample_rate, element_capacity, NULL, renderer);
 }
 
-sulfur_status sulfur_audio_renderer_create_binaural(const sulfur_audio_binaural_desc *desc, uint32_t sample_rate,
+sulfur_status sulfur_audio_renderer_create_binaural(const sulfur_audio_binaural_description *desc, uint32_t sample_rate,
                                                     size_t element_capacity, sulfur_audio_renderer **renderer)
 {
     if (renderer != NULL) {
         *renderer = NULL;
     }
-    sulfur_audio_hrtf_info info;
+    sulfur_audio_hrtf_information info;
     if (renderer == NULL || desc == NULL || sample_rate == 0U || element_capacity == 0U || desc->order == 0U ||
         desc->order > SULFUR_AUDIO_AMBISONICS_MAX_ORDER ||
-        sulfur_audio_hrtf_get_info(desc->hrtf, &info) != SULFUR_STATUS_SUCCESS) {
+        sulfur_audio_hrtf_get_information(desc->hrtf, &info) != SULFUR_STATUS_SUCCESS) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     if (info.sample_rate != sample_rate) {
@@ -763,7 +763,7 @@ static void spatialize_element(sulfur_audio_renderer *renderer, rendered_element
     sulfur_audio_element_get_kind(rendered->element, &kind);
     if (kind == SULFUR_AUDIO_ELEMENT_OBJECT_BASED) {
         void *user;
-        const sulfur_audio_object_position_fn provider = sulfur_audio_element_position_provider(rendered->element, &user);
+        const sulfur_audio_object_position_function provider = sulfur_audio_element_position_provider(rendered->element, &user);
         if (provider == NULL) {
             render_object(renderer, rendered, sound, NULL, gain, input.planes[0], mix);
         } else {
@@ -918,7 +918,7 @@ static sulfur_status validate_destination(const sulfur_audio_renderer *renderer,
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_audio_renderer_set_reverb(sulfur_audio_renderer *renderer,const sulfur_audio_reverb_desc *desc)
+sulfur_status sulfur_audio_renderer_set_reverb(sulfur_audio_renderer *renderer,const sulfur_audio_reverb_description *desc)
 {
     if (renderer == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
     if (desc == NULL) {
@@ -927,7 +927,7 @@ sulfur_status sulfur_audio_renderer_set_reverb(sulfur_audio_renderer *renderer,c
         return SULFUR_STATUS_SUCCESS;
     }
     if (renderer->reverb != NULL) {
-        sulfur_status status = sulfur_audio_reverb_set_desc(renderer->reverb,desc);
+        sulfur_status status = sulfur_audio_reverb_set_description(renderer->reverb,desc);
         if (status != SULFUR_STATUS_UNSUPPORTED) return status;
     }
     sulfur_audio_reverb *next;
@@ -1267,7 +1267,7 @@ sulfur_audio_post_processing sulfur_audio_post_processing_default(void)
         .target_loudness_lufs = -23.0,
         .program_loudness_lufs = -23.0,
         .max_normalization_gain_db = INFINITY,
-        .limiter = sulfur_audio_limiter_desc_default(),
+        .limiter = sulfur_audio_limiter_description_default(),
     };
 }
 

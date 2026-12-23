@@ -37,22 +37,22 @@ typedef struct stacking_demo {
     sulfur_pane *left, *right, *foreground, *hidden;
 } stacking_demo;
 
-static const sulfur_pane_config left_config = {
+static const sulfur_pane_configuration left_config = {
         .bounds = {.x = 80, .y = 100, .width = 430U, .height = 360U},
         .stacking_order = 1,
         .visible = true,
     };
-static const sulfur_pane_config right_config = {
+static const sulfur_pane_configuration right_config = {
         .bounds = {.x = 360, .y = 140, .width = 390U, .height = 340U},
         .stacking_order = 2,
         .visible = true,
     };
-static const sulfur_pane_config foreground_config = {
+static const sulfur_pane_configuration foreground_config = {
         .bounds = {.x = 360, .y = 140, .width = 390U, .height = 340U},
         .stacking_order = 3,
         .visible = true,
     };
-static const sulfur_pane_config hidden_config = {
+static const sulfur_pane_configuration hidden_config = {
         .bounds = {.x = 200, .y = 220, .width = 300U, .height = 240U},
         .stacking_order = 4,
         .visible = false,
@@ -69,7 +69,7 @@ static sulfur_status open_demo(const showcase_frame *frame, unsigned mode, void 
     const float triangle_positions[] = {
         -1.25f, 0.90f, 1.25f, 0.90f, 0.0f, -0.95f,
     };
-    const sulfur_graphics_geometry_desc triangle_desc = {
+    const sulfur_graphics_geometry_description triangle_desc = {
         .positions = triangle_positions,
         .position_components = 2U,
         .vertex_count = 3U,
@@ -83,7 +83,7 @@ static sulfur_status open_demo(const showcase_frame *frame, unsigned mode, void 
         1.15f, 1.10f, -1.15f, 1.10f,
     };
     const uint32_t quad_indices[] = {0U, 1U, 2U, 0U, 2U, 3U};
-    const sulfur_graphics_geometry_desc quad_desc = {
+    const sulfur_graphics_geometry_description quad_desc = {
         .positions = quad_positions,
         .position_components = 2U,
         .vertex_count = 4U,

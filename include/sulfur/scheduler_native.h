@@ -9,12 +9,12 @@
 extern "C" {
 #endif
 
-typedef void (*sulfur_scheduler_native_range_fn)(void *user, uint64_t first, uint64_t end, uint32_t worker);
+typedef void (*sulfur_scheduler_native_range_function)(void *user, uint64_t first, uint64_t end, uint32_t worker);
 
 enum { SULFUR_SCHEDULER_NATIVE_MAX_WORKERS = 64 };
 
 uint32_t sulfur_scheduler_run_native(uint64_t elements, double work_estimate,
-    sulfur_scheduler_native_range_fn execute, void *user);
+    sulfur_scheduler_native_range_function execute, void *user);
 
 typedef struct sulfur_scheduler_native_job sulfur_scheduler_native_job;
 
@@ -23,11 +23,11 @@ typedef struct sulfur_scheduler_native_result {
     bool cancelled;
 } sulfur_scheduler_native_result;
 
-typedef sulfur_status (*sulfur_scheduler_native_job_fn)(const sulfur_scheduler_native_job *job, void *user);
-typedef void (*sulfur_scheduler_native_complete_fn)(void *user, sulfur_scheduler_native_result result);
+typedef sulfur_status (*sulfur_scheduler_native_job_function)(const sulfur_scheduler_native_job *job, void *user);
+typedef void (*sulfur_scheduler_native_complete_function)(void *user, sulfur_scheduler_native_result result);
 
-sulfur_status sulfur_scheduler_submit_native(sulfur_scheduler_native_job_fn execute, void *user,
-    sulfur_scheduler_native_complete_fn complete, sulfur_scheduler_native_job **job);
+sulfur_status sulfur_scheduler_submit_native(sulfur_scheduler_native_job_function execute, void *user,
+    sulfur_scheduler_native_complete_function complete, sulfur_scheduler_native_job **job);
 bool sulfur_scheduler_native_job_cancelled(const sulfur_scheduler_native_job *job);
 void sulfur_scheduler_native_job_cancel(sulfur_scheduler_native_job *job);
 bool sulfur_scheduler_native_job_poll(sulfur_scheduler_native_job *job, sulfur_scheduler_native_result *result);

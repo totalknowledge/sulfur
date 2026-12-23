@@ -274,7 +274,7 @@ int main(void)
     assert(sulfur_pane_set_layout(pane, &(sulfur_pane_layout){.mode = SULFUR_PANE_LAYOUT_ROW}) ==
         SULFUR_STATUS_SUCCESS);
     unsigned char red[] = {255, 0, 0, 255};
-    const sulfur_image_info info = {.width = 1, .height = 1, .stride = 4, .byte_count = 4,
+    const sulfur_image_information info = {.width = 1, .height = 1, .stride = 4, .byte_count = 4,
         .pixel_format = SULFUR_IMAGE_RGBA8, .alpha_mode = SULFUR_IMAGE_ALPHA_STRAIGHT,
         .color_encoding = SULFUR_IMAGE_COLOR_SRGB};
     sulfur_image *image = NULL;

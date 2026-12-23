@@ -37,7 +37,7 @@ static void test_matrix_policies(void **state)
     const sulfur_mat3f small = {{1.e-9f,0,0, 0,1,0, 0,0,1}};
     sulfur_mat3f inverse32;
     assert_int_equal(sulfur_mat3f_inverse(small, &inverse32), SULFUR_STATUS_SUCCESS);
-    assert_true(sulfur_mat3f_approx_equal(sulfur_mat3f_mul(small, inverse32), sulfur_mat3f_identity(), 1e-6f, 1e-6f));
+    assert_true(sulfur_mat3f_approx_equal(sulfur_mat3f_multiply(small, inverse32), sulfur_mat3f_identity(), 1e-6f, 1e-6f));
     float dynamic_small[] = {1.e-9f,0,0, 0,1,0, 0,0,1};
     sulfur_matrix a, b;
     assert_int_equal(sulfur_matrix_view(3, 3, SULFUR_MATH_F32, dynamic_small, &a), SULFUR_STATUS_SUCCESS);
@@ -82,7 +82,7 @@ static void test_projection_and_geometry(void **state)
     uint32_t indices[6];
     sulfur_vec3d area;
     assert_int_equal(sulfur_polygon_triangulate_3d_f32(square, 4, indices, &area), SULFUR_STATUS_SUCCESS);
-    const sulfur_surface_normal_desc desc = {.positions = square, .vertex_count = 4, .indices = indices, .index_count = 6,
+    const sulfur_surface_normal_description desc = {.positions = square, .vertex_count = 4, .indices = indices, .index_count = 6,
         .smooth = true, .crease_radians = SULFUR_MATH_PI_F64};
     sulfur_surface_normals normals = {0};
     assert_int_equal(sulfur_surface_normals_generate(&desc, &normals), SULFUR_STATUS_SUCCESS);
@@ -187,7 +187,7 @@ static void test_polygon_policies(void **state)
 
     const float closed[] = {0, 0, 1, 0, 2, 0, 2, 1, 0, 1, 0, 0};
     const uint32_t count = 6;
-    const sulfur_polygon_desc desc = {closed, &count, 1};
+    const sulfur_polygon_description desc = {closed, &count, 1};
     uint32_t *planar = NULL, written;
     assert_int_equal(sulfur_polygon_triangulate_f32(&desc, &planar, &written), SULFUR_STATUS_SUCCESS);
     assert_int_equal(written, 9);

@@ -20,9 +20,9 @@ static sulfur_status wait_for_maximized(sulfur_window_context *context,
     const struct timespec delay = {.tv_nsec = 10000000L};
     for (uint32_t attempt = 0U; attempt < 200U; ++attempt) {
         sulfur_status status = sulfur_window_poll_events(context);
-        sulfur_window_info actual = {0};
+        sulfur_window_information actual = {0};
         if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_window_get_info(window, &actual);
+            status = sulfur_window_get_information(window, &actual);
         }
         if (status != SULFUR_STATUS_SUCCESS) {
             return status;
@@ -40,8 +40,8 @@ static sulfur_status wait_for_decoration_state(sulfur_event_loop *loop, sulfur_w
     bool maximized, bool fullscreen)
 {
     for (uint32_t attempt = 0; attempt < 100; ++attempt) {
-        sulfur_window_info info;
-        sulfur_status status = sulfur_window_get_info(window, &info);
+        sulfur_window_information info;
+        sulfur_status status = sulfur_window_get_information(window, &info);
         if (status != SULFUR_STATUS_SUCCESS ||
             (info.maximized == maximized && info.fullscreen == fullscreen)) {
             return status;
@@ -60,7 +60,7 @@ static sulfur_status wait_for_decoration_state(sulfur_event_loop *loop, sulfur_w
 static sulfur_status test_application_icon(sulfur_event_loop *loop, sulfur_window *window)
 {
     const uint8_t pixels[] = {255, 90, 30, 128, 0, 120, 255, 255};
-    const sulfur_image_info info = {
+    const sulfur_image_information info = {
         .width = 2, .height = 1, .stride = sizeof(pixels), .byte_count = sizeof(pixels),
         .pixel_format = SULFUR_IMAGE_RGBA8, .color_encoding = SULFUR_IMAGE_COLOR_SRGB,
     };
@@ -103,9 +103,9 @@ static sulfur_status paint_resized_window(sulfur_event_loop *loop, sulfur_window
     sulfur_graphics_target **content)
 {
     sulfur_pane *pane = NULL;
-    sulfur_window_info info;
+    sulfur_window_information info;
     sulfur_layout_rect bounds;
-    sulfur_status status = sulfur_window_get_info(window, &info);
+    sulfur_status status = sulfur_window_get_information(window, &info);
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_get_default_pane(window, &pane);
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_pane_get_layout_bounds(pane, &bounds, NULL);
     if (status == SULFUR_STATUS_SUCCESS &&
@@ -136,7 +136,7 @@ static sulfur_status paint_resized_window(sulfur_event_loop *loop, sulfur_window
 static sulfur_status test_runtime_size(sulfur_window_context *context, sulfur_event_loop *loop,
     sulfur_window *window)
 {
-    sulfur_window_display_info display;
+    sulfur_window_display_information display;
     size_t display_count = sulfur_window_display_count(context);
     uint64_t display_id = 0U;
     for (size_t index = 0U; index < display_count; ++index) {
@@ -161,8 +161,8 @@ static sulfur_status test_runtime_size(sulfur_window_context *context, sulfur_ev
     sulfur_graphics_target *content = NULL;
     if (status == SULFUR_STATUS_SUCCESS) status = paint_resized_window(loop, window, &content);
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_event_loop_wait_timeout(loop, 16000000U);
-    sulfur_window_info actual;
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_get_info(window, &actual);
+    sulfur_window_information actual;
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_get_information(window, &actual);
     if (status == SULFUR_STATUS_SUCCESS && (actual.logical_width != 480U || actual.logical_height != 320U)) {
         return SULFUR_STATUS_INITIALIZATION_FAILED;
     }
@@ -172,9 +172,9 @@ static sulfur_status test_runtime_size(sulfur_window_context *context, sulfur_ev
     if (status == SULFUR_STATUS_SUCCESS) status = wait_for_decoration_state(loop, window, false, true);
     if (status == SULFUR_STATUS_SUCCESS) status = paint_resized_window(loop, window, &content);
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_request_size(window, 560U, 380U);
-    sulfur_window_info requested;
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_get_requested_info(window, &requested);
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_get_info(window, &actual);
+    sulfur_window_information requested;
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_get_requested_information(window, &requested);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_get_information(window, &actual);
     if (status == SULFUR_STATUS_SUCCESS &&
         (requested.logical_width != 560U || requested.logical_height != 380U || !actual.fullscreen)) {
         return SULFUR_STATUS_INITIALIZATION_FAILED;
@@ -184,7 +184,7 @@ static sulfur_status test_runtime_size(sulfur_window_context *context, sulfur_ev
     }
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_set_fullscreen(window, false);
     if (status == SULFUR_STATUS_SUCCESS) status = wait_for_decoration_state(loop, window, false, false);
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_get_info(window, &actual);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_get_information(window, &actual);
     if (status == SULFUR_STATUS_SUCCESS && (actual.logical_width != 540U || actual.logical_height != 380U)) {
         return SULFUR_STATUS_INITIALIZATION_FAILED;
     }
@@ -199,8 +199,8 @@ static sulfur_status test_runtime_size(sulfur_window_context *context, sulfur_ev
 
 static sulfur_status test_presentation_preferences(sulfur_event_loop *loop, sulfur_window *window)
 {
-    sulfur_graphics_presentation_info info;
-    sulfur_status status = sulfur_window_get_presentation_info(window, &info);
+    sulfur_graphics_presentation_information info;
+    sulfur_status status = sulfur_window_get_presentation_information(window, &info);
     if (status != SULFUR_STATUS_SUCCESS) return status;
     if (info.requested != SULFUR_PRESENTATION_VSYNC ||
         info.effective != SULFUR_PRESENTATION_QUEUED || info.change_pending) {
@@ -214,13 +214,13 @@ static sulfur_status test_presentation_preferences(sulfur_event_loop *loop, sulf
         sulfur_graphics_presentation_preference requested = preferences[i];
         sulfur_graphics_presentation_mode previous = info.effective;
         status = sulfur_window_set_presentation_preference(window, requested);
-        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_get_presentation_info(window, &info);
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_get_presentation_information(window, &info);
         if (status != SULFUR_STATUS_SUCCESS) return status;
         if (info.requested != requested || !info.change_pending || info.effective != previous) {
             return SULFUR_STATUS_INITIALIZATION_FAILED;
         }
         status = paint_resized_window(loop, window, &content);
-        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_get_presentation_info(window, &info);
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_get_presentation_information(window, &info);
         if (status != SULFUR_STATUS_SUCCESS) return status;
         if (info.requested != requested || info.change_pending ||
             info.effective == SULFUR_PRESENTATION_UNCONFIGURED ||
@@ -228,8 +228,8 @@ static sulfur_status test_presentation_preferences(sulfur_event_loop *loop, sulf
             (requested == SULFUR_PRESENTATION_LOW_LATENCY && info.effective == SULFUR_PRESENTATION_IMMEDIATE)) {
             return SULFUR_STATUS_INITIALIZATION_FAILED;
         }
-        sulfur_graphics_presentation_info target_info;
-        status = sulfur_graphics_target_get_presentation_info(content, &target_info);
+        sulfur_graphics_presentation_information target_info;
+        status = sulfur_graphics_target_get_presentation_information(content, &target_info);
         if (status != SULFUR_STATUS_SUCCESS) return status;
         if (target_info.requested != requested || target_info.effective != info.effective ||
             target_info.change_pending) {
@@ -276,7 +276,7 @@ static sulfur_status test_fullscreen_presentation_pacing(sulfur_window_context *
 {
     uint32_t refresh_millihz = 0U;
     for (size_t index = 0U; index < sulfur_window_display_count(context); ++index) {
-        sulfur_window_display_info display;
+        sulfur_window_display_information display;
         sulfur_status status = sulfur_window_get_display(context, index, &display);
         if (status != SULFUR_STATUS_SUCCESS) return status;
         if (display.refresh_millihz > refresh_millihz) refresh_millihz = display.refresh_millihz;
@@ -294,8 +294,8 @@ static sulfur_status test_fullscreen_presentation_pacing(sulfur_window_context *
     sulfur_graphics_target *content = NULL;
     sulfur_status status = SULFUR_STATUS_SUCCESS;
     for (size_t i = 0U; status == SULFUR_STATUS_SUCCESS && i < sizeof phases / sizeof phases[0]; ++i) {
-        sulfur_window_info info;
-        status = sulfur_window_get_info(window, &info);
+        sulfur_window_information info;
+        status = sulfur_window_get_information(window, &info);
         if (status == SULFUR_STATUS_SUCCESS && info.fullscreen != phases[i].fullscreen) {
             status = sulfur_window_set_fullscreen(window, phases[i].fullscreen);
         }
@@ -308,9 +308,9 @@ static sulfur_status test_fullscreen_presentation_pacing(sulfur_window_context *
         if (status == SULFUR_STATUS_SUCCESS) status = paint_resized_window(loop, window, &content);
         uint64_t elapsed = 0U;
         if (status == SULFUR_STATUS_SUCCESS) status = present_paced_frames(loop, window, frames, &elapsed);
-        sulfur_graphics_presentation_info presentation;
-        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_get_presentation_info(window, &presentation);
-        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_get_info(window, &info);
+        sulfur_graphics_presentation_information presentation;
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_get_presentation_information(window, &presentation);
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_get_information(window, &info);
         if (status != SULFUR_STATUS_SUCCESS) return status;
         if (presentation.requested != SULFUR_PRESENTATION_VSYNC ||
             presentation.effective != SULFUR_PRESENTATION_QUEUED || presentation.change_pending ||
@@ -346,8 +346,8 @@ static sulfur_status test_decoration_modes(sulfur_window_context *context)
         status = sulfur_window_attach_event_loop(context, loop);
     }
     const bool attached = status == SULFUR_STATUS_SUCCESS;
-    sulfur_window_config config;
-    sulfur_window_config_default(&config);
+    sulfur_window_configuration config;
+    sulfur_window_configuration_default(&config);
     config.width = 640U;
     config.height = 440U;
     config.min_width = 360U;
@@ -359,12 +359,12 @@ static sulfur_status test_decoration_modes(sulfur_window_context *context)
         if (status == SULFUR_STATUS_SUCCESS) {
             status = test_application_icon(loop, windows[i]);
         }
-        sulfur_window_info actual, requested;
+        sulfur_window_information actual, requested;
         if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_window_get_requested_info(windows[i], &requested);
+            status = sulfur_window_get_requested_information(windows[i], &requested);
         }
         if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_window_get_info(windows[i], &actual);
+            status = sulfur_window_get_information(windows[i], &actual);
         }
         if (status == SULFUR_STATUS_SUCCESS &&
             (requested.decoration_mode != modes[i] ||
@@ -448,14 +448,14 @@ static sulfur_status test_decoration_modes(sulfur_window_context *context)
         }
         if (status == SULFUR_STATUS_SUCCESS) {
             sulfur_pane *pane = NULL;
-            sulfur_pane_info bounds;
-            sulfur_window_info info;
+            sulfur_pane_information bounds;
+            sulfur_window_information info;
             status = sulfur_window_get_default_pane(native, &pane);
             if (status == SULFUR_STATUS_SUCCESS) {
-                status = sulfur_pane_get_info(pane, &bounds);
+                status = sulfur_pane_get_information(pane, &bounds);
             }
             if (status == SULFUR_STATUS_SUCCESS) {
-                status = sulfur_window_get_info(native, &info);
+                status = sulfur_window_get_information(native, &info);
             }
             if (status == SULFUR_STATUS_SUCCESS &&
                 (info.logical_width != bounds.bounds.width || info.logical_height != bounds.bounds.height ||
@@ -473,8 +473,8 @@ static sulfur_status test_decoration_modes(sulfur_window_context *context)
     }
     if (status == SULFUR_STATUS_SUCCESS && native != NULL) {
         for (uint32_t attempt = 0; attempt < 50U; ++attempt) {
-            sulfur_window_info info;
-            status = sulfur_window_get_info(native, &info);
+            sulfur_window_information info;
+            status = sulfur_window_get_information(native, &info);
             if (status != SULFUR_STATUS_SUCCESS || info.minimized) {
                 if (status == SULFUR_STATUS_SUCCESS) {
                     puts("Compositor confirmed window suspension after minimize");
@@ -547,7 +547,7 @@ static sulfur_status test_headless_virtual_pane(void)
     const float quad_pos[] = {0.0f, 0.0f, 128.0f, 0.0f, 128.0f, 128.0f, 0.0f, 128.0f};
     const float quad_uv[] = {0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 1.0f, 0.0f, 1.0f};
     const uint32_t quad_idx[] = {0U, 1U, 2U, 0U, 2U, 3U};
-    const sulfur_graphics_geometry_desc quad_desc = {
+    const sulfur_graphics_geometry_description quad_desc = {
         .positions = quad_pos, .position_components = 2U, .vertex_count = 4U,
         .texcoords = quad_uv, .indices = quad_idx, .index_count = 6U,
         .topology = SULFUR_GRAPHICS_TRIANGLES,
@@ -565,8 +565,8 @@ static sulfur_status test_headless_virtual_pane(void)
         status = sulfur_pane_frame_begin(vp1, &target);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        sulfur_graphics_presentation_info presentation;
-        if (sulfur_graphics_target_get_presentation_info(target, &presentation) != SULFUR_STATUS_UNSUPPORTED ||
+        sulfur_graphics_presentation_information presentation;
+        if (sulfur_graphics_target_get_presentation_information(target, &presentation) != SULFUR_STATUS_UNSUPPORTED ||
             sulfur_graphics_target_set_presentation_preference(target, SULFUR_PRESENTATION_VSYNC) !=
                 SULFUR_STATUS_UNSUPPORTED) {
             status = SULFUR_STATUS_INITIALIZATION_FAILED;
@@ -690,7 +690,7 @@ static sulfur_status test_headless_polygon_geometry(void)
         40.0f, 40.0f, 40.0f, 88.0f, 88.0f, 88.0f, 88.0f, 40.0f,
     };
     const uint32_t contours[] = {4U, 4U};
-    const sulfur_graphics_polygon_desc desc = {
+    const sulfur_graphics_polygon_description desc = {
         .positions = positions, .contour_vertex_counts = contours,
         .contour_count = 2U, .generate_texcoords = true,
     };
@@ -831,7 +831,7 @@ static sulfur_status test_buffered_pane(sulfur_window *window,
     sulfur_pane *parent = NULL;
     sulfur_graphics_geometry *quad = NULL;
     sulfur_graphics_texture *texture = NULL;
-    const sulfur_pane_config config = {
+    const sulfur_pane_configuration config = {
         .bounds = {80, 75, 120U, 120U},
         .stacking_order = 2, .visible = true, .buffered = buffered,
     };
@@ -843,7 +843,7 @@ static sulfur_status test_buffered_pane(sulfur_window *window,
         .width = {SULFUR_LAYOUT_SIZE_FIXED, 120}, .height = {SULFUR_LAYOUT_SIZE_FIXED, 120},
     };
     if (status == SULFUR_STATUS_SUCCESS && layout) {
-        status = sulfur_pane_create(window, &(sulfur_pane_config){
+        status = sulfur_pane_create(window, &(sulfur_pane_configuration){
             .bounds = {80, 75, 100, 140}, .visible = true}, &parent);
         if (status == SULFUR_STATUS_SUCCESS) {
             status = sulfur_pane_insert_pane(parent, pane, 0, &item);
@@ -854,7 +854,7 @@ static sulfur_status test_buffered_pane(sulfur_window *window,
     const float texcoords[] = {0.0f, 0.0f, 1.0f, 0.0f,
                                1.0f, 1.0f, 0.0f, 1.0f};
     const uint32_t indices[] = {0U, 1U, 2U, 0U, 2U, 3U};
-    const sulfur_graphics_geometry_desc desc = {
+    const sulfur_graphics_geometry_description desc = {
         .positions = positions, .position_components = 2U,
         .vertex_count = 4U, .texcoords = texcoords,
         .indices = indices, .index_count = 6U,
@@ -972,7 +972,7 @@ static sulfur_status test_hybrid_pane(sulfur_window *window,
                                       sulfur_graphics_geometry *triangle)
 {
     sulfur_pane *pane = NULL;
-    const sulfur_pane_config config = {
+    const sulfur_pane_configuration config = {
         .bounds = {125, 95, 180U, 150U},
         .stacking_order = 5, .visible = true,
     };
@@ -1008,9 +1008,9 @@ static sulfur_status test_hybrid_pane(sulfur_window *window,
         if (status == SULFUR_STATUS_SUCCESS) {
             status = sulfur_window_frame_end(window);
         }
-        sulfur_pane_info info = {0};
+        sulfur_pane_information info = {0};
         if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_pane_get_info(pane, &info);
+            status = sulfur_pane_get_information(pane, &info);
         }
         if (status == SULFUR_STATUS_SUCCESS && info.buffered != (mode != 1U)) {
             status = SULFUR_STATUS_INITIALIZATION_FAILED;
@@ -1055,14 +1055,14 @@ static sulfur_status test_textured_frames(sulfur_window *window,
     const float quad_pos[] = {0.0f, 0.0f, 120.0f, 0.0f, 120.0f, 120.0f, 0.0f, 120.0f};
     const float quad_uv[] = {0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 1.0f, 0.0f, 1.0f};
     const uint32_t quad_idx[] = {0U, 1U, 2U, 0U, 2U, 3U};
-    const sulfur_graphics_geometry_desc quad_desc = {
+    const sulfur_graphics_geometry_description quad_desc = {
         .positions = quad_pos, .position_components = 2U, .vertex_count = 4U,
         .texcoords = quad_uv, .indices = quad_idx, .index_count = 6U,
         .topology = SULFUR_GRAPHICS_TRIANGLES,
     };
     const float tri_pos[] = {160.0f, 120.0f, 220.0f, 0.0f, 280.0f, 120.0f};
     const float tri_uv[] = {0.0f, 1.0f, 0.5f, 0.0f, 1.0f, 1.0f};
-    const sulfur_graphics_geometry_desc tri_desc = {
+    const sulfur_graphics_geometry_description tri_desc = {
         .positions = tri_pos, .position_components = 2U, .vertex_count = 3U,
         .texcoords = tri_uv, .topology = SULFUR_GRAPHICS_TRIANGLES,
     };
@@ -1156,7 +1156,7 @@ static sulfur_status test_window_virtual_pane(sulfur_window *window,
         0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 1.0f, 0.0f, 1.0f,
     };
     const uint32_t quad_idx[] = {0U, 1U, 2U, 0U, 2U, 3U};
-    const sulfur_graphics_geometry_desc quad_desc = {
+    const sulfur_graphics_geometry_description quad_desc = {
         .positions = quad_pos, .position_components = 2U, .vertex_count = 4U,
         .texcoords = quad_uv, .indices = quad_idx, .index_count = 6U,
         .topology = SULFUR_GRAPHICS_TRIANGLES,
@@ -1226,7 +1226,7 @@ static sulfur_status test_pane_frames(sulfur_window *window,
     sulfur_pane *hidden = NULL;
     sulfur_graphics_target *target = NULL;
     sulfur_status status = sulfur_window_get_default_pane(window, &base);
-    sulfur_pane_config config = {
+    sulfur_pane_configuration config = {
         .bounds = {.x = 30, .y = 40, .width = 240U, .height = 190U},
         .stacking_order = 1,
         .visible = true,
@@ -1367,7 +1367,7 @@ static sulfur_status test_headless_text_rendering(void)
     const float quad_pos[] = {10.0f, 10.0f, 310.0f, 10.0f, 310.0f, 190.0f, 10.0f, 190.0f};
     const float quad_uv[] = {0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 1.0f, 0.0f, 1.0f};
     const uint32_t quad_idx[] = {0U, 1U, 2U, 0U, 2U, 3U};
-    const sulfur_graphics_geometry_desc quad_desc = {
+    const sulfur_graphics_geometry_description quad_desc = {
         .positions = quad_pos, .position_components = 2U, .vertex_count = 4U,
         .texcoords = quad_uv, .indices = quad_idx, .index_count = 6U,
         .topology = SULFUR_GRAPHICS_TRIANGLES,
@@ -1467,7 +1467,7 @@ static sulfur_status test_headless_normals(void)
     const float normals[] = {2, 0, 0, 0, 3, 0, 0, 0, 4};
     const float constant[] = {2, 2, 0, 2, 2, 0, 2, 2, 0};
     const uint32_t indices[] = {0U, 1U, 2U};
-    sulfur_graphics_geometry_desc desc = {
+    sulfur_graphics_geometry_description desc = {
         .positions = positions, .position_components = 3U, .vertex_count = 3U,
         .indices = indices, .index_count = 3U, .topology = SULFUR_GRAPHICS_TRIANGLES,
         .normals = normals,
@@ -1919,7 +1919,7 @@ static sulfur_status test_headless_materials(void)
     const float forward[] = {0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1};
     const float tilted[] = {1, 0, 1, 1, 0, 1, 1, 0, 1, 1, 0, 1};
     const uint32_t indices[] = {0, 1, 2, 0, 2, 3};
-    sulfur_graphics_geometry_desc desc = {
+    sulfur_graphics_geometry_description desc = {
         .positions = positions, .position_components = 2U, .vertex_count = 4U, .texcoords = uv,
         .indices = indices, .index_count = 6U, .topology = SULFUR_GRAPHICS_TRIANGLES,
     };
@@ -1974,7 +1974,7 @@ static sulfur_status test_headless_materials(void)
 static sulfur_status test_retained_lighting(sulfur_window *window,
     sulfur_graphics_context *graphics, bool buffered)
 {
-    const sulfur_pane_config config = {
+    const sulfur_pane_configuration config = {
         .bounds = {32,32,81U,61U}, .stacking_order = 5, .visible = true, .buffered = buffered,
     };
     sulfur_pane *pane = NULL;
@@ -1985,7 +1985,7 @@ static sulfur_status test_retained_lighting(sulfur_window *window,
     const float positions[] = {-1,-1,1,-1,1,1,-1,1};
     const float normals[] = {0,0,1,0,0,1,0,0,1,0,0,1};
     const uint32_t indices[] = {0,1,2,0,2,3};
-    const sulfur_graphics_geometry_desc desc = {.positions = positions, .position_components = 2U,
+    const sulfur_graphics_geometry_description desc = {.positions = positions, .position_components = 2U,
         .vertex_count = 4U, .indices = indices, .index_count = 6U, .normals = normals};
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_geometry_create(graphics, &desc, &quad);
     sulfur_graphics_environment_source source = {.color = {.3f,0,0}};
@@ -2031,8 +2031,8 @@ static sulfur_status test_retained_lighting(sulfur_window *window,
         const sulfur_status end = sulfur_window_frame_end(window);
         if (status == SULFUR_STATUS_SUCCESS) status = end;
         if (status == SULFUR_STATUS_SUCCESS && buffered) {
-            sulfur_window_info info = {0};
-            status = sulfur_window_get_info(window,&info);
+            sulfur_window_information info = {0};
+            status = sulfur_window_get_information(window,&info);
             const size_t w = config.bounds.width * (size_t)info.display_scale;
             const size_t h = config.bounds.height * (size_t)info.display_scale;
             uint8_t *pixels = status == SULFUR_STATUS_SUCCESS ? malloc(4U*w*h) : NULL;
@@ -2067,7 +2067,7 @@ static sulfur_status test_retained_material(sulfur_window *window,
     sulfur_pane *pane = NULL;
     sulfur_graphics_geometry *quad = NULL;
     sulfur_graphics_texture *map = NULL;
-    const sulfur_pane_config config = {
+    const sulfur_pane_configuration config = {
         .bounds = {35, 35, 80U, 60U}, .stacking_order = 5, .visible = true, .buffered = buffered,
     };
     sulfur_status status = sulfur_pane_create(window, &config, &pane);
@@ -2078,7 +2078,7 @@ static sulfur_status test_retained_material(sulfur_window *window,
     const float uv[] = {0, 0, 1, 0, 1, 1, 0, 1};
     const float normals[] = {0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1};
     const uint32_t indices[] = {0, 1, 2, 0, 2, 3};
-    const sulfur_graphics_geometry_desc desc = {
+    const sulfur_graphics_geometry_description desc = {
         .positions = positions, .position_components = 2U, .vertex_count = 4U, .texcoords = uv,
         .indices = indices, .index_count = 6U, .topology = SULFUR_GRAPHICS_TRIANGLES, .normals = normals,
     };
@@ -2223,8 +2223,8 @@ static sulfur_status test_retained_material(sulfur_window *window,
             status = end;
         }
         if (status == SULFUR_STATUS_SUCCESS && buffered) {
-            sulfur_window_info info = {0};
-            status = sulfur_window_get_info(window, &info);
+            sulfur_window_information info = {0};
+            status = sulfur_window_get_information(window, &info);
             size_t scale = (size_t)info.display_scale;
             size_t length = (size_t)config.bounds.width * config.bounds.height * scale * scale * 4U;
             uint8_t *pixels = status == SULFUR_STATUS_SUCCESS ? malloc(length) : NULL;
@@ -2290,13 +2290,13 @@ static sulfur_status test_window_shutdown(sulfur_window_context *context)
         status = sulfur_window_attach_event_loop(context, loop);
     }
     bool attached = status == SULFUR_STATUS_SUCCESS;
-    sulfur_window_config config;
-    sulfur_window_config_default(&config);
+    sulfur_window_configuration config;
+    sulfur_window_configuration_default(&config);
     config.title = "Sulfur shutdown integration";
     config.width = 440U;
     config.height = 320U;
     const float positions[] = {-1.f, -1.f, .5f, 1.f, -1.f, .5f, 0.f, 1.f, .5f};
-    const sulfur_graphics_geometry_desc desc = {
+    const sulfur_graphics_geometry_description desc = {
         .positions = positions, .position_components = 3U, .vertex_count = 3U,
         .topology = SULFUR_GRAPHICS_TRIANGLES,
     };
@@ -2311,7 +2311,7 @@ static sulfur_status test_window_shutdown(sulfur_window_context *context)
         }
         sulfur_pane *panes[3] = {0};
         for (size_t i = 0; i < 3 && status == SULFUR_STATUS_SUCCESS; ++i) {
-            const sulfur_pane_config pane = {
+            const sulfur_pane_configuration pane = {
                 .bounds = {15 + (int32_t)i * 90, 15, 110, 110},
                 .stacking_order = (int32_t)i, .visible = true, .buffered = i == 2,
             };
@@ -2470,8 +2470,8 @@ int main(int argc, char **argv)
     sulfur_window *first = NULL;
     sulfur_window *second = NULL;
     sulfur_window *borderless = NULL;
-    sulfur_window_config config;
-    sulfur_window_config_default(&config);
+    sulfur_window_configuration config;
+    sulfur_window_configuration_default(&config);
     config.title = "Sulfur integration";
     config.width = 640U;
     config.height = 480U;
@@ -2536,7 +2536,7 @@ int main(int argc, char **argv)
         0.0f, 1.0f, 0.0f, 1.0f,
         0.0f, 0.0f, 1.0f, 0.6f,
     };
-    const sulfur_graphics_geometry_desc triangle_desc = {
+    const sulfur_graphics_geometry_description triangle_desc = {
         .positions = triangle_positions, .position_components = 2U,
         .vertex_count = 3U, .colors = triangle_colors,
         .topology = SULFUR_GRAPHICS_TRIANGLES,
@@ -2546,7 +2546,7 @@ int main(int argc, char **argv)
         0.7f, 0.5f, 0.0f, 0.1f, 0.5f, 0.0f,
     };
     const uint32_t indices[] = {0U, 1U, 2U, 0U, 2U, 3U};
-    sulfur_graphics_geometry_desc indexed_desc = {
+    sulfur_graphics_geometry_description indexed_desc = {
         .positions = indexed_positions, .position_components = 3U,
         .vertex_count = 4U, .indices = indices, .index_count = 6U,
         .topology = SULFUR_GRAPHICS_TRIANGLES,
@@ -2730,11 +2730,11 @@ int main(int argc, char **argv)
         status = sulfur_window_set_title(second, "Sulfur updated");
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        sulfur_window_info info = {0};
-        sulfur_window_info actual = {0};
-        status = sulfur_window_get_requested_info(second, &info);
+        sulfur_window_information info = {0};
+        sulfur_window_information actual = {0};
+        status = sulfur_window_get_requested_information(second, &info);
         if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_window_get_info(second, &actual);
+            status = sulfur_window_get_information(second, &actual);
         }
         if (status == SULFUR_STATUS_SUCCESS &&
             (strcmp(info.title, "Sulfur updated") != 0 ||
@@ -2748,15 +2748,15 @@ int main(int argc, char **argv)
         }
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        sulfur_window_info actual = {0};
+        sulfur_window_information actual = {0};
         sulfur_pane *pane = NULL;
-        sulfur_pane_info pane_info = {0};
-        status = sulfur_window_get_info(first, &actual);
+        sulfur_pane_information pane_info = {0};
+        status = sulfur_window_get_information(first, &actual);
         if (status == SULFUR_STATUS_SUCCESS) {
             status = sulfur_window_get_default_pane(first, &pane);
         }
         if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_pane_get_info(pane, &pane_info);
+            status = sulfur_pane_get_information(pane, &pane_info);
         }
         if (status == SULFUR_STATUS_SUCCESS &&
             (!actual.decorated || strcmp(actual.title, "Sulfur") != 0 ||
@@ -2774,19 +2774,19 @@ int main(int argc, char **argv)
         }
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        sulfur_window_info requested = {0};
-        sulfur_window_info actual = {0};
+        sulfur_window_information requested = {0};
+        sulfur_window_information actual = {0};
         sulfur_pane *pane = NULL;
-        sulfur_pane_info pane_info = {0};
-        status = sulfur_window_get_requested_info(borderless, &requested);
+        sulfur_pane_information pane_info = {0};
+        status = sulfur_window_get_requested_information(borderless, &requested);
         if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_window_get_info(borderless, &actual);
+            status = sulfur_window_get_information(borderless, &actual);
         }
         if (status == SULFUR_STATUS_SUCCESS) {
             status = sulfur_window_get_default_pane(borderless, &pane);
         }
         if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_pane_get_info(pane, &pane_info);
+            status = sulfur_pane_get_information(pane, &pane_info);
         }
         if (status == SULFUR_STATUS_SUCCESS &&
             (requested.decorated || strcmp(requested.title, config.title) != 0 ||
@@ -2812,15 +2812,15 @@ int main(int argc, char **argv)
         status = wait_for_maximized(context, first, true, &maximized);
     }
     if (status == SULFUR_STATUS_SUCCESS && maximized) {
-        sulfur_window_info actual = {0};
+        sulfur_window_information actual = {0};
         sulfur_pane *pane = NULL;
-        sulfur_pane_info pane_info = {0};
-        status = sulfur_window_get_info(first, &actual);
+        sulfur_pane_information pane_info = {0};
+        status = sulfur_window_get_information(first, &actual);
         if (status == SULFUR_STATUS_SUCCESS) {
             status = sulfur_window_get_default_pane(first, &pane);
         }
         if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_pane_get_info(pane, &pane_info);
+            status = sulfur_pane_get_information(pane, &pane_info);
         }
         if (status == SULFUR_STATUS_SUCCESS &&
             (!actual.maximized || pane_info.bounds.width != actual.logical_width ||

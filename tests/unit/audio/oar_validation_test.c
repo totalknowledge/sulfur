@@ -503,7 +503,7 @@ static void render_binaural_object(const sulfur_audio_hrtf *hrtf, double azimuth
     assert_int_equal(sulfur_audio_element_create_object_based(click, &object), SULFUR_STATUS_SUCCESS);
     sulfur_audio_polar position = {.azimuth_degrees = azimuth, .distance = distance};
     assert_int_equal(sulfur_audio_element_set_position(object, &position), SULFUR_STATUS_SUCCESS);
-    sulfur_audio_binaural_desc desc = {.hrtf = hrtf, .order = 3U};
+    sulfur_audio_binaural_description desc = {.hrtf = hrtf, .order = 3U};
     sulfur_audio_renderer *renderer = NULL;
     assert_int_equal(sulfur_audio_renderer_create_binaural(&desc, SAMPLE_RATE, 1U, &renderer),
                      SULFUR_STATUS_SUCCESS);
@@ -697,7 +697,7 @@ static void test_true_peak_ceiling(void **state)
     sulfur_audio_layout layout = standard_layout(SULFUR_AUDIO_LAYOUT_7_1_4);
     const double frequencies[] = {50.0, 997.0, 11025.0, 19000.0};
     for (size_t index = 0U; index < 4U; index++) {
-        sulfur_audio_limiter_desc desc = sulfur_audio_limiter_desc_default();
+        sulfur_audio_limiter_description desc = sulfur_audio_limiter_description_default();
         sulfur_audio_limiter *limiter = NULL;
         assert_int_equal(sulfur_audio_limiter_create(&desc, 12U, SAMPLE_RATE, &limiter), SULFUR_STATUS_SUCCESS);
         sulfur_audio_loudness_meter *meter = NULL;
@@ -770,7 +770,7 @@ static void render_reference_case(const reference_case *fixture, double *values)
     if (binaural) {
         const sulfur_audio_spherical_head head = sulfur_audio_spherical_head_default();
         assert_int_equal(sulfur_audio_hrtf_create_spherical_head(&head, SAMPLE_RATE, &hrtf), SULFUR_STATUS_SUCCESS);
-        const sulfur_audio_binaural_desc desc = {.hrtf = hrtf, .order = 3};
+        const sulfur_audio_binaural_description desc = {.hrtf = hrtf, .order = 3};
         assert_int_equal(sulfur_audio_renderer_create_binaural(&desc, SAMPLE_RATE, 1, &renderer), SULFUR_STATUS_SUCCESS);
     } else {
         assert_int_equal(sulfur_audio_renderer_create(&output, SAMPLE_RATE, 1, &renderer), SULFUR_STATUS_SUCCESS);

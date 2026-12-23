@@ -18,7 +18,7 @@ sulfur_status x3d_internal_make_primitive(enum element type, sulfur_vec3f size, 
     const sulfur_primitive_options uv = {.azimuth_start = SULFUR_MATH_PI_F64 / 2, .mirror_bottom_cap_v = true};
     switch (type) {
     case X3D_BOX: {
-        const sulfur_primitive_box_desc desc = {size.x, size.y, size.z, 1, 1, 1, SULFUR_BOX_ALL_FACES};
+        const sulfur_primitive_box_description desc = {size.x, size.y, size.z, 1, 1, 1, SULFUR_BOX_ALL_FACES};
         return sulfur_primitive_box(&desc, NULL, mesh);
     }
     case X3D_SPHERE:
@@ -722,7 +722,7 @@ static sulfur_status planar_circular(struct conversion *conversion, const sulfur
     }
     if ((disk && (float)inner < (float)radius) || (closed_arc && (!chord || full) && sweep >= 1e-7)) {
         const double first = arc ? remainder(start, turn) : 0;
-        const sulfur_primitive_disk_desc sector = {.inner_radius = (float)inner, .outer_radius = (float)radius,
+        const sulfur_primitive_disk_description sector = {.inner_radius = (float)inner, .outer_radius = (float)radius,
             .radial_segments = 1, .angular_segments = segments, .start_angle = first, .end_angle = first + sweep};
         return sulfur_primitive_disk_xy(&sector, NULL, &mesh->primitive);
     }
@@ -758,7 +758,7 @@ static sulfur_status planar_from_document(struct conversion *conversion, const s
         if (!(width >= 1e-12f && width <= 1e12f && height >= 1e-12f && height <= 1e12f)) {
             return x3d_internal_invalid_field(conversion, node, "size", "Rectangle dimensions are outside the supported positive range");
         }
-        const sulfur_primitive_plane_desc desc = {.width = width, .height = height, .x_segments = 1, .y_segments = 1,
+        const sulfur_primitive_plane_description desc = {.width = width, .height = height, .x_segments = 1, .y_segments = 1,
             .normal = {0, 0, 1}, .up = {0, 1, 0}};
         return sulfur_primitive_plane(&desc, NULL, &mesh->primitive);
     }
@@ -806,7 +806,7 @@ static bool geometry_field_has_route(const sulfur_x3d_document *document,const s
 {
     if (node == NULL || node->def == NULL || name == NULL) return false;
     const uint32_t scope = x3d_document_name_scope(document,node->id);
-    const uint32_t count = sulfur_x3d_get_info(document)->node_count;
+    const uint32_t count = sulfur_x3d_get_information(document)->node_count;
     for (uint32_t i = 0; i < count; ++i) {
         const sulfur_x3d_node *statement = sulfur_x3d_get_node(document,i);
         if (strcmp(statement->type,"ROUTE") != 0 || x3d_document_name_scope(document,i) != scope) continue;
@@ -928,7 +928,7 @@ sulfur_status x3d_internal_explicit_mesh_from_document(struct conversion *conver
                     batch.colors.rate = SULFUR_MESH_ATTRIBUTE_RUN;
                 }
             }
-            const sulfur_x3d_config *config = conversion->composition->config;
+            const sulfur_x3d_configuration *config = conversion->composition->config;
             struct x3d_polygon_report polygon_report = {conversion, node, false};
             const sulfur_mesh_build_options options = {.limits = {.max_polygon_size = X3D_POLYGON_CORNERS + ifs,
                     .max_retained_bytes = (size_t)(available_bytes - sizeof(*mesh)), .max_temporary_bytes = 256U << 20},
@@ -1032,7 +1032,7 @@ static sulfur_status elevation_from_document(struct conversion *conversion, cons
         samples[i] = (float)height->value.numbers[i];
     }
     const sulfur_elevation_frame frame = {.column = {1,0,0}, .row = {0,0,1}, .up = {0,1,0}};
-    const sulfur_primitive_elevation_desc grid = {.samples = samples, .sample_count = (size_t)count,
+    const sulfur_primitive_elevation_description grid = {.samples = samples, .sample_count = (size_t)count,
         .columns = (uint32_t)columns, .rows = (uint32_t)rows, .spacing_x = spacing_x, .spacing_z = spacing_z,
         .height_scale = 1, .diagonal = SULFUR_ELEVATION_DIAGONAL_BACKWARD, .frame = &frame,
         .reverse_winding = !x3d_internal_document_boolean(conversion, node, "ccw"), .retain_sources = true,
@@ -1234,7 +1234,7 @@ static sulfur_status extrusion_from_document(struct conversion *conversion, cons
         mesh->origin = path[0];
         mesh->rebased = true;
     }
-    const sulfur_primitive_extrusion_desc extrusion = {.cross_section = points, .spine = path, .scales = scales,
+    const sulfur_primitive_extrusion_description extrusion = {.cross_section = points, .spine = path, .scales = scales,
         .orientations = orientations, .cross_section_count = (uint32_t)profile_count, .spine_count = (uint32_t)spine_count,
         .scale_count = (uint32_t)scale_count, .orientation_count = (uint32_t)rotation_count,
         .origin = mesh->origin, .crease_radians = fmin(crease, SULFUR_MATH_PI_F64),
@@ -1618,7 +1618,7 @@ static sulfur_status nurbs_sweep_from_document(struct conversion *conversion, co
                 mesh->origin = first;
                 mesh->rebased = true;
             }
-            const sulfur_primitive_extrusion_desc desc = {.cross_section = points, .cross_section_count = section.count,
+            const sulfur_primitive_extrusion_description desc = {.cross_section = points, .cross_section_count = section.count,
                 .spine = spine.points, .spine_count = spine.count, .closed_profile = closed_section, .closed_spine = closed_spine,
                 .origin = mesh->origin, .crease_radians = SULFUR_MATH_PI_F64, .max_indices = X3D_GEOMETRY_ITEMS,
                 .max_retained_bytes = generated_geometry_budget(conversion)-sizeof(*mesh),
@@ -2020,7 +2020,7 @@ sulfur_status x3d_internal_resolve_geometry(struct conversion *conversion, const
     if (mesh->nurbs != NULL)
         bytes += sizeof(*mesh->nurbs) + nurbs_retained_bytes(&mesh->nurbs->control) + nurbs_retained_bytes(&mesh->nurbs->texture);
     if (mesh->extrusion != NULL) {
-        const sulfur_primitive_extrusion_desc *desc = &mesh->extrusion->desc;
+        const sulfur_primitive_extrusion_description *desc = &mesh->extrusion->desc;
         bytes += sizeof(*mesh->extrusion) + (uint64_t)desc->cross_section_count*sizeof(*desc->cross_section) +
             (uint64_t)desc->spine_count*sizeof(*desc->spine) + (uint64_t)desc->scale_count*sizeof(*desc->scales) +
             (uint64_t)desc->orientation_count*sizeof(*desc->orientations);

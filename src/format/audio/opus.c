@@ -257,7 +257,7 @@ enum {
 };
 
 struct sulfur_audio_opus_sender {
-    sulfur_audio_opus_stream_desc desc;
+    sulfur_audio_opus_stream_description desc;
     sulfur_audio_format format;
     OpusEncoder *codec;
     uint32_t latency_frames;
@@ -279,7 +279,7 @@ typedef struct remote_opus_packet {
 } remote_opus_packet;
 
 struct sulfur_audio_opus_receiver {
-    sulfur_audio_opus_stream_desc desc;
+    sulfur_audio_opus_stream_description desc;
     sulfur_audio_format format;
     OpusDecoder *codec;
     sulfur_audio_resampler *resampler;
@@ -300,14 +300,14 @@ struct sulfur_audio_opus_receiver {
     float *clocked_samples;
 };
 
-sulfur_status sulfur_audio_opus_stream_validate(const sulfur_audio_opus_stream_desc *desc, bool voice)
+sulfur_status sulfur_audio_opus_stream_validate(const sulfur_audio_opus_stream_description *desc, bool voice)
 {
     return desc != NULL && (desc->channel_count == 1U || (desc->channel_count == 2U && !desc->positional && !voice)) &&
            (desc->packet_frames == 120U || desc->packet_frames == 240U || desc->packet_frames == 480U ||
             desc->packet_frames == REMOTE_MAX_FRAMES) ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_INVALID_ARGUMENT;
 }
 
-static sulfur_audio_format remote_format(const sulfur_audio_opus_stream_desc *desc)
+static sulfur_audio_format remote_format(const sulfur_audio_opus_stream_description *desc)
 {
     sulfur_audio_format format = {.sample_type = SULFUR_AUDIO_SAMPLE_F32, .layout = SULFUR_AUDIO_INTERLEAVED,
                                   .sample_rate = OPUS_RATE, .channel_count = desc->channel_count};
@@ -315,12 +315,12 @@ static sulfur_audio_format remote_format(const sulfur_audio_opus_stream_desc *de
     return format;
 }
 
-static unsigned char remote_flags(const sulfur_audio_opus_stream_desc *desc)
+static unsigned char remote_flags(const sulfur_audio_opus_stream_description *desc)
 {
     return (desc->positional ? REMOTE_POSITIONAL : 0U) | (desc->channel_count == 2U ? REMOTE_STEREO : 0U);
 }
 
-static size_t remote_header_size(const sulfur_audio_opus_stream_desc *desc)
+static size_t remote_header_size(const sulfur_audio_opus_stream_description *desc)
 {
     return REMOTE_HEADER_SIZE + (desc->positional ? REMOTE_POSITION_SIZE : 0U);
 }
@@ -359,7 +359,7 @@ static sulfur_status remote_opus_status(int error)
     }
 }
 
-sulfur_status sulfur_audio_opus_sender_create(const sulfur_audio_opus_stream_desc *desc,
+sulfur_status sulfur_audio_opus_sender_create(const sulfur_audio_opus_stream_description *desc,
                                                const sulfur_audio_opus_sender_options *options,
                                                sulfur_audio_opus_sender **sender)
 {
@@ -414,7 +414,7 @@ sulfur_status sulfur_audio_opus_sender_get_latency(const sulfur_audio_opus_sende
 }
 
 sulfur_status sulfur_audio_opus_sender_get_stream(const sulfur_audio_opus_sender *sender,
-    sulfur_audio_opus_stream_desc *desc, bool *voice)
+    sulfur_audio_opus_stream_description *desc, bool *voice)
 {
     if (sender == NULL || desc == NULL || voice == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -548,7 +548,7 @@ sulfur_status sulfur_audio_opus_sender_capture(sulfur_audio_opus_sender *sender,
     return status;
 }
 
-sulfur_status sulfur_audio_opus_receiver_create(const sulfur_audio_opus_stream_desc *desc, uint32_t delay_packets,
+sulfur_status sulfur_audio_opus_receiver_create(const sulfur_audio_opus_stream_description *desc, uint32_t delay_packets,
                                                  sulfur_audio_opus_receiver **receiver)
 {
     if (receiver != NULL) {
@@ -609,7 +609,7 @@ sulfur_audio_element *sulfur_audio_opus_receiver_element(const sulfur_audio_opus
 }
 
 sulfur_status sulfur_audio_opus_receiver_get_stream(const sulfur_audio_opus_receiver *receiver,
-    sulfur_audio_opus_stream_desc *desc)
+    sulfur_audio_opus_stream_description *desc)
 {
     if (receiver == NULL || desc == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -873,7 +873,7 @@ sulfur_status sulfur_audio_opus_receiver_reset(sulfur_audio_opus_receiver *recei
 struct sulfur_audio_opus_packet_encoder {
     ogg_opus_encoder *codec;
     sulfur_audio_format format;
-    sulfur_audio_opus_packet_fn write;
+    sulfur_audio_opus_packet_function write;
     void *user;
     unsigned char header[21 + SULFUR_AUDIO_MAX_CHANNELS];
     size_t header_size;
@@ -930,7 +930,7 @@ static void emit_opus_packet(void *user, const unsigned char *data, opus_int32 s
 }
 
 sulfur_status sulfur_audio_opus_packet_encoder_create(const sulfur_audio_format *format,
-    const sulfur_audio_encoder_options *options, sulfur_audio_opus_packet_fn write, void *user,
+    const sulfur_audio_encoder_options *options, sulfur_audio_opus_packet_function write, void *user,
     sulfur_audio_opus_packet_encoder **encoder)
 {
     if (!encoder || !write || sulfur_audio_format_validate(format) != SULFUR_STATUS_SUCCESS ||

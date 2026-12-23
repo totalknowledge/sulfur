@@ -47,9 +47,9 @@ void true_peak_filter_init(true_peak_filter *filter);
 float true_peak_push(const true_peak_filter *filter, true_peak_history *history, float sample);
 
 typedef struct sulfur_audio_limiter sulfur_audio_limiter;
-typedef struct sulfur_audio_limiter_desc sulfur_audio_limiter_desc;
+typedef struct sulfur_audio_limiter_description sulfur_audio_limiter_description;
 
-bool limiter_desc_valid(const sulfur_audio_limiter_desc *desc);
+bool limiter_desc_valid(const sulfur_audio_limiter_description *desc);
 sulfur_status limiter_process_planes(sulfur_audio_limiter *limiter, float *const *planes, size_t frames);
 
 typedef struct binaural_engine binaural_engine;

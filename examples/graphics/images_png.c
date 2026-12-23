@@ -34,13 +34,13 @@ sulfur_status images_png_prepare(sulfur_graphics_context *graphics, sulfur_windo
     }
 
     snprintf(demo->format_label, sizeof(demo->format_label), "%s", format_name);
-    sulfur_status status = sulfur_image_get_info(source, &demo->image);
+    sulfur_status status = sulfur_image_get_information(source, &demo->image);
     if (status == SULFUR_STATUS_SUCCESS) {
-        demo->has_png_info = sulfur_image_get_png_info(source, &demo->png) == SULFUR_STATUS_SUCCESS;
+        demo->has_png_info = sulfur_image_get_png_information(source, &demo->png) == SULFUR_STATUS_SUCCESS;
         status = sulfur_graphics_texture_create_from_image(graphics, source, &demo->texture);
     }
     if (status == SULFUR_STATUS_SUCCESS &&
-        sulfur_image_get_animation_info(source, &demo->animation_info) == SULFUR_STATUS_SUCCESS) {
+        sulfur_image_get_animation_information(source, &demo->animation_info) == SULFUR_STATUS_SUCCESS) {
         status = sulfur_image_retain(source, &demo->animation);
         const uint32_t loops = demo->animation_info.loop_count;
         demo->clip.end = (double)demo->animation_info.duration_ms * (loops != 0 ? loops : 1U) / 1000.;

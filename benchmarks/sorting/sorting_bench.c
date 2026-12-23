@@ -550,7 +550,7 @@ static bool sorting_init_backend(void *raw_ctx, bench_backend_id backend, void *
                 return false;
             }
         } else {
-            sulfur_device_info sinfo;
+            sulfur_device_information sinfo;
             if (!sulfur_bench_compute_create(ctx->cfg.gpu_index, false, &be->sc, &sinfo,
                                              skip_reason, skip_size)) {
                 sorting_cleanup_backend(raw_ctx, backend, be);
@@ -563,7 +563,7 @@ static bool sorting_init_backend(void *raw_ctx, bench_backend_id backend, void *
                 snprintf(skip_reason, skip_size, "buffer, dispatch or shared memory exceeds device limits");
                 return false;
             }
-            const sulfur_compute_binding_desc descs[5] = {
+            const sulfur_compute_binding_description descs[5] = {
                 {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER,
                  .access = be->use_radix ? SULFUR_COMPUTE_READ :
                            (SULFUR_COMPUTE_READ | SULFUR_COMPUTE_WRITE)},

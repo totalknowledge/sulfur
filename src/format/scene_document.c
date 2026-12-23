@@ -30,7 +30,7 @@ struct sulfur_scene_document {
     sulfur_x3d *x3d;
     const sulfur_x3d_scene_document_api *x3d_api;
     sulfur_model *model;
-    sulfur_x3d_config x3d_config;
+    sulfur_x3d_configuration x3d_config;
     sulfur_asset_cache *asset_cache;
     bool retain_scripts;
     char *source;
@@ -60,9 +60,9 @@ struct sulfur_scene_document_load {
     sulfur_scene_document_load *next;
     sulfur_x3d_inline_job *job;
     const sulfur_x3d_scene_document_api *x3d_api;
-    const sulfur_x3d_config *config;
+    const sulfur_x3d_configuration *config;
     sulfur_scheduler_native_job *native_job;
-    sulfur_scene_document_load_notify_fn notify;
+    sulfur_scene_document_load_notify_function notify;
     void *notify_user;
     bool finished, published;
     sulfur_status status;
@@ -102,17 +102,17 @@ static const sulfur_x3d_scene_document_api *available_x3d(void)
 #endif
 }
 
-void sulfur_scene_document_config_default(sulfur_scene_document_config *config)
+void sulfur_scene_document_configuration_default(sulfur_scene_document_configuration *config)
 {
     if (config != NULL) {
-        *config = (sulfur_scene_document_config){.format = SULFUR_SCENE_DOCUMENT_AUTO};
+        *config = (sulfur_scene_document_configuration){.format = SULFUR_SCENE_DOCUMENT_AUTO};
     }
 }
 
-void sulfur_scene_document_runtime_config_default(sulfur_scene_document_runtime_config *config)
+void sulfur_scene_document_runtime_configuration_default(sulfur_scene_document_runtime_configuration *config)
 {
     if (config != NULL) {
-        *config = (sulfur_scene_document_runtime_config){.animation = SULFUR_SCENE_DOCUMENT_NONE,
+        *config = (sulfur_scene_document_runtime_configuration){.animation = SULFUR_SCENE_DOCUMENT_NONE,
             .playback = {.speed = 1., .loop = true}};
     }
 }
@@ -383,13 +383,13 @@ static void finish_diagnostic(sulfur_scene_document_diagnostic *diagnostic, sulf
     }
 }
 
-static bool has_resolver(const sulfur_scene_document_config *config)
+static bool has_resolver(const sulfur_scene_document_configuration *config)
 {
     return config != NULL && (config->resolver.relative != NULL || config->resolver.path != NULL);
 }
 
 static sulfur_status load_x3d(const void *data, size_t size, const char *name, bool file,
-    const sulfur_scene_document_config *config, sulfur_scene_document_diagnostic *diagnostic,
+    const sulfur_scene_document_configuration *config, sulfur_scene_document_diagnostic *diagnostic,
     sulfur_scene_document *document)
 {
     document->x3d_api = available_x3d();
@@ -401,7 +401,7 @@ static sulfur_status load_x3d(const void *data, size_t size, const char *name, b
         }
         return SULFUR_STATUS_UNSUPPORTED;
     }
-    sulfur_x3d_config *x3d = &document->x3d_config;
+    sulfur_x3d_configuration *x3d = &document->x3d_config;
     if (config != NULL && config->x3d != NULL) {
         *x3d = *config->x3d;
     } else {
@@ -434,13 +434,13 @@ static sulfur_status load_x3d(const void *data, size_t size, const char *name, b
 }
 
 static sulfur_status load_model(const void *data, size_t size, const char *name, bool file,
-    const sulfur_scene_document_config *config, sulfur_scene_document_diagnostic *diagnostic,
+    const sulfur_scene_document_configuration *config, sulfur_scene_document_diagnostic *diagnostic,
     sulfur_scene_document *document)
 {
     static const sulfur_model_format formats[] = {
         [SULFUR_SCENE_DOCUMENT_GLTF] = SULFUR_MODEL_GLTF, [SULFUR_SCENE_DOCUMENT_GLB] = SULFUR_MODEL_GLB,
         [SULFUR_SCENE_DOCUMENT_OBJ] = SULFUR_MODEL_OBJ, [SULFUR_SCENE_DOCUMENT_FBX] = SULFUR_MODEL_FBX};
-    sulfur_model_config model = {0};
+    sulfur_model_configuration model = {0};
     if (config != NULL && config->model != NULL) {
         model = *config->model;
     }
@@ -450,12 +450,12 @@ static sulfur_status load_model(const void *data, size_t size, const char *name,
         model.resolve_relative = config->resolver.relative;
         model.resolve_user = config->resolver.user;
     }
-    sulfur_gltf_config gltf;
+    sulfur_gltf_configuration gltf;
     if (config != NULL && config->cancelled != NULL) {
         if (model.gltf != NULL) {
             gltf = *model.gltf;
         } else {
-            sulfur_gltf_config_default(&gltf);
+            sulfur_gltf_configuration_default(&gltf);
         }
         gltf.cancelled = config->cancelled;
         gltf.cancel_user = config->cancel_user;
@@ -471,7 +471,7 @@ static sulfur_status load_model(const void *data, size_t size, const char *name,
 }
 
 static sulfur_status load(const void *data, size_t size, const char *name, bool file,
-    sulfur_scene_document_format format, const sulfur_scene_document_config *config,
+    sulfur_scene_document_format format, const sulfur_scene_document_configuration *config,
     sulfur_scene_document_diagnostic *diagnostic, sulfur_scene_document **out)
 {
     if (config != NULL && config->cancelled != NULL && config->cancelled(config->cancel_user)) {
@@ -511,7 +511,7 @@ struct scene_document_request {
     const char *source;
     bool file;
     sulfur_scene_document_format format;
-    const sulfur_scene_document_config *config;
+    const sulfur_scene_document_configuration *config;
     sulfur_scene_document_diagnostic *diagnostic;
 };
 
@@ -630,14 +630,14 @@ static void release_cached_scene(void *object)
     sulfur_scene_document_destroy(object);
 }
 
-static bool shared_scene_config(const sulfur_scene_document_config *config)
+static bool shared_scene_config(const sulfur_scene_document_configuration *config)
 {
     return config == NULL || (config->resolver.relative == NULL && config->resolver.path == NULL &&
         config->cancelled == NULL && config->x3d == NULL && config->model == NULL);
 }
 
 static sulfur_status load_cached_scene(const sulfur_asset_resource *resource, const char *name, bool file,
-    sulfur_scene_document_format format, const sulfur_scene_document_config *config,
+    sulfur_scene_document_format format, const sulfur_scene_document_configuration *config,
     sulfur_scene_document_diagnostic *diagnostic, sulfur_scene_document **out)
 {
     const char *source = name != NULL ? name : "";
@@ -672,7 +672,7 @@ static sulfur_status load_cached_scene(const sulfur_asset_resource *resource, co
 }
 
 static sulfur_status select_format(const void *data, size_t size, const char *name,
-    const sulfur_scene_document_config *config, sulfur_scene_document_diagnostic *diagnostic,
+    const sulfur_scene_document_configuration *config, sulfur_scene_document_diagnostic *diagnostic,
     sulfur_scene_document_format *format)
 {
     *format = config != NULL ? config->format : SULFUR_SCENE_DOCUMENT_AUTO;
@@ -694,7 +694,7 @@ static sulfur_status select_format(const void *data, size_t size, const char *na
 }
 
 sulfur_status sulfur_scene_document_load_memory(const void *data, size_t size, const char *source,
-    const sulfur_scene_document_config *config, sulfur_scene_document_diagnostic *diagnostic,
+    const sulfur_scene_document_configuration *config, sulfur_scene_document_diagnostic *diagnostic,
     sulfur_scene_document **document)
 {
     if (diagnostic != NULL) {
@@ -724,7 +724,7 @@ sulfur_status sulfur_scene_document_load_memory(const void *data, size_t size, c
     return status;
 }
 
-sulfur_status sulfur_scene_document_load_file(const char *path, const sulfur_scene_document_config *config,
+sulfur_status sulfur_scene_document_load_file(const char *path, const sulfur_scene_document_configuration *config,
     sulfur_scene_document_diagnostic *diagnostic, sulfur_scene_document **document)
 {
     if (diagnostic != NULL) {
@@ -785,7 +785,7 @@ sulfur_status sulfur_scene_load(const char *location, sulfur_scene_document **do
     return sulfur_scene_document_load_location(location, NULL, NULL, document);
 }
 
-sulfur_status sulfur_scene_document_load_location(const char *location, const sulfur_scene_document_config *config,
+sulfur_status sulfur_scene_document_load_location(const char *location, const sulfur_scene_document_configuration *config,
     sulfur_scene_document_diagnostic *diagnostic, sulfur_scene_document **document)
 {
     if (!asset_location_is_uri(location)) {
@@ -816,7 +816,7 @@ sulfur_status sulfur_scene_document_load_location(const char *location, const su
     if (config != NULL && config->format == SULFUR_SCENE_DOCUMENT_X3D) {
         const sulfur_x3d_scene_document_api *adapter = available_x3d();
         if (adapter != NULL) {
-            sulfur_x3d_config defaults;
+            sulfur_x3d_configuration defaults;
             adapter->config_default(&defaults);
             limit = config->x3d != NULL && config->x3d->limits.max_bytes != 0 ?
                 config->x3d->limits.max_bytes : defaults.limits.max_bytes;
@@ -903,17 +903,17 @@ static uint32_t model_initial_occurrence(const sulfur_scene_asset *asset)
     return bound != 0U ? bound - 1U : model_viewpoint(asset, 0U);
 }
 
-sulfur_status sulfur_scene_document_get_info(const sulfur_scene_document *document, sulfur_scene_document_info *info)
+sulfur_status sulfur_scene_document_get_information(const sulfur_scene_document *document, sulfur_scene_document_information *info)
 {
     if (document == NULL || info == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     const sulfur_scene_asset *asset = sulfur_scene_document_get_scene(document);
-    *info = (sulfur_scene_document_info){.format = document->format, .source = document->source,
+    *info = (sulfur_scene_document_information){.format = document->format, .source = document->source,
         .initial_viewpoint = SULFUR_SCENE_DOCUMENT_NONE, .animation_count = asset->clip_count,
         .interactive = asset->clip_count != 0U};
     if (document->x3d != NULL) {
-        const sulfur_x3d_scene_info *scene = document->x3d_api->get_scene_info(document->x3d);
+        const sulfur_x3d_scene_information *scene = document->x3d_api->get_scene_info(document->x3d);
         info->title = scene->title != NULL && scene->title[0] != '\0' ? scene->title : NULL;
         info->viewpoint_count = scene->viewpoint_count;
         info->initial_viewpoint = scene->viewpoint_count != 0U ? scene->initial_viewpoint : SULFUR_SCENE_DOCUMENT_NONE;
@@ -945,7 +945,7 @@ sulfur_status sulfur_scene_document_get_diagnostic(const sulfur_scene_document *
     if (document == NULL || diagnostic == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    const sulfur_x3d_scene_info *scene = document->x3d != NULL ? document->x3d_api->get_scene_info(document->x3d) : NULL;
+    const sulfur_x3d_scene_information *scene = document->x3d != NULL ? document->x3d_api->get_scene_info(document->x3d) : NULL;
     if (scene == NULL || index >= scene->diagnostic_count) {
         return SULFUR_STATUS_INVALID_RANGE;
     }
@@ -1035,7 +1035,7 @@ static sulfur_status evaluate_animations(sulfur_scene_document_runtime *runtime,
 }
 
 sulfur_status sulfur_scene_document_runtime_create_with_script_permissions(const sulfur_scene_document *document,
-    sulfur_scene_instance *instance, const sulfur_scene_document_runtime_config *config,
+    sulfur_scene_instance *instance, const sulfur_scene_document_runtime_configuration *config,
     const sulfur_scene_document_script_permissions *permissions, sulfur_scene_document_runtime **out)
 {
     if (out == NULL) {
@@ -1046,9 +1046,9 @@ sulfur_status sulfur_scene_document_runtime_create_with_script_permissions(const
         sulfur_scene_instance_get_source_asset(instance) != sulfur_scene_document_get_scene(document)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    sulfur_scene_document_runtime_config defaults;
+    sulfur_scene_document_runtime_configuration defaults;
     if (config == NULL) {
-        sulfur_scene_document_runtime_config_default(&defaults);
+        sulfur_scene_document_runtime_configuration_default(&defaults);
         config = &defaults;
     }
     if (!isfinite(config->start_time)) {
@@ -1076,7 +1076,7 @@ sulfur_status sulfur_scene_document_runtime_create_with_script_permissions(const
             status = sulfur_scene_document_runtime_set_audio(runtime, config->audio_renderer, config->audio_sample_rate);
         }
         if (status == SULFUR_STATUS_SUCCESS && document->retain_scripts && config->script_worker_path != NULL) {
-            const sulfur_x3d_script_config scripts = {.worker_path = config->script_worker_path,
+            const sulfur_x3d_script_configuration scripts = {.worker_path = config->script_worker_path,
                 .policy = config->script_policy, .request_timeout_ns = config->script_request_timeout_ns,
                 .event_loop = config->event_loop, .print = config->print, .print_user = config->print_user};
             status = runtime->document->x3d_api->runtime_enable_scripts_with_permission(runtime->x3d, &scripts,
@@ -1095,7 +1095,7 @@ sulfur_status sulfur_scene_document_runtime_create_with_script_permissions(const
 }
 
 sulfur_status sulfur_scene_document_runtime_create(const sulfur_scene_document *document,
-    sulfur_scene_instance *instance, const sulfur_scene_document_runtime_config *config,
+    sulfur_scene_instance *instance, const sulfur_scene_document_runtime_configuration *config,
     sulfur_scene_document_runtime **out)
 {
     return sulfur_scene_document_runtime_create_with_script_permissions(document, instance, config, NULL, out);
@@ -1178,7 +1178,7 @@ sulfur_status sulfur_scene_document_runtime_set_audio(sulfur_scene_document_runt
     if (renderer == NULL) {
         return runtime->document->x3d_api->runtime_disable_audio(runtime->x3d);
     }
-    const sulfur_x3d_audio_config audio = {.renderer = renderer, .sample_rate = sample_rate,
+    const sulfur_x3d_audio_configuration audio = {.renderer = renderer, .sample_rate = sample_rate,
         .time_origin = runtime->start_time};
     return runtime->document->x3d_api->runtime_enable_audio(runtime->x3d, &audio);
 }
@@ -1442,7 +1442,7 @@ static void notify_deferred_load(void *user, sulfur_scheduler_native_result resu
 }
 
 sulfur_status sulfur_scene_document_load_submit_notify(sulfur_scene_document_load *load,
-    sulfur_scene_document_load_notify_fn notify, void *user)
+    sulfur_scene_document_load_notify_function notify, void *user)
 {
     if (load == NULL || load->runtime == NULL || load->finished || load->published || load->native_job != NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;

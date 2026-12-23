@@ -87,7 +87,7 @@ sulfur_status sulfur_animation_frame_transform(sulfur_animation_frames frames, u
             if (status != SULFUR_STATUS_SUCCESS) {
                 return status;
             }
-            rotation = sulfur_quatd_mul(rotation, part);
+            rotation = sulfur_quatd_multiply(rotation, part);
             ++turned;
         } else {
             scale[axis] = value;
@@ -97,7 +97,7 @@ sulfur_status sulfur_animation_frame_transform(sulfur_animation_frames frames, u
     transform->translation = (sulfur_vec3d){translation[0],translation[1],translation[2]};
     transform->scale = (sulfur_vec3d){scale[0],scale[1],scale[2]};
     if (turned != 0) {
-        transform->rotation = turned == 3 ? rotation : sulfur_quatd_mul(rotation_baseline, rotation);
+        transform->rotation = turned == 3 ? rotation : sulfur_quatd_multiply(rotation_baseline, rotation);
     }
     return SULFUR_STATUS_SUCCESS;
 }
@@ -1150,8 +1150,8 @@ static sulfur_status commit_pose(sulfur_scene_instance *instance, const struct a
             if (status != SULFUR_STATUS_SUCCESS) {
                 break;
             }
-            const sulfur_mat4f local = sulfur_mat4f_mul(sulfur_transform_translation_f32(transform.translation),
-                sulfur_mat4f_mul(rotation, sulfur_transform_scale_f32(transform.scale)));
+            const sulfur_mat4f local = sulfur_mat4f_multiply(sulfur_transform_translation_f32(transform.translation),
+                sulfur_mat4f_multiply(rotation, sulfur_transform_scale_f32(transform.scale)));
             status = shared ? sulfur_scene_instance_set_definition_local(instance, index, local) :
                 sulfur_scene_instance_set_local(instance, index, local);
         } else if (reset_flat) {
@@ -1938,15 +1938,15 @@ sulfur_status sulfur_scene_skin_palette(const sulfur_scene_instance *instance, u
             sulfur_mat4d world;
             status = sulfur_scene_instance_get_world_f64(instance, joint_node, &world, NULL);
             if (status == SULFUR_STATUS_SUCCESS) {
-                status = sulfur_transform_relative_f32(sulfur_mat4d_mul(inverse64,
-                    sulfur_mat4d_mul(world, sulfur_transform_widen_f32(joint->geometry_to_joint))),
+                status = sulfur_transform_relative_f32(sulfur_mat4d_multiply(inverse64,
+                    sulfur_mat4d_multiply(world, sulfur_transform_widen_f32(joint->geometry_to_joint))),
                     (sulfur_vec3d){0}, &positions[i]);
             }
         } else {
             sulfur_mat4f world;
             status = sulfur_scene_instance_get_node(instance, joint_node, NULL, &world, NULL);
             if (status == SULFUR_STATUS_SUCCESS) {
-                positions[i] = sulfur_mat4f_mul(inverse32, sulfur_mat4f_mul(world, joint->geometry_to_joint));
+                positions[i] = sulfur_mat4f_multiply(inverse32, sulfur_mat4f_multiply(world, joint->geometry_to_joint));
                 if (!sulfur_transform_is_affine_f32(positions[i])) {
                     return SULFUR_STATUS_INVALID_RANGE;
                 }
@@ -1978,7 +1978,7 @@ sulfur_status sulfur_scene_morph_joint_transform(const sulfur_scene_instance *in
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_instance_get_world_f64(instance,joint_node,&world,NULL);
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_transform_inverse_f64(geometry,&inverse);
     if (status != SULFUR_STATUS_SUCCESS) return status;
-    const sulfur_mat4d local = sulfur_mat4d_mul(inverse,world);
+    const sulfur_mat4d local = sulfur_mat4d_multiply(inverse,world);
     for (unsigned row = 0; row < 3; ++row) {
         for (unsigned col = 0; col < 3; ++col) {
             const double value = local.m[4*row+col];
@@ -2256,7 +2256,7 @@ sulfur_status sulfur_scene_deformed_visible_bounds(const sulfur_scene_instance *
 
 sulfur_status sulfur_animation_interpolate_position(const sulfur_coordinate_system *system,
     sulfur_animation_coordinates policy, sulfur_vec3d first, sulfur_vec3d second, double fraction,
-    sulfur_animation_coordinate_fn custom, void *user, sulfur_vec3d *result)
+    sulfur_animation_coordinate_function custom, void *user, sulfur_vec3d *result)
 {
     if (result == NULL || !(fraction >= 0.0 && fraction <= 1.0) ||
         policy < SULFUR_ANIMATION_COORDINATES_NATIVE || policy > SULFUR_ANIMATION_COORDINATES_CUSTOM) {
@@ -2349,7 +2349,7 @@ sulfur_status sulfur_animation_interpolate_position(const sulfur_coordinate_syst
 
 static sulfur_status apply_position(sulfur_scene_instance *instance, uint32_t index, bool shared,
     sulfur_animation_coordinates policy, sulfur_vec3d first, sulfur_vec3d second, double fraction,
-    sulfur_animation_coordinate_fn custom, void *user)
+    sulfur_animation_coordinate_function custom, void *user)
 {
     sulfur_scene_placement placement;
     sulfur_status status = shared ? sulfur_scene_instance_get_definition_placement(instance, index, &placement) :
@@ -2369,14 +2369,14 @@ static sulfur_status apply_position(sulfur_scene_instance *instance, uint32_t in
 
 sulfur_status sulfur_animation_apply_position(sulfur_scene_instance *instance, uint32_t node,
     sulfur_animation_coordinates policy, sulfur_vec3d first, sulfur_vec3d second, double fraction,
-    sulfur_animation_coordinate_fn custom, void *user)
+    sulfur_animation_coordinate_function custom, void *user)
 {
     return apply_position(instance, node, false, policy, first, second, fraction, custom, user);
 }
 
 sulfur_status sulfur_animation_apply_definition_position(sulfur_scene_instance *instance, uint32_t definition,
     sulfur_animation_coordinates policy, sulfur_vec3d first, sulfur_vec3d second, double fraction,
-    sulfur_animation_coordinate_fn custom, void *user)
+    sulfur_animation_coordinate_function custom, void *user)
 {
     return apply_position(instance, definition, true, policy, first, second, fraction, custom, user);
 }
@@ -2857,7 +2857,7 @@ double sulfur_time_sensors_deadline(const sulfur_scene_instance *instance, doubl
 enum { INTERPOLATOR_KEYS = 65536, INTERPOLATOR_VALUES = 4194304, INTERPOLATOR_TUPLES = 1048576 };
 
 struct sulfur_animation_interpolator {
-    sulfur_animation_interpolator_desc description;
+    sulfur_animation_interpolator_description description;
     uint32_t tuples;
     double length;
     double data[];
@@ -2900,7 +2900,7 @@ static double array_distance(const double *a, const double *b, unsigned count)
     return length;
 }
 
-static sulfur_status create_interpolator(const sulfur_animation_interpolator_desc *description,
+static sulfur_status create_interpolator(const sulfur_animation_interpolator_description *description,
     double radians_per_unit, sulfur_animation_interpolator **out)
 {
     if (out == NULL) {
@@ -2911,7 +2911,7 @@ static sulfur_status create_interpolator(const sulfur_animation_interpolator_des
         description->components == 0 || description->components > 4) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    sulfur_animation_interpolator_desc d = *description;
+    sulfur_animation_interpolator_description d = *description;
     const bool rotation = d.mode == SULFUR_ANIMATION_INTERPOLATE_ROTATION || d.mode == SULFUR_ANIMATION_INTERPOLATE_SQUAD;
     const bool axis_angle = radians_per_unit != 0;
     const bool normal = d.mode == SULFUR_ANIMATION_INTERPOLATE_NORMALS;
@@ -3013,13 +3013,13 @@ static sulfur_status create_interpolator(const sulfur_animation_interpolator_des
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_animation_interpolator_create(const sulfur_animation_interpolator_desc *description,
+sulfur_status sulfur_animation_interpolator_create(const sulfur_animation_interpolator_description *description,
     sulfur_animation_interpolator **out)
 {
     return create_interpolator(description, 0, out);
 }
 
-sulfur_status sulfur_animation_interpolator_create_axis_angle(const sulfur_animation_interpolator_desc *description,
+sulfur_status sulfur_animation_interpolator_create_axis_angle(const sulfur_animation_interpolator_description *description,
     double radians_per_unit, sulfur_animation_interpolator **out)
 {
     if (!(radians_per_unit > 0 && isfinite(radians_per_unit))) {
@@ -3039,7 +3039,7 @@ size_t sulfur_animation_interpolator_output_size(const sulfur_animation_interpol
     if (interpolator == NULL || interpolator->description.key_count == 0) {
         return 0;
     }
-    const sulfur_animation_interpolator_desc *d = &interpolator->description;
+    const sulfur_animation_interpolator_description *d = &interpolator->description;
     return d->mode == SULFUR_ANIMATION_INTERPOLATE_EASE ? 1 : (size_t)interpolator->tuples*d->components;
 }
 
@@ -3137,7 +3137,7 @@ struct interpolator_segment {
     double fraction;
 };
 
-static struct interpolator_segment interpolator_segment(const sulfur_animation_interpolator_desc *d, double time)
+static struct interpolator_segment interpolator_segment(const sulfur_animation_interpolator_description *d, double time)
 {
     const uint32_t next = animation_upper_key(d->keys,sizeof(*d->keys),d->key_count,time);
     if (next == 0 || next == d->key_count || time == d->keys[next-1]) {
@@ -3150,7 +3150,7 @@ static struct interpolator_segment interpolator_segment(const sulfur_animation_i
 
 static void spline_velocity(const sulfur_animation_interpolator *sampler, uint32_t index, bool outgoing, double *result)
 {
-    const sulfur_animation_interpolator_desc *d = &sampler->description;
+    const sulfur_animation_interpolator_description *d = &sampler->description;
     const uint32_t last = d->key_count-1;
     const unsigned width = d->components;
     const bool first = index == 0, final = index == last;
@@ -3182,7 +3182,7 @@ static void spline_velocity(const sulfur_animation_interpolator *sampler, uint32
 
 static sulfur_vec3d orientation_log(sulfur_quatd from, sulfur_quatd to)
 {
-    sulfur_quatd relative = sulfur_quatd_mul(sulfur_quatd_conjugate(from),to);
+    sulfur_quatd relative = sulfur_quatd_multiply(sulfur_quatd_conjugate(from),to);
     if (relative.w < 0) {
         relative = (sulfur_quatd){-relative.x,-relative.y,-relative.z,-relative.w};
     }
@@ -3200,7 +3200,7 @@ static sulfur_quatd orientation_exp(sulfur_vec3d tangent)
 
 static sulfur_vec3d squad_velocity(const sulfur_animation_interpolator *sampler, uint32_t index, double duration)
 {
-    const sulfur_animation_interpolator_desc *d = &sampler->description;
+    const sulfur_animation_interpolator_description *d = &sampler->description;
     const sulfur_quatd center = animation_quat(d->values+4*(size_t)index);
     const bool previous = index != 0 && d->keys[index-1] < d->keys[index];
     const bool next = index+1 < d->key_count && d->keys[index+1] > d->keys[index];
@@ -3261,7 +3261,7 @@ sulfur_status sulfur_animation_interpolator_sample(const sulfur_animation_interp
     if (interpolator == NULL || !isfinite(fraction)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    const sulfur_animation_interpolator_desc *d = &interpolator->description;
+    const sulfur_animation_interpolator_description *d = &interpolator->description;
     if (d->key_count == 0) {
         return SULFUR_STATUS_SUCCESS;
     }
@@ -3295,9 +3295,9 @@ sulfur_status sulfur_animation_interpolator_sample(const sulfur_animation_interp
         if (status == SULFUR_STATUS_SUCCESS && d->mode == SULFUR_ANIMATION_INTERPOLATE_SQUAD) {
             const sulfur_vec3d outgoing = squad_velocity(interpolator,segment.first,duration);
             const sulfur_vec3d incoming = squad_velocity(interpolator,segment.second,duration);
-            const sulfur_quatd c0 = sulfur_quatd_mul(q0,orientation_exp(sulfur_vec3d_scale(
+            const sulfur_quatd c0 = sulfur_quatd_multiply(q0,orientation_exp(sulfur_vec3d_scale(
                 sulfur_vec3d_sub(outgoing,orientation_log(q0,q1)),.5)));
-            const sulfur_quatd c1 = sulfur_quatd_mul(q1,orientation_exp(sulfur_vec3d_scale(
+            const sulfur_quatd c1 = sulfur_quatd_multiply(q1,orientation_exp(sulfur_vec3d_scale(
                 sulfur_vec3d_add(orientation_log(q1,q0),incoming),-.5)));
             sulfur_quatd control;
             status = sulfur_quatd_slerp(c0,c1,t,&control);

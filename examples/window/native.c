@@ -6,8 +6,8 @@
 
 static sulfur_status draw(sulfur_window *window, bool *presented)
 {
-    sulfur_window_info info;
-    sulfur_status status = sulfur_window_get_info(window, &info);
+    sulfur_window_information info;
+    sulfur_status status = sulfur_window_get_information(window, &info);
     if (status != SULFUR_STATUS_SUCCESS) return status;
 
     sulfur_graphics_target *target;
@@ -35,8 +35,8 @@ int main(int argc, char **argv)
     const bool smoke = argc == 2 && strcmp(argv[1], "--smoke") == 0;
     sulfur_window_context *context = NULL;
     sulfur_window *window = NULL;
-    sulfur_window_config config;
-    sulfur_window_config_default(&config);
+    sulfur_window_configuration config;
+    sulfur_window_configuration_default(&config);
     config.width = 640U;
     config.height = 400U;
     sulfur_status status = sulfur_window_context_create(&context);
@@ -44,8 +44,8 @@ int main(int argc, char **argv)
         status = sulfur_window_create(context, &config, &window);
     }
     if (smoke && status == SULFUR_STATUS_SUCCESS) {
-        sulfur_window_info info;
-        status = sulfur_window_get_info(window, &info);
+        sulfur_window_information info;
+        status = sulfur_window_get_information(window, &info);
         if (status == SULFUR_STATUS_SUCCESS && !info.visible) {
             status = SULFUR_STATUS_INITIALIZATION_FAILED;
         }

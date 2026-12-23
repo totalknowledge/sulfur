@@ -41,9 +41,9 @@ static bool check_automatic_dispatch(sulfur_compute_program *program, sulfur_dev
         values[i] = i * 7U;
     }
     const uint32_t factor = 5U, push[] = {VALUE_COUNT, 3U}, guard = UINT32_C(0x12345678);
-    const sulfur_buffer_desc storage = {.size = OFFSET + sizeof(values) + sizeof(guard),
+    const sulfur_buffer_description storage = {.size = OFFSET + sizeof(values) + sizeof(guard),
         .usage = SULFUR_BUFFER_STORAGE};
-    const sulfur_buffer_desc uniform = {.size = sizeof(factor), .usage = SULFUR_BUFFER_UNIFORM,
+    const sulfur_buffer_description uniform = {.size = sizeof(factor), .usage = SULFUR_BUFFER_UNIFORM,
         .preference = SULFUR_MEMORY_UPLOAD, .required.host_visible = true};
     sulfur_buffer *input = NULL, *middle = NULL, *output = NULL, *parameters = NULL;
     sulfur_compute_pipeline *first = NULL, *second = NULL;
@@ -59,8 +59,8 @@ static bool check_automatic_dispatch(sulfur_compute_program *program, sulfur_dev
         sulfur_buffer_write(parameters, 0U, &factor, sizeof(factor)) != SULFUR_STATUS_SUCCESS) {
         goto cleanup;
     }
-    sulfur_buffer_info info;
-    if (sulfur_buffer_get_info(parameters, &info) != SULFUR_STATUS_SUCCESS ||
+    sulfur_buffer_information info;
+    if (sulfur_buffer_get_information(parameters, &info) != SULFUR_STATUS_SUCCESS ||
         !info.memory.host_visible || info.device != NULL ||
         sulfur_device_open(context, 0U, NULL, &foreign) != SULFUR_STATUS_SUCCESS ||
         sulfur_buffer_create_on_device(foreign, &storage, &middle) != SULFUR_STATUS_SUCCESS ||
@@ -149,12 +149,12 @@ int main(void)
         sulfur_device_destroy(context);
         return 1;
     }
-    const sulfur_compute_binding_desc binding_descs[3] = {
+    const sulfur_compute_binding_description binding_descs[3] = {
         {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
         {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_WRITE},
         {.binding = 2U, .kind = SULFUR_COMPUTE_UNIFORM_BUFFER, .access = SULFUR_COMPUTE_READ},
     };
-    const sulfur_compute_program_desc description = {
+    const sulfur_compute_program_description description = {
         .spirv = sulfur_test_spirv,
         .spirv_size = sizeof(sulfur_test_spirv),
         .entry_point = "main",
@@ -184,7 +184,7 @@ int main(void)
     size_t compatible = 0U;
     bool passed = true;
     for (size_t index = 0U; index < count; ++index) {
-        sulfur_device_info info;
+        sulfur_device_information info;
         status = sulfur_device_get(context, index, &info);
         if (status != SULFUR_STATUS_SUCCESS) {
             passed = false;
@@ -203,12 +203,12 @@ int main(void)
         if (status == SULFUR_STATUS_SUCCESS) {
             status = sulfur_compute_prepare_on_device(program, current->device, &current->pipeline);
         }
-        const sulfur_buffer_desc storage_desc = {
+        const sulfur_buffer_description storage_desc = {
             .size = VALUE_COUNT * sizeof(uint32_t),
             .usage = SULFUR_BUFFER_STORAGE,
             .preference = SULFUR_MEMORY_DEVICE,
         };
-        const sulfur_buffer_desc uniform_desc = {
+        const sulfur_buffer_description uniform_desc = {
             .size = sizeof(uint32_t),
             .usage = SULFUR_BUFFER_UNIFORM,
             .preference = SULFUR_MEMORY_UPLOAD,

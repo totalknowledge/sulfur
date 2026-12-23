@@ -37,12 +37,12 @@ struct sulfur_http_request {
     sulfur_event_loop *loop;
     uint64_t source;
     sulfur_status (*detach)(sulfur_http_request *request);
-    sulfur_http_ready_fn ready;
+    sulfur_http_ready_function ready;
     void *ready_user;
     sulfur_http_client *client;
     CURLM *multi;
-    sulfur_http_config config;
-    sulfur_http_request_desc desc;
+    sulfur_http_configuration config;
+    sulfur_http_request_description desc;
     char *url;
     char **hosts;
     struct curl_slist *headers;
@@ -77,15 +77,15 @@ static void initialize_curl(void)
     curl_status = curl_global_init(CURL_GLOBAL_DEFAULT);
 }
 
-void sulfur_http_config_default(sulfur_http_config *config)
+void sulfur_http_configuration_default(sulfur_http_configuration *config)
 {
     if (config != NULL) {
-        *config = (sulfur_http_config){.connect_timeout_ms = 5000, .transfer_timeout_ms = 15000,
+        *config = (sulfur_http_configuration){.connect_timeout_ms = 5000, .transfer_timeout_ms = 15000,
             .max_response_bytes = 16U << 20, .max_redirects = 4};
     }
 }
 
-static bool allowed_url(const sulfur_http_config *config, const char *url)
+static bool allowed_url(const sulfur_http_configuration *config, const char *url)
 {
     CURLU *parts = curl_url();
     if (parts == NULL) {
@@ -160,7 +160,7 @@ sulfur_status sulfur_url_resolve(const char *base, const char *reference, char *
 }
 
 sulfur_status sulfur_http_resolve_url(const char *base, const char *reference,
-    const sulfur_http_config *config, char **url)
+    const sulfur_http_configuration *config, char **url)
 {
     if (url == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -651,7 +651,7 @@ static bool header_valid(const sulfur_http_header *header)
 
 static sulfur_status copy_request_headers(sulfur_http_request *request)
 {
-    const sulfur_http_request_desc *desc = &request->desc;
+    const sulfur_http_request_description *desc = &request->desc;
     for (size_t i = 0; i < desc->header_count; ++i) {
         const sulfur_http_header *header = &desc->headers[i];
         if (!header_valid(header)) {
@@ -686,19 +686,19 @@ static sulfur_status copy_request_headers(sulfur_http_request *request)
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_http_submit(sulfur_http_client *client, const char *url, const sulfur_http_config *requested,
-    const sulfur_http_request_desc *desc, sulfur_http_request **out)
+sulfur_status sulfur_http_submit(sulfur_http_client *client, const char *url, const sulfur_http_configuration *requested,
+    const sulfur_http_request_description *desc, sulfur_http_request **out)
 {
     if (out == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     *out = NULL;
-    sulfur_http_config config;
-    sulfur_http_config_default(&config);
+    sulfur_http_configuration config;
+    sulfur_http_configuration_default(&config);
     if (requested != NULL) {
         config = *requested;
     }
-    const sulfur_http_request_desc options = desc == NULL ? (sulfur_http_request_desc){0} : *desc;
+    const sulfur_http_request_description options = desc == NULL ? (sulfur_http_request_description){0} : *desc;
     if (url == NULL || (unsigned)options.method > SULFUR_HTTP_OPTIONS ||
         (options.header_count != 0 && options.headers == NULL) || (uintmax_t)options.body_size > INT64_MAX ||
         (options.body != NULL && options.upload != NULL) ||
@@ -785,7 +785,7 @@ sulfur_status sulfur_http_submit(sulfur_http_client *client, const char *url, co
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_http_get(const char *url, const sulfur_http_config *config, sulfur_http_request **out)
+sulfur_status sulfur_http_get(const char *url, const sulfur_http_configuration *config, sulfur_http_request **out)
 {
     return sulfur_http_submit(NULL, url, config, NULL, out);
 }
@@ -909,7 +909,7 @@ static sulfur_status completion_ready(void *user, uint32_t readiness)
 #endif
 
 sulfur_status sulfur_http_request_attach_event_loop(sulfur_http_request *request, sulfur_event_loop *loop,
-    sulfur_http_ready_fn ready, void *user)
+    sulfur_http_ready_function ready, void *user)
 {
     if (request == NULL || ready == NULL || !sulfur_event_loop_is_owner_thread(loop) || request->consumed) {
         return SULFUR_STATUS_INVALID_ARGUMENT;

@@ -165,7 +165,7 @@ static sulfur_status convolve_execute_resident(sulfur_math_context *context, boo
     }
     const uint32_t wg_x = (width - 1U) / 16U + 1U;
     const uint32_t wg_y = (height - 1U) / 16U + 1U;
-    const sulfur_device_info *dinfo = &context->scheduler->devices[dev_idx].info;
+    const sulfur_device_information *dinfo = &context->scheduler->devices[dev_idx].info;
     if (wg_x > dinfo->limits.max_workgroup_count[0] ||
         wg_y > dinfo->limits.max_workgroup_count[1]) {
         return SULFUR_STATUS_UNSUPPORTED;
@@ -569,12 +569,12 @@ static sulfur_status convolve_gaussian_run(sulfur_math_context *context, bool fp
 
     if (sulfur_math_should_schedule(context, SULFUR_MATH_CLASS_CONVOLUTION, fp64,
                                     pass_ops * 2.0 * (double)passes, pass_xfer)) {
-        const sulfur_compute_binding_desc descs[3] = {
+        const sulfur_compute_binding_description descs[3] = {
             {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
             {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
             {.binding = 2U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_WRITE},
         };
-        const sulfur_compute_program_desc h_desc = {
+        const sulfur_compute_program_description h_desc = {
             .spirv = fp64 ? (const void *)sulfur_math_gaussian_h_fp64_spirv :
                             (const void *)sulfur_math_gaussian_h_fp32_spirv,
             .spirv_size = fp64 ? sizeof(sulfur_math_gaussian_h_fp64_spirv) :
@@ -586,7 +586,7 @@ static sulfur_status convolve_gaussian_run(sulfur_math_context *context, bool fp
             .local_size = {16U, 16U, 1U},
             .required_features = {.float_64 = fp64},
         };
-        const sulfur_compute_program_desc v_desc = {
+        const sulfur_compute_program_description v_desc = {
             .spirv = fp64 ? (const void *)sulfur_math_gaussian_v_fp64_spirv :
                             (const void *)sulfur_math_gaussian_v_fp32_spirv,
             .spirv_size = fp64 ? sizeof(sulfur_math_gaussian_v_fp64_spirv) :
@@ -598,7 +598,7 @@ static sulfur_status convolve_gaussian_run(sulfur_math_context *context, bool fp
             .local_size = {16U, 16U, 1U},
             .required_features = {.float_64 = fp64},
         };
-        const sulfur_compute_program_desc fused_desc = {
+        const sulfur_compute_program_description fused_desc = {
             .spirv = fp64 ? (const void *)sulfur_math_gaussian_fused_fp64_spirv :
                             (const void *)sulfur_math_gaussian_fused_fp32_spirv,
             .spirv_size = fp64 ? sizeof(sulfur_math_gaussian_fused_fp64_spirv) :

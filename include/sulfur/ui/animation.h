@@ -86,7 +86,7 @@ typedef struct sulfur_ui_animation_keyframe {
     double spring_mass;
 } sulfur_ui_animation_keyframe;
 
-typedef struct sulfur_ui_animation_desc {
+typedef struct sulfur_ui_animation_description {
     sulfur_ui_animation_property property;
     sulfur_ui_animation_blend blend;
     sulfur_ui_animation_playback playback;
@@ -111,7 +111,7 @@ typedef struct sulfur_ui_animation_desc {
     double spring_mass;
     sulfur_ui_animation_callback callback;
     void *callback_user;
-} sulfur_ui_animation_desc;
+} sulfur_ui_animation_description;
 
 typedef struct sulfur_ui_animation_pose {
     double offset_x;
@@ -129,10 +129,10 @@ typedef struct sulfur_ui_animation_pose {
 sulfur_ui_animation_pose sulfur_ui_animation_pose_identity(void);
 
 sulfur_status sulfur_ui_animation_track_create_control(sulfur_ui_context *context,
-    sulfur_ui_control *control, const sulfur_ui_animation_desc *desc,
+    sulfur_ui_control *control, const sulfur_ui_animation_description *desc,
     sulfur_ui_animation_track **track);
 sulfur_status sulfur_ui_animation_track_create_pane(sulfur_ui_context *context,
-    sulfur_pane *pane, const sulfur_ui_animation_desc *desc,
+    sulfur_pane *pane, const sulfur_ui_animation_description *desc,
     sulfur_ui_animation_track **track);
 sulfur_status sulfur_ui_animation_track_play(sulfur_ui_animation_track *track);
 sulfur_status sulfur_ui_animation_track_play_reversed(sulfur_ui_animation_track *track);
@@ -147,7 +147,7 @@ bool sulfur_ui_animation_track_is_live(const sulfur_ui_animation_track *track);
 sulfur_status sulfur_ui_animation_group_create(sulfur_ui_context *context,
     sulfur_ui_animation_group **group);
 sulfur_status sulfur_ui_animation_group_add(sulfur_ui_animation_group *group,
-    sulfur_ui_animation_track *track, uint64_t stagger_ns);
+    sulfur_ui_animation_track *track, uint64_t stagger_nanoseconds);
 sulfur_status sulfur_ui_animation_group_play(sulfur_ui_animation_group *group);
 sulfur_status sulfur_ui_animation_group_play_reversed(sulfur_ui_animation_group *group);
 sulfur_status sulfur_ui_animation_group_pause(sulfur_ui_animation_group *group);
@@ -160,7 +160,7 @@ bool sulfur_ui_animation_group_is_live(const sulfur_ui_animation_group *group);
 
 sulfur_status sulfur_ui_animation_set_time_scale(sulfur_ui_context *context, double scale);
 sulfur_status sulfur_ui_animation_get_time_scale(const sulfur_ui_context *context, double *scale);
-sulfur_status sulfur_ui_animation_advance(sulfur_ui_context *context, uint64_t delta_ns);
+sulfur_status sulfur_ui_animation_advance(sulfur_ui_context *context, uint64_t delta_nanoseconds);
 
 sulfur_status sulfur_ui_control_get_animation_pose(const sulfur_ui_control *control,
     sulfur_ui_animation_pose *pose);

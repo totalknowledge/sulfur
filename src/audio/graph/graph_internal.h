@@ -59,7 +59,7 @@ typedef struct graph_timeline {
 
 typedef struct graph_param {
     sulfur_audio_param name;
-    sulfur_audio_param_info info;
+    sulfur_audio_param_information info;
     graph_timeline control;
     graph_timeline render;
     uint32_t first_edge;
@@ -98,7 +98,7 @@ typedef struct graph_command {
     uint32_t edge;
     uint32_t index;
     graph_event event;
-    sulfur_audio_channel_config channels;
+    sulfur_audio_channel_configuration channels;
     double values[4];
     void *object;
     graph_release_fn release;
@@ -129,8 +129,8 @@ struct sulfur_audio_node {
     graph_port *outputs;
     graph_param *params;
     uint32_t param_count;
-    sulfur_audio_channel_config control_channels;
-    sulfur_audio_channel_config channels;
+    sulfur_audio_channel_configuration control_channels;
+    sulfur_audio_channel_configuration channels;
     uint32_t channel_locks;
     bool scheduled;
     graph_schedule control_schedule;
@@ -192,7 +192,7 @@ struct sulfur_audio_graph {
 sulfur_status graph_node_create(sulfur_audio_graph *graph, const graph_node_type *type, uint32_t input_count,
                                 uint32_t output_count, size_t state_size, sulfur_audio_node **node);
 sulfur_status graph_node_add_params(sulfur_audio_node *node, const sulfur_audio_param *names,
-                                    const sulfur_audio_param_info *infos, uint32_t count);
+                                    const sulfur_audio_param_information *infos, uint32_t count);
 void graph_node_free(sulfur_audio_node *node);
 sulfur_status graph_node_insert(sulfur_audio_node *node);
 sulfur_status graph_post(sulfur_audio_graph *graph, const graph_command *command);

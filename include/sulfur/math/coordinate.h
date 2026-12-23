@@ -26,16 +26,16 @@ typedef enum sulfur_coordinate_operation {
     SULFUR_COORDINATE_METRIC,
 } sulfur_coordinate_operation;
 
-typedef sulfur_status (*sulfur_coordinate_map_fn)(const double *input, double *output, void *user);
-typedef sulfur_status (*sulfur_coordinate_validate_fn)(const double *point, void *user);
-typedef bool (*sulfur_coordinate_singular_fn)(const double *point, void *user);
+typedef sulfur_status (*sulfur_coordinate_map_function)(const double *input, double *output, void *user);
+typedef sulfur_status (*sulfur_coordinate_validate_function)(const double *point, void *user);
+typedef bool (*sulfur_coordinate_singular_function)(const double *point, void *user);
 
 typedef struct sulfur_coordinate_custom {
     size_t dimensions, embedding_dimensions;
-    sulfur_coordinate_map_fn forward, inverse, normalize;
-    sulfur_coordinate_map_fn jacobian, inverse_jacobian, metric;
-    sulfur_coordinate_validate_fn validate;
-    sulfur_coordinate_singular_fn singular;
+    sulfur_coordinate_map_function forward, inverse, normalize;
+    sulfur_coordinate_map_function jacobian, inverse_jacobian, metric;
+    sulfur_coordinate_validate_function validate;
+    sulfur_coordinate_singular_function singular;
     const double *periods;
     void *user;
     bool thread_safe;
@@ -91,8 +91,8 @@ sulfur_status sulfur_coordinate_transform_vector_f64(sulfur_mat4d transform, sul
     sulfur_vec3d vector, sulfur_vec3d *result);
 
 typedef struct sulfur_reference_frame sulfur_reference_frame;
-typedef sulfur_status (*sulfur_reference_motion_fn)(double time, sulfur_mat4d *offset, void *user);
-typedef sulfur_status (*sulfur_reference_derivatives_fn)(double time, sulfur_mat4d *first,
+typedef sulfur_status (*sulfur_reference_motion_function)(double time, sulfur_mat4d *offset, void *user);
+typedef sulfur_status (*sulfur_reference_derivatives_function)(double time, sulfur_mat4d *first,
     sulfur_mat4d *second, void *user);
 
 struct sulfur_reference_frame {
@@ -101,10 +101,10 @@ struct sulfur_reference_frame {
     sulfur_vec3d origin;
     sulfur_quatd orientation;
     double units;
-    sulfur_reference_motion_fn motion;
+    sulfur_reference_motion_function motion;
     void *user;
     uint64_t revision;
-    sulfur_reference_derivatives_fn derivatives;
+    sulfur_reference_derivatives_function derivatives;
 };
 
 sulfur_status sulfur_reference_frame_resolve(const sulfur_reference_frame *frame, double time, sulfur_mat4d *world);
@@ -116,7 +116,7 @@ typedef struct sulfur_spatial_kinematics {
 
 sulfur_status sulfur_reference_frame_kinematics(const sulfur_reference_frame *frame, double time,
     const sulfur_spatial_kinematics *native, bool acceleration, sulfur_spatial_kinematics *world);
-sulfur_status sulfur_reference_frame_info(const sulfur_reference_frame *frame, uint64_t *revision, bool *moving);
+sulfur_status sulfur_reference_frame_information(const sulfur_reference_frame *frame, uint64_t *revision, bool *moving);
 
 #ifdef __cplusplus
 }

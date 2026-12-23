@@ -58,7 +58,7 @@ static sulfur_status copy_location(const char *source, char **out, asset_budget 
     return SULFUR_STATUS_SUCCESS;
 }
 
-static sulfur_status load_image(sulfur_gltf_document *document, const sulfur_gltf_config *config,
+static sulfur_status load_image(sulfur_gltf_document *document, const sulfur_gltf_configuration *config,
     bool file, size_t index, enum gltf_image_usage kind, size_t *decoded, sulfur_gltf_diagnostic *diagnostic)
 {
     const cgltf_image *source = &document->parsed->images[index];
@@ -215,7 +215,7 @@ static sulfur_status load_image(sulfur_gltf_document *document, const sulfur_glt
     return status;
 }
 
-sulfur_status gltf_load_images(sulfur_gltf_document *document, const sulfur_gltf_config *config,
+sulfur_status gltf_load_images(sulfur_gltf_document *document, const sulfur_gltf_configuration *config,
     bool file, sulfur_gltf_diagnostic *diagnostic)
 {
     const size_t count = document->parsed->images_count;
@@ -325,7 +325,7 @@ sulfur_status gltf_load_images(sulfur_gltf_document *document, const sulfur_gltf
     return status;
 }
 
-sulfur_status sulfur_gltf_get_image(const sulfur_gltf_document *document, size_t index, sulfur_gltf_image_info *info)
+sulfur_status sulfur_gltf_get_image(const sulfur_gltf_document *document, size_t index, sulfur_gltf_image_information *info)
 {
     if (document == NULL || info == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -334,7 +334,7 @@ sulfur_status sulfur_gltf_get_image(const sulfur_gltf_document *document, size_t
         return SULFUR_STATUS_INVALID_RANGE;
     }
     const cgltf_image *source = &document->parsed->images[index];
-    *info = (sulfur_gltf_image_info){.name = source->name, .uri = source->uri, .mime_type = source->mime_type,
+    *info = (sulfur_gltf_image_information){.name = source->name, .uri = source->uri, .mime_type = source->mime_type,
         .buffer_view = source->buffer_view != NULL ? (size_t)(source->buffer_view - document->parsed->buffer_views) :
             SULFUR_GLTF_NO_INDEX};
     if (document->images != NULL) {

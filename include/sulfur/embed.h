@@ -69,22 +69,22 @@ typedef struct sulfur_embed_diagnostic {
     char detail[1024];
 } sulfur_embed_diagnostic;
 
-typedef bool (*sulfur_embed_allow_fn)(const char *name, void *user);
+typedef bool (*sulfur_embed_allow_function)(const char *name, void *user);
 
-typedef struct sulfur_embed_config {
+typedef struct sulfur_embed_configuration {
     uint64_t time_limit_ns;
     size_t memory_limit_bytes;
     bool require_isolated_context;
     bool require_concurrent_contexts;
-    sulfur_embed_allow_fn allow_module;
-    sulfur_embed_allow_fn allow_binding;
+    sulfur_embed_allow_function allow_module;
+    sulfur_embed_allow_function allow_binding;
     void *policy_user;
     const void *adapter_config;
     const sulfur_execution_policy *execution_policy;
     /* Serialization limits for the context's portable values; NULL selects the defaults
      * of sulfur_embed_value_limits_default. Copied when the context is created. */
     const sulfur_embed_value_limits *value_limits;
-} sulfur_embed_config;
+} sulfur_embed_configuration;
 
 typedef struct sulfur_embed_request {
     sulfur_embed_operation operation;
@@ -112,7 +112,7 @@ typedef struct sulfur_embed_adapter {
     const char *name;
     const char *version;
     uint64_t capabilities;
-    sulfur_status (*create)(sulfur_embed_context *context, const sulfur_embed_config *config,
+    sulfur_status (*create)(sulfur_embed_context *context, const sulfur_embed_configuration *config,
                              void **state, sulfur_embed_diagnostic *diagnostic);
     sulfur_status (*initialize)(void *state, sulfur_embed_diagnostic *diagnostic);
     void (*destroy)(void *state);
@@ -135,14 +135,14 @@ const sulfur_embed_adapter *sulfur_embed_registry_at(const sulfur_embed_registry
                                                       size_t index);
 
 sulfur_status sulfur_embed_context_create(const sulfur_embed_adapter *adapter,
-    const sulfur_embed_config *config, sulfur_embed_context **context,
+    const sulfur_embed_configuration *config, sulfur_embed_context **context,
     sulfur_embed_diagnostic *diagnostic);
-sulfur_status sulfur_embed_context_open(const char *language, const sulfur_embed_config *config,
+sulfur_status sulfur_embed_context_open(const char *language, const sulfur_embed_configuration *config,
     sulfur_embed_context **context, sulfur_embed_diagnostic *diagnostic);
-sulfur_status sulfur_embed_load(const char *location, const sulfur_embed_config *config,
+sulfur_status sulfur_embed_load(const char *location, const sulfur_embed_configuration *config,
     sulfur_embed_context **context, sulfur_embed_diagnostic *diagnostic);
 sulfur_status sulfur_embed_load_memory(const char *language, const void *data, size_t size,
-    const sulfur_embed_config *config, sulfur_embed_context **context, sulfur_embed_diagnostic *diagnostic);
+    const sulfur_embed_configuration *config, sulfur_embed_context **context, sulfur_embed_diagnostic *diagnostic);
 sulfur_status sulfur_embed_context_initialize(sulfur_embed_context *context);
 sulfur_status sulfur_embed_context_destroy(sulfur_embed_context *context);
 sulfur_status sulfur_embed_context_release_thread(sulfur_embed_context *context);
@@ -179,7 +179,7 @@ const sulfur_embed_diagnostic *sulfur_embed_last_diagnostic(const sulfur_embed_c
  * report, never dropped silently. A captured state is owned by the caller and released
  * with sulfur_embed_value_release. The encoded form is versioned by
  * SULFUR_EMBED_STATE_VERSION. Capture and restore copy state within the context's
- * sulfur_embed_config.value_limits; sulfur_embed_state_encode and sulfur_embed_state_decode
+ * sulfur_embed_configuration.value_limits; sulfur_embed_state_encode and sulfur_embed_state_decode
  * use the default serialization limits and the _with_limits variants take them per call.
  */
 #define SULFUR_EMBED_STATE_VERSION 1U

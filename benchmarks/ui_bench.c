@@ -71,7 +71,7 @@ static int run(size_t count, bool render_gpu, bool selection)
         status = SULFUR_STATUS_SUCCESS;
         render_gpu = false;
     }
-    sulfur_ui_config config = {
+    sulfur_ui_configuration config = {
         .events = events, .graphics = graphics, .loop = loop,
         .context_id = 77U, .width = 1000.0, .height = 5000.0,
     };
@@ -215,7 +215,7 @@ static int run_layout(size_t count)
     uint64_t start = now_ns(CLOCK_MONOTONIC);
     sulfur_status status = sulfur_event_context_create(NULL, &events);
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_ui_context_create(&(sulfur_ui_config){.events = events,
+        status = sulfur_ui_context_create(&(sulfur_ui_configuration){.events = events,
             .context_id = 1, .width = 1200, .height = 800}, &ui);
     }
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_pane_create_detached(&root);
@@ -305,10 +305,10 @@ static int run_collection(size_t count, bool tree, sulfur_graphics_context *grap
     size_t rendered = 0;
     size_t rss_before = resident_kib();
     sulfur_status status = sulfur_event_context_create(NULL, &events);
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_context_create(&(sulfur_ui_config){
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_context_create(&(sulfur_ui_configuration){
         .events = events, .graphics = graphics, .context_id = 79, .width = 480, .height = 320,
     }, &ui);
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_collection_create(ui, &(sulfur_ui_collection_config){
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_collection_create(ui, &(sulfur_ui_collection_configuration){
         .tree = tree, .multiple = true, .allow_empty = true, .item_extent = 24,
         .render_item = count_row, .render_user = &rendered,
     }, &collection);

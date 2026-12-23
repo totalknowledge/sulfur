@@ -84,7 +84,7 @@ typedef struct hybrid_demo {
     sulfur_pane *panes[3];
 } hybrid_demo;
 
-static const sulfur_pane_config pane_configs[3] = {
+static const sulfur_pane_configuration pane_configs[3] = {
         {.bounds = {80, 145, 350U, 310U}, .stacking_order = 1, .visible = true},
         {.bounds = {475, 220, 320U, 260U}, .stacking_order = 2, .visible = true},
         {.bounds = {280, 50, 360U, 105U}, .stacking_order = 3, .visible = true},
@@ -100,7 +100,7 @@ static sulfur_status open_demo(const showcase_frame *frame, unsigned mode, void 
     sulfur_status status = SULFUR_STATUS_SUCCESS;
     const float positions[] = {120.0f, 55.0f, 170.0f, 55.0f,
                                145.0f, 105.0f};
-    const sulfur_graphics_geometry_desc triangle_desc = {
+    const sulfur_graphics_geometry_description triangle_desc = {
         .positions = positions, .position_components = 2U,
         .vertex_count = 3U, .topology = SULFUR_GRAPHICS_TRIANGLES,
     };

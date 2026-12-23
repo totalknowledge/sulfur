@@ -93,7 +93,7 @@ typedef struct sulfur_ui_modal_boundary_behavior {
     bool allow_overflow;
 } sulfur_ui_modal_boundary_behavior;
 
-typedef void (*sulfur_ui_modal_render_fn)(sulfur_ui_modal *modal,
+typedef void (*sulfur_ui_modal_render_function)(sulfur_ui_modal *modal,
     sulfur_graphics_target *target, double scale, void *user);
 
 typedef enum sulfur_ui_modal_variant {
@@ -118,7 +118,7 @@ enum {
     SULFUR_UI_MODAL_ON_CLICK = 1U << 2,
 };
 
-typedef struct sulfur_ui_modal_variant_config {
+typedef struct sulfur_ui_modal_variant_configuration {
     sulfur_ui_modal_variant variant;
     sulfur_ui_modal_tone tone;
     uint32_t activation;
@@ -131,7 +131,7 @@ typedef struct sulfur_ui_modal_variant_config {
     bool blocking, acquire_focus, dim_background, outside_press;
     bool follow_pointer, anchor_indicator, pause_on_hover, stack_notifications;
     bool close_button, draggable, resizable;
-} sulfur_ui_modal_variant_config;
+} sulfur_ui_modal_variant_configuration;
 
 typedef struct sulfur_ui_modal_result_event {
     uint64_t context_id, modal_id, action_id;
@@ -145,14 +145,14 @@ typedef enum sulfur_ui_file_selector_mode {
     SULFUR_UI_SELECT_DIRECTORY,
 } sulfur_ui_file_selector_mode;
 
-typedef struct sulfur_ui_file_selector_config {
+typedef struct sulfur_ui_file_selector_configuration {
     sulfur_ui_file_selector_mode mode;
     const char *initial_directory;
     const char *title;
     bool show_hidden;
     bool (*accept_file)(const char *filename, void *user);
     void *user;
-} sulfur_ui_file_selector_config;
+} sulfur_ui_file_selector_configuration;
 
 /* Creates a reusable dialog on the UI owner thread. Open and destroy it with
    the modal API. Strings are copied, user is borrowed. The optional predicate
@@ -160,20 +160,20 @@ typedef struct sulfur_ui_file_selector_config {
    the working directory. Large listings yield between batches when a loop is
    configured. Without a loop navigation is synchronous. */
 sulfur_status sulfur_ui_file_selector_create(sulfur_ui_context *context,
-    const sulfur_ui_file_selector_config *config, sulfur_ui_modal **modal);
+    const sulfur_ui_file_selector_configuration *config, sulfur_ui_modal **modal);
 /* On SULFUR_UI_MODAL_CLOSED, returns the confirmed absolute path, or NULL
    for cancellation. The path is borrowed until the next open or destruction. */
 const char *sulfur_ui_file_selector_path(const sulfur_ui_modal *modal);
 
-typedef struct sulfur_ui_color_selector_config {
+typedef struct sulfur_ui_color_selector_configuration {
     const char *title;
     sulfur_graphics_color initial_color;
-} sulfur_ui_color_selector_config;
+} sulfur_ui_color_selector_configuration;
 
 /* Creates a reusable color dialog. Supply finite RGBA components from 0 to 1.
    Open and destroy it with the usual modal functions. */
 sulfur_status sulfur_ui_color_selector_create(sulfur_ui_context *context,
-    const sulfur_ui_color_selector_config *config, sulfur_ui_modal **modal);
+    const sulfur_ui_color_selector_configuration *config, sulfur_ui_modal **modal);
 /* Returns the initial or most recently confirmed color. Dismissing the dialog
    leaves it unchanged. Read it on SULFUR_UI_MODAL_CLOSED for the matching ID. */
 sulfur_status sulfur_ui_color_selector_get_color(const sulfur_ui_modal *modal, sulfur_graphics_color *color);
@@ -192,16 +192,16 @@ typedef struct sulfur_ui_datetime {
     int year, month, day, hour, minute;
 } sulfur_ui_datetime;
 
-typedef struct sulfur_ui_datetime_config {
+typedef struct sulfur_ui_datetime_configuration {
     sulfur_ui_datetime_kind kind;
     sulfur_ui_datetime initial;
     bool time_dropdown; /* Offer half-hour shortcuts alongside the minute-precision fields. */
-} sulfur_ui_datetime_config;
+} sulfur_ui_datetime_configuration;
 
 /* Populate a caller-owned empty pane with a row of fields. The selector owns
    its controls and popups and is released when the UI context is destroyed. */
 sulfur_status sulfur_ui_datetime_selector_create(sulfur_ui_context *context, sulfur_pane *row,
-    const sulfur_ui_datetime_config *config, sulfur_ui_datetime_selector **selector);
+    const sulfur_ui_datetime_configuration *config, sulfur_ui_datetime_selector **selector);
 void sulfur_ui_datetime_selector_destroy(sulfur_ui_datetime_selector *selector);
 /* The first field identifies SULFUR_UI_DATETIME_CHANGED events after commit. */
 sulfur_ui_control *sulfur_ui_datetime_selector_control(sulfur_ui_datetime_selector *selector);
@@ -211,8 +211,8 @@ sulfur_status sulfur_ui_datetime_selector_set_value(sulfur_ui_datetime_selector 
     sulfur_ui_datetime value);
 sulfur_status sulfur_ui_datetime_selector_open_calendar(sulfur_ui_datetime_selector *selector);
 
-sulfur_status sulfur_ui_modal_configure(sulfur_ui_modal *modal, const sulfur_ui_modal_variant_config *config);
-void sulfur_ui_modal_dialog_config_default(sulfur_ui_modal_tone tone, sulfur_ui_modal_variant_config *config);
+sulfur_status sulfur_ui_modal_configure(sulfur_ui_modal *modal, const sulfur_ui_modal_variant_configuration *config);
+void sulfur_ui_modal_dialog_configuration_default(sulfur_ui_modal_tone tone, sulfur_ui_modal_variant_configuration *config);
 sulfur_status sulfur_ui_modal_get_regions(sulfur_ui_modal *modal,
     sulfur_pane **header, sulfur_pane **body, sulfur_pane **footer);
 sulfur_status sulfur_ui_modal_add_action(sulfur_ui_modal *modal, uint64_t id, const char *label,
@@ -285,7 +285,7 @@ sulfur_status sulfur_ui_modal_set_svg_memory(sulfur_ui_modal *modal,
     const void *data, size_t byte_count, sulfur_ui_skin_sizing sizing,
     sulfur_ui_insets nine_slice);
 sulfur_status sulfur_ui_modal_set_render(sulfur_ui_modal *modal,
-    sulfur_ui_modal_render_fn render, void *user);
+    sulfur_ui_modal_render_function render, void *user);
 
 sulfur_status sulfur_ui_modal_add_control(sulfur_ui_modal *modal,
                                           sulfur_ui_control *control);

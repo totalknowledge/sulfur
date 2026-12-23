@@ -16,7 +16,7 @@ static const uint32_t sample_spirv[] = {
 static void test_program_validation(void **state)
 {
     (void)state;
-    sulfur_compute_program_desc desc = {
+    sulfur_compute_program_description desc = {
         .spirv = sample_spirv,
         .spirv_size = sizeof(sample_spirv),
         .entry_point = "main",
@@ -48,11 +48,11 @@ static void test_program_validation(void **state)
 static void test_bindings_features_and_timing(void **state)
 {
     (void)state;
-    sulfur_compute_binding_desc bindings[2] = {
+    sulfur_compute_binding_description bindings[2] = {
         {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
         {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_WRITE},
     };
-    sulfur_compute_program_desc desc = {
+    sulfur_compute_program_description desc = {
         .spirv = sample_spirv,
         .spirv_size = sizeof(sample_spirv),
         .entry_point = "main",
@@ -80,7 +80,7 @@ static void test_bindings_features_and_timing(void **state)
 static void test_dispatch_validation(void **state)
 {
     (void)state;
-    sulfur_device_info info = {
+    sulfur_device_information info = {
         .limits = {
             .max_workgroup_count = {8U, 4U, 2U},
             .max_storage_buffer_range = 128U,
@@ -90,7 +90,7 @@ static void test_dispatch_validation(void **state)
         },
     };
     sulfur_device device = {.info = &info};
-    sulfur_compute_binding_desc expected = {
+    sulfur_compute_binding_description expected = {
         .binding = 0U,
         .kind = SULFUR_COMPUTE_STORAGE_BUFFER,
         .access = SULFUR_COMPUTE_READ,

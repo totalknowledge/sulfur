@@ -57,13 +57,13 @@ typedef struct buffered_demo {
     sulfur_pane *foreground, *overlay;
 } buffered_demo;
 
-static const sulfur_pane_config foreground_config = {
+static const sulfur_pane_configuration foreground_config = {
         .bounds = {180, 110, 440U, 380U},
         .stacking_order = 3,
         .visible = true,
         .buffered = true,
     };
-static const sulfur_pane_config overlay_config = {
+static const sulfur_pane_configuration overlay_config = {
         .bounds = {110, 260, 650U, 120U},
         .stacking_order = 2,
         .visible = true,

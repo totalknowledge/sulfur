@@ -20,7 +20,7 @@ enum {WASM_ARGUMENT_LIMIT = 32, WASM_PAGE_BYTES = 65536, WASM_DEFAULT_POOL = 16U
 typedef struct wasm_import_binding {
     struct wasm_import_binding *next;
     sulfur_embed_context *context;
-    sulfur_embed_native_fn call;
+    sulfur_embed_native_function call;
     void *user;
     NativeSymbol symbol;
     char signature[WASM_ARGUMENT_LIMIT + 4];
@@ -32,7 +32,7 @@ typedef struct wasm_import_binding {
 
 typedef struct wasm_state {
     sulfur_embed_context *context;
-    sulfur_embed_webassembly_config config;
+    sulfur_embed_webassembly_configuration config;
     wasm_module_t module;
     wasm_module_inst_t instance;
     wasm_exec_env_t environment;
@@ -105,7 +105,7 @@ static void *reallocate_wasm(mem_alloc_usage_t usage, bool mapped, void *pointer
     return allocation + 1;
 }
 
-static sulfur_status create(sulfur_embed_context *context, const sulfur_embed_config *config, void **state,
+static sulfur_status create(sulfur_embed_context *context, const sulfur_embed_configuration *config, void **state,
     sulfur_embed_diagnostic *diagnostic)
 {
     (void)diagnostic;
@@ -120,7 +120,7 @@ static sulfur_status create(sulfur_embed_context *context, const sulfur_embed_co
     atomic_init(&created->interrupted, false);
     created->context = context;
     created->config = config->adapter_config != NULL ?
-        *(const sulfur_embed_webassembly_config *)config->adapter_config : (sulfur_embed_webassembly_config){0};
+        *(const sulfur_embed_webassembly_configuration *)config->adapter_config : (sulfur_embed_webassembly_configuration){0};
     const size_t memory = config->memory_limit_bytes != 0 ? config->memory_limit_bytes : 2U * WASM_DEFAULT_POOL;
     created->memory_limit = memory;
     if (memory / 2 < WASM_PAGE_BYTES || memory / 2 > UINT32_MAX ||
@@ -274,7 +274,7 @@ static sulfur_status safe_imports_and_exports(wasm_state *state, wasm_module_t m
             imported.module_name == NULL || imported.name == NULL) {
             return SULFUR_STATUS_INVALID_PROGRAM;
         }
-        const sulfur_embed_config *config = &state->context->config;
+        const sulfur_embed_configuration *config = &state->context->config;
         const wasm_import_binding *binding = state->bindings;
         while (binding != NULL && (strcmp(binding->module, imported.module_name) != 0 ||
             strcmp(binding->name, imported.name) != 0)) {
@@ -887,7 +887,7 @@ static sulfur_status register_import(wasm_state *state, const sulfur_embed_bindi
     if (length < 0 || (size_t)length >= sizeof(qualified) || strncmp(binding->space, "wasi", 4) == 0) {
         return SULFUR_STATUS_INVALID_RANGE;
     }
-    const sulfur_embed_config *policy = &state->context->config;
+    const sulfur_embed_configuration *policy = &state->context->config;
     if (typed == NULL && ((policy->execution_policy != NULL &&
             !sulfur_execution_policy_allows(policy->execution_policy, SULFUR_EXECUTION_BINDING, qualified, 0)) ||
         (policy->allow_binding != NULL && !policy->allow_binding(qualified, policy->policy_user)))) {

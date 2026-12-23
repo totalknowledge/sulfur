@@ -77,7 +77,7 @@ static sulfur_pane *column(gallery *demo)
     return pane;
 }
 
-static sulfur_ui_text_field *editor(gallery *demo, const sulfur_ui_text_field_config *config,
+static sulfur_ui_text_field *editor(gallery *demo, const sulfur_ui_text_field_configuration *config,
     const char *text, double height)
 {
     sulfur_ui_text_field *field = NULL;
@@ -159,20 +159,20 @@ static void setup(gallery *demo)
     demo->readout = label(demo, "Choose an action or value", 14);
     demo->column = demo->editors;
     label(demo, "Text input", 25);
-    (void)editor(demo, &(sulfur_ui_text_field_config){.placeholder = "Single line · Enter submits"}, "", 0);
+    (void)editor(demo, &(sulfur_ui_text_field_configuration){.placeholder = "Single line · Enter submits"}, "", 0);
     label(demo, "Wrapped notes · grows with content", 14);
-    demo->editor = editor(demo, &(sulfur_ui_text_field_config){
+    demo->editor = editor(demo, &(sulfur_ui_text_field_configuration){
         .multiline = true, .min_lines = 2, .max_lines = 5, .placeholder = "Write a note",
     }, "Zürich · café\nTry Enter, Shift+arrows, Ctrl+C/V and your input method.", 0);
     label(demo, "Fixed height · scrolls in both directions", 14);
-    sulfur_ui_text_field *fixed = editor(demo, &(sulfur_ui_text_field_config){
+    sulfur_ui_text_field *fixed = editor(demo, &(sulfur_ui_text_field_configuration){
         .multiline = true, .wrap = SULFUR_UI_TEXT_WRAP_NONE, .insert_tab = true,
     }, "First line\nSecond line — this text stays on one long line when the window gets narrower.\nThird line\nFourth line\nFifth line", 77);
     keep(demo, sulfur_ui_control_set_skin_svg(sulfur_ui_text_field_control(fixed),
         &(sulfur_ui_artwork){.layer = SULFUR_UI_ARTWORK_BACKGROUND, .sizing = SULFUR_UI_SKIN_NINE_SLICE,
             .nine_slice = {8, 8, 8, 8}}, demo->frame_art));
     label(demo, "Read-only · selection and copy still work", 14);
-    (void)editor(demo, &(sulfur_ui_text_field_config){.multiline = true, .read_only = true,
+    (void)editor(demo, &(sulfur_ui_text_field_configuration){.multiline = true, .read_only = true,
         .wrap = SULFUR_UI_TEXT_WRAP_CHARACTER}, "Status: ready\n確認 · café", 54);
 
 }
@@ -202,7 +202,7 @@ static sulfur_event_flow configured(const void *payload, void *user)
     return SULFUR_EVENT_CONTINUE;
 }
 
-static sulfur_status frame(gallery *demo, sulfur_graphics_target *target, sulfur_window_info info)
+static sulfur_status frame(gallery *demo, sulfur_graphics_target *target, sulfur_window_information info)
 {
     sulfur_status status = demo->window == NULL ? sulfur_graphics_begin(target, width, height, 1U)
         : sulfur_window_frame_begin(demo->window, &target);
@@ -216,7 +216,7 @@ static sulfur_status frame(gallery *demo, sulfur_graphics_target *target, sulfur
     return demo->status;
 }
 
-static void headless(gallery *demo, sulfur_graphics_target *target, sulfur_window_info info)
+static void headless(gallery *demo, sulfur_graphics_target *target, sulfur_window_information info)
 {
     keep(demo, sulfur_pane_arrange(demo->root, (sulfur_layout_rect){0, 0, width, height}));
     keep(demo, sulfur_ui_dropdown_open(demo->menu));
@@ -275,7 +275,7 @@ int main(int argc, char **argv)
     sulfur_window_context *windows = NULL;
     sulfur_graphics_context *graphics = NULL;
     sulfur_graphics_target *target = NULL;
-    sulfur_window_info info = {.logical_width = width, .logical_height = height, .display_scale = 1.0};
+    sulfur_window_information info = {.logical_width = width, .logical_height = height, .display_scale = 1.0};
     keep(&demo, sulfur_event_context_create(NULL, &events));
     keep(&demo, sulfur_event_loop_create(events, NULL, &loop));
     if (offscreen) {
@@ -286,18 +286,18 @@ int main(int argc, char **argv)
         keep(&demo, sulfur_window_context_create(&windows));
         keep(&demo, sulfur_window_attach_event_loop(windows, loop));
         keep(&demo, sulfur_window_attach_input(windows, input));
-        sulfur_window_config config;
-        sulfur_window_config_default(&config);
+        sulfur_window_configuration config;
+        sulfur_window_configuration_default(&config);
         config.title = "Sulfur Dropdowns and Text Input";
         config.width = width;
         config.height = height;
         config.min_height = 325;
         config.min_width = 510;
         keep(&demo, sulfur_window_create(windows, &config, &demo.window));
-        keep(&demo, sulfur_window_get_info(demo.window, &info));
+        keep(&demo, sulfur_window_get_information(demo.window, &info));
         keep(&demo, sulfur_window_context_get_graphics(windows, &graphics));
     }
-    keep(&demo, sulfur_ui_context_create(&(sulfur_ui_config){
+    keep(&demo, sulfur_ui_context_create(&(sulfur_ui_configuration){
         .events = events, .loop = loop, .input = input, .graphics = graphics, .context_id = 1,
         .window_id = info.id, .width = info.logical_width, .height = info.logical_height,
         .bindings = {.controller_activate = BTN_SOUTH, .controller_next = BTN_DPAD_DOWN,
@@ -315,7 +315,7 @@ int main(int argc, char **argv)
     }
     uint32_t frames = 0;
     while (!offscreen && demo.status == SULFUR_STATUS_SUCCESS && !sulfur_window_should_close(demo.window)) {
-        keep(&demo, sulfur_window_get_info(demo.window, &info));
+        keep(&demo, sulfur_window_get_information(demo.window, &info));
         if (!info.minimized && (limit != 0U || demo.resized || sulfur_ui_is_dirty(demo.ui))) {
             if (demo.resized) {
                 keep(&demo, sulfur_ui_set_region(demo.ui, info.id, 0, 0, info.logical_width, info.logical_height));

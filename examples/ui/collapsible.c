@@ -53,7 +53,7 @@ static sulfur_ui_collapsible *area(gallery *demo, sulfur_pane *parent, const cha
     sulfur_pane *body = pane(demo, host, false);
     sulfur_pane *footer = card == 0 ? NULL : pane(demo, host, false);
     sulfur_ui_collapsible *disclosure = NULL;
-    const sulfur_ui_collapsible_config config = {.label = title, .expanded = expanded,
+    const sulfur_ui_collapsible_configuration config = {.label = title, .expanded = expanded,
         .horizontal = horizontal, .transition_ns = UINT64_C(160000000)};
     if (card == 0) {
         keep(demo, sulfur_ui_collapsible_create(demo->ui, host, header, body, &config, &disclosure));
@@ -69,7 +69,7 @@ static sulfur_ui_collapsible *area(gallery *demo, sulfur_pane *parent, const cha
         if (card == 2) {
             sulfur_ui_collapsible *footer_disclosure = NULL;
             keep(demo, sulfur_ui_collapsible_create(demo->ui, host, header, footer,
-                &(sulfur_ui_collapsible_config){.label = "Footer", .expanded = true,
+                &(sulfur_ui_collapsible_configuration){.label = "Footer", .expanded = true,
                     .transition_ns = config.transition_ns}, &footer_disclosure));
         }
         sulfur_ui_checkbox *pin = NULL;

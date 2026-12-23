@@ -71,7 +71,7 @@ static void *fft_device_worker_run(void *raw)
     w->has_dev_time = true;
 
     const sulfur_scheduler_device *dev = &w->scheduler->devices[w->device_index];
-    const sulfur_device_info *dinfo = &dev->info;
+    const sulfur_device_information *dinfo = &dev->info;
     const uint64_t single_batch_bytes = w->length * w->elem_bytes;
     const uint64_t half_length = w->length >> 1U;
 
@@ -286,11 +286,11 @@ static sulfur_status fft_execute_gpu(sulfur_math_context *context, bool fp64,
         }
     }
 
-    const sulfur_compute_binding_desc bindings[2] = {
+    const sulfur_compute_binding_description bindings[2] = {
         {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
         {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_WRITE},
     };
-    const sulfur_compute_program_desc desc = {
+    const sulfur_compute_program_description desc = {
         .spirv = fp64 ? (const void *)sulfur_math_fft_fp64_spirv
                       : (const void *)sulfur_math_fft_fp32_spirv,
         .spirv_size = fp64 ? sizeof(sulfur_math_fft_fp64_spirv)

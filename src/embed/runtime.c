@@ -24,7 +24,7 @@ typedef struct registration {
         sulfur_runtime *runtime;
     } source_owner;
     const sulfur_event_type *event_type;
-    sulfur_embed_event_convert_fn convert;
+    sulfur_embed_event_convert_function convert;
     size_t tasks;
     unsigned int dispatching;
     bool detached;
@@ -179,7 +179,7 @@ static sulfur_event_flow event_received(const void *payload, void *user)
 
 sulfur_status sulfur_embed_event_on(sulfur_embed_context *context, sulfur_event_context *events,
     const sulfur_event_type *type, int priority, const sulfur_embed_callback *callback,
-    sulfur_embed_event_convert_fn convert, sulfur_embed_registration *id)
+    sulfur_embed_event_convert_function convert, sulfur_embed_registration *id)
 {
     if (callback == NULL || events == NULL || type == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;

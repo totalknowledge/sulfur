@@ -355,7 +355,7 @@ sulfur_status sulfur_ui_get_preview_options(const sulfur_ui_context *context,
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_ui_context_create(const sulfur_ui_config *config,
+sulfur_status sulfur_ui_context_create(const sulfur_ui_configuration *config,
                                         sulfur_ui_context **context)
 {
     if (context == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -1254,7 +1254,7 @@ sulfur_status sulfur_ui_handle_input(sulfur_ui_context *context,
         }
         code = input_control.meaning != 0U ? input_control.meaning : input_control.native_code;
         if (button) {
-            sulfur_input_device_info info = {0};
+            sulfur_input_device_information info = {0};
             status = sulfur_input_device_get(context->config.input, event->device_id, &info);
             if (status != SULFUR_STATUS_SUCCESS) {
                 return status;
@@ -1354,10 +1354,10 @@ sulfur_status sulfur_ui_handle_input(sulfur_ui_context *context,
 }
 
 sulfur_status sulfur_ui_render(sulfur_ui_context *context,
-                                sulfur_graphics_target *target, double scale)
+                                sulfur_graphics_target *target, float scale)
 {
     if (context == NULL || target == NULL || context->config.graphics == NULL ||
-        !isfinite(scale) || scale <= 0.0) {
+        !isfinite(scale) || scale <= 0.0f) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     sulfur_status layout = resolve_control_layout(context);
@@ -1384,7 +1384,7 @@ sulfur_status sulfur_ui_render(sulfur_ui_context *context,
     context->dirty = false;
     /* Logical coordinates map into the region by the presentation scale and offset. The display scale
        stays separate: it only sets the resolution at which text, SVG and images rasterize. */
-    const double raster = scale * fmax(context->logical_scale_x, context->logical_scale_y);
+    const double raster = (double)scale * fmax(context->logical_scale_x, context->logical_scale_y);
     context->render_scale = raster;
     status = sulfur_graphics_set_mapping(target, sulfur_transform_compose_f32(
         sulfur_transform_translation_f32((sulfur_vec3f){(float)context->logical_offset_x,

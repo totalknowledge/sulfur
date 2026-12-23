@@ -239,7 +239,7 @@ static sulfur_status setup(gallery *demo, sulfur_event_context *events)
     return status;
 }
 
-static sulfur_status draw(gallery *demo, sulfur_graphics_target *target, const sulfur_window_info *info)
+static sulfur_status draw(gallery *demo, sulfur_graphics_target *target, const sulfur_window_information *info)
 {
     const sulfur_graphics_color background = demo->dark
         ? (sulfur_graphics_color){.08f, .12f, .16f, 1} : (sulfur_graphics_color){.92f, .95f, .97f, 1};
@@ -316,7 +316,7 @@ static sulfur_status check_pixels(sulfur_graphics_target *target)
 }
 
 static sulfur_status headless_frames(gallery *demo, sulfur_event_context *events,
-    sulfur_graphics_context *graphics, const sulfur_window_info *info)
+    sulfur_graphics_context *graphics, const sulfur_window_information *info)
 {
     sulfur_graphics_target *direct = NULL;
     sulfur_status status = sulfur_graphics_offscreen_target_create(graphics, width, height, &direct);
@@ -342,9 +342,9 @@ static sulfur_status headless_frames(gallery *demo, sulfur_event_context *events
 }
 
 static sulfur_status window_frames(gallery *demo, sulfur_event_loop *loop,
-    sulfur_event_context *events, sulfur_window_info *info, uint32_t limit)
+    sulfur_event_context *events, sulfur_window_information *info, uint32_t limit)
 {
-    sulfur_pane_config config = {.bounds = {0, 0, info->logical_width, info->logical_height},
+    sulfur_pane_configuration config = {.bounds = {0, 0, info->logical_width, info->logical_height},
         .visible = !demo->buffered_active, .stacking_order = 1};
     sulfur_status status = sulfur_pane_create(demo->window, &config, &demo->direct);
     config.buffered = true;
@@ -357,7 +357,7 @@ static sulfur_status window_frames(gallery *demo, sulfur_event_loop *loop,
     }
     uint32_t frames = 0;
     while (status == SULFUR_STATUS_SUCCESS && !sulfur_window_should_close(demo->window)) {
-        status = sulfur_window_get_info(demo->window, info);
+        status = sulfur_window_get_information(demo->window, info);
         if (status == SULFUR_STATUS_SUCCESS && !info->minimized &&
             (limit != 0 || demo->redraw || sulfur_ui_is_dirty(demo->ui))) {
             if (info->logical_width != config.bounds.width || info->logical_height != config.bounds.height) {
@@ -434,7 +434,7 @@ int main(int argc, char **argv)
     sulfur_input_context *input = NULL;
     sulfur_window_context *windows = NULL;
     sulfur_graphics_context *graphics = NULL;
-    sulfur_window_info info = {.logical_width = width, .logical_height = height, .display_scale = 1};
+    sulfur_window_information info = {.logical_width = width, .logical_height = height, .display_scale = 1};
     sulfur_status status = sulfur_event_context_create(NULL, &events);
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_event_loop_create(events, NULL, &loop);
     if (status == SULFUR_STATUS_SUCCESS && headless) status = sulfur_graphics_context_create(&graphics);
@@ -442,9 +442,9 @@ int main(int argc, char **argv)
         status = sulfur_ui_example_open("Sulfur Controls", demo.scaled ? width * 3 / 2 : width,
             demo.scaled ? height * 5 / 4 : height, loop, &windows,
             &demo.window, &input, &graphics);
-        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_get_info(demo.window, &info);
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_get_information(demo.window, &info);
     }
-    const sulfur_ui_config config = {.events = events, .loop = loop, .input = input,
+    const sulfur_ui_configuration config = {.events = events, .loop = loop, .input = input,
         .graphics = graphics, .context_id = 1U, .window_id = info.id,
         .width = info.logical_width, .height = info.logical_height};
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_context_create(&config, &demo.ui);

@@ -8,17 +8,17 @@ typedef struct sulfur_asset_resource sulfur_asset_resource;
 struct asset_deadline;
 
 typedef struct image_animation {
-    sulfur_image_animation_info info;
+    sulfur_image_animation_information info;
     uint64_t ends_ms[];
 } image_animation;
 
 struct sulfur_image {
     atomic_size_t references;
-    sulfur_image_info info;
+    sulfur_image_information info;
     uint8_t *pixels;
     uint8_t *data_pixels;
-    sulfur_image_png_info png;
-    sulfur_image_jpeg_info jpeg;
+    sulfur_image_png_information png;
+    sulfur_image_jpeg_information jpeg;
     uint8_t webp_components, ktx_components;
     uint8_t block_width, block_height;
     bool basis_texture, has_layout, basis_mapping, basis_uastc;
@@ -32,7 +32,7 @@ struct sulfur_image {
 
 typedef struct asset_decoded_image {
     sulfur_image *image;
-    sulfur_image_info info;
+    sulfur_image_information info;
     bool transparent;
 } asset_decoded_image;
 
@@ -92,7 +92,7 @@ static inline size_t asset_image_retained_bytes(const sulfur_image *image)
         }
         return total;
     }
-    const sulfur_image_info *info = &image->info;
+    const sulfur_image_information *info = &image->info;
     return info->has_separate_data && info->byte_count > SIZE_MAX / 2 ? SIZE_MAX :
         info->byte_count * (info->has_separate_data ? 2U : 1U);
 }
@@ -100,7 +100,7 @@ static inline size_t asset_image_retained_bytes(const sulfur_image *image)
 unsigned asset_image_source_components(const sulfur_image *image);
 sulfur_status asset_image_decode_texture(const void *bytes, size_t size, const char *media,
     const sulfur_image_limits *limits, const struct asset_deadline *deadline, sulfur_image **image);
-sulfur_status asset_image_info(const sulfur_image *image, sulfur_image_info *info, bool *has_alpha);
+sulfur_status asset_image_info(const sulfur_image *image, sulfur_image_information *info, bool *has_alpha);
 sulfur_status asset_image_decode_memory_resource(const sulfur_asset_resource *resource,
     const sulfur_image_limits *limits, sulfur_image **image);
 sulfur_status asset_image_decode_resource(const sulfur_asset_resource *resource, const char *data_uri,

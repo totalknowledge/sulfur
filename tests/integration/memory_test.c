@@ -48,7 +48,7 @@ int main(void)
             passed = false;
             break;
         }
-        sulfur_device_info device_info;
+        sulfur_device_information device_info;
         status = sulfur_device_get(context, i, &device_info);
         if (status == SULFUR_STATUS_SUCCESS && device_info.capabilities.storage_buffer_16) {
             sulfur_compute_capabilities requested = {
@@ -78,12 +78,12 @@ int main(void)
         sulfur_buffer *source = NULL;
         sulfur_buffer *destination = NULL;
         sulfur_buffer *host = NULL;
-        const sulfur_buffer_desc device_desc = {
+        const sulfur_buffer_description device_desc = {
             .size = DATA_SIZE,
             .usage = SULFUR_BUFFER_STORAGE,
             .preference = SULFUR_MEMORY_DEVICE,
         };
-        const sulfur_buffer_desc host_desc = {
+        const sulfur_buffer_description host_desc = {
             .size = DATA_SIZE,
             .usage = SULFUR_BUFFER_STORAGE,
             .preference = SULFUR_MEMORY_HOST,
@@ -101,8 +101,8 @@ int main(void)
             status = sulfur_buffer_create_on_device(device, &host_desc, &host);
         }
         if (status == SULFUR_STATUS_SUCCESS) {
-            sulfur_buffer_info source_info;
-            status = sulfur_buffer_get_info(source, &source_info);
+            sulfur_buffer_information source_info;
+            status = sulfur_buffer_get_information(source, &source_info);
             if (status == SULFUR_STATUS_SUCCESS) {
                 saw_staging |= !source_info.memory.host_visible;
                 printf("Device %zu: %s transfer path\n", i,

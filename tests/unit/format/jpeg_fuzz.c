@@ -13,11 +13,11 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     sulfur_image *image = NULL;
     const sulfur_status status = sulfur_image_decode_memory_with_limits(data, size, &limits, &image);
     if (status == SULFUR_STATUS_SUCCESS) {
-        sulfur_image_info info;
-        sulfur_image_jpeg_info jpeg;
+        sulfur_image_information info;
+        sulfur_image_jpeg_information jpeg;
         const uint8_t *pixels = NULL;
-        if (sulfur_image_get_info(image, &info) != SULFUR_STATUS_SUCCESS ||
-            sulfur_image_get_jpeg_info(image, &jpeg) != SULFUR_STATUS_SUCCESS ||
+        if (sulfur_image_get_information(image, &info) != SULFUR_STATUS_SUCCESS ||
+            sulfur_image_get_jpeg_information(image, &jpeg) != SULFUR_STATUS_SUCCESS ||
             sulfur_image_get_pixels(image, &pixels) != SULFUR_STATUS_SUCCESS ||
             info.width == 0U || info.height == 0U || info.width > limits.max_dimension ||
             info.height > limits.max_dimension || jpeg.precision != 8U || jpeg.orientation < 1U ||

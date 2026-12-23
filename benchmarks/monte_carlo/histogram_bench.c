@@ -585,7 +585,7 @@ static bool hist_init_backend(void *raw_ctx, bench_backend_id backend, void **be
                 return false;
             }
         } else {
-            sulfur_device_info sinfo;
+            sulfur_device_information sinfo;
             if (!sulfur_bench_compute_create(ctx->cfg.gpu_index, require_fp64, &be->sc, &sinfo,
                                              skip_reason, skip_size)) {
                 hist_cleanup_backend(raw_ctx, backend, be);
@@ -601,7 +601,7 @@ static bool hist_init_backend(void *raw_ctx, bench_backend_id backend, void **be
                                                       sinfo.limits.max_storage_buffer_range,
                                                       dev_local);
             be->chunk_bytes = be->chunk_elems * ctx->elem_size;
-            const sulfur_compute_binding_desc descs[2] = {
+            const sulfur_compute_binding_description descs[2] = {
                 {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
                 {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_WRITE},
             };

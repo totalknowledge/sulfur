@@ -86,7 +86,7 @@ static sulfur_event_flow key(const void *payload, void *user)
 static sulfur_status add_mesh(struct demonstration *demo, unsigned object, uint32_t *mesh_id)
 {
     sulfur_primitive_mesh *primitive = NULL;
-    const sulfur_primitive_plane_desc patch = {.width = 2.4f, .height = 2.4f, .x_segments = 28U, .y_segments = 28U,
+    const sulfur_primitive_plane_description patch = {.width = 2.4f, .height = 2.4f, .x_segments = 28U, .y_segments = 28U,
         .normal = {0, 1, 0}, .up = {0, 0, -1}};
     const bool warp = demo->mode == CUSTOM && object == 3U;
     sulfur_status status = warp ? sulfur_primitive_plane(&patch, NULL, &primitive) :

@@ -160,10 +160,10 @@ if [[ -s "$TEST_TMPDIR/duplicates" ]]; then
 fi
 nm -g --defined-only "{full}" > "$TEST_TMPDIR/full-symbols"
 grep -qw sulfur_transform_points_f32 "$TEST_TMPDIR/full-symbols"
-grep -qw sulfur_mat4d_mul "$TEST_TMPDIR/full-symbols"
+grep -qw sulfur_mat4d_multiply "$TEST_TMPDIR/full-symbols"
 nm -g "{combined}" > "$TEST_TMPDIR/combined-symbols"
 for symbol in sulfur_fbx_load_file sulfur_scene_instance_create sulfur_animation_apply \
-              sulfur_graphics_context_create sulfur_math_context_create sulfur_mat4f_mul; do
+              sulfur_graphics_context_create sulfur_math_context_create sulfur_mat4f_multiply; do
     if ! grep -qw "$symbol" "$TEST_TMPDIR/combined-symbols"; then
         echo "combined executable omits $symbol"
         exit 1

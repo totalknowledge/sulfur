@@ -31,11 +31,11 @@ typedef struct sulfur_webm_track {
     size_t codec_private_size;
 } sulfur_webm_track;
 
-typedef struct sulfur_webm_info {
+typedef struct sulfur_webm_information {
     uint64_t duration_ns, timestamp_scale_ns;
     size_t track_count;
     const char *title, *writing_app;
-} sulfur_webm_info;
+} sulfur_webm_information;
 
 typedef struct sulfur_webm_packet {
     const void *data;
@@ -57,12 +57,12 @@ sulfur_status sulfur_webm_reader_resolve(const sulfur_asset_resolver *resolver, 
     sulfur_asset_transfer_scope *scope, const char *source, const char *reference, const sulfur_webm_limits *limits,
     sulfur_asset_diagnostic *diagnostic, sulfur_webm_reader **reader);
 void sulfur_webm_reader_destroy(sulfur_webm_reader *reader);
-const sulfur_webm_info *sulfur_webm_reader_info(const sulfur_webm_reader *reader);
+const sulfur_webm_information *sulfur_webm_reader_information(const sulfur_webm_reader *reader);
 const sulfur_webm_track *sulfur_webm_reader_track(const sulfur_webm_reader *reader, size_t index);
 sulfur_status sulfur_webm_reader_select(sulfur_webm_reader *reader, uint64_t track);
 sulfur_status sulfur_webm_reader_next(sulfur_webm_reader *reader, sulfur_webm_packet *packet, bool *eof);
 sulfur_status sulfur_webm_reader_seek(sulfur_webm_reader *reader, uint64_t track,
-    uint64_t timestamp_ns, uint64_t *actual_ns);
+    uint64_t timestamp_nanoseconds, uint64_t *actual_nanoseconds);
 
 sulfur_status sulfur_webm_writer_open_file(const char *path, const sulfur_webm_track *tracks, size_t count,
     const sulfur_webm_limits *limits, sulfur_webm_writer **writer);

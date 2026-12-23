@@ -104,7 +104,7 @@ void sulfur_window_pane_cursor(sulfur_pane *pane, bool horizontal, bool active);
 
 struct sulfur_pane {
     sulfur_pane_lifetime *lifetime;
-    sulfur_pane_input_fn input;
+    sulfur_pane_input_function input;
     void *input_user;
     sulfur_pane_input_state input_state;
     bool appearance_shadow;
@@ -161,8 +161,8 @@ struct sulfur_pane {
 struct sulfur_window {
     atomic_size_t references;
     sulfur_window_context *context;
-    sulfur_window_info requested;
-    sulfur_window_info confirmed;
+    sulfur_window_information requested;
+    sulfur_window_information confirmed;
     sulfur_pane **panes;
     size_t pane_count;
     size_t pane_capacity;
@@ -189,7 +189,7 @@ struct sulfur_window_context {
 sulfur_status sulfur_window_backend_context_init(sulfur_window_context *context);
 sulfur_status sulfur_window_backend_context_destroy(sulfur_window_context *context);
 sulfur_status sulfur_window_backend_create(sulfur_window *window,
-                                           const sulfur_window_config *config);
+                                           const sulfur_window_configuration *config);
 sulfur_status sulfur_window_backend_destroy(sulfur_window *window);
 void sulfur_window_backend_stop(sulfur_window *window);
 sulfur_status sulfur_window_backend_poll(sulfur_window_context *context);
@@ -215,7 +215,7 @@ sulfur_status sulfur_window_backend_minimize(sulfur_window *window);
 sulfur_status sulfur_window_wayland_context_init(sulfur_window_context *context);
 sulfur_status sulfur_window_wayland_context_destroy(sulfur_window_context *context);
 sulfur_status sulfur_window_wayland_create(sulfur_window *window,
-                                           const sulfur_window_config *config);
+                                           const sulfur_window_configuration *config);
 sulfur_status sulfur_window_wayland_destroy(sulfur_window *window);
 void sulfur_window_wayland_stop(sulfur_window *window);
 sulfur_status sulfur_window_wayland_close_event(sulfur_window *window);
@@ -240,8 +240,8 @@ sulfur_status sulfur_window_wayland_minimize(sulfur_window *window);
 
 void sulfur_window_configure(sulfur_window *window, uint32_t width,
                              uint32_t height, bool fullscreen, bool maximized);
-sulfur_status sulfur_window_config_resolve(const sulfur_window_config *config,
-                                           sulfur_window_config *effective);
+sulfur_status sulfur_window_config_resolve(const sulfur_window_configuration *config,
+                                           sulfur_window_configuration *effective);
 sulfur_status sulfur_window_pane_release_buffer(sulfur_pane *pane);
 bool sulfur_window_pane_prefers_buffer(const sulfur_pane *pane, float preference,
                                        uint64_t estimated_bytes, uint64_t budget_bytes,

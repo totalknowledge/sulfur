@@ -10,7 +10,7 @@ static const double maximum_lookahead_seconds = 0.05;
 static const double maximum_release_seconds = 10.0;
 
 struct sulfur_audio_limiter {
-    sulfur_audio_limiter_desc desc;
+    sulfur_audio_limiter_description desc;
     uint32_t channel_count;
     float threshold;
     double release_step;
@@ -31,9 +31,9 @@ struct sulfur_audio_limiter {
     uint64_t frame;
 };
 
-sulfur_audio_limiter_desc sulfur_audio_limiter_desc_default(void)
+sulfur_audio_limiter_description sulfur_audio_limiter_description_default(void)
 {
-    return (sulfur_audio_limiter_desc){.threshold_dbtp = -1.0, .release_seconds = 0.05, .lookahead_seconds = 0.002};
+    return (sulfur_audio_limiter_description){.threshold_dbtp = -1.0, .release_seconds = 0.05, .lookahead_seconds = 0.002};
 }
 
 void sulfur_audio_limiter_destroy(sulfur_audio_limiter *limiter)
@@ -48,7 +48,7 @@ void sulfur_audio_limiter_destroy(sulfur_audio_limiter *limiter)
     free(limiter);
 }
 
-bool limiter_desc_valid(const sulfur_audio_limiter_desc *desc)
+bool limiter_desc_valid(const sulfur_audio_limiter_description *desc)
 {
     return desc != NULL && isfinite(desc->threshold_dbtp) && desc->threshold_dbtp <= 0.0 &&
            desc->threshold_dbtp >= -60.0 && isfinite(desc->release_seconds) && desc->release_seconds > 0.0 &&
@@ -56,7 +56,7 @@ bool limiter_desc_valid(const sulfur_audio_limiter_desc *desc)
            desc->lookahead_seconds > 0.0 && desc->lookahead_seconds <= maximum_lookahead_seconds;
 }
 
-sulfur_status sulfur_audio_limiter_create(const sulfur_audio_limiter_desc *desc, uint32_t channel_count,
+sulfur_status sulfur_audio_limiter_create(const sulfur_audio_limiter_description *desc, uint32_t channel_count,
                                           uint32_t sample_rate, sulfur_audio_limiter **limiter)
 {
     if (limiter != NULL) {

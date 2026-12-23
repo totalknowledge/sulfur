@@ -42,8 +42,8 @@ static void setup(fixture *test)
 {
     assert_int_equal(sulfur_event_context_create(NULL, &test->events), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_event_loop_create(test->events,
-        &(sulfur_event_loop_config){.clock = clock_now, .clock_user = test}, &test->loop), SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_ui_context_create(&(sulfur_ui_config){.events = test->events, .loop = test->loop,
+        &(sulfur_event_loop_configuration){.clock = clock_now, .clock_user = test}, &test->loop), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_context_create(&(sulfur_ui_configuration){.events = test->events, .loop = test->loop,
         .context_id = 41, .width = 240, .height = 160}, &test->ui), SULFUR_STATUS_SUCCESS);
     sulfur_event_subscription token;
     assert_int_equal(sulfur_event_on(test->events, &sulfur_ui_collection_event_type, 0, collection_event, test, &token),
@@ -81,7 +81,7 @@ static void tree_and_selection(void **state)
     sulfur_ui_collection *tree = NULL;
     sulfur_pane *custom = NULL;
     assert_int_equal(sulfur_pane_create_detached(&custom), SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_ui_collection_create(test.ui, &(sulfur_ui_collection_config){
+    assert_int_equal(sulfur_ui_collection_create(test.ui, &(sulfur_ui_collection_configuration){
         .tree = true, .allow_empty = true, .multiple = true,
     }, &tree), SULFUR_STATUS_SUCCESS);
     sulfur_ui_collection_item data[] = {
@@ -182,7 +182,7 @@ static void progress_lifecycle(void **state)
     sulfur_ui_progress *progress = NULL;
     assert_int_equal(sulfur_ui_progress_create(test.ui, &progress), SULFUR_STATUS_SUCCESS);
     sulfur_ui_control *control = sulfur_ui_progress_control(progress);
-    sulfur_ui_progress_config config = {.minimum = 10, .maximum = 90, .value = 50, .transition_ns = 50000000};
+    sulfur_ui_progress_configuration config = {.minimum = 10, .maximum = 90, .value = 50, .transition_ns = 50000000};
     assert_int_equal(sulfur_ui_progress_configure(progress, &config), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_ui_progress_set_value(progress, 91), SULFUR_STATUS_INVALID_ARGUMENT);
     sulfur_ui_accessibility info;
@@ -278,7 +278,7 @@ static void table_spans_hierarchy_selection_and_editing(void **state)
     fixture test = {0};
     setup(&test);
     sulfur_ui_table *table = NULL;
-    assert_int_equal(sulfur_ui_table_create(test.ui, &(sulfur_ui_table_config){
+    assert_int_equal(sulfur_ui_table_create(test.ui, &(sulfur_ui_table_configuration){
         .multiple = true, .row_header_width = 40, .column_header_height = 20,
         .edit = edit_table, .edit_user = &test,
     }, &table), SULFUR_STATUS_SUCCESS);
@@ -348,7 +348,7 @@ static void table_lazy_summary_heading(void **state)
     assert_int_equal(sulfur_event_on(test.events, &sulfur_ui_table_event_type, 0, table_changed, &test, &subscription),
         SULFUR_STATUS_SUCCESS);
     sulfur_ui_table *table = NULL;
-    assert_int_equal(sulfur_ui_table_create(test.ui, &(sulfur_ui_table_config){.column_header_height = 22.0}, &table),
+    assert_int_equal(sulfur_ui_table_create(test.ui, &(sulfur_ui_table_configuration){.column_header_height = 22.0}, &table),
         SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_ui_control_set_bounds(sulfur_ui_table_control(table), (sulfur_ui_rect){0, 0, 240, 160}),
         SULFUR_STATUS_SUCCESS);

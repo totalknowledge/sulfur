@@ -463,7 +463,7 @@ double sulfur_ui_transition_value(const sulfur_ui_transition *transition)
     if (transition->control == NULL) {
         return transition->to;
     }
-    uint64_t now = sulfur_event_loop_now_ns(transition->control->context->config.loop);
+    uint64_t now = sulfur_event_loop_now_nanoseconds(transition->control->context->config.loop);
     uint64_t elapsed = now > transition->start_ns ? now - transition->start_ns : 0U;
     if (transition->repeating) {
         return (double)(elapsed % transition->duration_ns) / (double)transition->duration_ns;
@@ -504,7 +504,7 @@ static void animate_controls(void *user)
 {
     sulfur_ui_context *context = user;
     ++context->operation_depth;
-    uint64_t now = sulfur_event_loop_now_ns(context->config.loop);
+    uint64_t now = sulfur_event_loop_now_nanoseconds(context->config.loop);
     sulfur_ui_transition **link = &context->transitions;
     while (*link != NULL) {
         sulfur_ui_transition *transition = *link;
@@ -555,7 +555,7 @@ sulfur_status sulfur_ui_transition_start(sulfur_ui_control *control, sulfur_ui_t
         transition->next = context->transitions;
         context->transitions = transition;
     }
-    transition->start_ns = sulfur_event_loop_now_ns(context->config.loop);
+    transition->start_ns = sulfur_event_loop_now_nanoseconds(context->config.loop);
     transition->duration_ns = duration_ns;
     transition->from = from;
     return SULFUR_STATUS_SUCCESS;

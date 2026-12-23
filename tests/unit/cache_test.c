@@ -129,7 +129,7 @@ static sulfur_status destroy_object(void *user, void *object)
 static sulfur_cache *create(struct fixture *f, size_t budget)
 {
     sulfur_cache *cache;
-    assert_int_equal(sulfur_cache_create(&(sulfur_cache_desc){budget},&cache),OK);
+    assert_int_equal(sulfur_cache_create(&(sulfur_cache_description){budget},&cache),OK);
     const sulfur_cache_class cls = {.name = "fixture", .load = load_object, .destroy = destroy_object, .user = f};
     assert_int_equal(sulfur_cache_register_class(cache,&cls,&f->class_id),OK);
     return cache;

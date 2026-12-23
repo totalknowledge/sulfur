@@ -26,7 +26,7 @@ static sulfur_status resolve(const char *source, const char *reference, size_t m
     return SULFUR_STATUS_SUCCESS;
 }
 
-static bool inspect(const void *source, size_t bytes, const sulfur_gltf_config *config, sulfur_gltf_format format,
+static bool inspect(const void *source, size_t bytes, const sulfur_gltf_configuration *config, sulfur_gltf_format format,
     uint32_t expected)
 {
     sulfur_gltf_document *document = NULL;
@@ -37,9 +37,9 @@ static bool inspect(const void *source, size_t bytes, const sulfur_gltf_config *
         fprintf(stderr, "%s\n", diagnostic.asset.reason);
         return false;
     }
-    sulfur_gltf_buffer_info buffer;
+    sulfur_gltf_buffer_information buffer;
     uint32_t value;
-    const sulfur_gltf_info *info = sulfur_gltf_get_info(document);
+    const sulfur_gltf_information *info = sulfur_gltf_get_information(document);
     const bool valid = info->format == format && strcmp(info->version, "2.0") == 0 &&
         info->counts[SULFUR_GLTF_BUFFER] == 1 && sulfur_gltf_get_buffer(document, 0, &buffer) == SULFUR_STATUS_SUCCESS &&
         buffer.data != NULL && buffer.size == 4 && sulfur_gltf_accessor_read_u32(document, 0, 0, 1, &value, 1) ==
@@ -633,9 +633,9 @@ static sulfur_status textured_model(const char *coverage, unsigned min_filter, u
     memcpy(bin + 4, "BIN", 3);
     memcpy(bin + 8, vertices, sizeof(vertices));
     memcpy(bin + 8 + sizeof(vertices), image, image_size);
-    const sulfur_gltf_config gltf = {.resolve_relative = external != NULL ? resolve_fixture : NULL, .resolve_user = external,
+    const sulfur_gltf_configuration gltf = {.resolve_relative = external != NULL ? resolve_fixture : NULL, .resolve_user = external,
         .max_decoded_image_bytes = (flags & FIXTURE_IMAGE_BUDGET) != 0 ? 104 : 0};
-    const sulfur_model_config config = {.gltf = &gltf};
+    const sulfur_model_configuration config = {.gltf = &gltf};
     return sulfur_model_load_memory(glb, size, "https://example.invalid/phase3.gltf", &config, diagnostic, model);
 }
 
@@ -656,9 +656,9 @@ static void render_textured_models(void)
     assert(scene->material_image_count == 1);
     assert(strcmp(scene->material_images[0].path, "https://example.invalid/assets/texture.jpg") == 0);
     assert(scene->materials[0].diffuse_map.texcoord_set == 4 && scene->materials[0].pbr.emissive_map.image == UINT32_MAX);
-    sulfur_image_info info;
+    sulfur_image_information info;
     const uint8_t *source;
-    assert(sulfur_image_get_info(scene->material_images[0].image, &info) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_image_get_information(scene->material_images[0].image, &info) == SULFUR_STATUS_SUCCESS);
     assert(info.width == 3 && info.height == 5 && scene->material_images[0].has_transparency);
     assert(sulfur_image_get_pixels(scene->material_images[0].image, &source) == SULFUR_STATUS_SUCCESS);
     assert(source[0] == 128 && source[3] == 64);
@@ -1016,7 +1016,7 @@ static void load_zstandard_cubemap(void)
     assert(sulfur_image_decode_memory(ktx, sizeof(ktx), 0, 0, &image) == SULFUR_STATUS_SUCCESS);
     sulfur_image_layout layout;
     assert(sulfur_image_get_layout(image, &layout) == SULFUR_STATUS_SUCCESS && layout.faces == 6);
-    sulfur_image_info info;
+    sulfur_image_information info;
     const void *bytes;
     assert(sulfur_image_get_mip_level(image, 0, &info, &bytes) == SULFUR_STATUS_SUCCESS && info.byte_count == 24);
     assert(memcmp((const uint8_t *)bytes + 20, (const uint8_t[]){50,60,70,255}, 4) == 0);
@@ -1050,8 +1050,8 @@ int main(void)
         "\"buffers\":[{\"byteLength\":4,\"uri\":\"values.bin\"}],"
         "\"bufferViews\":[{\"buffer\":0,\"byteLength\":4}],"
         "\"accessors\":[{\"bufferView\":0,\"count\":1,\"componentType\":5125,\"type\":\"SCALAR\"}]}";
-    sulfur_gltf_config config;
-    sulfur_gltf_config_default(&config);
+    sulfur_gltf_configuration config;
+    sulfur_gltf_configuration_default(&config);
     config.resolve_relative = resolve;
     if (!inspect(external, strlen(external), &config, SULFUR_GLTF_JSON, UINT32_C(0xf2345678))) {
         return 1;

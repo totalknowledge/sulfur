@@ -114,7 +114,7 @@ sulfur_status generate_mesh_normals(sulfur_mesh *mesh, sulfur_mesh_normal_mode m
         cursor += section.index_count;
     }
 
-    const sulfur_surface_normal_desc description = {.positions = asset->positions,
+    const sulfur_surface_normal_description description = {.positions = asset->positions,
                                                     .vertex_count = asset->vertex_count,
                                                     .indices = indices,
                                                     .index_count = triangle_indices,

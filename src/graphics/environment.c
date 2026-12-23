@@ -130,8 +130,8 @@ static sulfur_status environment_source(const sulfur_graphics_environment_source
             return status == SULFUR_STATUS_SUCCESS && layout.faces == 6 && !layout.array ?
                 SULFUR_STATUS_SUCCESS : SULFUR_STATUS_INVALID_ARGUMENT;
         }
-        sulfur_image_info info;
-        sulfur_status status = sulfur_image_get_info(source->image, &info);
+        sulfur_image_information info;
+        sulfur_status status = sulfur_image_get_information(source->image, &info);
         if (status != SULFUR_STATUS_SUCCESS) return status;
         size_t stride;
         if (info.pixel_format == SULFUR_IMAGE_RGBA32F) {
@@ -226,7 +226,7 @@ sulfur_graphics_geometry *sulfur_graphics_environment_quad(sulfur_graphics_conte
         const float uv[] = {0,0, 1,0, 0,1, 1,1};
         const float normals[] = {0,0,1, 0,0,1, 0,0,1, 0,0,1};
         const uint32_t indices[] = {0,1,2, 2,1,3};
-        const sulfur_graphics_geometry_desc desc = {.positions = positions, .position_components = 3U,
+        const sulfur_graphics_geometry_description desc = {.positions = positions, .position_components = 3U,
             .texcoords = uv, .normals = normals, .vertex_count = 4U, .indices = indices, .index_count = 6U,
             .topology = SULFUR_GRAPHICS_TRIANGLES};
         if (sulfur_graphics_geometry_create(context, &desc, &backend->quad) == SULFUR_STATUS_SUCCESS) {
@@ -723,8 +723,8 @@ static sulfur_status upload_backdrop(sulfur_device *device, const sulfur_environ
     for (unsigned face = 0; face < SULFUR_ENVIRONMENT_FACE_COUNT; ++face) {
         const sulfur_image *image = backdrop->faces[face];
         if (image == NULL) continue;
-        sulfur_image_info info;
-        sulfur_status status = sulfur_image_get_info(image,&info);
+        sulfur_image_information info;
+        sulfur_status status = sulfur_image_get_information(image,&info);
         if (status == SULFUR_STATUS_SUCCESS) status = sulfur_image_get_pixels(image,&pixels[face]);
         if (status != SULFUR_STATUS_SUCCESS) return status;
         if (info.stride != (size_t)info.width * 4U || info.pixel_format != SULFUR_IMAGE_RGBA8 ||
@@ -737,7 +737,7 @@ static sulfur_status upload_backdrop(sulfur_device *device, const sulfur_environ
         sizes[face] = info.byte_count;
         words += info.byte_count / 4U;
     }
-    const sulfur_buffer_desc desc = {.size = words * sizeof(uint32_t), .usage = SULFUR_BUFFER_STORAGE,
+    const sulfur_buffer_description desc = {.size = words * sizeof(uint32_t), .usage = SULFUR_BUFFER_STORAGE,
         .preference = SULFUR_MEMORY_HOST, .required = {.host_visible = true}, .preferred = {.host_coherent = true}};
     sulfur_status status = sulfur_buffer_create_on_device(device,&desc,upload);
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_buffer_write(*upload,0,header,sizeof(header));
@@ -785,7 +785,7 @@ static sulfur_status preprocess(sulfur_graphics_environment *environment, const 
             sizeof(face_parameters) : 0U;
         if (pixel_size > properties.limits.maxStorageBufferRange ||
             header_size > properties.limits.maxStorageBufferRange-pixel_size) return SULFUR_STATUS_INVALID_RANGE;
-        const sulfur_buffer_desc desc = {.size = pixel_size+header_size, .usage = SULFUR_BUFFER_STORAGE, .preference = SULFUR_MEMORY_HOST,
+        const sulfur_buffer_description desc = {.size = pixel_size+header_size, .usage = SULFUR_BUFFER_STORAGE, .preference = SULFUR_MEMORY_HOST,
             .required = {.host_visible = true}, .preferred = {.host_coherent = true}};
         sulfur_status status = sulfur_buffer_create_on_device(device, &desc, &upload);
         if (status == SULFUR_STATUS_SUCCESS && header_size != 0U) {

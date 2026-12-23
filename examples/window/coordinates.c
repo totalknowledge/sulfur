@@ -70,7 +70,7 @@ typedef struct mapping_demo {
     sulfur_pane *panes[4];
 } mapping_demo;
 
-static const sulfur_pane_config pane_configs[4] = {
+static const sulfur_pane_configuration pane_configs[4] = {
         {.bounds = {50, 60, 420U, 260U}, .stacking_order = 1, .visible = true},
         {.bounds = {500, 65, 420U, 260U}, .stacking_order = 2, .visible = true},
         {.bounds = {80, 300, 420U, 260U}, .stacking_order = 3, .visible = true},
@@ -91,7 +91,7 @@ static sulfur_status open_demo(const showcase_frame *frame, unsigned mode, void 
         {95.0f, 5.0f}, {155.0f, 65.0f}, {95.0f, 125.0f},
     };
     const uint32_t indices[] = {0U, 1U, 2U, 0U, 2U, 3U, 4U, 5U, 6U};
-    const sulfur_graphics_geometry_desc description = {
+    const sulfur_graphics_geometry_description description = {
         .positions = &positions[0][0],
         .position_components = 2U,
         .vertex_count = 7U,

@@ -29,7 +29,7 @@ int main(void)
                                      SULFUR_MATH_PI_F64 * 0.5, &qx) != SULFUR_STATUS_SUCCESS) {
         return 1;
     }
-    const sulfur_quatd composed = sulfur_quatd_mul(qx, qz);
+    const sulfur_quatd composed = sulfur_quatd_multiply(qx, qz);
     if (sulfur_quatd_rotate_vec3(composed, sulfur_vec3d_make(1.0, 0.0, 0.0), &rotated) !=
         SULFUR_STATUS_SUCCESS ||
         sulfur_quatd_slerp(sulfur_quatd_identity(), qz, 0.5, &mid) != SULFUR_STATUS_SUCCESS) {

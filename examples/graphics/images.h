@@ -81,10 +81,10 @@ typedef struct images_view_state {
 } images_view_state;
 
 typedef struct images_png_demo {
-    sulfur_image_info image;
-    sulfur_image_png_info png;
+    sulfur_image_information image;
+    sulfur_image_png_information png;
     sulfur_image *animation;
-    sulfur_image_animation_info animation_info;
+    sulfur_image_animation_information animation_info;
     sulfur_animation_clip clip;
     sulfur_animation_playback playback;
     uint64_t last_tick_ns;
@@ -100,8 +100,8 @@ typedef struct images_png_demo {
 } images_png_demo;
 
 typedef struct images_jpeg_sample {
-    sulfur_image_info info;
-    sulfur_image_jpeg_info jpeg;
+    sulfur_image_information info;
+    sulfur_image_jpeg_information jpeg;
     bool has_jpeg_info;
     sulfur_graphics_texture *texture;
 } images_jpeg_sample;
@@ -122,7 +122,7 @@ typedef struct images_svg_demo {
     const sulfur_visual *visual;
     const sulfur_svg *artwork;
     sulfur_svg *icon;
-    sulfur_svg_info artwork_info;
+    sulfur_svg_information artwork_info;
     bool external_svg;
     bool has_ribbon;
     bool applied_stylesheet;

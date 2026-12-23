@@ -73,8 +73,8 @@ static void test_spherical_head(void **state)
     assert_float_equal(head.head_radius_meters, 0.0875, 0.0);
     sulfur_audio_hrtf *hrtf = NULL;
     assert_int_equal(sulfur_audio_hrtf_create_spherical_head(&head, 48000U, &hrtf), SULFUR_STATUS_SUCCESS);
-    sulfur_audio_hrtf_info info;
-    assert_int_equal(sulfur_audio_hrtf_get_info(hrtf, &info), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_hrtf_information info;
+    assert_int_equal(sulfur_audio_hrtf_get_information(hrtf, &info), SULFUR_STATUS_SUCCESS);
     assert_int_equal(info.sample_rate, 48000U);
     assert_int_equal(info.response_frames, RESPONSE_FRAMES);
     assert_true(info.measurement_count > 500U);
@@ -128,7 +128,7 @@ static void test_spherical_head(void **state)
 
     sulfur_audio_hrtf *faster = NULL;
     assert_int_equal(sulfur_audio_hrtf_create_spherical_head(&head, 96000U, &faster), SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_audio_hrtf_get_info(faster, &info), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_hrtf_get_information(faster, &info), SULFUR_STATUS_SUCCESS);
     assert_int_equal(info.response_frames, 512U);
     sulfur_audio_hrtf_destroy(faster);
 
@@ -157,7 +157,7 @@ static void test_measured_set(void **state)
     left[FRAMES + 10] = 0.5f;
     right[FRAMES + 3] = 1.0f;
     const sulfur_audio_polar directions[2] = {{90.0, 0.0, 1.0}, {-90.0, 0.0, 1.0}};
-    sulfur_audio_hrir_set_desc desc = {48000U, 2U, FRAMES, directions, left, right};
+    sulfur_audio_hrir_set_description desc = {48000U, 2U, FRAMES, directions, left, right};
     sulfur_audio_hrtf *hrtf = NULL;
     assert_int_equal(sulfur_audio_hrtf_create(&desc, &hrtf), SULFUR_STATUS_SUCCESS);
 
@@ -194,7 +194,7 @@ static void test_measured_set(void **state)
                      SULFUR_STATUS_INVALID_ARGUMENT);
     sulfur_audio_hrtf_destroy(hrtf);
 
-    sulfur_audio_hrir_set_desc invalid = desc;
+    sulfur_audio_hrir_set_description invalid = desc;
     invalid.response_frames = SULFUR_AUDIO_HRIR_MAX_FRAMES + 1U;
     assert_int_equal(sulfur_audio_hrtf_create(&invalid, &hrtf), SULFUR_STATUS_INVALID_ARGUMENT);
     invalid = desc;
@@ -216,8 +216,8 @@ static void test_measured_set(void **state)
     }
     calloc_failure_countdown = 0U;
 #endif
-    sulfur_audio_hrtf_info info;
-    assert_int_equal(sulfur_audio_hrtf_get_info(NULL, &info), SULFUR_STATUS_INVALID_ARGUMENT);
+    sulfur_audio_hrtf_information info;
+    assert_int_equal(sulfur_audio_hrtf_get_information(NULL, &info), SULFUR_STATUS_INVALID_ARGUMENT);
     sulfur_audio_hrtf_destroy(NULL);
 }
 

@@ -1,6 +1,7 @@
 #ifndef SULFUR_GRAPHICS_INTERNAL_H
 #define SULFUR_GRAPHICS_INTERNAL_H
 
+#include <math.h>
 #include <sulfur/graphics.h>
 #include <sulfur/cache.h>
 #include <sulfur/text.h>
@@ -234,7 +235,7 @@ struct sulfur_graphics_pane_cache {
     uint32_t frame_height;
     uint32_t pane_width;
     uint32_t pane_height;
-    uint32_t scale;
+    float scale;
 };
 
 enum sulfur_graphics_geometry_pipeline {
@@ -270,7 +271,7 @@ struct sulfur_graphics_draw {
     sulfur_graphics_geometry *geometry;
     sulfur_graphics_shader *shader;
     sulfur_graphics_shader_inputs shader_inputs;
-    sulfur_graphics_record_fn native_record;
+    sulfur_graphics_record_function native_record;
     void *native_user;
     sulfur_graphics_texture *texture;
     sulfur_graphics_texture *texture2;
@@ -387,7 +388,7 @@ struct sulfur_graphics_text_cache {
     float max_width;
     float clip[4];
     float pane_origin[2];
-    uint32_t scale;
+    float scale;
     sulfur_mat4f mapping;
     struct sulfur_graphics_primitive *primitives;
     size_t primitive_count;
@@ -425,10 +426,24 @@ struct sulfur_graphics_state {
 
 struct sulfur_graphics_recording_info {
     sulfur_graphics_context *context;
-    uint32_t width, height, scale;
+    uint32_t width, height;
+    float scale;
     float pane_x, pane_y;
     bool active;
 };
+
+static inline uint32_t sulfur_graphics_scaled_extent(uint32_t size, float scale)
+{
+    if (size == 0U || !isfinite(scale) || scale <= 0.0f) {
+        return 0U;
+    }
+    double scaled = (double)size * (double)scale;
+    if (scaled >= (double)INT32_MAX) {
+        return (uint32_t)INT32_MAX;
+    }
+    long long rounded = llround(scaled);
+    return rounded > 0 ? (uint32_t)rounded : 1U;
+}
 
 struct graphics_material_pack_job {
     VkDescriptorImageInfo image;
@@ -554,7 +569,7 @@ struct sulfur_graphics_target {
     sulfur_mat4f mapping;
     uint32_t width;
     uint32_t height;
-    uint32_t scale;
+    float scale;
     float clip[4];
     float modulate[4];
     bool modulate_enabled;
@@ -574,7 +589,7 @@ void sulfur_graphics_set_modulation(sulfur_graphics_target *target, float red, f
     float alpha);
 void sulfur_graphics_get_modulation(const sulfur_graphics_target *target, float modulate[4]);
 sulfur_status sulfur_graphics_polygon_triangulate(
-    const sulfur_graphics_polygon_desc *desc, uint32_t **indices,
+    const sulfur_graphics_polygon_description *desc, uint32_t **indices,
     uint32_t *index_count);
 sulfur_status sulfur_graphics_sprite_mesh_build(
     uint32_t width, uint32_t height, const uint8_t *rgba,
@@ -618,7 +633,7 @@ sulfur_status sulfur_graphics_present_result(sulfur_graphics_target *target, boo
 bool sulfur_graphics_target_has_active_frame(const sulfur_graphics_target *target);
 void sulfur_graphics_target_cancel_frame(sulfur_graphics_target *target);
 bool sulfur_graphics_target_cancel_stale_frame(sulfur_graphics_target *target,
-    uint32_t width, uint32_t height, uint32_t scale);
+    uint32_t width, uint32_t height, float scale);
 sulfur_status sulfur_graphics_target_destroy_checked(sulfur_graphics_target **owner);
 void sulfur_graphics_geometry_release_idle(sulfur_graphics_geometry *geometry);
 void sulfur_graphics_texture_release_idle(sulfur_graphics_texture *texture);
@@ -635,7 +650,7 @@ sulfur_status sulfur_graphics_draw_lit_range(sulfur_graphics_target *target,
     sulfur_mat4f projection, sulfur_graphics_depth_state depth,
     sulfur_graphics_topology topology, uint32_t first_index, uint32_t index_count);
 sulfur_status sulfur_graphics_geometry_create_budgeted(sulfur_graphics_context *context,
-    const sulfur_graphics_geometry_desc *desc, struct sulfur_memory_budget *budget,
+    const sulfur_graphics_geometry_description *desc, struct sulfur_memory_budget *budget,
     sulfur_graphics_geometry **geometry);
 sulfur_status sulfur_graphics_texture_create_budgeted(sulfur_graphics_context *context,
     uint32_t width, uint32_t height, const uint8_t *rgba, bool premultiplied,

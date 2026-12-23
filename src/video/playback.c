@@ -4,7 +4,7 @@
 #include <stdlib.h>
 
 struct sulfur_video_playback {
-    sulfur_video_playback_config config;
+    sulfur_video_playback_configuration config;
     sulfur_video_playback_state state;
     sulfur_video_playback_source source;
     const char *(*backend)(void *source);
@@ -66,7 +66,7 @@ static void flush(sulfur_video_playback *playback)
     }
 }
 
-sulfur_status sulfur_video_playback_create_with_source(const sulfur_video_playback_config *config,
+sulfur_status sulfur_video_playback_create_with_source(const sulfur_video_playback_configuration *config,
     const sulfur_video_playback_source *source, sulfur_audio_context *audio, sulfur_video_playback **playback)
 {
     if (!config || !playback || !config->queue_frames || config->preload_frames > config->queue_frames ||
@@ -90,7 +90,7 @@ sulfur_status sulfur_video_playback_create_with_source(const sulfur_video_playba
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_video_playback_create(const sulfur_video_playback_config *config, sulfur_video_playback **playback)
+sulfur_status sulfur_video_playback_create(const sulfur_video_playback_configuration *config, sulfur_video_playback **playback)
 {
     return sulfur_video_playback_create_with_source(config, NULL, NULL, playback);
 }
@@ -142,7 +142,7 @@ void sulfur_video_playback_destroy(sulfur_video_playback *playback)
 
 sulfur_status sulfur_video_playback_queue(sulfur_video_playback *playback, sulfur_video_frame *frame)
 {
-    const sulfur_video_frame_desc *desc = sulfur_video_frame_description(frame);
+    const sulfur_video_frame_description *desc = sulfur_video_frame_get_description(frame);
     if (!playback || !desc || playback->ended_input) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
@@ -151,8 +151,8 @@ sulfur_status sulfur_video_playback_queue(sulfur_video_playback *playback, sulfu
     }
     const size_t size = playback->config.queue_frames;
     if (playback->count) {
-        const sulfur_video_frame_desc *last =
-            sulfur_video_frame_description(playback->queue[(playback->start + playback->count - 1) % size]);
+        const sulfur_video_frame_description *last =
+            sulfur_video_frame_get_description(playback->queue[(playback->start + playback->count - 1) % size]);
         if (desc->timestamp_ns < last->timestamp_ns) {
             return SULFUR_STATUS_INVALID_RANGE;
         }
@@ -335,7 +335,7 @@ sulfur_status sulfur_video_playback_step(sulfur_video_playback *playback, sulfur
     status = change_state(playback, SULFUR_VIDEO_PAUSED);
     if (status == SULFUR_STATUS_SUCCESS) {
         *frame = pop(playback);
-        playback->position = sulfur_video_frame_description(*frame)->timestamp_ns;
+        playback->position = sulfur_video_frame_get_description(*frame)->timestamp_ns;
         playback->resume_seek = playback->source.read_audio != NULL;
     }
     return status;
@@ -467,7 +467,7 @@ static sulfur_status open_audio(sulfur_video_playback *playback)
         }
         playback->owns_audio_context = true;
     }
-    sulfur_audio_playback_desc desc = {
+    sulfur_audio_playback_description desc = {
         .format = playback->audio_pending.format, .queue_frames = 8192,
     };
     const double rate = round(desc.format.sample_rate * playback->speed);
@@ -705,11 +705,11 @@ sulfur_status sulfur_video_playback_update(sulfur_video_playback *playback, uint
             playback->loop_start + (playback->position - playback->loop_end) % (playback->loop_end - playback->loop_start));
     }
     while (playback->count) {
-        const sulfur_video_frame_desc *desc = sulfur_video_frame_description(playback->queue[playback->start]);
+        const sulfur_video_frame_description *desc = sulfur_video_frame_get_description(playback->queue[playback->start]);
         uint64_t duration = desc->duration_ns;
         if (!duration && playback->count > 1) {
             const size_t next_index = (playback->start + 1) % playback->config.queue_frames;
-            const sulfur_video_frame_desc *next = sulfur_video_frame_description(playback->queue[next_index]);
+            const sulfur_video_frame_description *next = sulfur_video_frame_get_description(playback->queue[next_index]);
             duration = next->timestamp_ns - desc->timestamp_ns;
         }
         if (!duration) {

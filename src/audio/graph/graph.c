@@ -44,7 +44,7 @@ sulfur_status graph_node_create(sulfur_audio_graph *graph, const graph_node_type
     created->input_count = input_count;
     created->output_count = output_count;
     atomic_init(&created->playback_state, SULFUR_AUDIO_SOUND_STOPPED);
-    created->channels = (sulfur_audio_channel_config){
+    created->channels = (sulfur_audio_channel_configuration){
         .channel_count = 2U,
         .mode = SULFUR_AUDIO_CHANNELS_MAX,
         .interpretation = SULFUR_AUDIO_INTERPRETATION_SPEAKERS,
@@ -72,7 +72,7 @@ sulfur_status graph_node_create(sulfur_audio_graph *graph, const graph_node_type
 }
 
 sulfur_status graph_node_add_params(sulfur_audio_node *node, const sulfur_audio_param *names,
-                                    const sulfur_audio_param_info *infos, uint32_t count)
+                                    const sulfur_audio_param_information *infos, uint32_t count)
 {
     sulfur_audio_graph *graph = node->graph;
     node->params = calloc(count, sizeof(*node->params));
@@ -222,7 +222,7 @@ sulfur_status sulfur_audio_graph_collect(sulfur_audio_graph *graph, size_t *pend
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_audio_graph_create(const sulfur_audio_graph_desc *desc, sulfur_audio_graph **graph)
+sulfur_status sulfur_audio_graph_create(const sulfur_audio_graph_description *desc, sulfur_audio_graph **graph)
 {
     if (graph != NULL) {
         *graph = NULL;
@@ -370,12 +370,12 @@ sulfur_status sulfur_audio_node_set_bypass(sulfur_audio_node *node, bool bypass)
         &(graph_command){.type = GRAPH_COMMAND_BYPASS, .node = node, .index = bypass});
 }
 
-sulfur_status sulfur_audio_node_get_info(const sulfur_audio_node *node, sulfur_audio_node_info *info)
+sulfur_status sulfur_audio_node_get_information(const sulfur_audio_node *node, sulfur_audio_node_information *info)
 {
     if (node == NULL || info == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    *info = (sulfur_audio_node_info){
+    *info = (sulfur_audio_node_information){
         .kind = node->type->kind,
         .input_count = node->input_count,
         .output_count = node->output_count,

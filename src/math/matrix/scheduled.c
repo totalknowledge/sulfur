@@ -72,7 +72,7 @@ sulfur_status sulfur_matrix_scale(sulfur_math_context *context, const sulfur_mat
         : sulfur_array_scale_f32(context, a->data, (float)scalar, out->data, count);
 }
 
-sulfur_status sulfur_matrix_component_mul(sulfur_math_context *context, const sulfur_matrix *a,
+sulfur_status sulfur_matrix_component_multiply(sulfur_math_context *context, const sulfur_matrix *a,
                                           const sulfur_matrix *b, sulfur_matrix *out)
 {
     uint64_t count = 0U;
@@ -111,7 +111,7 @@ static void gemm_choose_tile_dims(const sulfur_scheduler_device *dev,
                                   uint64_t elem, uint64_t forced_tile_dim,
                                   uint64_t *mt_out, uint64_t *nt_out, uint64_t *kt_out)
 {
-    const sulfur_device_info *info = &dev->info;
+    const sulfur_device_information *info = &dev->info;
     uint64_t max_wg_n = (uint64_t)info->limits.max_workgroup_count[0] * 16U;
     uint64_t max_wg_m = (uint64_t)info->limits.max_workgroup_count[1] * 16U;
     if (max_wg_n == 0U) {
@@ -364,7 +364,7 @@ static sulfur_status gemm_execute_resident(sulfur_math_context *context, bool fp
             context->scheduler, program, gemm_profile_key, gemm_elements,
             full_largest, full_total, 0U, 1U, false, 1U, &dev_idx, &dev_share, &dev_count);
         if (status == SULFUR_STATUS_SUCCESS && dev_count > 0U) {
-            const sulfur_device_info *dinfo = &context->scheduler->devices[dev_idx].info;
+            const sulfur_device_information *dinfo = &context->scheduler->devices[dev_idx].info;
             const uint32_t wg_x = (uint32_t)((b->cols - 1U) / 16U + 1U);
             const uint32_t wg_y = (uint32_t)((a->rows - 1U) / 16U + 1U);
             if (wg_x > dinfo->limits.max_workgroup_count[0] ||
@@ -513,7 +513,7 @@ static sulfur_status gemm_execute_resident(sulfur_math_context *context, bool fp
                 .readback_bytes = readback_bytes,
                 .device_resident = true,
             };
-            const sulfur_device_info *dinfo = &context->scheduler->devices[dev_idx].info;
+            const sulfur_device_information *dinfo = &context->scheduler->devices[dev_idx].info;
             const sulfur_coop_matrix_type want = fp64 ? SULFUR_COOP_TYPE_F64 : SULFUR_COOP_TYPE_F32;
             bool has_exact_coop = false;
             for (uint32_t m = 0U; m < dinfo->specialized.coop_matrix_mode_count; ++m) {
@@ -869,13 +869,13 @@ static sulfur_status matrix_multiply_impl(sulfur_math_context *context, const su
     const uint64_t xfer = a_bytes + b_bytes + out_bytes;
     if (forced_tile_dim > 0U ||
         sulfur_math_should_schedule(context, SULFUR_MATH_CLASS_MATRIX_GEMM, fp64, work_ops, xfer)) {
-        const sulfur_compute_binding_desc descs[3] = {
+        const sulfur_compute_binding_description descs[3] = {
             {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
             {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
             {.binding = 2U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER,
              .access = SULFUR_COMPUTE_READ | SULFUR_COMPUTE_WRITE},
         };
-        const sulfur_compute_program_desc prog_desc = {
+        const sulfur_compute_program_description prog_desc = {
             .spirv = fp64 ? (const void *)sulfur_math_matrix_gemm_fp64_spirv :
                             (const void *)sulfur_math_matrix_gemm_fp32_spirv,
             .spirv_size = fp64 ? sizeof(sulfur_math_matrix_gemm_fp64_spirv) :
@@ -995,12 +995,12 @@ static sulfur_status matrix_batch_mul_run(sulfur_math_context *context, uint32_t
     const double work_ops = (double)count * 2.0 * (double)dim * (double)dim * (double)dim;
     if (sulfur_math_should_schedule(context, SULFUR_MATH_CLASS_MATRIX_BATCH, fp64,
                                     work_ops, bytes * 3U)) {
-        const sulfur_compute_binding_desc descs[3] = {
+        const sulfur_compute_binding_description descs[3] = {
             {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
             {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
             {.binding = 2U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_WRITE},
         };
-        const sulfur_compute_program_desc prog_desc = {
+        const sulfur_compute_program_description prog_desc = {
             .spirv = fp64 ? (const void *)sulfur_math_matrix_batch_mul_fp64_spirv :
                             (const void *)sulfur_math_matrix_batch_mul_fp32_spirv,
             .spirv_size = fp64 ? sizeof(sulfur_math_matrix_batch_mul_fp64_spirv) :
@@ -1046,28 +1046,28 @@ static sulfur_status matrix_batch_mul_run(sulfur_math_context *context, uint32_t
         const sulfur_mat3f *mb = b;
         sulfur_mat3f *mo = out;
         for (uint64_t i = 0U; i < count; ++i) {
-            mo[i] = sulfur_mat3f_mul(ma[i], mb[i]);
+            mo[i] = sulfur_mat3f_multiply(ma[i], mb[i]);
         }
     } else if (dim == 3U) {
         const sulfur_mat3d *ma = a;
         const sulfur_mat3d *mb = b;
         sulfur_mat3d *mo = out;
         for (uint64_t i = 0U; i < count; ++i) {
-            mo[i] = sulfur_mat3d_mul(ma[i], mb[i]);
+            mo[i] = sulfur_mat3d_multiply(ma[i], mb[i]);
         }
     } else if (!fp64) {
         const sulfur_mat4f *ma = a;
         const sulfur_mat4f *mb = b;
         sulfur_mat4f *mo = out;
         for (uint64_t i = 0U; i < count; ++i) {
-            mo[i] = sulfur_mat4f_mul(ma[i], mb[i]);
+            mo[i] = sulfur_mat4f_multiply(ma[i], mb[i]);
         }
     } else {
         const sulfur_mat4d *ma = a;
         const sulfur_mat4d *mb = b;
         sulfur_mat4d *mo = out;
         for (uint64_t i = 0U; i < count; ++i) {
-            mo[i] = sulfur_mat4d_mul(ma[i], mb[i]);
+            mo[i] = sulfur_mat4d_multiply(ma[i], mb[i]);
         }
     }
     sulfur_math_record_native(context, SULFUR_MATH_CLASS_MATRIX_BATCH, fp64,
@@ -1075,25 +1075,25 @@ static sulfur_status matrix_batch_mul_run(sulfur_math_context *context, uint32_t
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_mat3f_batch_mul(sulfur_math_context *context, const sulfur_mat3f *a,
+sulfur_status sulfur_mat3f_batch_multiply(sulfur_math_context *context, const sulfur_mat3f *a,
                                                                          const sulfur_mat3f *b, sulfur_mat3f *out, uint64_t count)
 {
     return matrix_batch_mul_run(context, 3U, false, a, b, out, count);
 }
 
-sulfur_status sulfur_mat3d_batch_mul(sulfur_math_context *context, const sulfur_mat3d *a,
+sulfur_status sulfur_mat3d_batch_multiply(sulfur_math_context *context, const sulfur_mat3d *a,
                                      const sulfur_mat3d *b, sulfur_mat3d *out, uint64_t count)
 {
     return matrix_batch_mul_run(context, 3U, true, a, b, out, count);
 }
 
-sulfur_status sulfur_mat4f_batch_mul(sulfur_math_context *context, const sulfur_mat4f *a,
+sulfur_status sulfur_mat4f_batch_multiply(sulfur_math_context *context, const sulfur_mat4f *a,
                                      const sulfur_mat4f *b, sulfur_mat4f *out, uint64_t count)
 {
     return matrix_batch_mul_run(context, 4U, false, a, b, out, count);
 }
 
-sulfur_status sulfur_mat4d_batch_mul(sulfur_math_context *context, const sulfur_mat4d *a,
+sulfur_status sulfur_mat4d_batch_multiply(sulfur_math_context *context, const sulfur_mat4d *a,
                                      const sulfur_mat4d *b, sulfur_mat4d *out, uint64_t count)
 {
     return matrix_batch_mul_run(context, 4U, true, a, b, out, count);

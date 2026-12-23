@@ -204,7 +204,7 @@ static sulfur_status nearest_batch(sulfur_math_context *context, bool wide,
             }
         }
         const double pack_s = sulfur_math_now() - prep_started;
-        const sulfur_compute_binding_desc descriptions[3] = {
+        const sulfur_compute_binding_description descriptions[3] = {
             {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER,
              .access = SULFUR_COMPUTE_READ},
             {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER,
@@ -212,7 +212,7 @@ static sulfur_status nearest_batch(sulfur_math_context *context, bool wide,
             {.binding = 2U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER,
              .access = SULFUR_COMPUTE_WRITE},
         };
-        const sulfur_compute_program_desc program_desc = {
+        const sulfur_compute_program_description program_desc = {
             .spirv = wide ? (const void *)sulfur_math_nearest_fp64_spirv :
                             (const void *)sulfur_math_nearest_fp32_spirv,
             .spirv_size = wide ? sizeof(sulfur_math_nearest_fp64_spirv) :

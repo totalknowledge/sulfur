@@ -35,7 +35,7 @@ static double window_energy(size_t first, size_t last)
     return energy;
 }
 
-static double measured_decay(const sulfur_audio_reverb_desc *desc)
+static double measured_decay(const sulfur_audio_reverb_description *desc)
 {
     sulfur_audio_reverb *reverb = NULL;
     assert_int_equal(sulfur_audio_reverb_create(desc, 2U, SAMPLE_RATE, &reverb), SULFUR_STATUS_SUCCESS);
@@ -55,7 +55,7 @@ static double measured_decay(const sulfur_audio_reverb_desc *desc)
 static void test_decay_follows_reverberation_time(void **state)
 {
     (void)state;
-    sulfur_audio_reverb_desc desc = sulfur_audio_reverb_desc_default();
+    sulfur_audio_reverb_description desc = sulfur_audio_reverb_description_default();
     desc.dry = 0.0f;
     desc.wet = 1.0f;
     for (uint32_t band = 0U; band < SULFUR_AUDIO_ACOUSTIC_BANDS; band++) {
@@ -72,7 +72,7 @@ static void test_decay_follows_reverberation_time(void **state)
 static void test_dry_path_and_pre_delay(void **state)
 {
     (void)state;
-    sulfur_audio_reverb_desc desc = sulfur_audio_reverb_desc_default();
+    sulfur_audio_reverb_description desc = sulfur_audio_reverb_description_default();
     desc.pre_delay_seconds = 0.1;
     sulfur_audio_reverb *reverb = NULL;
     assert_int_equal(sulfur_audio_reverb_create(&desc, 2U, SAMPLE_RATE, &reverb), SULFUR_STATUS_SUCCESS);
@@ -90,7 +90,7 @@ static void test_dry_path_and_pre_delay(void **state)
 
     desc.wet = 0.0f;
     desc.dry = 0.5f;
-    assert_int_equal(sulfur_audio_reverb_set_desc(reverb, &desc), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_reverb_set_description(reverb, &desc), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_audio_reverb_reset(reverb), SULFUR_STATUS_SUCCESS);
     for (size_t frame = 0U; frame < FRAMES; frame++) {
         left[frame] = (float)sin(0.01 * (double)frame);
@@ -101,9 +101,9 @@ static void test_dry_path_and_pre_delay(void **state)
     assert_float_equal(right[1000], 0.125f, 1e-6);
 
     desc.size = 2.0;
-    assert_int_equal(sulfur_audio_reverb_set_desc(reverb, &desc), SULFUR_STATUS_UNSUPPORTED);
-    sulfur_audio_reverb_desc current;
-    assert_int_equal(sulfur_audio_reverb_get_desc(reverb, &current), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_reverb_set_description(reverb, &desc), SULFUR_STATUS_UNSUPPORTED);
+    sulfur_audio_reverb_description current;
+    assert_int_equal(sulfur_audio_reverb_get_description(reverb, &current), SULFUR_STATUS_SUCCESS);
     assert_float_equal(current.size, 1.0, 0.0);
     view.format.channel_count = 1U;
     assert_int_equal(sulfur_audio_reverb_process(reverb, &view), SULFUR_STATUS_UNSUPPORTED);
@@ -114,20 +114,20 @@ static void test_room_and_contract(void **state)
 {
     (void)state;
     const double seconds[SULFUR_AUDIO_ACOUSTIC_BANDS] = {1.2, 1.1, 1.0, 0.9, 0.8, 0.7};
-    sulfur_audio_reverb_desc desc;
-    assert_int_equal(sulfur_audio_reverb_desc_from_room(seconds, 1000.0, &desc), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_reverb_description desc;
+    assert_int_equal(sulfur_audio_reverb_description_from_room(seconds, 1000.0, &desc), SULFUR_STATUS_SUCCESS);
     assert_float_equal(desc.size, 1.0, 1e-9);
     assert_float_equal(desc.pre_delay_seconds, 10.0 / 343.0, 1e-9);
     assert_float_equal(desc.decay_seconds[5], 0.7, 0.0);
-    assert_int_equal(sulfur_audio_reverb_desc_from_room(seconds, 0.0, &desc), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_reverb_description_from_room(seconds, 0.0, &desc), SULFUR_STATUS_INVALID_ARGUMENT);
     sulfur_audio_reverb *reverb = NULL;
     desc.decay_seconds[0] = 0.0;
     assert_int_equal(sulfur_audio_reverb_create(&desc, 2U, SAMPLE_RATE, &reverb), SULFUR_STATUS_INVALID_ARGUMENT);
     assert_null(reverb);
-    desc = sulfur_audio_reverb_desc_default();
+    desc = sulfur_audio_reverb_description_default();
     desc.pre_delay_seconds = 1.0;
     assert_int_equal(sulfur_audio_reverb_create(&desc, 2U, SAMPLE_RATE, &reverb), SULFUR_STATUS_INVALID_ARGUMENT);
-    desc = sulfur_audio_reverb_desc_default();
+    desc = sulfur_audio_reverb_description_default();
     assert_int_equal(sulfur_audio_reverb_create(&desc, 0U, SAMPLE_RATE, &reverb), SULFUR_STATUS_INVALID_ARGUMENT);
 }
 

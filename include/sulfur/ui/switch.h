@@ -41,7 +41,7 @@ sulfur_status sulfur_ui_switch_set_value(sulfur_ui_switch *control, bool value, 
 sulfur_status sulfur_ui_switch_toggle(sulfur_ui_switch *control);
 sulfur_status sulfur_ui_switch_set_geometry(sulfur_ui_switch *control, const sulfur_ui_switch_geometry *geometry);
 sulfur_status sulfur_ui_switch_set_track_text(sulfur_ui_switch *control, const char *off, const char *on);
-sulfur_status sulfur_ui_switch_set_transition_duration(sulfur_ui_switch *control, uint64_t duration_ns);
+sulfur_status sulfur_ui_switch_set_transition_duration(sulfur_ui_switch *control, uint64_t duration_nanoseconds);
 
 #ifdef __cplusplus
 }

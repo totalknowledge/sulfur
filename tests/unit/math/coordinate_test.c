@@ -257,8 +257,8 @@ static void test_axis_conversion_and_double_trs(void **state)
     close_to(translation.x, basis.m[3], 0.);
     sulfur_mat4d spin;
     assert_int_equal(sulfur_transform_from_quat_f64(rotation, &spin), SULFUR_STATUS_SUCCESS);
-    const sulfur_mat4d result = sulfur_mat4d_mul(sulfur_transform_translation_f64(translation),
-        sulfur_mat4d_mul(spin, sulfur_transform_scale_f64(scale)));
+    const sulfur_mat4d result = sulfur_mat4d_multiply(sulfur_transform_translation_f64(translation),
+        sulfur_mat4d_multiply(spin, sulfur_transform_scale_f64(scale)));
     for (unsigned i = 0; i < 16; ++i) {
         close_to(result.m[i], basis.m[i], 1e-16);
     }

@@ -69,7 +69,7 @@ static sulfur_status test_enumerate(void *state, sulfur_audio_device_report_fn r
     return SULFUR_STATUS_SUCCESS;
 }
 
-static sulfur_status test_open(void *state, const sulfur_audio_playback_desc *desc,
+static sulfur_status test_open(void *state, const sulfur_audio_playback_description *desc,
     sulfur_audio_render_fn render, sulfur_audio_stream_lost_fn lost, void *target, void **stream)
 {
     (void)lost;
@@ -122,7 +122,7 @@ static void verify_playback(const char *path)
     assert(muted);
     sulfur_video_frame *frame = NULL;
     CHECK(sulfur_video_playback_step(playback, &frame));
-    assert(frame && sulfur_video_frame_description(frame)->timestamp_ns == 0);
+    assert(frame && sulfur_video_frame_get_description(frame)->timestamp_ns == 0);
     sulfur_video_frame_release(frame);
     sulfur_video_playback_destroy(playback);
 
@@ -142,7 +142,7 @@ static void verify_playback(const char *path)
     const uint64_t now = 1000000000;
     CHECK(sulfur_video_playback_play(playback, now));
     CHECK(sulfur_video_playback_update(playback, now, NULL, &frame));
-    assert(frame && sulfur_video_frame_description(frame)->timestamp_ns == 40000000);
+    assert(frame && sulfur_video_frame_get_description(frame)->timestamp_ns == 40000000);
     sulfur_video_frame_release(frame);
     assert(output.running && output.opens == 1 && output.format.sample_rate == 48000 && output.format.channel_count == 1);
     float samples[2400];
@@ -190,7 +190,7 @@ static void verify_playback(const char *path)
         assert(samples[i] == 0.0f);
     }
     CHECK(sulfur_video_playback_update(playback, now + 130000000, NULL, &frame));
-    assert(frame && sulfur_video_frame_description(frame)->timestamp_ns == 80000000);
+    assert(frame && sulfur_video_frame_get_description(frame)->timestamp_ns == 80000000);
     sulfur_video_frame_release(frame);
     CHECK(sulfur_video_playback_stop(playback));
     assert(output.closes == 3 && sulfur_video_playback_position(playback) == 0);
@@ -256,8 +256,8 @@ static void verify_renderer_route(const char *path)
 
 static void record_sources(const char *path)
 {
-    sulfur_video_recording_config config;
-    sulfur_video_recording_config_default(&config);
+    sulfur_video_recording_configuration config;
+    sulfur_video_recording_configuration_default(&config);
     config.video.frame.width = 64;
     config.video.frame.height = 48;
     config.audio = (sulfur_audio_format){.sample_type = SULFUR_AUDIO_SAMPLE_F32, .layout = SULFUR_AUDIO_INTERLEAVED,
@@ -282,8 +282,8 @@ static void record(const char *path, unsigned channels)
     sulfur_video_context *context = NULL;
     CHECK(sulfur_video_context_create(1, &context));
     CHECK(sulfur_video_context_register(context, sulfur_video_av1_software_backend()));
-    sulfur_video_recording_config config;
-    sulfur_video_recording_config_default(&config);
+    sulfur_video_recording_configuration config;
+    sulfur_video_recording_configuration_default(&config);
     config.video.frame.width = 64;
     config.video.frame.height = 48;
     config.video.keyframe_interval = 2;
@@ -307,7 +307,7 @@ static void record(const char *path, unsigned channels)
         }
     }
     for (size_t i = 0; i < frames; ++i) {
-        sulfur_video_frame_desc desc = config.video.frame;
+        sulfur_video_frame_description desc = config.video.frame;
         desc.timestamp_ns = i * 40000000;
         desc.duration_ns = 40000000;
         sulfur_video_frame *frame = NULL;
@@ -331,7 +331,7 @@ static void record(const char *path, unsigned channels)
 
     sulfur_webm_reader *reader = NULL;
     CHECK(sulfur_webm_reader_open_file(path, &config.limits, &reader));
-    const sulfur_webm_info *info = sulfur_webm_reader_info(reader);
+    const sulfur_webm_information *info = sulfur_webm_reader_information(reader);
     assert(info && info->track_count == 2 && info->duration_ns == 160000000);
     const sulfur_webm_track *audio = sulfur_webm_reader_track(reader, 1);
     assert(audio && audio->codec == SULFUR_WEBM_OPUS && audio->sample_rate == 48000 && audio->channels == channels);

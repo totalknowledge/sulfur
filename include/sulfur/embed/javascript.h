@@ -7,9 +7,9 @@
 extern "C" {
 #endif
 
-typedef struct sulfur_embed_javascript_config {
+typedef struct sulfur_embed_javascript_configuration {
     size_t stack_limit_bytes;
-} sulfur_embed_javascript_config;
+} sulfur_embed_javascript_configuration;
 
 const sulfur_embed_adapter *sulfur_embed_javascript_adapter(void);
 

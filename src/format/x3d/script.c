@@ -301,7 +301,7 @@ struct x3d_script {
     sulfur_embed_binding binding;
     const x3d_script_source *source;
     const char *document_origin;
-    sulfur_x3d_script_permission_fn allow_script;
+    sulfur_x3d_script_permission_function allow_script;
     void *permission_user;
     const char *callback;
     pending_input *head, *tail;
@@ -367,8 +367,8 @@ static sulfur_status script_broker(const void *request,size_t request_size,void 
 }
 
 #endif
-sulfur_status x3d_script_create(const sulfur_x3d_script_config *config, const x3d_script_source *source,
-    const char *document_origin, sulfur_x3d_script_permission_fn allow_script, void *permission_user,
+sulfur_status x3d_script_create(const sulfur_x3d_script_configuration *config, const x3d_script_source *source,
+    const char *document_origin, sulfur_x3d_script_permission_function allow_script, void *permission_user,
     const sulfur_embed_value *fields, const sulfur_embed_binding *binding, sulfur_embed_sandbox_broker *broker,
     sulfur_event_context *events, uint32_t node, double initialization_time, x3d_script **out)
 {

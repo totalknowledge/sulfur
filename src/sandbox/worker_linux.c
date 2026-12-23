@@ -386,8 +386,8 @@ void sandbox_worker_value_limits(const sulfur_sandbox_worker *worker, sulfur_emb
     *limits = worker->values;
 }
 
-static int run_worker(int argc, char **argv, sulfur_sandbox_setup_fn setup,
-    sulfur_sandbox_runtime_fd_fn runtime_fd, sulfur_sandbox_worker_fn handle, void *user, bool runtime_threads)
+static int run_worker(int argc, char **argv, sulfur_sandbox_setup_function setup,
+    sulfur_sandbox_runtime_fd_function runtime_fd, sulfur_sandbox_worker_function handle, void *user, bool runtime_threads)
 {
     uint64_t parent, memory, cpu, wall, output, values[4];
     const bool persistent = argc == 11 && strcmp(argv[10], "persistent") == 0;
@@ -530,19 +530,19 @@ static int run_worker(int argc, char **argv, sulfur_sandbox_setup_fn setup,
     return EXIT_SUCCESS;
 }
 
-int sulfur_sandbox_worker_run(int argc, char **argv, sulfur_sandbox_worker_fn handle, void *user)
+int sulfur_sandbox_worker_run(int argc, char **argv, sulfur_sandbox_worker_function handle, void *user)
 {
     return run_worker(argc, argv, NULL, NULL, handle, user, false);
 }
 
-int sulfur_sandbox_worker_run_with_setup(int argc, char **argv, sulfur_sandbox_setup_fn setup,
-    sulfur_sandbox_worker_fn handle, void *user)
+int sulfur_sandbox_worker_run_with_setup(int argc, char **argv, sulfur_sandbox_setup_function setup,
+    sulfur_sandbox_worker_function handle, void *user)
 {
     return run_worker(argc, argv, setup, NULL, handle, user, false);
 }
 
-int sulfur_sandbox_worker_run_with_runtime_threads(int argc, char **argv, sulfur_sandbox_setup_fn setup,
-    sulfur_sandbox_runtime_fd_fn runtime_fd, sulfur_sandbox_worker_fn handle, void *user)
+int sulfur_sandbox_worker_run_with_runtime_threads(int argc, char **argv, sulfur_sandbox_setup_function setup,
+    sulfur_sandbox_runtime_fd_function runtime_fd, sulfur_sandbox_worker_function handle, void *user)
 {
     return run_worker(argc, argv, setup, runtime_fd, handle, user, true);
 }

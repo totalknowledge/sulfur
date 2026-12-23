@@ -300,7 +300,7 @@ typedef struct sulfur_ui_text_history {
 } sulfur_ui_text_history;
 
 typedef struct sulfur_ui_numeric {
-    sulfur_ui_numeric_config config;
+    sulfur_ui_numeric_configuration config;
     int64_t scale, minimum, maximum, step, value;
     int pressed;
     bool armed;
@@ -322,7 +322,7 @@ struct sulfur_ui_text_field {
     sulfur_event_subscription clipboard;
     sulfur_ui_control *control;
     sulfur_status (*change)(sulfur_ui_control *control, const char *text);
-    sulfur_ui_text_field_config config;
+    sulfur_ui_text_field_configuration config;
     sulfur_ui_numeric numeric;
     sulfur_pane *viewport;
     sulfur_ui_scrollbar *horizontal_bar, *vertical_bar;
@@ -380,14 +380,14 @@ struct sulfur_ui_modal {
     size_t control_count;
     size_t control_capacity;
     sulfur_ui_skin skin;
-    sulfur_ui_modal_render_fn render;
+    sulfur_ui_modal_render_function render;
     void *render_user;
     uint64_t sequence;
     struct sulfur_ui_modal_variation *variation;
 };
 
 struct sulfur_ui_context {
-    sulfur_ui_config config;
+    sulfur_ui_configuration config;
     sulfur_ui_datetime_selector *datetime_selectors;
     sulfur_event_subscription subscription;
     sulfur_ui_theme theme;

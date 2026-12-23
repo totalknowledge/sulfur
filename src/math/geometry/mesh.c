@@ -315,7 +315,7 @@ sulfur_status sulfur_contours_triangulate_f64(const sulfur_contour_f64 *contours
             polygon[i] = (sulfur_vec2f){(float)contours[0].points[i].x, (float)contours[0].points[i].y};
         }
         const uint32_t rows = (uint32_t)points;
-        const sulfur_polygon_desc desc = {.positions = &polygon[0].x, .contour_vertex_counts = &rows, .contour_count = 1};
+        const sulfur_polygon_description desc = {.positions = &polygon[0].x, .contour_vertex_counts = &rows, .contour_count = 1};
         uint32_t *indices = NULL, size = 0;
         const sulfur_status status = sulfur_polygon_triangulate_f32(&desc, &indices, &size);
         if (status == SULFUR_STATUS_SUCCESS) {

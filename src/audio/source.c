@@ -9,7 +9,7 @@ enum { GENERATOR_CHUNK_FRAMES = 256 };
 struct sulfur_audio_source {
     sulfur_audio_resource *resource;
     sulfur_audio_buffer_view samples;
-    sulfur_audio_generate_fn generate;
+    sulfur_audio_generate_function generate;
     void *user;
     sulfur_audio_buffer *scratch;
     sulfur_audio_buffer_view scratch_view;
@@ -50,7 +50,7 @@ sulfur_status sulfur_audio_source_create_resource(const sulfur_audio_resource *r
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_audio_source_create_generator(const sulfur_audio_format *format, sulfur_audio_generate_fn generate,
+sulfur_status sulfur_audio_source_create_generator(const sulfur_audio_format *format, sulfur_audio_generate_function generate,
                                                    void *user, sulfur_audio_source **source)
 {
     if (source != NULL) {

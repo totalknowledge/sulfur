@@ -22,7 +22,7 @@ struct sulfur_ui_tabs {
     decorations *owner;
     sulfur_pane *strip;
     sulfur_ui_selection_group *group;
-    sulfur_ui_tabs_config config;
+    sulfur_ui_tabs_configuration config;
 };
 
 struct sulfur_ui_splitter {
@@ -31,7 +31,7 @@ struct sulfur_ui_splitter {
     sulfur_ui_splitter *next;
     sulfur_pane *first;
     sulfur_pane *second;
-    sulfur_ui_splitter_config config;
+    sulfur_ui_splitter_configuration config;
     double initial_ratio;
     double restore_ratio;
     double origin, start, pending;
@@ -44,7 +44,7 @@ struct sulfur_ui_splitter {
 struct sulfur_ui_scrollbar {
     sulfur_ui_binary binary;
     decorations *owner;
-    sulfur_ui_scrollbar_config config;
+    sulfur_ui_scrollbar_configuration config;
     double grab;
     bool vertical;
     bool dragging;
@@ -368,14 +368,14 @@ static sulfur_status tab_selection(void *data, sulfur_ui_control *previous, sulf
 }
 
 sulfur_status sulfur_ui_tabs_create(sulfur_ui_context *context, sulfur_pane *pane,
-    const sulfur_ui_tabs_config *config, sulfur_ui_tabs **tabs)
+    const sulfur_ui_tabs_configuration *config, sulfur_ui_tabs **tabs)
 {
     if (tabs == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     *tabs = NULL;
-    sulfur_ui_tabs_config values = config == NULL
-        ? (sulfur_ui_tabs_config){.edge = SULFUR_UI_PANE_TOP, .strip_size = 38.0} : *config;
+    sulfur_ui_tabs_configuration values = config == NULL
+        ? (sulfur_ui_tabs_configuration){.edge = SULFUR_UI_PANE_TOP, .strip_size = 38.0} : *config;
     if (values.edge < SULFUR_UI_PANE_TOP || values.edge > SULFUR_UI_PANE_RIGHT ||
         values.alignment < SULFUR_UI_ALIGN_START || values.alignment > SULFUR_UI_ALIGN_END ||
         !valid_size(values.strip_size) || values.strip_size <= 0.0 ||
@@ -489,7 +489,7 @@ static sulfur_layout_item tab_item(const sulfur_ui_tabs *tabs)
 }
 
 sulfur_status sulfur_ui_tabs_insert(sulfur_ui_tabs *tabs, sulfur_pane *child, size_t position,
-    const sulfur_ui_tab_config *config)
+    const sulfur_ui_tab_configuration *config)
 {
     if (tabs == NULL || child == NULL || config == NULL || position > tabs->strip->child_count ||
         child->tab_inactive || tab_index(tabs, sulfur_pane_id(child)) != tabs->strip->child_count) {
@@ -604,14 +604,14 @@ sulfur_ui_control *sulfur_ui_tabs_control(const sulfur_ui_tabs *tabs, uint64_t p
     return index == tabs->strip->child_count ? NULL : &tab_at(tabs, index)->binary.control;
 }
 
-sulfur_status sulfur_ui_tabs_get_tab(const sulfur_ui_tabs *tabs, size_t position, sulfur_ui_tab_info *info)
+sulfur_status sulfur_ui_tabs_get_tab(const sulfur_ui_tabs *tabs, size_t position, sulfur_ui_tab_information *info)
 {
     if (tabs == NULL || info == NULL || position >= tabs->strip->child_count) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     pane_tab *tab = tab_at(tabs, position);
     sulfur_ui_control *control = &tab->binary.control;
-    *info = (sulfur_ui_tab_info){
+    *info = (sulfur_ui_tab_information){
         .pane_id = tab->pane_id, .pane = tab->child, .control = control, .position = position,
         .selected = sulfur_ui_selection_contains(control), .disabled = !control->enabled, .closable = tab->closable,
     };
@@ -869,14 +869,14 @@ static sulfur_status resize_split(sulfur_ui_splitter *splitter, double first_siz
 }
 
 sulfur_status sulfur_ui_splitter_create(sulfur_ui_context *context, sulfur_pane *first, sulfur_pane *second,
-    const sulfur_ui_splitter_config *config, sulfur_ui_splitter **splitter)
+    const sulfur_ui_splitter_configuration *config, sulfur_ui_splitter **splitter)
 {
     if (splitter == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     *splitter = NULL;
-    const sulfur_ui_splitter_config values = config == NULL
-        ? (sulfur_ui_splitter_config){.thickness = 6.0, .hit_size = 12.0, .keyboard_step = 12.0} : *config;
+    const sulfur_ui_splitter_configuration values = config == NULL
+        ? (sulfur_ui_splitter_configuration){.thickness = 6.0, .hit_size = 12.0, .keyboard_step = 12.0} : *config;
     if (first == NULL || second == NULL || first == second || first->parent == NULL ||
         first->parent != second->parent || !valid_size(values.thickness) || values.thickness <= 0.0 ||
         !valid_size(values.hit_size) || values.hit_size < values.thickness ||
@@ -1294,7 +1294,7 @@ static scrollbar_geometry bar_geometry(const sulfur_ui_scrollbar *bar)
     return g;
 }
 
-static bool valid_scrollbar(const sulfur_ui_scrollbar_config *config)
+static bool valid_scrollbar(const sulfur_ui_scrollbar_configuration *config)
 {
     return config != NULL && config->visibility >= SULFUR_UI_SCROLLBAR_AUTO &&
         config->visibility <= SULFUR_UI_SCROLLBAR_HIDDEN && valid_size(config->thickness) &&
@@ -1303,13 +1303,13 @@ static bool valid_scrollbar(const sulfur_ui_scrollbar_config *config)
 }
 
 sulfur_status sulfur_ui_scrollbar_create(sulfur_ui_context *context, sulfur_pane *pane,
-    bool vertical, const sulfur_ui_scrollbar_config *config, sulfur_ui_scrollbar **scrollbar)
+    bool vertical, const sulfur_ui_scrollbar_configuration *config, sulfur_ui_scrollbar **scrollbar)
 {
     if (scrollbar == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     *scrollbar = NULL;
-    sulfur_ui_scrollbar_config values = config == NULL ? (sulfur_ui_scrollbar_config){
+    sulfur_ui_scrollbar_configuration values = config == NULL ? (sulfur_ui_scrollbar_configuration){
         .thickness = 13, .minimum_thumb = 20, .thumb_inset = 2, .step = 28,
     } : *config;
     if (!valid_scrollbar(&values)) {
@@ -1382,7 +1382,7 @@ void sulfur_ui_scrollbar_destroy(sulfur_ui_scrollbar *scrollbar)
 }
 
 sulfur_status sulfur_ui_scrollbar_configure(sulfur_ui_scrollbar *scrollbar,
-    const sulfur_ui_scrollbar_config *config)
+    const sulfur_ui_scrollbar_configuration *config)
 {
     if (scrollbar == NULL || !valid_scrollbar(config)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -1730,7 +1730,7 @@ static const sulfur_ui_control_ops disclosure_ops = {
 };
 
 static sulfur_status create_collapsible(sulfur_ui_context *context, sulfur_pane *pane, sulfur_pane *header,
-    sulfur_pane *content, sulfur_pane *footer, const sulfur_ui_collapsible_config *config, sulfur_ui_collapsible **area)
+    sulfur_pane *content, sulfur_pane *footer, const sulfur_ui_collapsible_configuration *config, sulfur_ui_collapsible **area)
 {
     if (area == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -1752,8 +1752,8 @@ static sulfur_status create_collapsible(sulfur_ui_context *context, sulfur_pane 
             return SULFUR_STATUS_INVALID_ARGUMENT;
         }
     }
-    const sulfur_ui_collapsible_config options = config == NULL
-        ? (sulfur_ui_collapsible_config){.expanded = true, .label = "Details"} : *config;
+    const sulfur_ui_collapsible_configuration options = config == NULL
+        ? (sulfur_ui_collapsible_configuration){.expanded = true, .label = "Details"} : *config;
     sulfur_ui_collapsible *created = calloc(1U, sizeof(*created));
     if (created == NULL) {
         return SULFUR_STATUS_ALLOCATION_FAILED;
@@ -1804,18 +1804,18 @@ static sulfur_status create_collapsible(sulfur_ui_context *context, sulfur_pane 
 }
 
 sulfur_status sulfur_ui_collapsible_create(sulfur_ui_context *context, sulfur_pane *pane,
-    sulfur_pane *header, sulfur_pane *content, const sulfur_ui_collapsible_config *config,
+    sulfur_pane *header, sulfur_pane *content, const sulfur_ui_collapsible_configuration *config,
     sulfur_ui_collapsible **area)
 {
     return create_collapsible(context, pane, header, content, NULL, config, area);
 }
 
 sulfur_status sulfur_ui_card_make_collapsible(sulfur_ui_context *context, sulfur_pane *card,
-    sulfur_pane *header, sulfur_pane *body, sulfur_pane *footer, const sulfur_ui_collapsible_config *config,
+    sulfur_pane *header, sulfur_pane *body, sulfur_pane *footer, const sulfur_ui_collapsible_configuration *config,
     sulfur_ui_collapsible **area)
 {
-    sulfur_ui_collapsible_config options = config == NULL
-        ? (sulfur_ui_collapsible_config){.expanded = true, .label = "Details"} : *config;
+    sulfur_ui_collapsible_configuration options = config == NULL
+        ? (sulfur_ui_collapsible_configuration){.expanded = true, .label = "Details"} : *config;
     options.horizontal = false;
     return create_collapsible(context, card, header, body, footer, &options, area);
 }

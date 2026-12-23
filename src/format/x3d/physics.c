@@ -73,7 +73,7 @@ static sulfur_status visit_physics_body(struct conversion *conversion, const sul
     const sulfur_x3d_document *document = conversion->document;
     sulfur_status status = physics_fields(conversion, body,
         "enabled fixed position orientation mass inertia linearVelocity angularVelocity");
-    sulfur_physics_body_desc desc = {.motion = SULFUR_PHYSICS_DYNAMIC, .mass = 1, .layers = 1,
+    sulfur_physics_body_description desc = {.motion = SULFUR_PHYSICS_DYNAMIC, .mass = 1, .layers = 1,
         .mask = UINT64_MAX, .inertia = {1, 1, 1}};
     if (status != SULFUR_STATUS_SUCCESS || !x3d_internal_document_boolean(conversion, body, "enabled")) {
         return status;
@@ -153,7 +153,7 @@ sulfur_status x3d_internal_visit_physics(const sulfur_x3d *model, const sulfur_s
 {
     const sulfur_x3d_document *document = model->expanded_document != NULL ?
         model->expanded_document : model->imported_document;
-    const sulfur_x3d_info *info = sulfur_x3d_get_info(document);
+    const sulfur_x3d_information *info = sulfur_x3d_get_information(document);
     if (info == NULL) {
         return SULFUR_STATUS_SUCCESS;
     }

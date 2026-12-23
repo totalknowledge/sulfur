@@ -39,7 +39,7 @@ static sulfur_status open_demo(const showcase_frame *frame, unsigned mode, void 
     }
     const uint32_t usages[] = {SULFUR_BUFFER_VERTEX, SULFUR_BUFFER_INDEX, SULFUR_BUFFER_INDIRECT, SULFUR_BUFFER_UNIFORM};
     for (size_t i = 0; status == SULFUR_STATUS_SUCCESS && i < resource_count; ++i) {
-        status = sulfur_graphics_buffer_create(graphics, &(sulfur_buffer_desc){.size = resource_bytes[i],
+        status = sulfur_graphics_buffer_create(graphics, &(sulfur_buffer_description){.size = resource_bytes[i],
             .usage = SULFUR_BUFFER_STORAGE | usages[i], .preference = SULFUR_MEMORY_DEVICE}, &demo->buffers[i]);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
@@ -56,14 +56,14 @@ static sulfur_status open_demo(const showcase_frame *frame, unsigned mode, void 
         }
         const sulfur_graphics_shader_image_layout images[] = {{0U, SULFUR_GRAPHICS_SHADER_READ, false},
             {1U, SULFUR_GRAPHICS_SHADER_WRITE, true}};
-        status = sulfur_graphics_compute_shader_create(graphics, &(sulfur_graphics_compute_shader_desc){
+        status = sulfur_graphics_compute_shader_create(graphics, &(sulfur_graphics_compute_shader_description){
             .shader = {shader_resources_comp_spirv, sizeof shader_resources_comp_spirv, NULL},
             .buffers = buffers, .buffer_count = resource_count, .images = images, .image_count = 2U,
             .workgroup_size = {8U, 8U, 1U}, .push_constant_size = sizeof(sulfur_mat4f),
         }, &demo->compute);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_graphics_shader_create_with_buffers(graphics, &(sulfur_graphics_shader_desc){
+        status = sulfur_graphics_shader_create_with_buffers(graphics, &(sulfur_graphics_shader_description){
             .kind = SULFUR_GRAPHICS_SHADER_GEOMETRY,
             .vertex = {shader_resources_vert_spirv, sizeof shader_resources_vert_spirv, NULL},
             .fragment = {vulkan_interop_frag_spirv, sizeof vulkan_interop_frag_spirv, NULL},
@@ -107,8 +107,8 @@ static sulfur_status prepare_demo(void *state, const showcase_frame *frame)
     if (status != SULFUR_STATUS_SUCCESS || demo->reconstructed != NULL) {
         return status;
     }
-    sulfur_graphics_texture_info info;
-    status = sulfur_graphics_texture_get_info(demo->generated, &info);
+    sulfur_graphics_texture_information info;
+    status = sulfur_graphics_texture_get_information(demo->generated, &info);
     if (status == SULFUR_STATUS_SUCCESS && (info.usage & SULFUR_GRAPHICS_TEXTURE_USAGE_READBACK) == 0U) {
         status = SULFUR_STATUS_UNSUPPORTED;
     }

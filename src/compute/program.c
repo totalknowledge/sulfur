@@ -40,7 +40,7 @@ uint32_t sulfur_spirv_find_entry(const uint32_t *words, size_t word_count,
     return entry;
 }
 
-sulfur_status sulfur_compute_program_create(const sulfur_compute_program_desc *desc,
+sulfur_status sulfur_compute_program_create(const sulfur_compute_program_description *desc,
                                              sulfur_compute_program **program)
 {
     if (desc == NULL || program == NULL) {
@@ -60,7 +60,7 @@ sulfur_status sulfur_compute_program_create(const sulfur_compute_program_desc *d
         return SULFUR_STATUS_INVALID_PROGRAM;
     }
     for (uint32_t i = 0U; i < desc->binding_count; ++i) {
-        const sulfur_compute_binding_desc *binding = &desc->bindings[i];
+        const sulfur_compute_binding_description *binding = &desc->bindings[i];
         if (binding->kind > SULFUR_COMPUTE_UNIFORM_BUFFER ||
             binding->access < SULFUR_COMPUTE_READ ||
             binding->access > SULFUR_COMPUTE_READ_WRITE ||

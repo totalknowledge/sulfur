@@ -110,7 +110,7 @@ sulfur_status sulfur_audio_graph_create_delay(sulfur_audio_graph *graph, double 
     delay->channel_count = 1U;
     delay->history = calloc((size_t)graph->channel_capacity * delay->length, sizeof(float));
     sulfur_audio_param name = SULFUR_AUDIO_PARAM_DELAY_TIME;
-    sulfur_audio_param_info info = {
+    sulfur_audio_param_information info = {
         .default_value = 0.0f,
         .minimum = 0.0f,
         .maximum = (float)max_delay_seconds,

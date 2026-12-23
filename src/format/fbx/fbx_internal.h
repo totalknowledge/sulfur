@@ -20,7 +20,7 @@ struct sulfur_fbx {
 
 typedef struct fbx_import {
     sulfur_fbx *asset;
-    sulfur_fbx_config config;
+    sulfur_fbx_configuration config;
     sulfur_fbx_diagnostic *diagnostic;
     const ufbx_scene *source;
     const char *name;

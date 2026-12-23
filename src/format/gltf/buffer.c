@@ -45,7 +45,7 @@ static sulfur_status embedded_buffer(sulfur_gltf_document *document, const cgltf
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status gltf_load_buffers(sulfur_gltf_document *document, const sulfur_gltf_config *config,
+sulfur_status gltf_load_buffers(sulfur_gltf_document *document, const sulfur_gltf_configuration *config,
     bool file, const uint8_t *bin, size_t bin_size, sulfur_gltf_diagnostic *diagnostic)
 {
     const size_t count = document->parsed->buffers_count;

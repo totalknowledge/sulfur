@@ -25,7 +25,7 @@ int main(void)
         {SULFUR_VIDEO_I210, 3, 154, 10, 6},
         {SULFUR_VIDEO_I410, 3, 210, 10, 10},
     };
-    sulfur_video_frame_desc desc = {.width = 5, .height = 7, .timestamp_ns = 10, .duration_ns = 20};
+    sulfur_video_frame_description desc = {.width = 5, .height = 7, .timestamp_ns = 10, .duration_ns = 20};
     for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
         sulfur_video_plane planes[3];
         size_t count, bytes;

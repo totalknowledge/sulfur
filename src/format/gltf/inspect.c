@@ -7,7 +7,7 @@
 void gltf_inspect(sulfur_gltf_document *document, sulfur_gltf_format format)
 {
     const cgltf_data *p = document->parsed;
-    document->info = (sulfur_gltf_info){
+    document->info = (sulfur_gltf_information){
         .format = format, .version = p->asset.version, .min_version = p->asset.min_version,
         .generator = p->asset.generator, .copyright = p->asset.copyright,
         .extras = p->extras.data, .asset_extras = p->asset.extras.data,
@@ -124,7 +124,7 @@ const sulfur_gltf_diagnostic *sulfur_gltf_get_diagnostic(const sulfur_gltf_docum
     return document != NULL && document->warning.kind != SULFUR_GLTF_DIAGNOSTIC_NONE ? &document->warning : NULL;
 }
 
-const sulfur_gltf_info *sulfur_gltf_get_info(const sulfur_gltf_document *document)
+const sulfur_gltf_information *sulfur_gltf_get_information(const sulfur_gltf_document *document)
 {
     return document != NULL ? &document->info : NULL;
 }
@@ -148,7 +148,7 @@ const char *sulfur_gltf_get_extension(const sulfur_gltf_document *document, bool
 }
 
 sulfur_status sulfur_gltf_get_object(const sulfur_gltf_document *document, sulfur_gltf_object_kind kind,
-    size_t index, sulfur_gltf_object_info *info)
+    size_t index, sulfur_gltf_object_information *info)
 {
     if (document == NULL || info == NULL || (unsigned)kind >= SULFUR_GLTF_OBJECT_COUNT) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -157,7 +157,7 @@ sulfur_status sulfur_gltf_get_object(const sulfur_gltf_document *document, sulfu
         return SULFUR_STATUS_INVALID_RANGE;
     }
     const cgltf_data *p = document->parsed;
-#define OBJECT(objects, count) (sulfur_gltf_object_info){p->objects[index].name, p->objects[index].extras.data, count}
+#define OBJECT(objects, count) (sulfur_gltf_object_information){p->objects[index].name, p->objects[index].extras.data, count}
     switch (kind) {
     case SULFUR_GLTF_SCENE: *info = OBJECT(scenes, p->scenes[index].nodes_count); break;
     case SULFUR_GLTF_NODE: *info = OBJECT(nodes, p->nodes[index].children_count); break;
@@ -236,7 +236,7 @@ sulfur_status sulfur_gltf_get_animation_channel(const sulfur_gltf_document *docu
 }
 
 sulfur_status sulfur_gltf_get_primitive(const sulfur_gltf_document *document, size_t mesh, size_t primitive,
-    sulfur_gltf_primitive_info *info)
+    sulfur_gltf_primitive_information *info)
 {
     if (document == NULL || info == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -246,7 +246,7 @@ sulfur_status sulfur_gltf_get_primitive(const sulfur_gltf_document *document, si
     if (entry == NULL) {
         return SULFUR_STATUS_INVALID_RANGE;
     }
-    *info = (sulfur_gltf_primitive_info){.mode = (unsigned)(entry->type - cgltf_primitive_type_points),
+    *info = (sulfur_gltf_primitive_information){.mode = (unsigned)(entry->type - cgltf_primitive_type_points),
         .indices = entry->indices != NULL ? (size_t)(entry->indices - p->accessors) : SULFUR_GLTF_NO_INDEX,
         .material = entry->material != NULL ? (size_t)(entry->material - p->materials) : SULFUR_GLTF_NO_INDEX,
         .attribute_count = entry->attributes_count, .morph_target_count = entry->targets_count,
@@ -285,7 +285,7 @@ sulfur_status sulfur_gltf_get_morph_attribute(const sulfur_gltf_document *docume
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_gltf_get_buffer(const sulfur_gltf_document *document, size_t index, sulfur_gltf_buffer_info *info)
+sulfur_status sulfur_gltf_get_buffer(const sulfur_gltf_document *document, size_t index, sulfur_gltf_buffer_information *info)
 {
     if (document == NULL || info == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -295,11 +295,11 @@ sulfur_status sulfur_gltf_get_buffer(const sulfur_gltf_document *document, size_
     }
     const cgltf_buffer *p = &document->parsed->buffers[index];
     const gltf_buffer *buffer = &document->buffers[index];
-    *info = (sulfur_gltf_buffer_info){p->name, p->uri, buffer->resource.data, p->size, buffer->resolved, buffer->effective};
+    *info = (sulfur_gltf_buffer_information){p->name, p->uri, buffer->resource.data, p->size, buffer->resolved, buffer->effective};
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_gltf_get_buffer_view(const sulfur_gltf_document *document, size_t index, sulfur_gltf_buffer_view_info *info)
+sulfur_status sulfur_gltf_get_buffer_view(const sulfur_gltf_document *document, size_t index, sulfur_gltf_buffer_view_information *info)
 {
     if (document == NULL || info == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -308,7 +308,7 @@ sulfur_status sulfur_gltf_get_buffer_view(const sulfur_gltf_document *document, 
         return SULFUR_STATUS_INVALID_RANGE;
     }
     const cgltf_buffer_view *p = &document->parsed->buffer_views[index];
-    *info = (sulfur_gltf_buffer_view_info){
+    *info = (sulfur_gltf_buffer_view_information){
         .name = p->name, .buffer = (size_t)(p->buffer - document->parsed->buffers),
         .offset = p->offset, .size = p->size, .stride = p->stride, .compressed = p->has_meshopt_compression,
         .target = p->type == cgltf_buffer_view_type_indices ? SULFUR_GLTF_BUFFER_INDICES :
@@ -317,7 +317,7 @@ sulfur_status sulfur_gltf_get_buffer_view(const sulfur_gltf_document *document, 
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_gltf_get_accessor(const sulfur_gltf_document *document, size_t index, sulfur_gltf_accessor_info *info)
+sulfur_status sulfur_gltf_get_accessor(const sulfur_gltf_document *document, size_t index, sulfur_gltf_accessor_information *info)
 {
     if (document == NULL || info == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -326,7 +326,7 @@ sulfur_status sulfur_gltf_get_accessor(const sulfur_gltf_document *document, siz
         return SULFUR_STATUS_INVALID_RANGE;
     }
     const cgltf_accessor *p = &document->parsed->accessors[index];
-    *info = (sulfur_gltf_accessor_info){.name = p->name, .component_type = gltf_component(p->component_type),
+    *info = (sulfur_gltf_accessor_information){.name = p->name, .component_type = gltf_component(p->component_type),
         .element_type = (sulfur_gltf_element_type)(p->type - cgltf_type_scalar),
         .view = p->buffer_view != NULL ? (size_t)(p->buffer_view - document->parsed->buffer_views) : SULFUR_GLTF_NO_INDEX,
         .offset = p->offset, .count = p->count, .components = cgltf_num_components(p->type), .stride = p->stride,

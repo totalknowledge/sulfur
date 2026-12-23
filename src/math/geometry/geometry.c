@@ -13,7 +13,7 @@ sulfur_vec3d sulfur_sample_shape_f64(sulfur_sample_shape shape, sulfur_vec3d dim
         case SULFUR_SAMPLE_LINE:
             return (sulfur_vec3d){(uniform.x - .5) * dimensions.x, 0, 0};
         case SULFUR_SAMPLE_BOX:
-            return sulfur_vec3d_mul(sulfur_vec3d_sub(uniform, (sulfur_vec3d){.5,.5,.5}), dimensions);
+            return sulfur_vec3d_multiply(sulfur_vec3d_sub(uniform, (sulfur_vec3d){.5,.5,.5}), dimensions);
         case SULFUR_SAMPLE_SPHERE:
             return sulfur_vec3d_scale(sulfur_sample_solid_angle_f64((sulfur_vec3d){0,1,0}, -1,
                 (sulfur_vec2d){uniform.x,uniform.y}), dimensions.x * cbrt(uniform.z));

@@ -2,7 +2,7 @@
 #include "x3d_internal.h"
 
 static sulfur_status load_xml_dependency(const sulfur_asset_resource *resource, const char *source,
-    const sulfur_x3d_config *config, sulfur_x3d_document_diagnostic *diagnostic, sulfur_x3d_document **out)
+    const sulfur_x3d_configuration *config, sulfur_x3d_document_diagnostic *diagnostic, sulfur_x3d_document **out)
 {
     sulfur_scene_document_format format;
     if (sulfur_scene_document_identify(resource->data, resource->size, source, &format) != SULFUR_STATUS_SUCCESS ||
@@ -18,7 +18,7 @@ sulfur_status x3d_internal_resolve_prototype_document(const sulfur_x3d_document 
     const char *reference,void *user,sulfur_x3d_document_diagnostic *diagnostic,sulfur_x3d_document **out)
 {
     struct composition *composition = user;
-    const sulfur_x3d_config *config = composition->config;
+    const sulfur_x3d_configuration *config = composition->config;
     const sulfur_x3d_composition_limits *limits = &config->composition;
     const sulfur_x3d_node *node = sulfur_x3d_get_node(document,declaration);
     sulfur_status status = x3d_internal_composition_status(composition);
@@ -44,7 +44,7 @@ sulfur_status x3d_internal_resolve_prototype_document(const sulfur_x3d_document 
         const char *source = location.effective != NULL ? location.effective :
             location.resolved != NULL ? location.resolved : reference;
         char *canonical = strndup(source,strcspn(source,"#"));
-        sulfur_x3d_config nested = *config;
+        sulfur_x3d_configuration nested = *config;
         nested.limits.max_retained_bytes -= composition->parsed_bytes;
         const uint32_t nodes = limits->max_nodes-composition->nodes;
         if (nested.limits.max_nodes > nodes) nested.limits.max_nodes = nodes;
@@ -52,7 +52,7 @@ sulfur_status x3d_internal_resolve_prototype_document(const sulfur_x3d_document 
             SULFUR_STATUS_ALLOCATION_FAILED;
         free(canonical);
         if (status == SULFUR_STATUS_SUCCESS) {
-            const sulfur_x3d_info *info = sulfur_x3d_get_info(*out);
+            const sulfur_x3d_information *info = sulfur_x3d_get_information(*out);
             composition->parsed_bytes += info->retained_bytes;
             composition->nodes += info->node_count;
             ++composition->documents;
@@ -75,7 +75,7 @@ sulfur_status x3d_internal_prepare_names(struct conversion *conversion,const str
 {
     sulfur_x3d *root = conversion->composition->root;
     const sulfur_x3d_document *document = scope->document;
-    const uint32_t nodes = sulfur_x3d_get_info(document)->node_count;
+    const uint32_t nodes = sulfur_x3d_get_information(document)->node_count;
     for (uint32_t i = 0; i < nodes; ++i) {
         const sulfur_x3d_node *statement = sulfur_x3d_get_node(document,i);
         const bool imported = strcmp(statement->type,"IMPORT") == 0;
@@ -96,7 +96,7 @@ sulfur_status x3d_internal_prepare_names(struct conversion *conversion,const str
         struct x3d_name_binding *binding = &root->names[root->name_count++];
         *binding = (struct x3d_name_binding){.info = {.scope = scope->scope,.source_node = i,
             .status = SULFUR_X3D_NAME_INVALID,.target = {UINT32_MAX,UINT32_MAX}},.node = UINT32_MAX,.name_scope = name_scope};
-        sulfur_x3d_name_info *info = &binding->info;
+        sulfur_x3d_name_information *info = &binding->info;
         info->node_name = strdup(node_name);
         info->name = strdup(name);
         if (imported) info->inline_name = strdup(inline_field != NULL ? inline_field->raw : "");
@@ -180,7 +180,7 @@ bool x3d_internal_active_scope(const sulfur_x3d_runtime *runtime,uint32_t scope)
 }
 
 static const struct x3d_name_binding *resolve_import(const sulfur_x3d_runtime *runtime,uint32_t index,
-    const sulfur_x3d_runtime **target,sulfur_x3d_name_info *info)
+    const sulfur_x3d_runtime **target,sulfur_x3d_name_information *info)
 {
     const struct x3d_name_binding *entry = &runtime->model->names[index];
     *info = entry->info;
@@ -272,7 +272,7 @@ sulfur_status x3d_internal_refresh_import_routes(sulfur_x3d_runtime *runtime)
         for (unsigned end = 0; end < 2 && !pending && reason == NULL; ++end) {
             if (imports[end] == UINT32_MAX) continue;
             const sulfur_x3d_runtime *owner;
-            sulfur_x3d_name_info imported;
+            sulfur_x3d_name_information imported;
             const struct x3d_name_binding *exported = resolve_import(runtime,imports[end],&owner,&imported);
             if (exported == NULL) {
                 pending = imported.status == SULFUR_X3D_NAME_PENDING;
@@ -343,7 +343,7 @@ uint32_t sulfur_x3d_runtime_name_count(const sulfur_x3d_runtime *runtime)
     return count;
 }
 
-sulfur_status sulfur_x3d_runtime_get_name(const sulfur_x3d_runtime *runtime,uint32_t index,sulfur_x3d_name_info *info)
+sulfur_status sulfur_x3d_runtime_get_name(const sulfur_x3d_runtime *runtime,uint32_t index,sulfur_x3d_name_information *info)
 {
     if (runtime == NULL || info == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
     if (index < runtime->model->name_count) {

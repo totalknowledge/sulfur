@@ -20,7 +20,7 @@
 
 typedef struct java_binding {
     struct java_binding *next;
-    sulfur_embed_native_fn call;
+    sulfur_embed_native_function call;
     void *user;
     char name[];
 } java_binding;
@@ -97,7 +97,7 @@ static sulfur_status retain_callback(java_state *state, jobject object, sulfur_e
     return status;
 }
 
-static sulfur_status create(sulfur_embed_context *context, const sulfur_embed_config *config, void **state,
+static sulfur_status create(sulfur_embed_context *context, const sulfur_embed_configuration *config, void **state,
     sulfur_embed_diagnostic *diagnostic)
 {
     (void)diagnostic;

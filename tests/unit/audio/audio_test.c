@@ -11,7 +11,7 @@
 
 typedef struct test_backend_probe {
     sulfur_status connect_result;
-    const sulfur_audio_device_info *devices;
+    const sulfur_audio_device_information *devices;
     size_t device_count;
     sulfur_status enumerate_result;
     unsigned enumerate_calls;
@@ -20,11 +20,11 @@ typedef struct test_backend_probe {
     unsigned live_allocations;
     void *last_state;
     sulfur_status open_result;
-    sulfur_audio_playback_desc opened;
+    sulfur_audio_playback_description opened;
     sulfur_audio_render_fn render;
     void *render_target;
     sulfur_audio_stream_lost_fn lost;
-    sulfur_audio_capture_desc captured;
+    sulfur_audio_capture_description captured;
     sulfur_audio_capture_fn capture;
     void *capture_target;
     unsigned open_calls;
@@ -106,7 +106,7 @@ static sulfur_status test_backend_watch_devices(void *state, sulfur_audio_device
     return SULFUR_STATUS_SUCCESS;
 }
 
-static sulfur_status test_backend_open_playback(void *state, const sulfur_audio_playback_desc *desc,
+static sulfur_status test_backend_open_playback(void *state, const sulfur_audio_playback_description *desc,
                                                 sulfur_audio_render_fn render, sulfur_audio_stream_lost_fn lost,
                                                 void *target, void **stream)
 {
@@ -124,7 +124,7 @@ static sulfur_status test_backend_open_playback(void *state, const sulfur_audio_
     return SULFUR_STATUS_SUCCESS;
 }
 
-static sulfur_status test_backend_open_capture(void *state, const sulfur_audio_capture_desc *desc,
+static sulfur_status test_backend_open_capture(void *state, const sulfur_audio_capture_description *desc,
                                                sulfur_audio_capture_fn capture, sulfur_audio_stream_lost_fn lost,
                                                void *target, void **stream)
 {
@@ -217,7 +217,7 @@ void *__wrap_realloc(void *pointer, size_t size)
 }
 #endif
 
-static const sulfur_audio_device_info test_devices[] = {
+static const sulfur_audio_device_information test_devices[] = {
     {.id = 41U, .name = "speakers", .description = "Built-in Speakers",
      .directions = SULFUR_AUDIO_DEVICE_PLAYBACK, .default_directions = SULFUR_AUDIO_DEVICE_PLAYBACK},
     {.id = 42U, .name = "microphone", .description = NULL, .directions = SULFUR_AUDIO_DEVICE_CAPTURE},
@@ -265,7 +265,7 @@ static void test_invalid_arguments(void **state)
     assert_int_equal(sulfur_audio_backend_initialize(context, &missing_initialize), SULFUR_STATUS_INVALID_ARGUMENT);
     assert_int_equal(sulfur_audio_backend_initialize(context, &missing_shutdown), SULFUR_STATUS_INVALID_ARGUMENT);
     assert_int_equal(sulfur_audio_backend_initialize(context, &missing_enumerate), SULFUR_STATUS_INVALID_ARGUMENT);
-    sulfur_audio_device_info info;
+    sulfur_audio_device_information info;
     size_t count = 0U;
     assert_int_equal(sulfur_audio_device_refresh(NULL), SULFUR_STATUS_INVALID_ARGUMENT);
     assert_int_equal(sulfur_audio_device_count(NULL, &count), SULFUR_STATUS_INVALID_ARGUMENT);
@@ -377,7 +377,7 @@ static void test_context_without_backend(void **state)
     assert_int_equal(sulfur_audio_device_refresh(context), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_audio_device_count(context, &count), SULFUR_STATUS_SUCCESS);
     assert_int_equal(count, 0U);
-    sulfur_audio_device_info info;
+    sulfur_audio_device_information info;
     assert_int_equal(sulfur_audio_device_at(context, 0U, &info), SULFUR_STATUS_INVALID_RANGE);
     assert_int_equal(sulfur_audio_device_get(context, 41U, &info), SULFUR_STATUS_INVALID_ARGUMENT);
     sulfur_audio_context_destroy(context);
@@ -456,7 +456,7 @@ static void assert_test_devices(const sulfur_audio_context *context)
     size_t count = 0U;
     assert_int_equal(sulfur_audio_device_count(context, &count), SULFUR_STATUS_SUCCESS);
     assert_int_equal(count, 3U);
-    sulfur_audio_device_info info;
+    sulfur_audio_device_information info;
     for (size_t index = 0U; index < count; index++) {
         assert_int_equal(sulfur_audio_device_at(context, index, &info), SULFUR_STATUS_SUCCESS);
         assert_int_equal(info.id, test_devices[index].id);
@@ -478,7 +478,7 @@ static void test_device_discovery(void **state)
 {
     (void)state;
     char name[] = "speakers";
-    sulfur_audio_device_info devices[3];
+    sulfur_audio_device_information devices[3];
     memcpy(devices, test_devices, sizeof(devices));
     devices[0].name = name;
     test_backend_probe probe = {.connect_result = SULFUR_STATUS_SUCCESS, .devices = devices, .device_count = 3U};
@@ -517,7 +517,7 @@ static void test_device_discovery(void **state)
 static void test_failed_refresh_keeps_snapshot(void **state)
 {
     (void)state;
-    sulfur_audio_device_info devices[4];
+    sulfur_audio_device_information devices[4];
     memcpy(devices, test_devices, sizeof(test_devices));
     test_backend_probe probe = {.connect_result = SULFUR_STATUS_SUCCESS, .devices = devices, .device_count = 3U};
     sulfur_audio_backend backend = test_backend(&probe);
@@ -531,7 +531,7 @@ static void test_failed_refresh_keeps_snapshot(void **state)
     assert_test_devices(context);
     probe.enumerate_result = SULFUR_STATUS_SUCCESS;
 
-    const sulfur_audio_device_info invalid[] = {
+    const sulfur_audio_device_information invalid[] = {
         {.id = 1U, .name = NULL, .directions = SULFUR_AUDIO_DEVICE_PLAYBACK},
         {.id = 1U, .name = "silent", .directions = 0U},
         {.id = 1U, .name = "unknown", .directions = 4U},
@@ -568,7 +568,7 @@ static void test_independent_device_snapshots(void **state)
     assert_int_equal(sulfur_audio_device_refresh(first), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_audio_device_refresh(second), SULFUR_STATUS_SUCCESS);
 
-    sulfur_audio_device_info info;
+    sulfur_audio_device_information info;
     assert_int_equal(sulfur_audio_device_get(second, 41U, &info), SULFUR_STATUS_INVALID_ARGUMENT);
     assert_int_equal(sulfur_audio_device_get(second, 42U, &info), SULFUR_STATUS_SUCCESS);
     sulfur_audio_context_destroy(second);
@@ -618,7 +618,7 @@ static void test_playback_arguments(void **state)
     test_backend_probe probe = {.connect_result = SULFUR_STATUS_SUCCESS};
     sulfur_audio_backend backend;
     sulfur_audio_context *context = playback_context(&probe, &backend);
-    sulfur_audio_playback_desc desc = {
+    sulfur_audio_playback_description desc = {
         .device = SULFUR_AUDIO_DEFAULT_DEVICE,
         .format = stereo_format(SULFUR_AUDIO_SAMPLE_F32, SULFUR_AUDIO_INTERLEAVED),
         .queue_frames = 8U,
@@ -628,7 +628,7 @@ static void test_playback_arguments(void **state)
     assert_null(stream);
     assert_int_equal(sulfur_audio_playback_create(context, NULL, &stream), SULFUR_STATUS_INVALID_ARGUMENT);
     assert_int_equal(sulfur_audio_playback_create(context, &desc, NULL), SULFUR_STATUS_INVALID_ARGUMENT);
-    sulfur_audio_playback_desc invalid = desc;
+    sulfur_audio_playback_description invalid = desc;
     invalid.queue_frames = 0U;
     assert_int_equal(sulfur_audio_playback_create(context, &invalid, &stream), SULFUR_STATUS_INVALID_ARGUMENT);
     invalid = desc;
@@ -674,7 +674,7 @@ static void test_playback_arguments(void **state)
 static void test_playback_unsupported(void **state)
 {
     (void)state;
-    sulfur_audio_playback_desc desc = {
+    sulfur_audio_playback_description desc = {
         .format = stereo_format(SULFUR_AUDIO_SAMPLE_F32, SULFUR_AUDIO_INTERLEAVED),
         .queue_frames = 8U,
     };
@@ -697,7 +697,7 @@ static void test_playback_unsupported(void **state)
     assert_int_equal(sulfur_audio_backend_initialize(context, &discovery_only), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_audio_playback_create(context, &desc, &stream), SULFUR_STATUS_UNSUPPORTED);
     assert_null(stream);
-    const sulfur_audio_capture_desc capture_desc = {.format = desc.format, .queue_frames = 8U};
+    const sulfur_audio_capture_description capture_desc = {.format = desc.format, .queue_frames = 8U};
     assert_int_equal(sulfur_audio_capture_create(context, &capture_desc, &stream), SULFUR_STATUS_UNSUPPORTED);
     assert_int_equal(sulfur_audio_backend_shutdown(context), SULFUR_STATUS_SUCCESS);
 
@@ -726,7 +726,7 @@ static void test_playback_queue(void **state)
     test_backend_probe probe = {.connect_result = SULFUR_STATUS_SUCCESS};
     sulfur_audio_backend backend;
     sulfur_audio_context *context = playback_context(&probe, &backend);
-    sulfur_audio_playback_desc desc = {
+    sulfur_audio_playback_description desc = {
         .format = stereo_format(SULFUR_AUDIO_SAMPLE_F32, SULFUR_AUDIO_INTERLEAVED),
         .queue_frames = 8U,
     };
@@ -803,7 +803,7 @@ static void test_playback_lifecycle(void **state)
     test_backend_probe probe = {.connect_result = SULFUR_STATUS_SUCCESS};
     sulfur_audio_backend backend;
     sulfur_audio_context *context = playback_context(&probe, &backend);
-    sulfur_audio_playback_desc desc = {
+    sulfur_audio_playback_description desc = {
         .device = 41U,
         .format = stereo_format(SULFUR_AUDIO_SAMPLE_S24, SULFUR_AUDIO_PLANAR),
         .queue_frames = 32U,
@@ -840,7 +840,7 @@ static void test_stream_clock(void **state)
     test_backend_probe probe = {.connect_result = SULFUR_STATUS_SUCCESS};
     sulfur_audio_backend backend;
     sulfur_audio_context *context = playback_context(&probe, &backend);
-    sulfur_audio_playback_desc desc = {
+    sulfur_audio_playback_description desc = {
         .format = stereo_format(SULFUR_AUDIO_SAMPLE_F32, SULFUR_AUDIO_INTERLEAVED),
         .queue_frames = 8U,
     };
@@ -933,7 +933,7 @@ static void test_scheduled_write(void **state)
     test_backend_probe probe = {.connect_result = SULFUR_STATUS_SUCCESS};
     sulfur_audio_backend backend;
     sulfur_audio_context *context = playback_context(&probe, &backend);
-    sulfur_audio_playback_desc desc = {
+    sulfur_audio_playback_description desc = {
         .format = stereo_format(SULFUR_AUDIO_SAMPLE_F32, SULFUR_AUDIO_INTERLEAVED),
         .queue_frames = 8U,
     };
@@ -1018,7 +1018,7 @@ static void test_offline_render(void **state)
     assert_int_equal(sulfur_audio_device_refresh(context), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_audio_device_count(context, &count), SULFUR_STATUS_SUCCESS);
     assert_int_equal(count, 0U);
-    sulfur_audio_playback_desc desc = {
+    sulfur_audio_playback_description desc = {
         .format = stereo_format(SULFUR_AUDIO_SAMPLE_F32, SULFUR_AUDIO_INTERLEAVED),
         .queue_frames = 8U,
     };
@@ -1160,14 +1160,14 @@ static void test_device_events(void **state)
     expect_no_device_event(context);
 
     sulfur_audio_format format = stereo_format(SULFUR_AUDIO_SAMPLE_F32, SULFUR_AUDIO_INTERLEAVED);
-    sulfur_audio_playback_desc desc = {.device = 7U, .format = format, .queue_frames = 8U};
+    sulfur_audio_playback_description desc = {.device = 7U, .format = format, .queue_frames = 8U};
     sulfur_audio_stream *headset = NULL;
     sulfur_audio_stream *fallback = NULL;
     sulfur_audio_stream *microphone = NULL;
     assert_int_equal(sulfur_audio_playback_create(context, &desc, &headset), SULFUR_STATUS_SUCCESS);
     desc.device = SULFUR_AUDIO_DEFAULT_DEVICE;
     assert_int_equal(sulfur_audio_playback_create(context, &desc, &fallback), SULFUR_STATUS_SUCCESS);
-    const sulfur_audio_capture_desc capture = {.device = 7U, .format = format, .queue_frames = 8U};
+    const sulfur_audio_capture_description capture = {.device = 7U, .format = format, .queue_frames = 8U};
     assert_int_equal(sulfur_audio_capture_create(context, &capture, &microphone), SULFUR_STATUS_SUCCESS);
     sulfur_audio_stream_state stream_state;
     sulfur_audio_device_id device = 99U;
@@ -1186,7 +1186,7 @@ static void test_device_events(void **state)
     assert_int_equal(sulfur_audio_stream_write(headset, &source, &written), SULFUR_STATUS_SUCCESS);
     assert_int_equal(written, 2U);
 
-    const sulfur_audio_device_info replugged[] = {
+    const sulfur_audio_device_information replugged[] = {
         {.id = 41U, .name = "speakers", .directions = SULFUR_AUDIO_DEVICE_PLAYBACK,
          .default_directions = SULFUR_AUDIO_DEVICE_PLAYBACK},
         {.id = 42U, .name = "microphone", .directions = SULFUR_AUDIO_DEVICE_CAPTURE,
@@ -1281,7 +1281,7 @@ static void test_capture_queue(void **state)
     test_backend_probe probe = {.connect_result = SULFUR_STATUS_SUCCESS};
     sulfur_audio_backend backend;
     sulfur_audio_context *context = playback_context(&probe, &backend);
-    sulfur_audio_capture_desc desc = {
+    sulfur_audio_capture_description desc = {
         .device = 41U,
         .format = stereo_format(SULFUR_AUDIO_SAMPLE_F32, SULFUR_AUDIO_INTERLEAVED),
         .queue_frames = 8U,
@@ -1294,7 +1294,7 @@ static void test_capture_queue(void **state)
     assert_int_equal(sulfur_audio_capture_create(context, &desc, &stream), SULFUR_STATUS_INVALID_ARGUMENT);
     desc.device = 99U;
     assert_int_equal(sulfur_audio_capture_create(context, &desc, &stream), SULFUR_STATUS_INVALID_ARGUMENT);
-    sulfur_audio_playback_desc playback = {.device = 42U, .format = desc.format, .queue_frames = 8U};
+    sulfur_audio_playback_description playback = {.device = 42U, .format = desc.format, .queue_frames = 8U};
     assert_int_equal(sulfur_audio_playback_create(context, &playback, &stream), SULFUR_STATUS_INVALID_ARGUMENT);
     assert_int_equal(probe.open_calls, 0U);
     desc.device = 42U;
@@ -1384,7 +1384,7 @@ static void test_offline_capture(void **state)
     sulfur_audio_context *context = NULL;
     assert_int_equal(sulfur_audio_context_create(&context), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_audio_backend_initialize(context, sulfur_audio_offline_backend()), SULFUR_STATUS_SUCCESS);
-    const sulfur_audio_capture_desc desc = {
+    const sulfur_audio_capture_description desc = {
         .format = stereo_format(SULFUR_AUDIO_SAMPLE_F32, SULFUR_AUDIO_PLANAR),
         .queue_frames = 4U,
     };
@@ -1418,7 +1418,7 @@ static void test_offline_capture(void **state)
     assert_int_equal(clock.rendered_frames, 4U);
     assert_int_equal(clock.dropped_frames, 2U);
 
-    sulfur_audio_playback_desc playback = {.format = desc.format, .queue_frames = 4U};
+    sulfur_audio_playback_description playback = {.format = desc.format, .queue_frames = 4U};
     sulfur_audio_stream *output = NULL;
     assert_int_equal(sulfur_audio_playback_create(context, &playback, &output), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_audio_stream_start(output), SULFUR_STATUS_SUCCESS);
@@ -1434,7 +1434,7 @@ static void test_offline_render_requires_offline_stream(void **state)
     test_backend_probe probe = {.connect_result = SULFUR_STATUS_SUCCESS};
     sulfur_audio_backend backend;
     sulfur_audio_context *context = playback_context(&probe, &backend);
-    sulfur_audio_playback_desc desc = {
+    sulfur_audio_playback_description desc = {
         .format = stereo_format(SULFUR_AUDIO_SAMPLE_F32, SULFUR_AUDIO_INTERLEAVED),
         .queue_frames = 8U,
     };
@@ -1606,7 +1606,7 @@ static void test_procedural_offline_playback(void **state)
     sulfur_audio_context *context = NULL;
     assert_int_equal(sulfur_audio_context_create(&context), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_audio_backend_initialize(context, sulfur_audio_offline_backend()), SULFUR_STATUS_SUCCESS);
-    sulfur_audio_playback_desc desc = {.format = mono_format(SULFUR_AUDIO_SAMPLE_S32, SULFUR_AUDIO_INTERLEAVED),
+    sulfur_audio_playback_description desc = {.format = mono_format(SULFUR_AUDIO_SAMPLE_S32, SULFUR_AUDIO_INTERLEAVED),
                                        .queue_frames = 512U};
     sulfur_audio_stream *stream = NULL;
     assert_int_equal(sulfur_audio_playback_create(context, &desc, &stream), SULFUR_STATUS_SUCCESS);
@@ -1666,7 +1666,7 @@ static void test_playback_allocation_failure(void **state)
     test_backend_probe probe = {.connect_result = SULFUR_STATUS_SUCCESS};
     sulfur_audio_backend backend;
     sulfur_audio_context *context = playback_context(&probe, &backend);
-    sulfur_audio_playback_desc desc = {
+    sulfur_audio_playback_description desc = {
         .format = stereo_format(SULFUR_AUDIO_SAMPLE_F32, SULFUR_AUDIO_INTERLEAVED),
         .queue_frames = 8U,
     };

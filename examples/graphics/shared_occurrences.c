@@ -45,7 +45,7 @@ struct demo {
 
 static sulfur_mat4f placement(float x, float y, float z, float sx, float sy, float sz)
 {
-    return sulfur_mat4f_mul(sulfur_transform_translation_f32((sulfur_vec3f){x,y,z}),
+    return sulfur_mat4f_multiply(sulfur_transform_translation_f32((sulfur_vec3f){x,y,z}),
         sulfur_transform_scale_f32((sulfur_vec3f){sx,sy,sz}));
 }
 
@@ -59,7 +59,7 @@ static sulfur_status shape(struct demo *demo, unsigned primitive,
     sulfur_vec3f color, const char *name, sulfur_mat4f local, uint32_t *definition)
 {
     struct mesh_resource *resource = &demo->resources[demo->mesh_count++];
-    const sulfur_primitive_box_desc box = {1,1,1,1U,1U,1U,SULFUR_BOX_ALL_FACES};
+    const sulfur_primitive_box_description box = {1,1,1,1U,1U,1U,SULFUR_BOX_ALL_FACES};
     sulfur_status status;
     if (primitive == 0U) {
         status = sulfur_primitive_box(&box, NULL, &resource->primitive);
@@ -174,7 +174,7 @@ static sulfur_status prepare(struct demo *demo, sulfur_graphics_context *graphic
         group.local = sulfur_mat4f_identity();
         if (demo->mode == FOREST) {
             const float scale = .75f + .11f * (float)(i % 5U);
-            group.local = sulfur_mat4f_mul(placement(2.25f * ((float)(i % 8U) - 3.5f), 0,
+            group.local = sulfur_mat4f_multiply(placement(2.25f * ((float)(i % 8U) - 3.5f), 0,
                 -2.2f * (float)(i / 8U), scale, scale, scale), sulfur_transform_rotate_y_f32((float)i * .34f));
             group.visible = i < demo->count;
         } else if (demo->mode == BUILDINGS) {
@@ -214,11 +214,11 @@ static sulfur_status prepare(struct demo *demo, sulfur_graphics_context *graphic
             .forward={0,0,-1},.up={0,1,0}};
         sulfur_scene_node node = sulfur_scene_node_default();
         if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_add_camera(demo->scene,&camera,&node.camera);
-        const sulfur_mat4f view = sulfur_mat4f_mul(placement(0,-.6f,-16.f,1,1,1),sulfur_transform_rotate_x_f32(.28f));
+        const sulfur_mat4f view = sulfur_mat4f_multiply(placement(0,-.6f,-16.f,1,1,1),sulfur_transform_rotate_x_f32(.28f));
         sulfur_mat4f inverse;
         if (status == SULFUR_STATUS_SUCCESS) status = sulfur_transform_inverse_f32(view,&inverse);
         if (status == SULFUR_STATUS_SUCCESS) {
-            node.local = sulfur_mat4f_mul(placement(3.5f,0,0,1,1,1),inverse);
+            node.local = sulfur_mat4f_multiply(placement(3.5f,0,0,1,1,1),inverse);
             status = sulfur_scene_add_node(demo->scene,&node,&demo->camera);
         }
     }
@@ -316,14 +316,14 @@ static sulfur_status apply_edits(struct demo *demo)
     sulfur_scene_instance *instance = demo->instances[0];
     sulfur_mat4f shared = demo->original;
     if (demo->shared) {
-        shared = sulfur_mat4f_mul(shared, sulfur_transform_scale_f32((sulfur_vec3f){1.4f, 1.35f, 1.f}));
+        shared = sulfur_mat4f_multiply(shared, sulfur_transform_scale_f32((sulfur_vec3f){1.4f, 1.35f, 1.f}));
     }
     sulfur_status status = sulfur_scene_instance_set_definition_local(instance, demo->shared_definition, shared);
     for (uint32_t i = 0U; i < demo->ceiling && status == SULFUR_STATUS_SUCCESS; ++i) {
         status = sulfur_scene_instance_set_hidden(instance, demo->placements[i], i >= demo->count);
         if (status == SULFUR_STATUS_SUCCESS) {
             sulfur_mat4f local = demo->moved[i] ? placement(0,.45f,.24f,1.22f,1.22f,1.22f) : sulfur_mat4f_identity();
-            if (i == demo->selected) local = sulfur_mat4f_mul(local, sulfur_transform_rotate_y_f32(.22f));
+            if (i == demo->selected) local = sulfur_mat4f_multiply(local, sulfur_transform_rotate_y_f32(.22f));
             status = sulfur_scene_instance_set_local(instance, demo->objects[i], local);
         }
     }
@@ -335,8 +335,8 @@ static sulfur_status draw(struct demo *demo, sulfur_graphics_target *target, uin
     const bool animated = demo->mode == ANIMATION;
     const float distance = demo->mode == FOREST ? 27.f : animated ? 16.f : 23.f;
     const float center_z = demo->mode == FOREST ? 7.f : 0.f;
-    const sulfur_mat4f view = sulfur_mat4f_mul(placement(0, -.6f, -distance,1,1,1),
-        sulfur_mat4f_mul(sulfur_transform_rotate_x_f32(animated ? .28f : .48f), placement(0,0,center_z,1,1,1)));
+    const sulfur_mat4f view = sulfur_mat4f_multiply(placement(0, -.6f, -distance,1,1,1),
+        sulfur_mat4f_multiply(sulfur_transform_rotate_x_f32(animated ? .28f : .48f), placement(0,0,center_z,1,1,1)));
     sulfur_graphics_scene_draw params = {.camera={.view=view,.near_plane=.1f,.far_plane=100.f},
         .shadow_atlas_size=animated ? 512U : 0U,
         .depth={.test=true,.write=true,.cull=SULFUR_GRAPHICS_CULL_BACK}};

@@ -45,7 +45,7 @@ static int setup(void **state)
         free(test);
         return -1;
     }
-    sulfur_ui_config config = {
+    sulfur_ui_configuration config = {
         .events = test->events, .context_id = 41U,
         .width = 300.0, .height = 200.0,
         .invalidate = invalidate, .invalidate_user = test,
@@ -357,7 +357,7 @@ static void test_explicit_repeat(void **state)
     sulfur_ui_button *button = NULL;
     assert_int_equal(sulfur_event_context_create(NULL, &events), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_event_loop_create(events, NULL, &loop), SULFUR_STATUS_SUCCESS);
-    sulfur_ui_config config = {
+    sulfur_ui_configuration config = {
         .events = events, .loop = loop, .context_id = 99U,
         .width = 100.0, .height = 100.0,
     };
@@ -603,12 +603,12 @@ static void test_controller_and_text_routing(void **state)
         {.kind = SULFUR_INPUT_CONTROL_BUTTON, .native_code = 401},
         {.kind = SULFUR_INPUT_CONTROL_BUTTON, .native_code = 402},
     };
-    const sulfur_input_device_info gamepad = {.backend = SULFUR_INPUT_BACKEND_APPLICATION,
+    const sulfur_input_device_information gamepad = {.backend = SULFUR_INPUT_BACKEND_APPLICATION,
         .classification = SULFUR_INPUT_CLASS_CONTROLLER, .virtual_device = true};
     sulfur_input_device_id device = 0;
     assert_int_equal(sulfur_input_device_register(input_context, &gamepad, buttons,
         sizeof buttons / sizeof buttons[0], &device), SULFUR_STATUS_SUCCESS);
-    const sulfur_ui_config config = {.events = events, .input = input_context, .context_id = 51,
+    const sulfur_ui_configuration config = {.events = events, .input = input_context, .context_id = 51,
         .width = 300, .height = 200, .bindings = {.controller_next = 400,
             .controller_activate = 401, .slider_increase = 402}};
     assert_int_equal(sulfur_ui_context_create(&config, &ui), SULFUR_STATUS_SUCCESS);

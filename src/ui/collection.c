@@ -31,12 +31,12 @@ typedef struct collection_storage {
 
 struct sulfur_ui_collection {
     sulfur_ui_binary binary;
-    sulfur_ui_collection_config config;
+    sulfur_ui_collection_configuration config;
     collection_storage store;
     sulfur_ui_selected_ids selection;
     sulfur_pane *viewport;
-    sulfur_ui_collection_filter_fn filter;
-    sulfur_ui_collection_compare_fn compare;
+    sulfur_ui_collection_filter_function filter;
+    sulfur_ui_collection_compare_function compare;
     void *view_user;
     char *empty_text;
     visible_item *visible;
@@ -1048,11 +1048,11 @@ static const sulfur_ui_control_ops collection_ops = {
 };
 
 sulfur_status sulfur_ui_collection_create(sulfur_ui_context *context,
-    const sulfur_ui_collection_config *config, sulfur_ui_collection **collection)
+    const sulfur_ui_collection_configuration *config, sulfur_ui_collection **collection)
 {
     if (context == NULL || collection == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
     *collection = NULL;
-    sulfur_ui_collection_config values = config == NULL ? (sulfur_ui_collection_config){0} : *config;
+    sulfur_ui_collection_configuration values = config == NULL ? (sulfur_ui_collection_configuration){0} : *config;
     if ((values.tree && values.horizontal) || !isfinite(values.item_extent) || values.item_extent < 0 ||
         !isfinite(values.spacing) || values.spacing < 0 || !isfinite(values.indentation) || values.indentation < 0 ||
         values.item_extent > 65536 || values.spacing > 65536 || values.indentation > 65536 ||
@@ -1114,7 +1114,7 @@ sulfur_ui_control *sulfur_ui_collection_control(sulfur_ui_collection *collection
 }
 
 sulfur_status sulfur_ui_collection_set_model(sulfur_ui_collection *collection, size_t count,
-    sulfur_ui_collection_model_fn model, void *user)
+    sulfur_ui_collection_model_function model, void *user)
 {
     if (collection == NULL || (count > 0 && model == NULL)) return SULFUR_STATUS_INVALID_ARGUMENT;
     collection_storage replacement = {0};
@@ -1256,8 +1256,8 @@ sulfur_status sulfur_ui_collection_move(sulfur_ui_collection *collection, uint64
     return finish(collection, move_entry(collection, index, parent_id, before_id, SULFUR_UI_SOURCE_PROGRAMMATIC));
 }
 
-sulfur_status sulfur_ui_collection_set_view(sulfur_ui_collection *collection, sulfur_ui_collection_filter_fn filter,
-    sulfur_ui_collection_compare_fn compare, void *user)
+sulfur_status sulfur_ui_collection_set_view(sulfur_ui_collection *collection, sulfur_ui_collection_filter_function filter,
+    sulfur_ui_collection_compare_function compare, void *user)
 {
     if (collection == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
     ++collection->binary.control.context->operation_depth;
@@ -1522,9 +1522,9 @@ typedef struct table_axis {
     sulfur_ui_collection model;
     sulfur_ui_table *table;
     sulfur_ui_table_axis axis;
-    sulfur_ui_table_filter_fn filter;
+    sulfur_ui_table_filter_function filter;
     void *filter_user;
-    sulfur_ui_table_compare_fn compare;
+    sulfur_ui_table_compare_function compare;
     void *compare_user;
     sulfur_ui_table_sort_key *keys;
     size_t key_count;
@@ -1563,12 +1563,12 @@ typedef struct table_model_cell {
 
 struct sulfur_ui_table {
     sulfur_ui_binary binary;
-    sulfur_ui_table_config config;
+    sulfur_ui_table_configuration config;
     table_axis axes[2];
     table_cell **cells, **spans;
     size_t count, capacity, span_count, span_capacity;
-    sulfur_ui_table_cell_model_fn cell_model;
-    sulfur_ui_table_release_cell_fn cell_release;
+    sulfur_ui_table_cell_model_function cell_model;
+    sulfur_ui_table_release_cell_function cell_release;
     void *cell_user;
     table_model_cell *materialized;
     size_t model_count, model_capacity;
@@ -1891,7 +1891,7 @@ sulfur_status sulfur_ui_table_set_track_visible(sulfur_ui_table *table, sulfur_u
 }
 
 sulfur_status sulfur_ui_table_set_filter(sulfur_ui_table *table, sulfur_ui_table_axis which,
-    sulfur_ui_table_filter_fn filter, void *user)
+    sulfur_ui_table_filter_function filter, void *user)
 {
     table_axis *axis = get_axis(table, which);
     if (axis == NULL) {
@@ -1908,7 +1908,7 @@ sulfur_status sulfur_ui_table_set_filter(sulfur_ui_table *table, sulfur_ui_table
 }
 
 sulfur_status sulfur_ui_table_set_sort(sulfur_ui_table *table, sulfur_ui_table_axis which,
-    const sulfur_ui_table_sort_key *keys, size_t count, sulfur_ui_table_compare_fn compare, void *user)
+    const sulfur_ui_table_sort_key *keys, size_t count, sulfur_ui_table_compare_function compare, void *user)
 {
     table_axis *axis = get_axis(table, which);
     if (axis == NULL || (count != 0U && (keys == NULL || compare == NULL)) ||
@@ -2335,7 +2335,7 @@ sulfur_status sulfur_ui_table_remove_track(sulfur_ui_table *table, sulfur_ui_tab
 }
 
 sulfur_status sulfur_ui_table_set_track_model(sulfur_ui_table *table, sulfur_ui_table_axis which, size_t count,
-    sulfur_ui_table_track_model_fn model, void *user)
+    sulfur_ui_table_track_model_function model, void *user)
 {
     table_axis *axis = get_axis(table, which);
     if (axis == NULL || (count != 0U && model == NULL)) {
@@ -2389,8 +2389,8 @@ sulfur_status sulfur_ui_table_set_track_model(sulfur_ui_table *table, sulfur_ui_
     return table_dirty(table, SULFUR_STATUS_SUCCESS);
 }
 
-sulfur_status sulfur_ui_table_set_cell_model(sulfur_ui_table *table, sulfur_ui_table_cell_model_fn model,
-    sulfur_ui_table_release_cell_fn release, void *user)
+sulfur_status sulfur_ui_table_set_cell_model(sulfur_ui_table *table, sulfur_ui_table_cell_model_function model,
+    sulfur_ui_table_release_cell_function release, void *user)
 {
     if (table == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -4096,12 +4096,12 @@ static const sulfur_ui_control_ops table_ops = {
     .interact = table_interact, .input = table_input, .pointer_moved = table_pointer_moved, .pointer_left = table_pointer_left,
 };
 
-sulfur_status sulfur_ui_table_create(sulfur_ui_context *context, const sulfur_ui_table_config *config,
+sulfur_status sulfur_ui_table_create(sulfur_ui_context *context, const sulfur_ui_table_configuration *config,
     sulfur_ui_table **table)
 {
     if (context == NULL || table == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
     *table = NULL;
-    sulfur_ui_table_config values = config == NULL ? (sulfur_ui_table_config){0} : *config;
+    sulfur_ui_table_configuration values = config == NULL ? (sulfur_ui_table_configuration){0} : *config;
     if (values.selection < SULFUR_UI_TABLE_SELECT_CELL || values.selection > SULFUR_UI_TABLE_SELECT_COLUMN ||
         !valid_table_number(values.row_extent) || !valid_table_number(values.column_extent) ||
         !valid_table_number(values.row_header_width) || !valid_table_number(values.column_header_height) ||
@@ -4135,7 +4135,7 @@ sulfur_status sulfur_ui_table_create(sulfur_ui_context *context, const sulfur_ui
         axis->model.model_event = forward_table_axis;
         axis->model.model_user = axis;
         axis->model.store.release_data = release_table_track;
-        axis->model.config = (sulfur_ui_collection_config){.tree = true, .allow_empty = true,
+        axis->model.config = (sulfur_ui_collection_configuration){.tree = true, .allow_empty = true,
             .multiple = values.multiple, .item_extent = i == 0U ? values.row_extent : values.column_extent};
         axis->model.filter = filter_tracks;
         axis->model.view_user = axis;

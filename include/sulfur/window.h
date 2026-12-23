@@ -46,7 +46,7 @@ typedef enum sulfur_window_decoration_provider {
     SULFUR_WINDOW_DECORATION_PROVIDER_SULFUR,
 } sulfur_window_decoration_provider;
 
-typedef struct sulfur_window_config {
+typedef struct sulfur_window_configuration {
     const char *title;
     uint32_t width;
     uint32_t height;
@@ -61,9 +61,9 @@ typedef struct sulfur_window_config {
     bool decorated;
     sulfur_window_decoration_mode decoration_mode;
     const char *app_id;
-} sulfur_window_config;
+} sulfur_window_configuration;
 
-typedef struct sulfur_window_info {
+typedef struct sulfur_window_information {
     char title[128];
     uint32_t width;
     uint32_t height;
@@ -88,9 +88,9 @@ typedef struct sulfur_window_info {
     uint64_t id;
     sulfur_window_decoration_mode decoration_mode;
     sulfur_window_decoration_provider decoration_provider;
-} sulfur_window_info;
+} sulfur_window_information;
 
-typedef struct sulfur_window_display_info {
+typedef struct sulfur_window_display_information {
     uint64_t id;
     char name[128];
     char description[256];
@@ -98,7 +98,7 @@ typedef struct sulfur_window_display_info {
     uint32_t mode_height;
     uint32_t refresh_millihz;
     uint32_t scale;
-} sulfur_window_display_info;
+} sulfur_window_display_information;
 
 typedef struct sulfur_layout_rect {
     double x, y, width, height;
@@ -179,10 +179,10 @@ typedef struct sulfur_pane_input_result {
     bool capture;
 } sulfur_pane_input_result;
 
-typedef sulfur_status (*sulfur_pane_input_fn)(sulfur_pane *pane, const sulfur_input_event *event,
+typedef sulfur_status (*sulfur_pane_input_function)(sulfur_pane *pane, const sulfur_input_event *event,
     sulfur_layout_rect viewport, sulfur_pane_input_result *result, void *user);
 
-sulfur_status sulfur_pane_set_input_handler(sulfur_pane *pane, sulfur_pane_input_fn handler, void *user);
+sulfur_status sulfur_pane_set_input_handler(sulfur_pane *pane, sulfur_pane_input_function handler, void *user);
 sulfur_status sulfur_pane_focus_input(sulfur_pane *root, sulfur_pane *pane);
 sulfur_status sulfur_pane_route_input(sulfur_pane *root, const sulfur_input_event *event, bool *consumed);
 
@@ -208,19 +208,19 @@ sulfur_status sulfur_pane_scroll_at(sulfur_pane *pane, double x, double y,
     double dx, double dy, bool *handled);
 sulfur_status sulfur_pane_draw_background(sulfur_pane *pane, sulfur_graphics_target *target);
 
-typedef struct sulfur_pane_config {
+typedef struct sulfur_pane_configuration {
     sulfur_window_rect bounds;
     int32_t stacking_order;
     bool visible;
     bool buffered;
-} sulfur_pane_config;
+} sulfur_pane_configuration;
 
-typedef struct sulfur_pane_info {
+typedef struct sulfur_pane_information {
     sulfur_window_rect bounds;
     int32_t stacking_order;
     bool visible;
     bool buffered;
-} sulfur_pane_info;
+} sulfur_pane_information;
 
 typedef struct sulfur_pane_render_stats {
     uint64_t render_count;
@@ -243,12 +243,12 @@ typedef enum sulfur_window_event_kind {
 typedef struct sulfur_window_event {
     sulfur_window_event_kind kind;
     sulfur_window *window;
-    sulfur_window_info info;
+    sulfur_window_information info;
 } sulfur_window_event;
 
 extern const sulfur_event_type sulfur_window_event_type;
 
-void sulfur_window_config_default(sulfur_window_config *config);
+void sulfur_window_configuration_default(sulfur_window_configuration *config);
 sulfur_status sulfur_window_context_create(sulfur_window_context **context);
 void sulfur_window_context_destroy(sulfur_window_context *context);
 sulfur_status sulfur_window_context_destroy_checked(sulfur_window_context *context);
@@ -256,7 +256,7 @@ sulfur_status sulfur_window_context_get_graphics(sulfur_window_context *context,
                                                   sulfur_graphics_context **graphics);
 size_t sulfur_window_display_count(const sulfur_window_context *context);
 sulfur_status sulfur_window_get_display(const sulfur_window_context *context,
-    size_t index, sulfur_window_display_info *info);
+    size_t index, sulfur_window_display_information *info);
 sulfur_status sulfur_window_poll_events(sulfur_window_context *context);
 sulfur_status sulfur_window_wait_events(sulfur_window_context *context);
 sulfur_status sulfur_window_attach_event_loop(sulfur_window_context *context,
@@ -266,14 +266,14 @@ sulfur_status sulfur_window_attach_input(sulfur_window_context *context,
                                          sulfur_input_context *input);
 sulfur_status sulfur_window_detach_input(sulfur_window_context *context);
 sulfur_status sulfur_window_create(sulfur_window_context *context,
-                                   const sulfur_window_config *config,
+                                   const sulfur_window_configuration *config,
                                    sulfur_window **window);
 void sulfur_window_destroy(sulfur_window *window);
 sulfur_status sulfur_window_destroy_checked(sulfur_window *window);
-sulfur_status sulfur_window_get_info(const sulfur_window *window,
-                                     sulfur_window_info *info);
-sulfur_status sulfur_window_get_requested_info(const sulfur_window *window,
-                                               sulfur_window_info *info);
+sulfur_status sulfur_window_get_information(const sulfur_window *window,
+                                     sulfur_window_information *info);
+sulfur_status sulfur_window_get_requested_information(const sulfur_window *window,
+                                               sulfur_window_information *info);
 sulfur_status sulfur_window_set_title(sulfur_window *window, const char *title);
 sulfur_status sulfur_window_set_title_icon(sulfur_window *window, const sulfur_image *image);
 sulfur_status sulfur_window_set_application_icon(sulfur_window *window, const sulfur_image *image);
@@ -287,8 +287,8 @@ sulfur_status sulfur_window_set_fullscreen(sulfur_window *window, bool fullscree
 sulfur_status sulfur_window_set_fullscreen_display(sulfur_window *window, uint64_t display_id);
 sulfur_status sulfur_window_set_presentation_preference(sulfur_window *window,
     sulfur_graphics_presentation_preference preference);
-sulfur_status sulfur_window_get_presentation_info(const sulfur_window *window,
-    sulfur_graphics_presentation_info *info);
+sulfur_status sulfur_window_get_presentation_information(const sulfur_window *window,
+    sulfur_graphics_presentation_information *info);
 sulfur_status sulfur_window_set_maximized(sulfur_window *window, bool maximized);
 sulfur_status sulfur_window_request_minimize(sulfur_window *window);
 sulfur_status sulfur_window_request_restore(sulfur_window *window);
@@ -314,7 +314,7 @@ sulfur_status sulfur_pane_clear_retention_override(sulfur_pane *pane);
 sulfur_status sulfur_window_get_default_pane(sulfur_window *window,
                                              sulfur_pane **pane);
 sulfur_status sulfur_pane_create(sulfur_window *window,
-                                  const sulfur_pane_config *config,
+                                  const sulfur_pane_configuration *config,
                                   sulfur_pane **pane);
 sulfur_status sulfur_pane_create_virtual(sulfur_graphics_context *graphics,
                                          uint32_t width, uint32_t height,
@@ -324,8 +324,8 @@ uint64_t sulfur_pane_id(const sulfur_pane *pane);
 sulfur_window *sulfur_pane_get_window(const sulfur_pane *pane);
 sulfur_status sulfur_pane_get_texture(sulfur_pane *pane,
                                       sulfur_graphics_texture **borrowed_texture);
-sulfur_status sulfur_pane_get_info(const sulfur_pane *pane,
-                                    sulfur_pane_info *info);
+sulfur_status sulfur_pane_get_information(const sulfur_pane *pane,
+                                    sulfur_pane_information *info);
 sulfur_status sulfur_pane_set_size(sulfur_pane *pane,
                                    uint32_t width, uint32_t height);
 sulfur_status sulfur_pane_set_bounds(sulfur_pane *pane,

@@ -40,7 +40,7 @@ sulfur_status image_create_rgba8(uint32_t width, uint32_t height, uint32_t frame
         free(created);
         return SULFUR_STATUS_ALLOCATION_FAILED;
     }
-    created->info = (sulfur_image_info){
+    created->info = (sulfur_image_information){
         .width = width,
         .height = height,
         .stride = stride,
@@ -58,8 +58,8 @@ sulfur_status sulfur_image_internal_create(uint32_t width, uint32_t height, sulf
     return image_create_rgba8(width, height, 1, image);
 }
 
-sulfur_status sulfur_image_get_info(const sulfur_image *image,
-                                    sulfur_image_info *info)
+sulfur_status sulfur_image_get_information(const sulfur_image *image,
+                                    sulfur_image_information *info)
 {
     if (image == NULL || info == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -88,7 +88,7 @@ sulfur_status sulfur_image_get_layout(const sulfur_image *image, sulfur_image_la
 }
 
 sulfur_status sulfur_image_get_mip_level(const sulfur_image *image, uint32_t level,
-    sulfur_image_info *info, const void **bytes)
+    sulfur_image_information *info, const void **bytes)
 {
     if (image == NULL || info == NULL || bytes == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -156,7 +156,7 @@ sulfur_status sulfur_image_get_pixels_rgba32f(const sulfur_image *image, const f
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_image_get_png_info(const sulfur_image *image, sulfur_image_png_info *info)
+sulfur_status sulfur_image_get_png_information(const sulfur_image *image, sulfur_image_png_information *info)
 {
     if (image == NULL || info == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -168,7 +168,7 @@ sulfur_status sulfur_image_get_png_info(const sulfur_image *image, sulfur_image_
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_image_get_jpeg_info(const sulfur_image *image, sulfur_image_jpeg_info *info)
+sulfur_status sulfur_image_get_jpeg_information(const sulfur_image *image, sulfur_image_jpeg_information *info)
 {
     if (image == NULL || info == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -180,7 +180,7 @@ sulfur_status sulfur_image_get_jpeg_info(const sulfur_image *image, sulfur_image
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_image_get_animation_info(const sulfur_image *image, sulfur_image_animation_info *info)
+sulfur_status sulfur_image_get_animation_information(const sulfur_image *image, sulfur_image_animation_information *info)
 {
     if (image == NULL || info == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -222,7 +222,7 @@ sulfur_status sulfur_image_animation_frame_at(const sulfur_image *image, uint64_
     if (animation == NULL) {
         return SULFUR_STATUS_UNSUPPORTED;
     }
-    const sulfur_image_animation_info *info = &animation->info;
+    const sulfur_image_animation_information *info = &animation->info;
     if (info->loop_count != 0 && elapsed_ms / info->duration_ms >= info->loop_count) {
         *index = info->frame_count - 1;
         return SULFUR_STATUS_SUCCESS;
@@ -390,7 +390,7 @@ const ktx2_format ktx2_formats[] = {
 
 const size_t ktx2_format_count = sizeof(ktx2_formats) / sizeof(*ktx2_formats);
 
-static bool image_block_layout(const sulfur_image_info *info, unsigned *width, unsigned *height,
+static bool image_block_layout(const sulfur_image_information *info, unsigned *width, unsigned *height,
     unsigned *bytes, unsigned *components)
 {
     const bool srgb = info->color_encoding == SULFUR_IMAGE_COLOR_SRGB;
@@ -407,7 +407,7 @@ static bool image_block_layout(const sulfur_image_info *info, unsigned *width, u
     return false;
 }
 
-sulfur_status sulfur_image_create(const sulfur_image_info *info, const void *pixels,
+sulfur_status sulfur_image_create(const sulfur_image_information *info, const void *pixels,
     const sulfur_image_limits *limits, sulfur_image **image)
 {
     if (image == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -499,7 +499,7 @@ sulfur_status sulfur_image_convert(const sulfur_image *image, sulfur_image_pixel
             }
         }
     }
-    const sulfur_image_info info = {.width = width, .height = height, .stride = stride, .byte_count = stride * height,
+    const sulfur_image_information info = {.width = width, .height = height, .stride = stride, .byte_count = stride * height,
         .pixel_format = format, .alpha_mode = SULFUR_IMAGE_ALPHA_STRAIGHT, .color_encoding = color_encoding};
     const sulfur_image_limits limits = {.max_dimension = UINT32_MAX, .max_pixels = UINT64_MAX,
         .max_decoded_bytes = SIZE_MAX};
@@ -510,14 +510,14 @@ sulfur_status sulfur_image_convert(const sulfur_image *image, sulfur_image_pixel
 
 unsigned asset_image_source_components(const sulfur_image *image)
 {
-    sulfur_image_png_info png;
-    sulfur_image_jpeg_info jpeg;
-    if (sulfur_image_get_png_info(image, &png) == SULFUR_STATUS_SUCCESS) {
+    sulfur_image_png_information png;
+    sulfur_image_jpeg_information jpeg;
+    if (sulfur_image_get_png_information(image, &png) == SULFUR_STATUS_SUCCESS) {
         const bool gray = png.color_type == 0 || png.color_type == 4;
         const bool alpha = png.alpha_channel || png.transparency_chunk;
         return (gray ? 1U : 3U) + alpha;
     }
-    if (sulfur_image_get_jpeg_info(image, &jpeg) == SULFUR_STATUS_SUCCESS) {
+    if (sulfur_image_get_jpeg_information(image, &jpeg) == SULFUR_STATUS_SUCCESS) {
         return jpeg.color == SULFUR_IMAGE_JPEG_GRAYSCALE ? 1U : 3U;
     }
     if (image == NULL) {
@@ -526,9 +526,9 @@ unsigned asset_image_source_components(const sulfur_image *image)
     return image->ktx_components != 0 ? image->ktx_components : image->webp_components;
 }
 
-sulfur_status asset_image_info(const sulfur_image *image, sulfur_image_info *info, bool *has_alpha)
+sulfur_status asset_image_info(const sulfur_image *image, sulfur_image_information *info, bool *has_alpha)
 {
-    sulfur_status status = sulfur_image_get_info(image,info);
+    sulfur_status status = sulfur_image_get_information(image,info);
     if (status != SULFUR_STATUS_SUCCESS) return status;
     if (!image_is_2d(image)) {
         return SULFUR_STATUS_UNSUPPORTED;
@@ -554,14 +554,14 @@ sulfur_status asset_image_info(const sulfur_image *image, sulfur_image_info *inf
     return SULFUR_STATUS_SUCCESS;
 }
 
-static bool png_metadata_equal(const sulfur_image_png_info *a, const sulfur_image_png_info *b)
+static bool png_metadata_equal(const sulfur_image_png_information *a, const sulfur_image_png_information *b)
 {
     return a->color_type == b->color_type && a->bit_depth == b->bit_depth && a->interlaced == b->interlaced &&
         a->alpha_channel == b->alpha_channel && a->transparency_chunk == b->transparency_chunk &&
         a->srgb == b->srgb && a->chromaticities == b->chromaticities && a->gamma == b->gamma;
 }
 
-static bool jpeg_metadata_equal(const sulfur_image_jpeg_info *a, const sulfur_image_jpeg_info *b)
+static bool jpeg_metadata_equal(const sulfur_image_jpeg_information *a, const sulfur_image_jpeg_information *b)
 {
     if (a->source_width != b->source_width || a->source_height != b->source_height || a->scans != b->scans ||
         a->precision != b->precision || a->component_count != b->component_count ||
@@ -614,7 +614,7 @@ static bool asset_image_equal(const sulfur_image *a, const sulfur_image *b)
 }
 
 uint32_t sulfur_image_find_equivalent(const sulfur_image *image, uint32_t count,
-    sulfur_image_lookup_fn lookup, const void *user)
+    sulfur_image_lookup_function lookup, const void *user)
 {
     if (image == NULL || lookup == NULL) {
         return UINT32_MAX;
@@ -1046,7 +1046,7 @@ static uint32_t png_crc(const uint8_t *bytes, size_t size)
 }
 
 typedef struct png_decoder {
-    sulfur_image_png_info info;
+    sulfur_image_png_information info;
     uint32_t width, height;
     uint8_t palette[256][4];
     size_t palette_count;
@@ -1201,7 +1201,7 @@ static sulfur_status png_chunks(const uint8_t *bytes, size_t size, const sulfur_
             }
             png->width = read_be32(chunk);
             png->height = read_be32(chunk + 4U);
-            png->info = (sulfur_image_png_info){.bit_depth = chunk[8], .color_type = chunk[9],
+            png->info = (sulfur_image_png_information){.bit_depth = chunk[8], .color_type = chunk[9],
                 .interlaced = chunk[12] == 1U, .alpha_channel = (chunk[9] & 4U) != 0U};
             const uint8_t depth = png->info.bit_depth, color = png->info.color_type;
             if (png->width > INT32_MAX || png->height > INT32_MAX ||
@@ -1480,7 +1480,7 @@ static sulfur_status decode_png(const uint8_t *bytes, size_t size, const sulfur_
             SULFUR_STATUS_INVALID_ARGUMENT;
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        const sulfur_image_png_info metadata = png.info;
+        const sulfur_image_png_information metadata = png.info;
         if (ignore_color_metadata) {
             png.info.srgb = true;
         }
@@ -1778,7 +1778,7 @@ static sulfur_status decode_hdr(const uint8_t *bytes, size_t size, const sulfur_
         }
     }
     free(row);
-    image->info = (sulfur_image_info){.width = width, .height = height, .stride = stride, .byte_count = count,
+    image->info = (sulfur_image_information){.width = width, .height = height, .stride = stride, .byte_count = count,
         .pixel_format = SULFUR_IMAGE_RGBA32F, .alpha_mode = SULFUR_IMAGE_ALPHA_STRAIGHT,
         .color_encoding = SULFUR_IMAGE_COLOR_LINEAR};
     *out = image;
@@ -3240,7 +3240,7 @@ static sulfur_image *basis_compressed_variant(const ktx2_level *levels, uint32_t
     if (has_layout) {
         variant->layout[0] = *layout;
     }
-    variant->info = (sulfur_image_info){.width = (uint32_t)levels[0].width, .height = (uint32_t)levels[0].height,
+    variant->info = (sulfur_image_information){.width = (uint32_t)levels[0].width, .height = (uint32_t)levels[0].height,
         .stride = ((levels[0].width + 3) / 4) * block_bytes, .byte_count = offsets[1], .pixel_format = format,
         .color_encoding = srgb ? SULFUR_IMAGE_COLOR_SRGB : SULFUR_IMAGE_COLOR_LINEAR};
     *available -= offsets[count] + metadata;
@@ -3611,7 +3611,7 @@ static sulfur_status decode_ktx2(const uint8_t *bytes, size_t size, const sulfur
         image->layout[0] = mapping;
     }
     const size_t rows = ((uint64_t)height + image->block_height - 1) / image->block_height;
-    image->info = (sulfur_image_info){.width = width, .height = height, .stride = offsets[1] / rows / slice_count / depth,
+    image->info = (sulfur_image_information){.width = width, .height = height, .stride = offsets[1] / rows / slice_count / depth,
         .byte_count = offsets[1], .pixel_format = format->pixel_format, .alpha_mode = SULFUR_IMAGE_ALPHA_STRAIGHT,
         .color_encoding = format->srgb ? SULFUR_IMAGE_COLOR_SRGB : SULFUR_IMAGE_COLOR_LINEAR};
     *out = image;
@@ -3759,7 +3759,7 @@ static sulfur_status webp_open_profile(const WebPDemuxer *demux, webp_color_tran
     return status;
 }
 
-static sulfur_status webp_copy_frame(const sulfur_image_info *info, const uint8_t *source, uint8_t *destination,
+static sulfur_status webp_copy_frame(const sulfur_image_information *info, const uint8_t *source, uint8_t *destination,
     cmsHTRANSFORM transform, const asset_deadline *deadline)
 {
     if (transform == NULL) {
@@ -3838,7 +3838,7 @@ static sulfur_status webp_decode_animation(WebPAnimDecoder *decoder, const WebPA
         image->animation->ends_ms[i] = elapsed;
         previous_timestamp = timestamp;
     }
-    image->animation->info = (sulfur_image_animation_info){
+    image->animation->info = (sulfur_image_animation_information){
         .frame_count = count, .loop_count = info->loop_count, .duration_ms = elapsed,
     };
     return SULFUR_STATUS_SUCCESS;

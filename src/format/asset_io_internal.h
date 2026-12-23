@@ -42,8 +42,8 @@ typedef struct asset_budget {
 
 typedef struct asset_uri_policy {
     const char *source, *root;
-    sulfur_asset_resolve_relative_fn relative;
-    sulfur_asset_resolve_fn legacy;
+    sulfur_asset_resolve_relative_function relative;
+    sulfur_asset_resolve_function legacy;
     void *user;
     bool filesystem;
 } asset_uri_policy;
@@ -82,7 +82,7 @@ static inline uint32_t asset_read_le(const uint8_t *bytes, size_t size)
 sulfur_status asset_diagnostic(sulfur_asset_diagnostic *diagnostic, sulfur_asset_failure kind,
     sulfur_status status, const char *reason);
 sulfur_status asset_resolve(const char *source, const char *reference, size_t limit, bool allow_empty,
-    sulfur_asset_resolve_relative_fn relative, sulfur_asset_resolve_fn legacy, void *user,
+    sulfur_asset_resolve_relative_function relative, sulfur_asset_resolve_function legacy, void *user,
     sulfur_asset_resource *resource, sulfur_asset_location *location, sulfur_asset_diagnostic *diagnostic);
 
 typedef struct asset_load_scope {
@@ -90,7 +90,7 @@ typedef struct asset_load_scope {
     sulfur_cache_entry *alias;
     uint32_t class_id;
     const asset_deadline *deadline;
-    const sulfur_http_config *http, *cache_http;
+    const sulfur_http_configuration *http, *cache_http;
     sulfur_asset_location *failure;
     size_t limit;
     const char *source, *root, *previous_root;

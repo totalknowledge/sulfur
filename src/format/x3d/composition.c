@@ -417,12 +417,12 @@ sulfur_status x3d_internal_convert_document(const sulfur_x3d_document *document,
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     *out = NULL;
-    const sulfur_x3d_config *config = sulfur_x3d_get_config(document);
+    const sulfur_x3d_configuration *config = sulfur_x3d_get_configuration(document);
     if (config == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     const sulfur_x3d_composition_limits *limits = &config->composition;
-    const sulfur_x3d_info *info = sulfur_x3d_get_info(document);
+    const sulfur_x3d_information *info = sulfur_x3d_get_information(document);
     const uint32_t nodes = info->node_count;
     struct composition composition = {.config = config, .nodes = nodes, .documents = 1,
         .parsed_bytes = info->retained_bytes,.inherited_depth = inherited_depth,
@@ -523,8 +523,8 @@ sulfur_status x3d_internal_convert_document(const sulfur_x3d_document *document,
 sulfur_status sulfur_x3d_document_convert(const sulfur_x3d_document *document,
     sulfur_x3d_document_diagnostic *diagnostic,sulfur_x3d **out)
 {
-    const sulfur_x3d_config *config = sulfur_x3d_get_config(document);
-    const sulfur_x3d_info *info = sulfur_x3d_get_info(document);
+    const sulfur_x3d_configuration *config = sulfur_x3d_get_configuration(document);
+    const sulfur_x3d_information *info = sulfur_x3d_get_information(document);
     const char *source = info != NULL ? info->source : NULL;
     const asset_deadline deadline = asset_deadline_start(config != NULL ? config->composition.max_duration_ms : 0,
         config != NULL ? config->cancelled : NULL, config != NULL ? config->cancel_user : NULL);

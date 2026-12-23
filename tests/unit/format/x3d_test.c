@@ -19,7 +19,7 @@
 #define START OPEN_X3D "<Scene>"
 #define END "</Scene></X3D>"
 
-static sulfur_status load(const char *xml, const sulfur_x3d_config *config,
+static sulfur_status load(const char *xml, const sulfur_x3d_configuration *config,
     sulfur_x3d_document_diagnostic *diagnostic, sulfur_x3d_document **document)
 {
     return sulfur_x3d_document_load_memory(xml, strlen(xml), "https://example.test/models/original.x3d",
@@ -41,7 +41,7 @@ static void test_document(void **state)
     sulfur_x3d_document *document;
     assert_int_equal(load(xml, NULL, &diagnostic, &document), SULFUR_STATUS_SUCCESS);
     assert_int_equal(diagnostic.kind, SULFUR_X3D_DIAGNOSTIC_NONE);
-    const sulfur_x3d_info *info = sulfur_x3d_get_info(document);
+    const sulfur_x3d_information *info = sulfur_x3d_get_information(document);
     assert_string_equal(info->xml_version, "1.0");
     assert_string_equal(info->xml_encoding, "UTF-8");
     assert_string_equal(info->profile, "Immersive");
@@ -237,7 +237,7 @@ static void test_limits(void **state)
     for (size_t i = 0; i < sizeof(limits) / sizeof(limits[0]); ++i) {
         sulfur_x3d_document_diagnostic diagnostic;
         sulfur_x3d_document *document;
-        sulfur_x3d_config config = {.limits = limits[i]};
+        sulfur_x3d_configuration config = {.limits = limits[i]};
         assert_int_equal(load(START "<Group><Transform translation='0 0 0'/></Group>" END,
             &config, &diagnostic, &document), SULFUR_STATUS_INVALID_RANGE);
         assert_null(document);
@@ -263,7 +263,7 @@ static void test_resource_resolution(void **state)
 {
     (void)state;
     unsigned releases = 0;
-    sulfur_x3d_config config = {.resolve = resolve, .resolve_user = &releases};
+    sulfur_x3d_configuration config = {.resolve = resolve, .resolve_user = &releases};
     sulfur_x3d_document *document;
     assert_int_equal(load(START "<ImageTexture DEF='Image' url='\"a.png\" \"b.png\"'/>"
         "<ImageTexture USE='Image'/>" END, &config, NULL, &document), SULFUR_STATUS_SUCCESS);
@@ -400,7 +400,7 @@ static void test_inline_composition(void **state)
 {
     (void)state;
     struct inline_resolver resolver = {0};
-    const sulfur_x3d_config config = {.resolve_relative = resolve_inline, .resolve_user = &resolver};
+    const sulfur_x3d_configuration config = {.resolve_relative = resolve_inline, .resolve_user = &resolver};
     const char xml[] = START "<Background skyColor='.1 .2 .3'/>"
         "<Shape DEF='RootShape'><Appearance><Material DEF='Color' diffuseColor='1 0 0'/></Appearance><Cone/></Shape>"
         "<Transform translation='-3 0 0'><Inline DEF='Shared' bboxCenter='1 0 0' bboxSize='2 2 2'"
@@ -416,7 +416,7 @@ static void test_inline_composition(void **state)
     sulfur_x3d *model;
     assert_int_equal(sulfur_x3d_document_convert(document, NULL, &model), SULFUR_STATUS_SUCCESS);
     sulfur_x3d_document_destroy(document);
-    const sulfur_x3d_scene_info *info = sulfur_x3d_get_scene_info(model);
+    const sulfur_x3d_scene_information *info = sulfur_x3d_get_scene_information(model);
     const sulfur_scene_asset *asset = sulfur_x3d_get_scene(model);
     assert_int_equal(info->document_count, 3);
     assert_string_equal(sulfur_x3d_get_document_source(model, 0), INLINE_TEST_ROOT);
@@ -551,14 +551,14 @@ static void test_inline_failures(void **state)
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
         struct inline_resolver resolver = {0};
-        const sulfur_x3d_config config = {.resolve_relative = resolve_inline, .resolve_user = &resolver,
+        const sulfur_x3d_configuration config = {.resolve_relative = resolve_inline, .resolve_user = &resolver,
             .composition = cases[i].limits};
         sulfur_x3d_document *document;
         assert_int_equal(load(cases[i].xml, &config, NULL, &document), SULFUR_STATUS_SUCCESS);
         sulfur_x3d *model;
         assert_int_equal(sulfur_x3d_document_convert(document, NULL, &model), SULFUR_STATUS_SUCCESS);
         sulfur_x3d_document_destroy(document);
-        const sulfur_x3d_scene_info *info = sulfur_x3d_get_scene_info(model);
+        const sulfur_x3d_scene_information *info = sulfur_x3d_get_scene_information(model);
         assert_int_equal(sulfur_x3d_get_scene(model)->mesh_count, 1);
         const bool unsupported = cases[i].kind == SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED;
         assert_int_equal(info->unsupported_count, unsupported);
@@ -567,7 +567,7 @@ static void test_inline_failures(void **state)
         sulfur_x3d_destroy(model);
     }
     struct inline_resolver resolver = {.cancel_at = 1};
-    const sulfur_x3d_config config = {.resolve_relative = resolve_inline, .resolve_user = &resolver,
+    const sulfur_x3d_configuration config = {.resolve_relative = resolve_inline, .resolve_user = &resolver,
         .cancelled = cancel_inline_resource, .cancel_user = &resolver};
     sulfur_x3d_document *document;
     assert_int_equal(load(START "<Inline url='&quot;house.x3d&quot;'/>" END, &config, NULL, &document), SULFUR_STATUS_SUCCESS);
@@ -591,7 +591,7 @@ static sulfur_status resolve_missing_texture(const char *path, size_t max_bytes,
 
 static sulfur_x3d *convert_xml(const char *xml)
 {
-    const sulfur_x3d_config config = {.resolve = resolve_missing_texture};
+    const sulfur_x3d_configuration config = {.resolve = resolve_missing_texture};
     sulfur_x3d_document *document;
     assert_int_equal(load(xml, &config, NULL, &document), SULFUR_STATUS_SUCCESS);
     sulfur_x3d *model;
@@ -617,8 +617,8 @@ static void test_primitive_conversion(void **state)
     assert_int_equal(asset->mesh_count, 8);
     assert_int_equal(asset->nodes[0].id, 1);
     assert_string_equal(asset->nodes[0].name, "Original");
-    assert_string_equal(sulfur_x3d_get_scene_info(model)->title, "Owned title");
-    assert_int_equal(sulfur_x3d_get_scene_info(model)->unsupported_count, 0);
+    assert_string_equal(sulfur_x3d_get_scene_information(model)->title, "Owned title");
+    assert_int_equal(sulfur_x3d_get_scene_information(model)->unsupported_count, 0);
     const sulfur_vec3d dimensions[] = {{2,2,2}, {2,2,2}, {2,2,2}, {2,2,2}, {1,2,3}, {4,4,4}, {6,0,6}, {4,4,4}};
     const uint32_t sections[] = {6,1,2,3,6,1,1,2};
     for (uint32_t i = 0; i < asset->mesh_count; ++i) {
@@ -675,7 +675,7 @@ static void test_viewpoint_conversion(void **state)
     sulfur_x3d *model = convert_xml(START "<Viewpoint description='First'/>"
         "<Viewpoint description='Second' position='1 2 3' orientation='0 1 0 1.5707963268' fieldOfView='1'/>"
         "<Background skyColor='.1 .25 .5'/>" END);
-    const sulfur_x3d_scene_info *info = sulfur_x3d_get_scene_info(model);
+    const sulfur_x3d_scene_information *info = sulfur_x3d_get_scene_information(model);
     const sulfur_scene_asset *asset = sulfur_x3d_get_scene(model);
     assert_int_equal(info->authored_viewpoint_count, 2);
     assert_float_equal(info->background.x, .1f, 1e-6f);
@@ -717,7 +717,7 @@ static void test_viewpoint_conversion(void **state)
 
     model = convert_xml(START "<NavigationInfo headlight='false'/><Shape><Box/></Shape>" END);
     asset = sulfur_x3d_get_scene(model);
-    info = sulfur_x3d_get_scene_info(model);
+    info = sulfur_x3d_get_scene_information(model);
     assert_int_equal(info->authored_viewpoint_count, 0);
     assert_int_equal(info->viewpoint_count, 1);
     assert_int_equal(asset->light_count, 0);
@@ -759,7 +759,7 @@ static void test_conversion_diagnostics(void **state)
     sulfur_x3d *model = convert_xml(START "<Transform><Shape><Box/></Shape></Transform>"
         "<Shape DEF='Simple'><Box/></Shape><Shape USE='Simple'/>"
         "<Shape><Sphere/><Appearance><ImageTexture url='image.png'/></Appearance></Shape>" END);
-    const sulfur_x3d_scene_info *info = sulfur_x3d_get_scene_info(model);
+    const sulfur_x3d_scene_information *info = sulfur_x3d_get_scene_information(model);
     assert_int_equal(sulfur_x3d_get_scene(model)->mesh_count, 3);
     assert_int_equal(info->unsupported_count, 0);
     assert_int_equal(info->first_unsupported.kind, SULFUR_X3D_DIAGNOSTIC_NONE);
@@ -864,7 +864,7 @@ static void test_shared_grouping(void **state)
     sulfur_x3d *model;
     assert_int_equal(sulfur_x3d_document_convert(document, NULL, &model), SULFUR_STATUS_SUCCESS);
     const sulfur_scene_asset *asset = sulfur_x3d_get_scene(model);
-    assert_int_equal(sulfur_x3d_get_scene_info(model)->unsupported_count, 0);
+    assert_int_equal(sulfur_x3d_get_scene_information(model)->unsupported_count, 0);
     assert_int_equal(asset->mesh_count, 3);
     assert_int_equal(asset->material_count, 2);
     const sulfur_x3d_binding assembly = named_binding(document, model, "Assembly");
@@ -889,7 +889,7 @@ static void test_shared_grouping(void **state)
     assert_int_equal(cone.appearance, appearance.source_node);
     assert_int_not_equal(blue.material, paint.material);
 
-    const sulfur_x3d_info *parsed = sulfur_x3d_get_info(document);
+    const sulfur_x3d_information *parsed = sulfur_x3d_get_information(document);
     for (uint32_t i = 0; i < parsed->node_count; ++i) {
         const sulfur_x3d_node *node = sulfur_x3d_get_node(document, i);
         if (node->use != NULL) {
@@ -991,7 +991,7 @@ static void test_scene_expansion_limits(void **state)
         length += (size_t)snprintf(input + length, sizeof(input) - length, "</Group>");
     }
     snprintf(input + length, sizeof(input) - length, END);
-    const sulfur_x3d_config config = {.limits.max_depth = 300};
+    const sulfur_x3d_configuration config = {.limits.max_depth = 300};
     assert_int_equal(load(input, &config, NULL, &document), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_x3d_document_convert(document, &diagnostic, &model), SULFUR_STATUS_INVALID_RANGE);
     assert_int_equal(diagnostic.kind, SULFUR_X3D_DIAGNOSTIC_LIMIT);
@@ -1029,7 +1029,7 @@ static void test_indexed_attributes(void **state)
     assert_int_equal(sulfur_x3d_get_scene(model)->mesh_count, 2);
     const sulfur_mesh *mesh = sulfur_x3d_get_explicit_mesh(model, mesh_binding.source_node);
     assert_non_null(mesh);
-    const sulfur_x3d_info *document_info = sulfur_x3d_get_info(document);
+    const sulfur_x3d_information *document_info = sulfur_x3d_get_information(document);
     unsigned uses = 0;
     for (uint32_t i = 0; i < document_info->node_count; ++i) {
         const sulfur_x3d_node *node = sulfur_x3d_get_node(document, i);
@@ -1239,11 +1239,11 @@ static void test_recover_invalid_polygon_face(void **state)
     assert_int_not_equal(sulfur_x3d_document_convert(document,NULL,&model),SULFUR_STATUS_SUCCESS);
     assert_null(model);
     sulfur_x3d_document_destroy(document);
-    const sulfur_x3d_config config = {.skip_invalid_polygon_faces = true};
+    const sulfur_x3d_configuration config = {.skip_invalid_polygon_faces = true};
     assert_int_equal(load(xml,&config,NULL,&document),SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_x3d_document_convert(document,NULL,&model),SULFUR_STATUS_SUCCESS);
     const sulfur_scene_asset *asset = sulfur_x3d_get_scene(model);
-    assert_int_equal(sulfur_x3d_get_scene_info(model)->unsupported_count,0);
+    assert_int_equal(sulfur_x3d_get_scene_information(model)->unsupported_count,0);
     assert_int_equal(asset->mesh_count,1);
     const sulfur_mesh_asset *mesh = &asset->meshes[0].geometry;
     assert_int_equal(mesh->index_count,6);
@@ -1251,10 +1251,10 @@ static void test_recover_invalid_polygon_face(void **state)
     assert_true(mesh->colors[mesh->indices[3]].z == 1);
     sulfur_x3d_destroy(model);
     sulfur_x3d_document_destroy(document);
-    const sulfur_x3d_config compatible = {.allow_nonplanar_polygons = true};
+    const sulfur_x3d_configuration compatible = {.allow_nonplanar_polygons = true};
     assert_int_equal(load(xml,&compatible,NULL,&document),SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_x3d_document_convert(document,NULL,&model),SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_x3d_get_scene_info(model)->unsupported_count,0);
+    assert_int_equal(sulfur_x3d_get_scene_information(model)->unsupported_count,0);
     mesh = &sulfur_x3d_get_scene(model)->meshes[0].geometry;
     assert_int_equal(mesh->index_count,12);
     for (uint32_t i = 3; i < 9; ++i) {
@@ -1274,7 +1274,7 @@ static void test_nonplanar_coordinate_updates(void **state)
         "<CoordinateInterpolator DEF='Warp' key='0 1' "
         "keyValue='0 0 0 2 0 0 2 2 0 0 2 0  0 0 0 2 0 0 .75 .75 .1 0 2 0'/>"
         "<ROUTE fromNode='Warp' fromField='value_changed' toNode='Points' toField='set_point'/>" END;
-    const sulfur_x3d_config config = {.allow_nonplanar_polygons = true};
+    const sulfur_x3d_configuration config = {.allow_nonplanar_polygons = true};
     sulfur_x3d_document *document;
     sulfur_x3d *model;
     assert_int_equal(load(source,&config,NULL,&document),SULFUR_STATUS_SUCCESS);
@@ -1672,13 +1672,13 @@ static void test_material_textures(void **state)
     sulfur_x3d_document *document;
     sulfur_x3d *model;
     struct material_texture_fixture fixture = {.status = SULFUR_STATUS_TRANSFER_FAILED};
-    const sulfur_x3d_config config = {.resolve_relative = resolve_material_texture, .resolve_user = &fixture};
+    const sulfur_x3d_configuration config = {.resolve_relative = resolve_material_texture, .resolve_user = &fixture};
     assert_int_equal(load(material_texture_xml, &config, NULL, &document), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_x3d_document_convert(document, NULL, &model), SULFUR_STATUS_SUCCESS);
     const uint32_t physical = sulfur_x3d_find_def(document, "P")->id, texture = sulfur_x3d_find_def(document, "T")->id,
         traditional = sulfur_x3d_find_def(document, "M")->id, unlit = sulfur_x3d_find_def(document, "U")->id;
     uint32_t alias = UINT32_MAX;
-    const sulfur_x3d_info *info = sulfur_x3d_get_info(document);
+    const sulfur_x3d_information *info = sulfur_x3d_get_information(document);
     for (uint32_t id = 0; id < info->node_count; ++id) {
         const sulfur_x3d_node *node = sulfur_x3d_get_node(document, id);
         if (node->use_target == physical) {
@@ -1688,8 +1688,8 @@ static void test_material_textures(void **state)
     }
     assert_int_not_equal(alias, UINT32_MAX);
     sulfur_x3d_document_destroy(document);
-    assert_int_equal(sulfur_x3d_get_scene_info(model)->unsupported_count, 0);
-    assert_int_equal(sulfur_x3d_get_scene_info(model)->mapping_fallback_count, 5);
+    assert_int_equal(sulfur_x3d_get_scene_information(model)->unsupported_count, 0);
+    assert_int_equal(sulfur_x3d_get_scene_information(model)->mapping_fallback_count, 5);
     const char *physical_fields[] = {"baseTexture", "metallicRoughnessTexture", "emissiveTexture", "occlusionTexture",
         "normalTexture"};
     const char *mappings[] = {"uv", "", "", "secondary", ""};
@@ -1772,7 +1772,7 @@ static void test_material_allocation_cleanup(void **state)
     (void)state;
     sulfur_x3d_document *document;
     struct material_texture_fixture texture = {0};
-    const sulfur_x3d_config config = {.resolve_relative = resolve_material_texture, .resolve_user = &texture,
+    const sulfur_x3d_configuration config = {.resolve_relative = resolve_material_texture, .resolve_user = &texture,
         .cancelled = cancel_material_texture, .cancel_user = &texture};
     assert_int_equal(load(material_texture_xml, &config, NULL, &document), SULFUR_STATUS_SUCCESS);
     texture.status = SULFUR_STATUS_ALLOCATION_FAILED;
@@ -1918,7 +1918,7 @@ static void test_image_texture_conversion(void **state)
     struct image_resolver resolver = {.png = png_bytes, .png_size = sizeof(png_bytes)};
     uint8_t *jpeg_bytes = read_test_jpeg(&resolver.jpg_size);
     resolver.jpg = jpeg_bytes;
-    const sulfur_x3d_config config = {.resolve = resolve_texture_fixture, .resolve_user = &resolver};
+    const sulfur_x3d_configuration config = {.resolve = resolve_texture_fixture, .resolve_user = &resolver};
     sulfur_x3d_document *document;
     sulfur_x3d *model;
     assert_int_equal(load(xml, &config, NULL, &document), SULFUR_STATUS_SUCCESS);
@@ -1934,11 +1934,11 @@ static void test_image_texture_conversion(void **state)
     const sulfur_scene_asset *asset = sulfur_x3d_get_scene(model);
     assert_int_equal(asset->material_image_count, 3);
     assert_int_equal(asset->mesh_count, 3);
-    assert_int_equal(sulfur_x3d_get_scene_info(model)->unsupported_count, 0);
-    sulfur_image_png_info png;
-    sulfur_image_jpeg_info jpeg;
-    assert_int_equal(sulfur_image_get_png_info(asset->material_images[first].image, &png), SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_image_get_jpeg_info(asset->material_images[jpeg_id].image, &jpeg), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_get_scene_information(model)->unsupported_count, 0);
+    sulfur_image_png_information png;
+    sulfur_image_jpeg_information jpeg;
+    assert_int_equal(sulfur_image_get_png_information(asset->material_images[first].image, &png), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_image_get_jpeg_information(asset->material_images[jpeg_id].image, &jpeg), SULFUR_STATUS_SUCCESS);
     assert_true(asset->material_images[inline_id].has_transparency);
     const uint8_t *pixels;
     assert_int_equal(sulfur_image_get_pixels(asset->material_images[inline_id].image, &pixels), SULFUR_STATUS_SUCCESS);
@@ -1971,7 +1971,7 @@ static void test_runtime_image_texture(void **state)
         "<TextureBackground><ImageTexture USE='Live' containerField='frontTexture'/></TextureBackground>"
         "<Shape DEF='Other'><Appearance><ImageTexture url='&quot;" X3D_RGBA_PNG "&quot;'/></Appearance><Box/></Shape>" END;
     unsigned requests = 0;
-    const sulfur_x3d_config config = {.resolve_relative = resolve_runtime_texture,.resolve_user = &requests};
+    const sulfur_x3d_configuration config = {.resolve_relative = resolve_runtime_texture,.resolve_user = &requests};
     sulfur_x3d_document *document;
     assert_int_equal(load(xml,&config,NULL,&document),SULFUR_STATUS_SUCCESS);
     const sulfur_x3d_node_ref node = {0,sulfur_x3d_find_def(document,"Live")->id};
@@ -2111,7 +2111,7 @@ static void test_texture_diagnostics(void **state)
         "<Shape><Appearance><ImageTexture url='\"missing.png\" \"data:image/png;base64,aW52YWxpZA==\"'/></Appearance>"
         "<Sphere/></Shape>" END);
     assert_int_equal(sulfur_x3d_get_scene(model)->mesh_count, 1);
-    const sulfur_x3d_scene_info *info = sulfur_x3d_get_scene_info(model);
+    const sulfur_x3d_scene_information *info = sulfur_x3d_get_scene_information(model);
     assert_int_equal(info->unsupported_count, 0);
     assert_int_equal(info->first_unsupported.kind, SULFUR_X3D_DIAGNOSTIC_NONE);
     assert_int_equal(info->diagnostic_count, 2);
@@ -2150,7 +2150,7 @@ static void test_texture_diagnostics(void **state)
     const sulfur_mesh_map map = asset->nodes[shape].appearance_texture;
     assert_int_equal(map.wrap_u, SULFUR_TEXTURE_WRAP_REPEAT);
     assert_int_equal(map.wrap_v, SULFUR_TEXTURE_WRAP_CLAMP);
-    info = sulfur_x3d_get_scene_info(model);
+    info = sulfur_x3d_get_scene_information(model);
     assert_int_equal(info->unsupported_count, 1);
     assert_string_equal(info->first_unsupported.field, "anisotropicDegree");
     sulfur_x3d_destroy(model);
@@ -2158,11 +2158,11 @@ static void test_texture_diagnostics(void **state)
 
     const char *embedded = START "<Shape><Appearance><ImageTexture url='\"" X3D_RGBA_PNG
         "\"'/></Appearance><Sphere/></Shape>" END;
-    const sulfur_x3d_config config = {.composition.max_transfer_bytes = 16};
+    const sulfur_x3d_configuration config = {.composition.max_transfer_bytes = 16};
     assert_int_equal(load(embedded, &config, NULL, &document), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_x3d_document_convert(document, NULL, &model), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_x3d_get_scene(model)->material_image_count, 0);
-    info = sulfur_x3d_get_scene_info(model);
+    info = sulfur_x3d_get_scene_information(model);
     assert_int_equal(info->unsupported_count, 0);
     assert_int_equal(info->first_unsupported.kind, SULFUR_X3D_DIAGNOSTIC_NONE);
     assert_int_equal(info->diagnostics[0].kind, SULFUR_X3D_DIAGNOSTIC_LIMIT);
@@ -2211,7 +2211,7 @@ static void test_texture_transform_conversion(void **state)
     const sulfur_texture_transform *constant = asset->nodes[first_occurrence(asset,
         named_binding(document, model, "E"))].appearance_texture_transform;
     assert_null(asset->nodes[first_occurrence(asset, named_binding(document, model, "F"))].appearance_texture_transform);
-    const sulfur_x3d_scene_info *info = sulfur_x3d_get_scene_info(model);
+    const sulfur_x3d_scene_information *info = sulfur_x3d_get_scene_information(model);
     assert_int_equal(info->unsupported_count, 0);
     assert_int_equal(info->mapping_fallback_count, 1);
     assert_string_equal(info->first_mapping_fallback.field, "emissiveTexture");
@@ -2454,7 +2454,7 @@ static void test_authored_lights(void **state)
     assert_float_equal(asset->unit_meters, .01, 1e-12);
     assert_int_equal(asset->light_count, 6);
     assert_int_equal(asset->mesh_count, 1);
-    assert_int_equal(sulfur_x3d_get_scene_info(model)->unsupported_count, 0);
+    assert_int_equal(sulfur_x3d_get_scene_information(model)->unsupported_count, 0);
     const sulfur_x3d_binding lamp = named_binding(document, model, "Lamp");
     const sulfur_x3d_binding before = named_binding(document, model, "Before");
     const sulfur_x3d_binding after = named_binding(document, model, "After");
@@ -2499,7 +2499,7 @@ static void test_authored_lights(void **state)
     assert_true(authored->shadow.requested);
     assert_float_equal(authored->shadow.intensity, .25, 1e-6f);
     assert_float_equal(authored->attenuation_unit_meters, .01, 1e-12);
-    for (uint32_t i = 0; i < sulfur_x3d_get_info(document)->node_count; ++i) {
+    for (uint32_t i = 0; i < sulfur_x3d_get_information(document)->node_count; ++i) {
         const sulfur_x3d_node *node = sulfur_x3d_get_node(document, i);
         if (node->use != NULL && strcmp(node->use, "Lamp") == 0) {
             sulfur_x3d_binding alias;
@@ -2575,7 +2575,7 @@ static void test_authored_lights(void **state)
 static void test_archive_content_recovery(void **state)
 {
     (void)state;
-    const sulfur_x3d_config config = {.recover_malformed_assets = true};
+    const sulfur_x3d_configuration config = {.recover_malformed_assets = true};
     const char lights[] = START "<SpotLight DEF='Placeholder' direction='0 0 0'/>"
         "<Shape><LineSet vertexCount='2'><Coordinate point='0 0 0 1 0 0'/></LineSet></Shape>"
         "<Shape><LineSet vertexCount='2'><Coordinate point='0 0 0 0 0 0'/></LineSet></Shape>" END;
@@ -2584,7 +2584,7 @@ static void test_archive_content_recovery(void **state)
     sulfur_x3d *model;
     assert_int_equal(load(lights, &config, &diagnostic, &document), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_x3d_document_convert(document, &diagnostic, &model), SULFUR_STATUS_SUCCESS);
-    const sulfur_x3d_scene_info *info = sulfur_x3d_get_scene_info(model);
+    const sulfur_x3d_scene_information *info = sulfur_x3d_get_scene_information(model);
     for (size_t i = 0; i < info->diagnostic_count; ++i) {
         assert_ptr_equal(strstr(info->diagnostics[i].reason, "zero-length light direction"), NULL);
         assert_ptr_equal(strstr(info->diagnostics[i].reason, "nonzero segments"), NULL);
@@ -2617,14 +2617,14 @@ static void test_archive_content_recovery(void **state)
         fprintf(stderr, "HAnim recovery %s: %s\n", diagnostic.field, diagnostic.reason);
     }
     assert_int_equal(converted, SULFUR_STATUS_SUCCESS);
-    info = sulfur_x3d_get_scene_info(model);
+    info = sulfur_x3d_get_scene_information(model);
     for (size_t i = 0; i < info->diagnostic_count; ++i) {
         assert_ptr_equal(strstr(info->diagnostics[i].reason, "Unsupported grouping child"), NULL);
         assert_ptr_equal(strstr(info->diagnostics[i].reason, "Unsupported HAnimHumanoid child"), NULL);
         assert_ptr_equal(strstr(info->diagnostics[i].reason, "ROUTE DEF is missing"), NULL);
     }
     assert_int_equal(sulfur_x3d_route_count(model), 1);
-    const sulfur_x3d_route_info *route = sulfur_x3d_get_route(model, 0);
+    const sulfur_x3d_route_information *route = sulfur_x3d_get_route(model, 0);
     assert_int_equal(route->status, SULFUR_X3D_ROUTE_ACTIVE);
     assert_string_equal(route->to_node, "Figure_l_ankle");
     sulfur_x3d_destroy(model);
@@ -2704,7 +2704,7 @@ static sulfur_status resolve_elevation_inline(const char *source, const char *re
 static void test_elevation_inline(void **state)
 {
     (void)state;
-    const sulfur_x3d_config config = {.resolve_relative = resolve_elevation_inline};
+    const sulfur_x3d_configuration config = {.resolve_relative = resolve_elevation_inline};
     sulfur_x3d_document *document;
     sulfur_x3d *model;
     assert_int_equal(load(START "<Transform translation='4 5 6' scale='2 2 2'>"
@@ -2713,7 +2713,7 @@ static void test_elevation_inline(void **state)
     sulfur_x3d_document_destroy(document);
     const sulfur_scene_asset *asset = sulfur_x3d_get_scene(model);
     assert_int_equal(asset->mesh_count, 1);
-    assert_int_equal(sulfur_x3d_get_scene_info(model)->document_count, 2);
+    assert_int_equal(sulfur_x3d_get_scene_information(model)->document_count, 2);
     sulfur_scene_instance *instance;
     sulfur_aabbd bounds;
     bool found;
@@ -2759,7 +2759,7 @@ static void test_elevation_grid(void **state)
 
     const sulfur_scene_asset *scene = sulfur_x3d_get_scene(model);
     assert_int_equal(scene->mesh_count, 3);
-    assert_int_equal(sulfur_x3d_get_scene_info(model)->unsupported_count, 0);
+    assert_int_equal(sulfur_x3d_get_scene_information(model)->unsupported_count, 0);
     sulfur_x3d_binding binding;
     assert_int_equal(sulfur_x3d_get_binding(model, reuse, &binding), SULFUR_STATUS_SUCCESS);
     sulfur_x3d_binding grid_binding;
@@ -2864,7 +2864,7 @@ static void test_invalid_elevation_grids(void **state)
         assert_string_equal(diagnostic.field, cases[i].invalid);
         sulfur_x3d_document_destroy(document);
     }
-    const sulfur_x3d_config options = {.composition.max_geometry_bytes = 64};
+    const sulfur_x3d_configuration options = {.composition.max_geometry_bytes = 64};
     sulfur_x3d_document *document;
     sulfur_x3d *model;
     assert_int_equal(load(START "<Shape><ElevationGrid xDimension='2' zDimension='2' height='0 0 0 0'/></Shape>" END,
@@ -2903,7 +2903,7 @@ static void test_extrusion_conversion(void **state)
     assert_int_equal(status, SULFUR_STATUS_SUCCESS);
     const sulfur_scene_asset *asset = sulfur_x3d_get_scene(model);
     assert_int_equal(asset->mesh_count, 4);
-    assert_int_equal(sulfur_x3d_get_scene_info(model)->unsupported_count, 0);
+    assert_int_equal(sulfur_x3d_get_scene_information(model)->unsupported_count, 0);
 
     sulfur_x3d_binding extrusion, front, reuse, wide_binding, full_binding, far;
     assert_int_equal(sulfur_x3d_get_binding(model, shared->id, &extrusion), SULFUR_STATUS_SUCCESS);
@@ -2949,7 +2949,7 @@ static void test_extrusion_inline(void **state)
 {
     (void)state;
     struct inline_resolver resolver = {0};
-    const sulfur_x3d_config config = {.resolve_relative = resolve_inline, .resolve_user = &resolver};
+    const sulfur_x3d_configuration config = {.resolve_relative = resolve_inline, .resolve_user = &resolver};
     sulfur_x3d_document *document;
     sulfur_x3d *model;
     assert_int_equal(load(START "<Transform translation='3 5 7' scale='2 3 4'>"
@@ -2957,7 +2957,7 @@ static void test_extrusion_inline(void **state)
         SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_x3d_document_convert(document, NULL, &model), SULFUR_STATUS_SUCCESS);
     sulfur_x3d_document_destroy(document);
-    assert_int_equal(sulfur_x3d_get_scene_info(model)->document_count, 2);
+    assert_int_equal(sulfur_x3d_get_scene_information(model)->document_count, 2);
     const sulfur_scene_asset *asset = sulfur_x3d_get_scene(model);
     assert_int_equal(asset->mesh_count, 1);
     sulfur_scene_instance *instance;
@@ -2985,7 +2985,7 @@ static void test_extrusion_inline(void **state)
     assert_int_equal(sulfur_x3d_runtime_create(model,instance,&runtime),SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_x3d_runtime_step(runtime,1,1),SULFUR_STATUS_SUCCESS);
     const double taller[] = {0,0,0,0,3,0};
-    sulfur_x3d_name_info imported;
+    sulfur_x3d_name_information imported;
     assert_int_equal(sulfur_x3d_runtime_get_name(runtime,0,&imported),SULFUR_STATUS_SUCCESS);
     assert_string_equal(imported.name,"FirstSweep");
     assert_int_equal(imported.status,SULFUR_X3D_NAME_RESOLVED);
@@ -3040,7 +3040,7 @@ static void test_invalid_extrusion_fields(void **state)
         SULFUR_STATUS_INVALID_ARGUMENT);
     assert_null(field);
 
-    const sulfur_x3d_config config = {.composition.max_geometry_bytes = 64};
+    const sulfur_x3d_configuration config = {.composition.max_geometry_bytes = 64};
     sulfur_x3d_document *document;
     sulfur_x3d *model;
     assert_int_equal(load(START "<Shape><Extrusion/></Shape>" END, &config, NULL, &document), SULFUR_STATUS_SUCCESS);
@@ -3056,7 +3056,7 @@ static void test_extrusion_runtime(void **state)
         "<Shape DEF='A'><Extrusion DEF='Tube'/></Shape>"
         "<Transform translation='4 0 0'><Shape DEF='B'><Extrusion USE='Tube'/></Shape></Transform>"
         "<Shape><Extrusion DEF='InitiallyEmpty' spine='0 0 0 0 0 0'/></Shape>" END;
-    const sulfur_x3d_config config = {.recover_malformed_assets = true};
+    const sulfur_x3d_configuration config = {.recover_malformed_assets = true};
     sulfur_x3d_document *document;
     sulfur_x3d *model;
     assert_int_equal(load(source,&config,NULL,&document),SULFUR_STATUS_SUCCESS);
@@ -3180,10 +3180,10 @@ static void test_extrusion_touching_caps(void **state)
     assert_non_null(strstr(diagnostic.reason,"Beginning cap"));
     sulfur_x3d_document_destroy(document);
 
-    const sulfur_x3d_config config = {.recover_malformed_assets = true};
+    const sulfur_x3d_configuration config = {.recover_malformed_assets = true};
     assert_int_equal(load(source,&config,NULL,&document),SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_x3d_document_convert(document,NULL,&model),SULFUR_STATUS_SUCCESS);
-    const sulfur_x3d_scene_info *info = sulfur_x3d_get_scene_info(model);
+    const sulfur_x3d_scene_information *info = sulfur_x3d_get_scene_information(model);
     assert_int_equal(info->unsupported_count,0);
     assert_int_equal(info->diagnostic_count,1);
     assert_true(info->diagnostics[0].recovered);
@@ -3232,7 +3232,7 @@ static void test_planar_geometry(void **state)
     const sulfur_status status = sulfur_x3d_document_convert(document, &diagnostic, &model);
     if (status != SULFUR_STATUS_SUCCESS) print_message("Geometry2D conversion failed: %s, %s\n", diagnostic.node, diagnostic.reason);
     assert_int_equal(status, SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_x3d_get_scene_info(model)->unsupported_count, 0);
+    assert_int_equal(sulfur_x3d_get_scene_information(model)->unsupported_count, 0);
     const sulfur_scene_asset *scene = sulfur_x3d_get_scene(model);
     assert_int_equal(scene->mesh_count, 13);
     const struct { const char *name; sulfur_mesh_topology topology; unsigned indices; bool solid; } cases[] = {
@@ -3321,13 +3321,13 @@ static void test_nurbs_conversion(void **state)
     assert_int_equal(status, SULFUR_STATUS_SUCCESS);
     const sulfur_scene_asset *scene = sulfur_x3d_get_scene(model);
     if (scene->mesh_count != 4) {
-        const sulfur_x3d_scene_info *info = sulfur_x3d_get_scene_info(model);
+        const sulfur_x3d_scene_information *info = sulfur_x3d_get_scene_information(model);
         print_message("NURBS reported %zu unsupported entries: %s, %s\n", info->unsupported_count,
             info->first_unsupported.node, info->first_unsupported.reason);
         for (uint32_t i = 0; i < scene->mesh_count; ++i) print_message("Mesh %s\n", scene->meshes[i].name);
     }
     assert_int_equal(scene->mesh_count, 4);
-    assert_int_equal(sulfur_x3d_get_scene_info(model)->unsupported_count, 0);
+    assert_int_equal(sulfur_x3d_get_scene_information(model)->unsupported_count, 0);
     sulfur_x3d_binding curve, patch, shared, closed, closed_patch, reused;
     assert_int_equal(sulfur_x3d_get_binding(model, sulfur_x3d_find_def(document, "Curve")->id, &curve), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_x3d_get_binding(model, sulfur_x3d_find_def(document, "Patch")->id, &patch), SULFUR_STATUS_SUCCESS);
@@ -3404,7 +3404,7 @@ static void test_nurbs_advanced_conversion(void **state)
     const sulfur_status status = sulfur_x3d_document_convert(document,&diagnostic,&model);
     if (status != SULFUR_STATUS_SUCCESS) print_message("NURBS conversion failed: %s, %s\n",diagnostic.node,diagnostic.reason);
     assert_int_equal(status,SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_x3d_get_scene_info(model)->unsupported_count,0);
+    assert_int_equal(sulfur_x3d_get_scene_information(model)->unsupported_count,0);
     const sulfur_scene_asset *asset = sulfur_x3d_get_scene(model);
     assert_int_equal(asset->mesh_count,5);
     unsigned visible_shapes = 0;
@@ -3595,7 +3595,7 @@ static void test_time_sensor_playback(void **state)
     assert_int_equal(sulfur_x3d_find_field(document,node->id,"cycleInterval")->type,SULFUR_X3D_SFTIME);
     sulfur_x3d *model;
     assert_int_equal(sulfur_x3d_document_convert(document,NULL,&model),SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_x3d_get_scene_info(model)->unsupported_count,0);
+    assert_int_equal(sulfur_x3d_get_scene_information(model)->unsupported_count,0);
     sulfur_x3d_document_destroy(document);
     const sulfur_scene_asset *asset = sulfur_x3d_get_scene(model);
     assert_int_equal(asset->mesh_count,0);
@@ -3722,7 +3722,7 @@ static sulfur_status time_sensor_inline(const char *source, const char *referenc
 static void test_time_sensor_inline(void **state)
 {
     (void)state;
-    const sulfur_x3d_config config = {.resolve_relative = time_sensor_inline};
+    const sulfur_x3d_configuration config = {.resolve_relative = time_sensor_inline};
     const char xml[] = START "<TimeSensor DEF='Root' cycleInterval='2' loop='true' startTime='100'/>"
         "<Inline DEF='Child' url='&quot;timing.x3d&quot;'/><Group><Inline USE='Child'/></Group>" END;
     sulfur_x3d_document *document;
@@ -3861,13 +3861,13 @@ static void test_x3d_sound_graph(void **state)
         ("<AudioDestination DEF='Output'><BufferAudioSource url='&quot;tone.wav&quot;' loop='true'/></AudioDestination>"),
         "<AudioDestination DEF='Output'><MicrophoneSource mediaDeviceID='fixture'/></AudioDestination>",
     };
-    const sulfur_x3d_config config = {.resolve_relative = resolve_tone};
+    const sulfur_x3d_configuration config = {.resolve_relative = resolve_tone};
     sulfur_audio_layout stereo;
     assert_int_equal(sulfur_audio_layout_get_standard(SULFUR_AUDIO_LAYOUT_STEREO,&stereo),SULFUR_STATUS_SUCCESS);
     sulfur_audio_context *context;
     assert_int_equal(sulfur_audio_context_create(&context),SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_audio_backend_initialize(context,sulfur_audio_offline_backend()),SULFUR_STATUS_SUCCESS);
-    const sulfur_audio_capture_desc capture_desc = {.format = {.layout = SULFUR_AUDIO_PLANAR,
+    const sulfur_audio_capture_description capture_desc = {.format = {.layout = SULFUR_AUDIO_PLANAR,
         .sample_type = SULFUR_AUDIO_SAMPLE_F32,.sample_rate = 48000,.channel_count = 2,
         .channels = {SULFUR_AUDIO_CHANNEL_FRONT_LEFT,SULFUR_AUDIO_CHANNEL_FRONT_RIGHT}},.queue_frames = 1024};
     sulfur_audio_stream *capture;
@@ -3887,14 +3887,14 @@ static void test_x3d_sound_graph(void **state)
         sulfur_x3d *model;
         assert_int_equal(sulfur_x3d_document_convert(document,NULL,&model),SULFUR_STATUS_SUCCESS);
         sulfur_x3d_document_destroy(document);
-        assert_int_equal(sulfur_x3d_get_scene_info(model)->unsupported_count,0);
+        assert_int_equal(sulfur_x3d_get_scene_information(model)->unsupported_count,0);
         sulfur_scene_instance *instance;
         assert_int_equal(sulfur_scene_instance_create(sulfur_x3d_get_scene(model),&instance),SULFUR_STATUS_SUCCESS);
         sulfur_x3d_runtime *runtime;
         assert_int_equal(sulfur_x3d_runtime_create(model,instance,&runtime),SULFUR_STATUS_SUCCESS);
         sulfur_audio_renderer *renderer;
         assert_int_equal(sulfur_audio_renderer_create(&stereo,48000,4,&renderer),SULFUR_STATUS_SUCCESS);
-        const sulfur_x3d_audio_config audio = {.renderer = renderer,.sample_rate = 48000,.time_origin = 10,
+        const sulfur_x3d_audio_configuration audio = {.renderer = renderer,.sample_rate = 48000,.time_origin = 10,
             .destination_device_id = "fixture",.capture = i == 4 ? NULL : supply_test_capture,.capture_user = capture};
         sulfur_x3d_runtime_trace(runtime,true);
         assert_int_equal(sulfur_x3d_runtime_enable_audio(runtime,&audio),SULFUR_STATUS_SUCCESS);
@@ -3973,7 +3973,7 @@ static void test_x3d_audio_processing(void **state)
     sulfur_x3d *model;
     assert_int_equal(sulfur_x3d_document_convert(document,NULL,&model),SULFUR_STATUS_SUCCESS);
     sulfur_x3d_document_destroy(document);
-    assert_int_equal(sulfur_x3d_get_scene_info(model)->unsupported_count,0);
+    assert_int_equal(sulfur_x3d_get_scene_information(model)->unsupported_count,0);
 
     sulfur_scene_instance *instance;
     assert_int_equal(sulfur_scene_instance_create(sulfur_x3d_get_scene(model),&instance),SULFUR_STATUS_SUCCESS);
@@ -3983,7 +3983,7 @@ static void test_x3d_audio_processing(void **state)
     assert_int_equal(sulfur_audio_layout_get_standard(SULFUR_AUDIO_LAYOUT_STEREO,&layout),SULFUR_STATUS_SUCCESS);
     sulfur_audio_renderer *renderer;
     assert_int_equal(sulfur_audio_renderer_create(&layout,48000,4,&renderer),SULFUR_STATUS_SUCCESS);
-    const sulfur_x3d_audio_config audio = {.renderer = renderer,.sample_rate = 48000,.time_origin = 10};
+    const sulfur_x3d_audio_configuration audio = {.renderer = renderer,.sample_rate = 48000,.time_origin = 10};
     assert_int_equal(sulfur_x3d_runtime_enable_audio(runtime,&audio),SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_x3d_runtime_step(runtime,10,1),SULFUR_STATUS_SUCCESS);
     size_t count;
@@ -4019,11 +4019,11 @@ static void test_x3d_audio_processing(void **state)
     const uint32_t gain = sulfur_x3d_find_def(document,"Gain")->id;
     assert_int_equal(sulfur_x3d_document_convert(document,NULL,&model),SULFUR_STATUS_SUCCESS);
     sulfur_x3d_document_destroy(document);
-    assert_int_equal(sulfur_x3d_get_scene_info(model)->unsupported_count,0);
+    assert_int_equal(sulfur_x3d_get_scene_information(model)->unsupported_count,0);
     assert_int_equal(sulfur_scene_instance_create(sulfur_x3d_get_scene(model),&instance),SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_x3d_runtime_create(model,instance,&runtime),SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_audio_renderer_create(&layout,48000,4,&renderer),SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_x3d_runtime_enable_audio(runtime,&(sulfur_x3d_audio_config){
+    assert_int_equal(sulfur_x3d_runtime_enable_audio(runtime,&(sulfur_x3d_audio_configuration){
         .renderer = renderer,.sample_rate = 48000,.time_origin = 10}),SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_x3d_get_route(model,0)->status,SULFUR_X3D_ROUTE_ACTIVE);
     sulfur_x3d_runtime_trace(runtime,true);
@@ -4083,7 +4083,7 @@ static void test_x3d_audio_stream_processing(void **state)
     sulfur_x3d *model;
     assert_int_equal(sulfur_x3d_document_convert(document,NULL,&model),SULFUR_STATUS_SUCCESS);
     sulfur_x3d_document_destroy(document);
-    assert_int_equal(sulfur_x3d_get_scene_info(model)->unsupported_count,0);
+    assert_int_equal(sulfur_x3d_get_scene_information(model)->unsupported_count,0);
     sulfur_scene_instance *instance;
     assert_int_equal(sulfur_scene_instance_create(sulfur_x3d_get_scene(model),&instance),SULFUR_STATUS_SUCCESS);
     sulfur_x3d_runtime *runtime;
@@ -4099,15 +4099,15 @@ static void test_x3d_audio_stream_processing(void **state)
     const sulfur_audio_format format = {.sample_type = SULFUR_AUDIO_SAMPLE_F32,.layout = SULFUR_AUDIO_PLANAR,
         .sample_rate = 48000,.channel_count = 1,.channels = {SULFUR_AUDIO_CHANNEL_FRONT_CENTER}};
     struct test_audio_streams streams;
-    assert_int_equal(sulfur_audio_capture_create(context,&(const sulfur_audio_capture_desc){
+    assert_int_equal(sulfur_audio_capture_create(context,&(const sulfur_audio_capture_description){
         .format = format,.queue_frames = 1024},&streams.input),SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_audio_playback_create(context,&(const sulfur_audio_playback_desc){
+    assert_int_equal(sulfur_audio_playback_create(context,&(const sulfur_audio_playback_description){
         .format = format,.queue_frames = 1024},&streams.output),SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_audio_stream_start(streams.input),SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_audio_stream_start(streams.output),SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_audio_capture_create(context,&(const sulfur_audio_capture_desc){
+    assert_int_equal(sulfur_audio_capture_create(context,&(const sulfur_audio_capture_description){
         .format = format,.queue_frames = 1024},&streams.alternate_input),SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_audio_playback_create(context,&(const sulfur_audio_playback_desc){
+    assert_int_equal(sulfur_audio_playback_create(context,&(const sulfur_audio_playback_description){
         .format = format,.queue_frames = 1024},&streams.alternate_output),SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_audio_stream_start(streams.alternate_input),SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_audio_stream_start(streams.alternate_output),SULFUR_STATUS_SUCCESS);
@@ -4115,7 +4115,7 @@ static void test_x3d_audio_stream_processing(void **state)
     for (size_t i = 0; i < 1024; ++i) samples[i] = .5f;
     const sulfur_audio_buffer_view view = {.format = format,.planes = {samples},.frames = 1024};
     assert_int_equal(sulfur_audio_offline_capture(streams.input,&view),SULFUR_STATUS_SUCCESS);
-    const sulfur_x3d_audio_config audio = {.renderer = renderer,.sample_rate = 48000,.time_origin = 10,
+    const sulfur_x3d_audio_configuration audio = {.renderer = renderer,.sample_rate = 48000,.time_origin = 10,
         .resolve_stream = supply_test_stream,.stream_user = &streams};
     assert_int_equal(sulfur_x3d_runtime_enable_audio(runtime,&audio),SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_x3d_runtime_step(runtime,10,1),SULFUR_STATUS_SUCCESS);
@@ -4168,7 +4168,7 @@ static void test_x3d_acoustic_properties(void **state)
     sulfur_x3d *model;
     assert_int_equal(sulfur_x3d_document_convert(document,NULL,&model),SULFUR_STATUS_SUCCESS);
     sulfur_x3d_document_destroy(document);
-    assert_int_equal(sulfur_x3d_get_scene_info(model)->unsupported_count,0);
+    assert_int_equal(sulfur_x3d_get_scene_information(model)->unsupported_count,0);
     sulfur_scene_instance *instance;
     assert_int_equal(sulfur_scene_instance_create(sulfur_x3d_get_scene(model),&instance),SULFUR_STATUS_SUCCESS);
     sulfur_x3d_runtime *runtime;
@@ -4177,7 +4177,7 @@ static void test_x3d_acoustic_properties(void **state)
     assert_int_equal(sulfur_audio_layout_get_standard(SULFUR_AUDIO_LAYOUT_STEREO,&layout),SULFUR_STATUS_SUCCESS);
     sulfur_audio_renderer *renderer;
     assert_int_equal(sulfur_audio_renderer_create(&layout,48000,4,&renderer),SULFUR_STATUS_SUCCESS);
-    const sulfur_x3d_audio_config audio = {.renderer = renderer,.sample_rate = 48000,.time_origin = 10};
+    const sulfur_x3d_audio_configuration audio = {.renderer = renderer,.sample_rate = 48000,.time_origin = 10};
     assert_int_equal(sulfur_x3d_runtime_enable_audio(runtime,&audio),SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_x3d_runtime_step(runtime,10,1),SULFUR_STATUS_SUCCESS);
     double left, right;
@@ -4211,7 +4211,7 @@ static void test_x3d_acoustic_reflections_and_reverb(void **state)
     sulfur_x3d *model;
     assert_int_equal(sulfur_x3d_document_convert(document,NULL,&model),SULFUR_STATUS_SUCCESS);
     sulfur_x3d_document_destroy(document);
-    assert_int_equal(sulfur_x3d_get_scene_info(model)->unsupported_count,0);
+    assert_int_equal(sulfur_x3d_get_scene_information(model)->unsupported_count,0);
     sulfur_scene_instance *instance;
     assert_int_equal(sulfur_scene_instance_create(sulfur_x3d_get_scene(model),&instance),SULFUR_STATUS_SUCCESS);
     sulfur_x3d_runtime *runtime;
@@ -4220,7 +4220,7 @@ static void test_x3d_acoustic_reflections_and_reverb(void **state)
     assert_int_equal(sulfur_audio_layout_get_standard(SULFUR_AUDIO_LAYOUT_MONO,&layout),SULFUR_STATUS_SUCCESS);
     sulfur_audio_renderer *renderer;
     assert_int_equal(sulfur_audio_renderer_create(&layout,48000,1,&renderer),SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_x3d_runtime_enable_audio(runtime,&(sulfur_x3d_audio_config){
+    assert_int_equal(sulfur_x3d_runtime_enable_audio(runtime,&(sulfur_x3d_audio_configuration){
         .renderer = renderer,.sample_rate = 48000,.time_origin = 10}),SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_x3d_runtime_step(runtime,10,1),SULFUR_STATUS_SUCCESS);
     float samples[8192];
@@ -4258,7 +4258,7 @@ static void test_x3d_live_audio_sources(void **state)
     sulfur_x3d *model;
     assert_int_equal(sulfur_x3d_document_convert(document,NULL,&model),SULFUR_STATUS_SUCCESS);
     sulfur_x3d_document_destroy(document);
-    assert_int_equal(sulfur_x3d_get_scene_info(model)->unsupported_count,0);
+    assert_int_equal(sulfur_x3d_get_scene_information(model)->unsupported_count,0);
     sulfur_scene_instance *instance;
     assert_int_equal(sulfur_scene_instance_create(sulfur_x3d_get_scene(model),&instance),SULFUR_STATUS_SUCCESS);
     sulfur_x3d_runtime *runtime;
@@ -4267,7 +4267,7 @@ static void test_x3d_live_audio_sources(void **state)
     assert_int_equal(sulfur_audio_layout_get_standard(SULFUR_AUDIO_LAYOUT_MONO,&layout),SULFUR_STATUS_SUCCESS);
     sulfur_audio_renderer *renderer;
     assert_int_equal(sulfur_audio_renderer_create(&layout,48000,4,&renderer),SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_x3d_runtime_enable_audio(runtime,&(sulfur_x3d_audio_config){
+    assert_int_equal(sulfur_x3d_runtime_enable_audio(runtime,&(sulfur_x3d_audio_configuration){
         .renderer = renderer,.sample_rate = 48000,.time_origin = 10}),SULFUR_STATUS_SUCCESS);
     float samples[128];
     const sulfur_audio_buffer_view view = {.format = {.layout = SULFUR_AUDIO_PLANAR,
@@ -4312,7 +4312,7 @@ static void test_x3d_movie_audio_and_waveform(void **state)
         "<OscillatorSource enabled='false'><PeriodicWave DEF='Cosine' type='CUSTOM' optionsReal='0 1' optionsImag='0 0'/></OscillatorSource>"
         "</AudioDestination>" END;
     sulfur_x3d_document *document;
-    assert_int_equal(load(xml,&(sulfur_x3d_config){.resolve_relative = resolve_tone},NULL,&document),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(load(xml,&(sulfur_x3d_configuration){.resolve_relative = resolve_tone},NULL,&document),SULFUR_STATUS_SUCCESS);
     const sulfur_x3d_node_ref movie = {0,sulfur_x3d_find_def(document,"Movie")->id};
     const sulfur_x3d_node_ref oscillator = {0,sulfur_x3d_find_def(document,"Oscillator")->id};
     const sulfur_x3d_node_ref cosine = {0,sulfur_x3d_find_def(document,"Cosine")->id};
@@ -4321,7 +4321,7 @@ static void test_x3d_movie_audio_and_waveform(void **state)
     sulfur_x3d *model;
     assert_int_equal(sulfur_x3d_document_convert(document,NULL,&model),SULFUR_STATUS_SUCCESS);
     sulfur_x3d_document_destroy(document);
-    assert_int_equal(sulfur_x3d_get_scene_info(model)->unsupported_count,0);
+    assert_int_equal(sulfur_x3d_get_scene_information(model)->unsupported_count,0);
     sulfur_scene_instance *instance;
     assert_int_equal(sulfur_scene_instance_create(sulfur_x3d_get_scene(model),&instance),SULFUR_STATUS_SUCCESS);
     sulfur_x3d_runtime *runtime;
@@ -4330,7 +4330,7 @@ static void test_x3d_movie_audio_and_waveform(void **state)
     assert_int_equal(sulfur_audio_layout_get_standard(SULFUR_AUDIO_LAYOUT_MONO,&layout),SULFUR_STATUS_SUCCESS);
     sulfur_audio_renderer *renderer;
     assert_int_equal(sulfur_audio_renderer_create(&layout,48000,4,&renderer),SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_x3d_runtime_enable_audio(runtime,&(sulfur_x3d_audio_config){
+    assert_int_equal(sulfur_x3d_runtime_enable_audio(runtime,&(sulfur_x3d_audio_configuration){
         .renderer = renderer,.sample_rate = 48000,.time_origin = 10}),SULFUR_STATUS_SUCCESS);
     float samples[128];
     const sulfur_audio_buffer_view view = {.format = {.layout = SULFUR_AUDIO_PLANAR,
@@ -4375,7 +4375,7 @@ static void test_x3d_feedback_and_stereo_convolution(void **state)
     sulfur_x3d *model;
     assert_int_equal(sulfur_x3d_document_convert(document,NULL,&model),SULFUR_STATUS_SUCCESS);
     sulfur_x3d_document_destroy(document);
-    assert_int_equal(sulfur_x3d_get_scene_info(model)->unsupported_count,0);
+    assert_int_equal(sulfur_x3d_get_scene_information(model)->unsupported_count,0);
     sulfur_scene_instance *instance;
     assert_int_equal(sulfur_scene_instance_create(sulfur_x3d_get_scene(model),&instance),SULFUR_STATUS_SUCCESS);
     sulfur_x3d_runtime *runtime;
@@ -4384,7 +4384,7 @@ static void test_x3d_feedback_and_stereo_convolution(void **state)
     assert_int_equal(sulfur_audio_layout_get_standard(SULFUR_AUDIO_LAYOUT_STEREO,&layout),SULFUR_STATUS_SUCCESS);
     sulfur_audio_renderer *renderer;
     assert_int_equal(sulfur_audio_renderer_create(&layout,48000,4,&renderer),SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_x3d_runtime_enable_audio(runtime,&(sulfur_x3d_audio_config){
+    assert_int_equal(sulfur_x3d_runtime_enable_audio(runtime,&(sulfur_x3d_audio_configuration){
         .renderer = renderer,.sample_rate = 48000,.time_origin = 10}),SULFUR_STATUS_SUCCESS);
     const sulfur_audio_format format = {.layout = SULFUR_AUDIO_PLANAR,.sample_type = SULFUR_AUDIO_SAMPLE_F32,
         .sample_rate = 48000,.channel_count = 2,.channels = {SULFUR_AUDIO_CHANNEL_FRONT_LEFT,SULFUR_AUDIO_CHANNEL_FRONT_RIGHT}};
@@ -4440,7 +4440,7 @@ static void test_x3d_listener_outputs_and_priority(void **state)
     sulfur_x3d *model;
     assert_int_equal(sulfur_x3d_document_convert(document,NULL,&model),SULFUR_STATUS_SUCCESS);
     sulfur_x3d_document_destroy(document);
-    assert_int_equal(sulfur_x3d_get_scene_info(model)->unsupported_count,0);
+    assert_int_equal(sulfur_x3d_get_scene_information(model)->unsupported_count,0);
     sulfur_scene_instance *instance;
     assert_int_equal(sulfur_scene_instance_create(sulfur_x3d_get_scene(model),&instance),SULFUR_STATUS_SUCCESS);
     sulfur_x3d_runtime *runtime;
@@ -4450,7 +4450,7 @@ static void test_x3d_listener_outputs_and_priority(void **state)
     sulfur_audio_renderer *renderers[2];
     for (size_t i = 0; i < 2; ++i)
         assert_int_equal(sulfur_audio_renderer_create(&layout,48000,1,&renderers[i]),SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_x3d_runtime_enable_audio(runtime,&(sulfur_x3d_audio_config){
+    assert_int_equal(sulfur_x3d_runtime_enable_audio(runtime,&(sulfur_x3d_audio_configuration){
         .renderer = renderers[0],.sample_rate = 48000,.time_origin = 10}),SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_x3d_runtime_add_audio_listener(runtime,second,renderers[1]),SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_x3d_runtime_step(runtime,10,1),SULFUR_STATUS_SUCCESS);
@@ -4481,7 +4481,7 @@ static void test_x3d_listener_outputs_and_priority(void **state)
 static void test_sound_audio_clip(void **state)
 {
     (void)state;
-    const sulfur_x3d_config config = {.resolve_relative = resolve_tone};
+    const sulfur_x3d_configuration config = {.resolve_relative = resolve_tone};
     const char xml[] = "<X3D profile='Immersive' version='3.3'><Scene><Viewpoint position='0 0 10'/>"
         "<Transform translation='3 0 0'><Sound DEF='Speaker' minFront='5' minBack='5' maxFront='50' maxBack='50' "
         "priority='1'><AudioClip DEF='Tone' description='Tone' loop='true' "
@@ -4491,7 +4491,7 @@ static void test_sound_audio_clip(void **state)
     sulfur_x3d *model;
     assert_int_equal(sulfur_x3d_document_convert(document,NULL,&model),SULFUR_STATUS_SUCCESS);
     sulfur_x3d_document_destroy(document);
-    const sulfur_x3d_scene_info *info = sulfur_x3d_get_scene_info(model);
+    const sulfur_x3d_scene_information *info = sulfur_x3d_get_scene_information(model);
     assert_int_equal(info->unsupported_count,0);
     assert_int_equal(info->diagnostic_count,1);
     assert_true(info->diagnostics[0].recovered);
@@ -4506,9 +4506,9 @@ static void test_sound_audio_clip(void **state)
     assert_int_equal(sulfur_audio_layout_get_standard(SULFUR_AUDIO_LAYOUT_STEREO,&stereo),SULFUR_STATUS_SUCCESS);
     sulfur_audio_renderer *renderer;
     assert_int_equal(sulfur_audio_renderer_create(&stereo,48000,4,&renderer),SULFUR_STATUS_SUCCESS);
-    const sulfur_x3d_audio_config audio = {.renderer = renderer,.sample_rate = 48000,.time_origin = 10};
+    const sulfur_x3d_audio_configuration audio = {.renderer = renderer,.sample_rate = 48000,.time_origin = 10};
     assert_int_equal(sulfur_x3d_runtime_enable_audio(NULL,&audio),SULFUR_STATUS_INVALID_ARGUMENT);
-    assert_int_equal(sulfur_x3d_runtime_enable_audio(runtime,&(sulfur_x3d_audio_config){.sample_rate = 48000}),
+    assert_int_equal(sulfur_x3d_runtime_enable_audio(runtime,&(sulfur_x3d_audio_configuration){.sample_rate = 48000}),
         SULFUR_STATUS_INVALID_ARGUMENT);
     assert_int_equal(sulfur_x3d_runtime_enable_audio(runtime,&audio),SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_x3d_runtime_enable_audio(runtime,&audio),SULFUR_STATUS_INVALID_ARGUMENT);
@@ -4536,7 +4536,7 @@ static void test_sound_audio_clip(void **state)
         SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_x3d_document_convert(document,NULL,&model),SULFUR_STATUS_SUCCESS);
     sulfur_x3d_document_destroy(document);
-    info = sulfur_x3d_get_scene_info(model);
+    info = sulfur_x3d_get_scene_information(model);
     assert_int_equal(info->unsupported_count,1);
     assert_string_equal(info->first_unsupported.node, "MovieTexture");
     bool movie = false;
@@ -4556,14 +4556,14 @@ static void test_sound_audio_clip(void **state)
     const uint32_t speaker = sulfur_x3d_find_def(document,"Speaker")->id;
     assert_int_equal(sulfur_x3d_document_convert(document,NULL,&model),SULFUR_STATUS_SUCCESS);
     sulfur_x3d_document_destroy(document);
-    assert_int_equal(sulfur_x3d_get_scene_info(model)->unsupported_count,0);
+    assert_int_equal(sulfur_x3d_get_scene_information(model)->unsupported_count,0);
     for (uint32_t i = 0; i < sulfur_x3d_route_count(model); ++i)
         assert_int_equal(sulfur_x3d_get_route(model,i)->status,SULFUR_X3D_ROUTE_ACTIVE);
     assert_int_equal(sulfur_scene_instance_create(sulfur_x3d_get_scene(model),&instance),SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_x3d_runtime_create(model,instance,&runtime),SULFUR_STATUS_SUCCESS);
     sulfur_x3d_runtime_trace(runtime,true);
     assert_int_equal(sulfur_audio_renderer_create(&stereo,48000,4,&renderer),SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_x3d_runtime_enable_audio(runtime,&(sulfur_x3d_audio_config){.renderer = renderer,
+    assert_int_equal(sulfur_x3d_runtime_enable_audio(runtime,&(sulfur_x3d_audio_configuration){.renderer = renderer,
         .sample_rate = 48000,.time_origin = 10}),SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_x3d_runtime_step(runtime,10,1),SULFUR_STATUS_SUCCESS);
     const sulfur_x3d_route_trace *duration = sulfur_x3d_runtime_get_trace(runtime,0);
@@ -4608,13 +4608,13 @@ static void test_sound_audio_clip(void **state)
     assert_int_equal(load(streamed,&config,NULL,&document),SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_x3d_document_convert(document,NULL,&model),SULFUR_STATUS_SUCCESS);
     sulfur_x3d_document_destroy(document);
-    assert_int_equal(sulfur_x3d_get_scene_info(model)->unsupported_count,0);
-    assert_int_equal(sulfur_x3d_get_scene_info(model)->diagnostic_count,0);
+    assert_int_equal(sulfur_x3d_get_scene_information(model)->unsupported_count,0);
+    assert_int_equal(sulfur_x3d_get_scene_information(model)->diagnostic_count,0);
     assert_int_equal(sulfur_scene_instance_create(sulfur_x3d_get_scene(model),&instance),SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_x3d_runtime_create(model,instance,&runtime),SULFUR_STATUS_SUCCESS);
     sulfur_x3d_runtime_trace(runtime,true);
     assert_int_equal(sulfur_audio_renderer_create(&stereo,48000,4,&renderer),SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_x3d_runtime_enable_audio(runtime,&(sulfur_x3d_audio_config){.renderer = renderer,
+    assert_int_equal(sulfur_x3d_runtime_enable_audio(runtime,&(sulfur_x3d_audio_configuration){.renderer = renderer,
         .sample_rate = 48000,.time_origin = 10}),SULFUR_STATUS_SUCCESS);
     for (unsigned step = 0; step <= 12; ++step) {
         assert_int_equal(sulfur_x3d_runtime_step(runtime,10 + step * 0.5,1),SULFUR_STATUS_SUCCESS);
@@ -4687,7 +4687,7 @@ static void test_interpolator_nodes(void **state)
     sulfur_x3d *model = NULL;
     assert_int_equal(sulfur_x3d_document_convert(document, &diagnostic, &model), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_x3d_interpolator_count(model), 17);
-    const sulfur_x3d_scene_info *scene = sulfur_x3d_get_scene_info(model);
+    const sulfur_x3d_scene_information *scene = sulfur_x3d_get_scene_information(model);
     assert_int_equal(scene->unsupported_count, 0);
     assert_int_equal(sulfur_x3d_route_count(model),1);
     assert_int_equal(sulfur_x3d_get_route(model,0)->status,SULFUR_X3D_ROUTE_ACTIVE);
@@ -4715,7 +4715,7 @@ static void test_interpolator_nodes(void **state)
     }
     assert_true(result.has_normal);
     assert_float_equal(result.normal.z, 1, .0001f);
-    const sulfur_x3d_interpolator_info *surface = sulfur_x3d_get_interpolator(model, 15);
+    const sulfur_x3d_interpolator_information *surface = sulfur_x3d_get_interpolator(model, 15);
     assert_int_equal(surface->input_type, SULFUR_X3D_SFVEC2F);
     assert_int_equal(surface->normal_type, SULFUR_X3D_SFVEC3F);
     assert_string_equal(surface->normal_field, "normal_changed");
@@ -4956,7 +4956,7 @@ static void test_conformance_diagnostics(void **state)
     sulfur_x3d *model;
     assert_int_equal(sulfur_x3d_document_load_memory(xml,sizeof(xml)-1,source,NULL,NULL,&document),SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_x3d_document_convert(document,NULL,&model),SULFUR_STATUS_SUCCESS);
-    const sulfur_x3d_scene_info *info = sulfur_x3d_get_scene_info(model);
+    const sulfur_x3d_scene_information *info = sulfur_x3d_get_scene_information(model);
     assert_int_equal(info->unsupported_count,2);
     assert_int_equal(info->diagnostic_count,2);
     assert_int_equal(info->dropped_diagnostic_count,0);
@@ -5073,7 +5073,7 @@ static void test_toggle_and_traditional_material_routes(void **state)
     sulfur_x3d_runtime *runtime;
     assert_int_equal(load(xml, NULL, NULL, &document), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_x3d_document_convert(document, NULL, &model), SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_x3d_get_scene_info(model)->unsupported_count, 0);
+    assert_int_equal(sulfur_x3d_get_scene_information(model)->unsupported_count, 0);
     const uint32_t toggle = sulfur_x3d_find_def(document, "Toggle")->id;
     const uint32_t intensity = sulfur_x3d_find_def(document, "Intensity")->id;
     const uint32_t tint = sulfur_x3d_find_def(document, "Tint")->id;
@@ -5135,7 +5135,7 @@ static sulfur_status route_inline_resolve(const char *source,const char *referen
 static void test_inline_routes(void **state)
 {
     (void)state;
-    const sulfur_x3d_config config = {.resolve_relative=route_inline_resolve};
+    const sulfur_x3d_configuration config = {.resolve_relative=route_inline_resolve};
     const char xml[] = START "<Inline DEF='One' url='&quot;child.x3d&quot;'/>"
         "<Inline DEF='Two' url='&quot;child.x3d&quot;'/><Inline USE='One'/>"
         "<ROUTE fromNode='Clock' fromField='fraction_changed' toNode='Move' toField='set_fraction'/>" END;
@@ -5146,7 +5146,7 @@ static void test_inline_routes(void **state)
     sulfur_x3d_document_destroy(document);
     assert_int_equal(sulfur_x3d_route_count(model),7);
     assert_int_equal(sulfur_x3d_get_route(model,0)->status,SULFUR_X3D_ROUTE_INVALID);
-    const sulfur_x3d_route_info *left = sulfur_x3d_get_route(model,1), *right = sulfur_x3d_get_route(model,4);
+    const sulfur_x3d_route_information *left = sulfur_x3d_get_route(model,1), *right = sulfur_x3d_get_route(model,4);
     assert_int_equal(left->document,right->document);
     assert_int_not_equal(left->scope,right->scope);
     sulfur_scene_instance *instance;
@@ -5173,10 +5173,10 @@ static void test_inline_routes(void **state)
     sulfur_x3d_destroy(model);
 }
 
-static const sulfur_x3d_sensor_info *find_sensor(const sulfur_x3d_runtime *runtime,const char *type)
+static const sulfur_x3d_sensor_information *find_sensor(const sulfur_x3d_runtime *runtime,const char *type)
 {
     for (uint32_t i = 0; i < sulfur_x3d_runtime_sensor_count(runtime); ++i) {
-        const sulfur_x3d_sensor_info *info = sulfur_x3d_runtime_sensor(runtime,i);
+        const sulfur_x3d_sensor_information *info = sulfur_x3d_runtime_sensor(runtime,i);
         if (strcmp(info->node_type,type) == 0) return info;
     }
     assert_non_null(NULL);
@@ -5244,7 +5244,7 @@ static void test_conformance_time_sensor_chain(void **state)
     const uint32_t link = sulfur_x3d_find_def(document,"Link")->id;
     assert_int_equal(sulfur_x3d_document_convert(document,NULL,&model),SULFUR_STATUS_SUCCESS);
     sulfur_x3d_document_destroy(document);
-    assert_int_equal(sulfur_x3d_get_scene_info(model)->unsupported_count,0);
+    assert_int_equal(sulfur_x3d_get_scene_information(model)->unsupported_count,0);
     assert_int_equal(sulfur_scene_instance_create(sulfur_x3d_get_scene(model),&instance),SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_x3d_runtime_create(model,instance,&runtime),SULFUR_STATUS_SUCCESS);
     assert_true(sulfur_x3d_runtime_has_pointer_sensors(runtime));
@@ -5304,9 +5304,9 @@ static void test_pointing_sensors(void **state)
     assert_int_equal(sulfur_x3d_runtime_create(model,instance,&runtime),SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_x3d_runtime_create(model,other,&independent),SULFUR_STATUS_SUCCESS);
     sulfur_x3d_runtime_trace(runtime,true);
-    const sulfur_x3d_sensor_info *outer = sulfur_x3d_runtime_sensor(runtime,0);
-    const sulfur_x3d_sensor_info *inner = sulfur_x3d_runtime_sensor(runtime,1);
-    const sulfur_x3d_sensor_info *plane = find_sensor(runtime,"PlaneSensor");
+    const sulfur_x3d_sensor_information *outer = sulfur_x3d_runtime_sensor(runtime,0);
+    const sulfur_x3d_sensor_information *inner = sulfur_x3d_runtime_sensor(runtime,1);
+    const sulfur_x3d_sensor_information *plane = find_sensor(runtime,"PlaneSensor");
     assert_int_equal(outer->source_node,named_binding(document,model,"Outer").source_node);
     assert_int_equal(inner->source_node,named_binding(document,model,"Inner").source_node);
     const sulfur_scene_viewport viewport = {50,30,200,200};
@@ -5436,9 +5436,9 @@ static void test_key_and_string_sensors(void **state)
     assert_int_equal(sulfur_scene_instance_create(sulfur_x3d_get_scene(model),&instance),SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_x3d_runtime_create(model,instance,&runtime),SULFUR_STATUS_SUCCESS);
     sulfur_x3d_runtime_trace(runtime,true);
-    const sulfur_x3d_sensor_info *key = find_sensor(runtime,"KeySensor");
-    const sulfur_x3d_sensor_info *string = find_sensor(runtime,"StringSensor");
-    const sulfur_x3d_sensor_info *result = find_sensor(runtime,"TouchSensor");
+    const sulfur_x3d_sensor_information *key = find_sensor(runtime,"KeySensor");
+    const sulfur_x3d_sensor_information *string = find_sensor(runtime,"StringSensor");
+    const sulfur_x3d_sensor_information *result = find_sensor(runtime,"TouchSensor");
     bool consumed;
     sulfur_input_event event = {.kind = SULFUR_INPUT_KEY_PRESSED,.device_id = 1,.control_index = 5,
         .modifiers = SULFUR_INPUT_MOD_SHIFT};
@@ -5514,10 +5514,10 @@ static void test_environmental_sensors(void **state)
     assert_int_equal(sulfur_x3d_runtime_create(model,instance,&runtime),SULFUR_STATUS_SUCCESS);
     sulfur_x3d_runtime_trace(runtime,true);
     assert_int_equal(sulfur_x3d_runtime_step(runtime,0,1),SULFUR_STATUS_SUCCESS);
-    const sulfur_x3d_sensor_info *proximity = find_sensor(runtime,"ProximitySensor");
-    const sulfur_x3d_sensor_info *transform = find_sensor(runtime,"TransformSensor");
-    const sulfur_x3d_sensor_info *visibility = find_sensor(runtime,"VisibilitySensor");
-    const sulfur_x3d_sensor_info *collision = find_sensor(runtime,"Collision");
+    const sulfur_x3d_sensor_information *proximity = find_sensor(runtime,"ProximitySensor");
+    const sulfur_x3d_sensor_information *transform = find_sensor(runtime,"TransformSensor");
+    const sulfur_x3d_sensor_information *visibility = find_sensor(runtime,"VisibilitySensor");
+    const sulfur_x3d_sensor_information *collision = find_sensor(runtime,"Collision");
     assert_false(proximity->active);
     assert_false(transform->active);
     uint32_t view;
@@ -5585,7 +5585,7 @@ static void test_inline_sensor_scopes(void **state)
     const char xml[] = START "<OrthoViewpoint fieldOfView='-5 -5 5 5'/>"
         "<Transform translation='-2 0 0'><Inline url='&quot;child.x3d&quot;'/></Transform>"
         "<Transform translation='2 0 0'><Inline url='&quot;child.x3d&quot;'/></Transform>" END;
-    const sulfur_x3d_config config = {.resolve_relative = sensor_inline_resolve};
+    const sulfur_x3d_configuration config = {.resolve_relative = sensor_inline_resolve};
     sulfur_x3d_document *document;
     sulfur_x3d *model;
     assert_int_equal(load(xml,&config,NULL,&document),SULFUR_STATUS_SUCCESS);
@@ -5596,8 +5596,8 @@ static void test_inline_sensor_scopes(void **state)
     assert_int_equal(sulfur_scene_instance_create(sulfur_x3d_get_scene(model),&instance),SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_x3d_runtime_create(model,instance,&runtime),SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_x3d_runtime_sensor_count(runtime),2);
-    const sulfur_x3d_sensor_info *left = sulfur_x3d_runtime_sensor(runtime,0);
-    const sulfur_x3d_sensor_info *right = sulfur_x3d_runtime_sensor(runtime,1);
+    const sulfur_x3d_sensor_information *left = sulfur_x3d_runtime_sensor(runtime,0);
+    const sulfur_x3d_sensor_information *right = sulfur_x3d_runtime_sensor(runtime,1);
     assert_int_not_equal(left->scope,right->scope);
     assert_int_equal(left->source_node,right->source_node);
     bool captured;
@@ -5732,7 +5732,7 @@ static void test_x3d_runtime_inline_jobs(void **state)
         "<Inline DEF='Portal' load='false' autoRefresh='2' autoRefreshTimeLimit='6' url='&quot;missing.x3d&quot; &quot;first.x3d&quot;'/>"
         "<Transform translation='9 0 0'><Inline USE='Portal'/></Transform>" END;
     struct runtime_inline_fixture fixture = {0};
-    const sulfur_x3d_config config = {.resolve_relative = resolve_runtime_inline_fixture,.resolve_user = &fixture};
+    const sulfur_x3d_configuration config = {.resolve_relative = resolve_runtime_inline_fixture,.resolve_user = &fixture};
     sulfur_x3d_document *document;
     sulfur_x3d *model;
     sulfur_scene_instance *instance;
@@ -5744,7 +5744,7 @@ static void test_x3d_runtime_inline_jobs(void **state)
     assert_int_equal(sulfur_scene_instance_create(sulfur_x3d_get_scene(model),&instance),SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_x3d_runtime_create(model,instance,&runtime),SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_x3d_runtime_step(runtime,1,1),SULFUR_STATUS_SUCCESS);
-    sulfur_x3d_inline_info info;
+    sulfur_x3d_inline_information info;
     assert_int_equal(sulfur_x3d_runtime_get_inline(runtime,0,&info),SULFUR_STATUS_SUCCESS);
     assert_false(info.load || info.loaded || info.pending);
     assert_int_equal(sulfur_x3d_runtime_send(runtime,info.node.scope,info.node.source_node,"set_load",SULFUR_X3D_SFBOOL,
@@ -5769,7 +5769,7 @@ static void test_x3d_runtime_inline_jobs(void **state)
     assert_int_equal(sulfur_scene_instance_visible_bounds(instance,&bounds,&found),SULFUR_STATUS_SUCCESS);
     assert_true(found && bounds.min.x == -1 && bounds.max.x == 10);
     assert_true(sulfur_x3d_runtime_inline_deadline(runtime) == 4);
-    sulfur_x3d_inline_info nested;
+    sulfur_x3d_inline_information nested;
     assert_int_equal(sulfur_x3d_runtime_inline_count(runtime),2);
     assert_int_equal(sulfur_x3d_runtime_get_inline(runtime,1,&nested),SULFUR_STATUS_SUCCESS);
     assert_int_not_equal(info.node.scope,nested.node.scope);
@@ -5865,7 +5865,7 @@ static void test_gltf_inline_lifecycle(void **state)
         "<Inline url='&quot;missing.x3d&quot; &quot;shape.gltf&quot;'/>"
         "<Transform translation='2 0 0'><Inline url='&quot;alias.gltf&quot;'/></Transform>"
         "<Inline DEF='Portal' load='false' url='&quot;shape.glb&quot;'/>" END;
-    const sulfur_x3d_config config = {.resolve_relative = resolve_model_inline_fixture, .resolve_user = &fixture,
+    const sulfur_x3d_configuration config = {.resolve_relative = resolve_model_inline_fixture, .resolve_user = &fixture,
         .composition.max_documents = 3};
     sulfur_x3d_document *document;
     sulfur_x3d *model;
@@ -5873,8 +5873,8 @@ static void test_gltf_inline_lifecycle(void **state)
         &config, NULL, &document), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_x3d_document_convert(document, NULL, &model), SULFUR_STATUS_SUCCESS);
     const sulfur_scene_asset *asset = sulfur_x3d_get_scene(model);
-    assert_int_equal(sulfur_x3d_get_scene_info(model)->document_count, 2);
-    assert_int_equal(sulfur_x3d_get_scene_info(model)->unsupported_count, 0);
+    assert_int_equal(sulfur_x3d_get_scene_information(model)->document_count, 2);
+    assert_int_equal(sulfur_x3d_get_scene_information(model)->unsupported_count, 0);
     assert_int_equal(fixture.dependencies, 1);
     assert_int_equal(asset->mesh_count, 2);
     assert_ptr_equal(asset->meshes[0].geometry.positions, asset->meshes[1].geometry.positions);
@@ -5883,7 +5883,7 @@ static void test_gltf_inline_lifecycle(void **state)
     sulfur_x3d_runtime *runtime;
     assert_int_equal(sulfur_scene_instance_create(asset, &instance), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_x3d_runtime_create(model, instance, &runtime), SULFUR_STATUS_SUCCESS);
-    sulfur_x3d_inline_info info;
+    sulfur_x3d_inline_information info;
     assert_int_equal(sulfur_x3d_runtime_get_inline(runtime, 2, &info), SULFUR_STATUS_SUCCESS);
     for (unsigned i = 0; i < 4; ++i) {
         const double time = (double)(2 * i + 1);
@@ -5951,7 +5951,7 @@ static void test_x3d_import_export_routes(void **state)
         "<ROUTE fromNode='First' fromField='translation_changed' toNode='Second' toField='set_translation'/>"
         "<ROUTE fromNode='Second' fromField='translation_changed' toNode='Result' toField='set_translation'/>"
         "<ROUTE fromNode='Clock' fromField='fraction_changed' toNode='First' toField='set_translation'/>" END;
-    const sulfur_x3d_config config = {.resolve_relative = resolve_import_fixture};
+    const sulfur_x3d_configuration config = {.resolve_relative = resolve_import_fixture};
     sulfur_x3d_document *document;
     sulfur_x3d *model;
     sulfur_scene_instance *instance;
@@ -5965,7 +5965,7 @@ static void test_x3d_import_export_routes(void **state)
     assert_int_equal(sulfur_scene_instance_create(sulfur_x3d_get_scene(model),&instance),SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_x3d_runtime_create(model,instance,&runtime),SULFUR_STATUS_SUCCESS);
     sulfur_x3d_runtime_trace(runtime,true);
-    sulfur_x3d_name_info first, second, declaration;
+    sulfur_x3d_name_information first, second, declaration;
     assert_int_equal(sulfur_x3d_runtime_get_name(runtime,0,&first),SULFUR_STATUS_SUCCESS);
     assert_int_equal(first.status,SULFUR_X3D_NAME_RESOLVED);
     assert_int_equal(sulfur_x3d_runtime_get_name(runtime,2,&second),SULFUR_STATUS_SUCCESS);
@@ -5979,7 +5979,7 @@ static void test_x3d_import_export_routes(void **state)
     assert_int_equal(sulfur_x3d_runtime_route(runtime,2)->status,SULFUR_X3D_ROUTE_PENDING);
     assert_int_equal(sulfur_x3d_runtime_route(runtime,4)->status,SULFUR_X3D_ROUTE_INVALID);
     assert_int_equal(sulfur_x3d_runtime_step(runtime,1,1),SULFUR_STATUS_SUCCESS);
-    sulfur_x3d_inline_info inlined;
+    sulfur_x3d_inline_information inlined;
     assert_int_equal(sulfur_x3d_runtime_get_inline(runtime,1,&inlined),SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_x3d_runtime_send(runtime,inlined.node.scope,inlined.node.source_node,"set_load",
         SULFUR_X3D_SFBOOL,(const double[]){1},1),SULFUR_STATUS_SUCCESS);
@@ -6295,7 +6295,7 @@ static void test_x3d_external_prototypes(void **state)
     for (unsigned mode = 0; mode < 3; ++mode) {
         const bool cancel = mode == 1, depth_limited = mode == 2;
         struct external_proto_fixture fixture = {.cancel_nested = cancel};
-        const sulfur_x3d_config config = {.resolve_relative = resolve_external_proto_fixture,.resolve_user = &fixture,
+        const sulfur_x3d_configuration config = {.resolve_relative = resolve_external_proto_fixture,.resolve_user = &fixture,
             .cancelled = external_proto_fixture_cancelled,.cancel_user = &fixture,
             .composition = {.max_inline_depth = depth_limited ? 1 : 0, .max_image_bytes = 256}};
         sulfur_x3d_document *document;
@@ -6323,7 +6323,7 @@ static void test_x3d_external_prototypes(void **state)
         assert_int_equal(fixture.releases,depth_limited ? 4 : 5);
         const sulfur_scene_asset *asset = sulfur_x3d_get_scene(model);
         assert_int_equal(asset->material_image_count,1);
-        const sulfur_x3d_scene_info *info = sulfur_x3d_get_scene_info(model);
+        const sulfur_x3d_scene_information *info = sulfur_x3d_get_scene_information(model);
         bool recovered_texture = false, recovered_encoding = false;
         for (size_t i = 0; i < info->diagnostic_count; ++i) {
             const sulfur_x3d_document_diagnostic *attempt = &info->diagnostics[i];
@@ -6373,7 +6373,7 @@ static void test_x3d_runtime_inline_proto_url(void **state)
         "<ProtoInstance DEF='Instance' name='Portal'><fieldValue name='scene' value='&quot;missing-scene.x3d&quot; "
         "&quot;https://example.test/world/fallback.x3d&quot;'/></ProtoInstance>" END;
     struct external_proto_fixture fixture = {0};
-    const sulfur_x3d_config config = {.resolve_relative = resolve_external_proto_fixture,.resolve_user = &fixture};
+    const sulfur_x3d_configuration config = {.resolve_relative = resolve_external_proto_fixture,.resolve_user = &fixture};
     sulfur_x3d_document *document;
     sulfur_x3d *model;
     sulfur_scene_instance *instance;
@@ -6422,7 +6422,7 @@ static void test_x3d_external_prototype_diagnostics(void **state)
     assert_int_equal(sulfur_x3d_document_load_memory(xml,sizeof(xml)-1,NULL,NULL,&diagnostic,&document),SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_x3d_document_convert(document,&diagnostic,&model),SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_x3d_get_scene(model)->mesh_count,1);
-    const sulfur_x3d_scene_info *info = sulfur_x3d_get_scene_info(model);
+    const sulfur_x3d_scene_information *info = sulfur_x3d_get_scene_information(model);
     assert_int_equal(info->unsupported_count, 0);
     assert_non_null(strstr(info->diagnostics[0].reason, "Recursive external prototype"));
     sulfur_x3d_destroy(model);
@@ -6497,7 +6497,7 @@ static void test_x3d_hanim_skeleton(void **state)
     const sulfur_scene_asset *asset = sulfur_x3d_get_scene(model);
     assert_int_equal(asset->mesh_count,1);
     assert_int_equal(asset->camera_count,2);
-    assert_int_equal(sulfur_x3d_get_scene_info(model)->unsupported_count,0);
+    assert_int_equal(sulfur_x3d_get_scene_information(model)->unsupported_count,0);
     const sulfur_x3d_binding human = named_binding(document,model,"Human"), bend = named_binding(document,model,"Bend");
     const sulfur_x3d_binding part = named_binding(document,model,"Part"), marker = named_binding(document,model,"Marker");
     const sulfur_x3d_binding box = named_binding(document,model,"BoxShape"), fixed = named_binding(document,model,"Fixed");
@@ -6721,7 +6721,7 @@ static void test_x3d_hanim_motion(void **state)
     sulfur_x3d_runtime_trace(runtime,true);
     assert_int_equal(sulfur_x3d_runtime_step(runtime,10,1),SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_x3d_runtime_step(other,20,1),SULFUR_STATUS_SUCCESS);
-    sulfur_x3d_motion_info info;
+    sulfur_x3d_motion_information info;
     assert_int_equal(sulfur_x3d_runtime_get_motion(runtime,0,&info),SULFUR_STATUS_SUCCESS);
     assert_int_equal(info.frame_count,5);
     assert_int_equal(info.frame,1);
@@ -6819,7 +6819,7 @@ static void test_x3d_runtime_inline_limits(void **state)
     (void)state;
     const char xml[] = START "<Inline load='false' url='&quot;missing.x3d&quot; &quot;first.x3d&quot;'/>" END;
     struct runtime_inline_fixture fixture = {0};
-    const sulfur_x3d_config config = {.resolve_relative = resolve_runtime_inline_fixture,.resolve_user = &fixture,
+    const sulfur_x3d_configuration config = {.resolve_relative = resolve_runtime_inline_fixture,.resolve_user = &fixture,
         .composition.max_requests = 1};
     sulfur_x3d_document *document;
     sulfur_x3d *model;
@@ -6832,7 +6832,7 @@ static void test_x3d_runtime_inline_limits(void **state)
     assert_int_equal(sulfur_scene_instance_create(sulfur_x3d_get_scene(model),&instance),SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_x3d_runtime_create(model,instance,&runtime),SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_x3d_runtime_step(runtime,0,1),SULFUR_STATUS_SUCCESS);
-    sulfur_x3d_inline_info info;
+    sulfur_x3d_inline_information info;
     assert_int_equal(sulfur_x3d_runtime_get_inline(runtime,0,&info),SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_x3d_runtime_send(runtime,info.node.scope,info.node.source_node,"set_load",SULFUR_X3D_SFBOOL,
         (const double[]){1},1),SULFUR_STATUS_SUCCESS);
@@ -6908,8 +6908,8 @@ static void test_script_routes(void **state)
         "<field name='position' type='SFVec3f' accessType='outputOnly'/>"
         "</Script>"
         "<ROUTE fromNode='Program' fromField='position' toNode='Target' toField='set_translation'/>" END;
-    sulfur_x3d_config config;
-    sulfur_x3d_config_default(&config);
+    sulfur_x3d_configuration config;
+    sulfur_x3d_configuration_default(&config);
     config.enable_scripts = true;
     struct script_resolver resolver = {.stop = true};
     config.resolve_relative = resolve_script;
@@ -6945,7 +6945,7 @@ static void test_script_routes(void **state)
     assert_non_null(root);
     assert_non_null(workspace);
     assert_true(snprintf(worker,sizeof(worker),"%s/%s/sulfur_embed_javascript_worker",root,workspace) < (int)sizeof(worker));
-    const sulfur_x3d_script_config scripts = {.worker_path = worker};
+    const sulfur_x3d_script_configuration scripts = {.worker_path = worker};
     assert_int_equal(sulfur_x3d_runtime_enable_scripts(runtime,&scripts),SULFUR_STATUS_SUCCESS);
     sulfur_x3d_runtime_trace(runtime,true);
     drain_scripts(runtime,2);
@@ -7026,8 +7026,8 @@ static void test_script_typed_geometry(void **state)
         "<ROUTE fromNode='Consumer' fromField='other' toNode='Other' toField='set_translation'/>"
         "<ROUTE fromNode='Consumer' fromField='scale' toNode='Other' toField='set_scale'/>"
         "<ROUTE fromNode='Consumer' fromField='translation' toNode='Matrix.target' toField='set_translation'/>" END;
-    sulfur_x3d_config config;
-    sulfur_x3d_config_default(&config);
+    sulfur_x3d_configuration config;
+    sulfur_x3d_configuration_default(&config);
     config.enable_scripts = true;
     sulfur_x3d_document *document;
     assert_int_equal(load(xml,&config,NULL,&document),SULFUR_STATUS_SUCCESS);
@@ -7046,7 +7046,7 @@ static void test_script_typed_geometry(void **state)
     char worker[4096];
     assert_true(snprintf(worker,sizeof(worker),"%s/%s/sulfur_embed_javascript_worker",getenv("TEST_SRCDIR"),
         getenv("TEST_WORKSPACE")) < (int)sizeof(worker));
-    const sulfur_x3d_script_config scripts = {.worker_path = worker};
+    const sulfur_x3d_script_configuration scripts = {.worker_path = worker};
     assert_int_equal(sulfur_x3d_runtime_enable_scripts(runtime,&scripts),SULFUR_STATUS_SUCCESS);
     drain_scripts(runtime,2);
     const sulfur_scene_mesh *rendered = sulfur_scene_instance_mesh_resource(instance,mesh,NULL);
@@ -7123,8 +7123,8 @@ static void test_script_scene_access(void **state)
         " try{node.translation=[node.translation.x+3,0,0]}catch(e){throw Error('translation '+e)}"
         "}"
         "]]></Script>" END;
-    sulfur_x3d_config config;
-    sulfur_x3d_config_default(&config);
+    sulfur_x3d_configuration config;
+    sulfur_x3d_configuration_default(&config);
     config.enable_scripts = true;
     sulfur_x3d_document *document = NULL;
     sulfur_x3d_document_diagnostic diagnostic;
@@ -7148,7 +7148,7 @@ static void test_script_scene_access(void **state)
         {{0,program->id},17,bytes,sizeof(bytes)},
         {{0,program->id+1},18,bytes,sizeof(bytes)},
     };
-    const sulfur_x3d_script_config scripts = {.worker_path = worker,.allow_hierarchy = true,.allow_routes = true,
+    const sulfur_x3d_script_configuration scripts = {.worker_path = worker,.allow_hierarchy = true,.allow_routes = true,
         .resources = resources,.resource_count = sizeof(resources)/sizeof(*resources)};
     assert_int_equal(sulfur_x3d_runtime_enable_scripts(runtime,&scripts),SULFUR_STATUS_SUCCESS);
     drain_scripts(runtime,3);
@@ -7217,8 +7217,8 @@ static void test_script_cascade_and_replacement(void **state)
         "<ROUTE fromNode='First' fromField='request' toNode='Second' toField='accept'/>"
         "<ROUTE fromNode='Second' fromField='reply' toNode='First' toField='answer'/>"
         "<ROUTE fromNode='First' fromField='position' toNode='Target' toField='set_translation'/>" END;
-    sulfur_x3d_config config;
-    sulfur_x3d_config_default(&config);
+    sulfur_x3d_configuration config;
+    sulfur_x3d_configuration_default(&config);
     unsigned requests = 0;
     config.enable_scripts = true;
     config.resolve_relative = resolve_script_replacement;
@@ -7240,7 +7240,7 @@ static void test_script_cascade_and_replacement(void **state)
     assert_true(snprintf(worker,sizeof(worker),"%s/%s/sulfur_embed_javascript_worker",getenv("TEST_SRCDIR"),
         getenv("TEST_WORKSPACE")) < (int)sizeof(worker));
     double shutdown_time = -1;
-    const sulfur_x3d_script_config scripts = {.worker_path = worker,.print = record_script_shutdown,
+    const sulfur_x3d_script_configuration scripts = {.worker_path = worker,.print = record_script_shutdown,
         .print_user = &shutdown_time};
     assert_int_equal(sulfur_x3d_runtime_enable_scripts(runtime,&scripts),SULFUR_STATUS_SUCCESS);
     drain_scripts(runtime,2);
@@ -7352,8 +7352,8 @@ static void test_script_inline_lifecycle(void **state)
         "<IMPORT inlineDEF='Child' importedDEF='Processor' AS='Program'/>"
         "<ROUTE fromNode='Source' fromField='translation_changed' toNode='Program' toField='input'/>"
         "<ROUTE fromNode='Program' fromField='answer' toNode='Target' toField='set_translation'/>" END;
-    sulfur_x3d_config config;
-    sulfur_x3d_config_default(&config);
+    sulfur_x3d_configuration config;
+    sulfur_x3d_configuration_default(&config);
     config.enable_scripts = true;
     config.resolve_relative = resolve_script_inline;
     sulfur_x3d_document *document = NULL;
@@ -7373,7 +7373,7 @@ static void test_script_inline_lifecycle(void **state)
     assert_true(snprintf(worker,sizeof(worker),"%s/%s/sulfur_embed_javascript_worker",getenv("TEST_SRCDIR"),
         getenv("TEST_WORKSPACE")) < (int)sizeof(worker));
     double shutdown_time = -1;
-    const sulfur_x3d_script_config scripts = {.worker_path = worker,.print = record_script_shutdown,
+    const sulfur_x3d_script_configuration scripts = {.worker_path = worker,.print = record_script_shutdown,
         .print_user = &shutdown_time};
     assert_int_equal(sulfur_x3d_runtime_enable_scripts(runtime,&scripts),SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_x3d_runtime_step(runtime,1,1),SULFUR_STATUS_SUCCESS);
@@ -7426,12 +7426,12 @@ static void test_recovered_animation_and_sensors(void **state)
         "<ROUTE fromNode='InlineLoadSensor' fromField='loadTime' toNode='Clock' toField='set_startTime'/>"
         "<ROUTE fromNode='InlineLoadSensor' fromField='isLoaded' toNode='Clock' toField='set_enabled'/>"
         END;
-    const sulfur_x3d_config config = {.skip_invalid_interpolators = true, .enable_scripts = true};
+    const sulfur_x3d_configuration config = {.skip_invalid_interpolators = true, .enable_scripts = true};
     sulfur_x3d_document *document = NULL;
     sulfur_x3d *model = NULL;
     assert_int_equal(load(xml, &config, NULL, &document), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_x3d_document_convert(document, NULL, &model), SULFUR_STATUS_SUCCESS);
-    const sulfur_x3d_scene_info *info = sulfur_x3d_get_scene_info(model);
+    const sulfur_x3d_scene_information *info = sulfur_x3d_get_scene_information(model);
     for (size_t i = 0; i < info->diagnostic_count; ++i) {
         assert_ptr_equal(strstr(info->diagnostics[i].reason, "Skipped interpolator"), NULL);
         assert_ptr_equal(strstr(info->diagnostics[i].reason, "unavailable"), NULL);

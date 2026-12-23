@@ -14,8 +14,8 @@ static double extrusion_time(const sulfur_extrusion_profile *profile)
         (double)time.tv_sec + 1e-9 * time.tv_nsec : 0;
 }
 
-static sulfur_status extrusion_surface(sulfur_primitive_mesh *surface, const sulfur_surface_normal_desc *normal_desc,
-    const sulfur_primitive_extrusion_desc *desc, const sulfur_primitive_options *options, const uint32_t *source,
+static sulfur_status extrusion_surface(sulfur_primitive_mesh *surface, const sulfur_surface_normal_description *normal_desc,
+    const sulfur_primitive_extrusion_description *desc, const sulfur_primitive_options *options, const uint32_t *source,
     const uint32_t *cells, sulfur_primitive_mesh **mesh, sulfur_extrusion_result *diagnostic)
 {
     sulfur_surface_normals normals;
@@ -118,7 +118,7 @@ static bool representable_triangle(const sulfur_primitive_mesh *surface, const s
 }
 
 static sulfur_status extrusion_sides(sulfur_primitive_mesh *surface, sulfur_vec3d *points,
-    uint32_t rings, uint32_t stride, const sulfur_primitive_extrusion_desc *desc,
+    uint32_t rings, uint32_t stride, const sulfur_primitive_extrusion_description *desc,
     uint32_t *faces, uint32_t *cells, uint32_t *position_ids, uint32_t *source,
     polygon_work_meter *meter, sulfur_extrusion_result *result)
 {
@@ -165,7 +165,7 @@ static sulfur_status extrusion_sides(sulfur_primitive_mesh *surface, sulfur_vec3
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_primitive_extrusion_ex(const sulfur_primitive_extrusion_desc *desc,
+sulfur_status sulfur_primitive_extrusion_ex(const sulfur_primitive_extrusion_description *desc,
     const sulfur_primitive_options *options, const sulfur_extrusion_options *extrusion_options,
     sulfur_primitive_mesh **mesh, sulfur_extrusion_result *result)
 {
@@ -451,7 +451,7 @@ sulfur_status sulfur_primitive_extrusion_ex(const sulfur_primitive_extrusion_des
         desc->profile->triangulation_seconds = fmax(0, extrusion_time(desc->profile) - phase);
     }
     if (surface->geometry.index_count != 0) {
-        const sulfur_surface_normal_desc normals = {.positions = surface->positions,
+        const sulfur_surface_normal_description normals = {.positions = surface->positions,
             .vertex_count = surface->geometry.vertex_count, .indices = surface->indices,
             .index_count = surface->geometry.index_count, .position_ids = position_ids,
             .position_domains = domains, .face_ids = faces, .smooth = desc->crease_radians > 0,
@@ -486,7 +486,7 @@ done:
     return status;
 }
 
-sulfur_status sulfur_primitive_extrusion(const sulfur_primitive_extrusion_desc *desc,
+sulfur_status sulfur_primitive_extrusion(const sulfur_primitive_extrusion_description *desc,
     const sulfur_primitive_options *options, sulfur_primitive_mesh **mesh)
 {
     return sulfur_primitive_extrusion_ex(desc, options, NULL, mesh, NULL);

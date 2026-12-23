@@ -262,7 +262,7 @@ sulfur_status x3d_internal_update_audio_processor(sulfur_x3d_runtime *runtime,ui
         else if (strcmp(name,"minDecibels") == 0) next.analyser.min_decibels = (float)value;
         else if (strcmp(name,"maxDecibels") == 0) next.analyser.max_decibels = (float)value;
         else next.analyser.smoothing = (float)value;
-        *accepted = sulfur_audio_analyser_config_valid(&next.analyser);
+        *accepted = sulfur_audio_analyser_configuration_valid(&next.analyser);
     } else if (strcmp(name,"delayTime") == 0) {
         *accepted = value >= 0 && value <= next.max_delay;
         next.delay = value;
@@ -315,14 +315,14 @@ sulfur_status x3d_internal_update_audio_processor(sulfur_x3d_runtime *runtime,ui
             } else if (strcmp(name,"channelSelection") == 0 && next.selected_channel < graph->channel_capacity) {
                 status = sulfur_audio_node_select_channel(entry->node,next.selected_channel);
             } else if (x3d_internal_token_in("channelCountMode channelInterpretation",name)) {
-                sulfur_audio_channel_config config = next.channels;
+                sulfur_audio_channel_configuration config = next.channels;
                 if (next.kind == SULFUR_AUDIO_NODE_CHANNEL_MERGER) {
                     config.channel_count = 1;
                     config.mode = SULFUR_AUDIO_CHANNELS_EXPLICIT;
                 }
                 if ((next.kind == SULFUR_AUDIO_NODE_CONVOLVER || next.kind == SULFUR_AUDIO_NODE_COMPRESSOR) &&
                     config.mode == SULFUR_AUDIO_CHANNELS_MAX) config.mode = SULFUR_AUDIO_CHANNELS_CLAMPED_MAX;
-                status = sulfur_audio_node_set_channel_config(entry->input,&config);
+                status = sulfur_audio_node_set_channel_configuration(entry->input,&config);
             }
         }
     }
@@ -615,7 +615,7 @@ void x3d_internal_release_audio_output(sulfur_x3d_runtime *runtime)
 
 static sulfur_status prepare_streamed_voice(const struct x3d_audio_clip *clip,struct x3d_runtime_voice *voice)
 {
-    sulfur_audio_decoder_info info;
+    sulfur_audio_decoder_information info;
     sulfur_status status = x3d_internal_open_audio_decoder(clip->encoded,clip->encoded_size,&voice->decoder,&info);
     if (status != SULFUR_STATUS_SUCCESS) return status;
     voice->decoded_format = info.format;
@@ -696,7 +696,7 @@ static sulfur_status microphone_generate(void *stream,uint64_t frame,const sulfu
 static sulfur_status prepare_oscillator(const struct x3d_audio_clip *clip,const struct x3d_runtime_clip *playback,
     uint32_t sample_rate,struct x3d_runtime_voice *voice)
 {
-    const sulfur_audio_graph_desc desc = {.format = {.sample_type = SULFUR_AUDIO_SAMPLE_F32,
+    const sulfur_audio_graph_description desc = {.format = {.sample_type = SULFUR_AUDIO_SAMPLE_F32,
         .layout = SULFUR_AUDIO_PLANAR,.sample_rate = sample_rate,.channel_count = 1,
         .channels = {SULFUR_AUDIO_CHANNEL_FRONT_CENTER}},.node_capacity = 2,.connection_capacity = 1};
     sulfur_status status = sulfur_audio_graph_create(&desc,&voice->graph);
@@ -869,7 +869,7 @@ static sulfur_status create_audio_processor(sulfur_x3d_runtime *runtime,struct x
     struct x3d_runtime_graph *processing = voice->processing;
     sulfur_audio_graph *graph = voice->graph;
     const uint32_t capacity = processing->channel_capacity;
-    sulfur_audio_channel_config channels = processor->channels;
+    sulfur_audio_channel_configuration channels = processor->channels;
     sulfur_status status;
     switch (processor->kind) {
     case SULFUR_AUDIO_NODE_GAIN:
@@ -963,7 +963,7 @@ static sulfur_status create_audio_processor(sulfur_x3d_runtime *runtime,struct x
     }
     if (status != SULFUR_STATUS_SUCCESS) return status;
     if (entry->input == NULL) entry->input = entry->node;
-    status = sulfur_audio_node_set_channel_config(entry->input,&channels);
+    status = sulfur_audio_node_set_channel_configuration(entry->input,&channels);
     if (status != SULFUR_STATUS_SUCCESS) return status;
     entry->output = entry->node;
     if (processor->kind == SULFUR_AUDIO_NODE_GAIN) entry->gain = entry->node;
@@ -1083,7 +1083,7 @@ static sulfur_status compile_audio_node(sulfur_x3d_runtime *runtime,struct x3d_r
         if (processor->kind == SULFUR_AUDIO_NODE_CHANNEL_SPLITTER && processor->output_count == 0) {
             entry->channels = widest;
         } else if (x3d_internal_audio_processor_timed(processor->kind)) {
-            const sulfur_audio_channel_config *config = &processor->channels;
+            const sulfur_audio_channel_configuration *config = &processor->channels;
             entry->channels = config->mode == SULFUR_AUDIO_CHANNELS_EXPLICIT ||
                 (config->mode == SULFUR_AUDIO_CHANNELS_CLAMPED_MAX && widest > config->channel_count) ?
                 config->channel_count : widest;
@@ -1135,7 +1135,7 @@ static sulfur_status prepare_audio_graph(sulfur_x3d_runtime *runtime,uint32_t oc
     const uint32_t group = x3d_internal_runtime_sound(runtime,definition);
     const struct x3d_sound *node = &runtime->sounds[group];
     if (!output && !node->stream_destination) return SULFUR_STATUS_SUCCESS;
-    sulfur_audio_graph_desc desc = {.format = {.sample_type = SULFUR_AUDIO_SAMPLE_F32,.layout = SULFUR_AUDIO_PLANAR,
+    sulfur_audio_graph_description desc = {.format = {.sample_type = SULFUR_AUDIO_SAMPLE_F32,.layout = SULFUR_AUDIO_PLANAR,
         .sample_rate = runtime->root->audio->config.sample_rate},
         .node_capacity = X3D_AUDIO_GRAPH_NODES*3,.connection_capacity = X3D_AUDIO_GRAPH_NODES*8};
     if (node->stream_destination) {
@@ -1181,9 +1181,9 @@ static sulfur_status prepare_audio_graph(sulfur_x3d_runtime *runtime,uint32_t oc
     sulfur_audio_node *sink;
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_audio_graph_get_output(voice->graph,&sink);
     if (status == SULFUR_STATUS_SUCCESS && node->stream_destination) {
-        const sulfur_audio_channel_config channels = {.channel_count = desc.format.channel_count,
+        const sulfur_audio_channel_configuration channels = {.channel_count = desc.format.channel_count,
             .mode = SULFUR_AUDIO_CHANNELS_EXPLICIT,.interpretation = node->processor.channels.interpretation};
-        status = sulfur_audio_node_set_channel_config(sink,&channels);
+        status = sulfur_audio_node_set_channel_configuration(sink,&channels);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         const struct x3d_audio_processor *processor = &runtime->sounds[root->group].processor;
@@ -1615,7 +1615,7 @@ static sulfur_status authored_audio_listener(sulfur_x3d_runtime *runtime,const s
             if (status == SULFUR_STATUS_SUCCESS)
                 status = sulfur_scene_instance_get_world_rotation(runtime->instance,occurrence,&orientation);
             if (status == SULFUR_STATUS_SUCCESS)
-                pose->orientation = sulfur_quatd_mul(orientation,listener->orientation);
+                pose->orientation = sulfur_quatd_multiply(orientation,listener->orientation);
             return status;
         }
     }
@@ -1663,9 +1663,9 @@ static sulfur_status bind_acoustic_appearance(sulfur_x3d_runtime *runtime,sulfur
 }
 
 static sulfur_status acoustic_room_reverb(const sulfur_scene_instance *instance,
-    const sulfur_scene_acoustic_geometry *geometry,sulfur_audio_reverb_desc *reverb)
+    const sulfur_scene_acoustic_geometry *geometry,sulfur_audio_reverb_description *reverb)
 {
-    *reverb = (sulfur_audio_reverb_desc){0};
+    *reverb = (sulfur_audio_reverb_description){0};
     if (geometry == NULL) return SULFUR_STATUS_SUCCESS;
     const size_t capacity = (size_t)sulfur_scene_instance_get_asset(instance)->material_count+1;
     sulfur_audio_acoustic_surface *surfaces = calloc(capacity,sizeof(*surfaces));
@@ -1685,7 +1685,7 @@ static sulfur_status acoustic_room_reverb(const sulfur_scene_instance *instance,
             if (status == SULFUR_STATUS_SUCCESS) {
                 for (uint32_t band = 0; band < SULFUR_AUDIO_ACOUSTIC_BANDS; ++band)
                     if (decay[band] <= 0.0) decay[band] = 0.001;
-                status = sulfur_audio_reverb_desc_from_room(decay,room.volume,reverb);
+                status = sulfur_audio_reverb_description_from_room(decay,room.volume,reverb);
             }
             if (status == SULFUR_STATUS_SUCCESS)
                 reverb->wet *= (float)sqrt(fmin(1.0,reflected/(room.area*SULFUR_AUDIO_ACOUSTIC_BANDS)));
@@ -1704,7 +1704,7 @@ sulfur_status x3d_internal_update_audio(sulfur_x3d_runtime *runtime)
     if (!audio->acoustics_prepared || revision != audio->acoustic_revision) {
         sulfur_scene_acoustic_geometry *geometry = NULL;
         status = bind_acoustic_appearance(runtime,&geometry);
-        sulfur_audio_reverb_desc reverb;
+        sulfur_audio_reverb_description reverb;
         if (status == SULFUR_STATUS_SUCCESS) status = acoustic_room_reverb(runtime->instance,geometry,&reverb);
         for (size_t i = 0; i < audio->output_count && status == SULFUR_STATUS_SUCCESS; ++i) {
             struct x3d_audio_output *output = &audio->outputs[i];
@@ -1766,7 +1766,7 @@ sulfur_status x3d_internal_runtime_disable_audio(sulfur_x3d_runtime *runtime)
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_x3d_runtime_enable_audio(sulfur_x3d_runtime *runtime,const sulfur_x3d_audio_config *config)
+sulfur_status sulfur_x3d_runtime_enable_audio(sulfur_x3d_runtime *runtime,const sulfur_x3d_audio_configuration *config)
 {
     if (runtime == NULL || runtime->root != runtime || runtime->audio != NULL || runtime->stepping || config == NULL ||
         config->renderer == NULL || config->sample_rate == 0 || !isfinite(config->time_origin))

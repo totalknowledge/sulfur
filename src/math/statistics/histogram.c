@@ -651,11 +651,11 @@ static sulfur_status histogram_run(sulfur_math_context *context, const hist_para
     const char *excl = hp->gpu_scale_valid ? NULL : "histogram range requires native precision";
 
     if (hp->gpu_scale_valid && strat == SULFUR_MATH_STRATEGY_SCHEDULED) {
-        const sulfur_compute_binding_desc descs[2] = {
+        const sulfur_compute_binding_description descs[2] = {
             {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
             {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_WRITE},
         };
-        const sulfur_compute_program_desc prog_desc = {
+        const sulfur_compute_program_description prog_desc = {
             .spirv = spirv,
             .spirv_size = spirv_size,
             .entry_point = "main",

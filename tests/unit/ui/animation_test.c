@@ -28,7 +28,7 @@ static int setup(void **state)
         free(test);
         return -1;
     }
-    sulfur_ui_config config = {
+    sulfur_ui_configuration config = {
         .events = test->events, .context_id = 7U, .width = 400.0, .height = 300.0,
     };
     if (sulfur_ui_context_create(&config, &test->ui) != SULFUR_STATUS_SUCCESS ||
@@ -65,9 +65,9 @@ static int teardown(void **state)
     return 0;
 }
 
-static sulfur_ui_animation_desc offset_desc(double from, double to, uint64_t duration_ns)
+static sulfur_ui_animation_description offset_desc(double from, double to, uint64_t duration_ns)
 {
-    return (sulfur_ui_animation_desc){
+    return (sulfur_ui_animation_description){
         .property = SULFUR_UI_ANIMATION_OFFSET_X,
         .blend = SULFUR_UI_ANIMATION_BLEND_REPLACE,
         .playback = SULFUR_UI_ANIMATION_ONCE,
@@ -80,7 +80,7 @@ static void test_once_and_reset(void **state)
 {
     fixture *test = *state;
     sulfur_ui_animation_track *track = NULL;
-    sulfur_ui_animation_desc desc = offset_desc(0.0, 40.0, 100000000U);
+    sulfur_ui_animation_description desc = offset_desc(0.0, 40.0, 100000000U);
     assert_int_equal(sulfur_ui_animation_track_create_control(test->ui, test->label, &desc, &track),
         SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_ui_animation_track_play(track), SULFUR_STATUS_SUCCESS);
@@ -107,7 +107,7 @@ static void test_loop_ping_pong_delay_repeat(void **state)
 {
     fixture *test = *state;
     sulfur_ui_animation_track *track = NULL;
-    sulfur_ui_animation_desc desc = offset_desc(0.0, 10.0, 100000000U);
+    sulfur_ui_animation_description desc = offset_desc(0.0, 10.0, 100000000U);
     desc.playback = SULFUR_UI_ANIMATION_LOOP;
     desc.repeat_count = 2U;
     desc.delay_ns = 20000000U;
@@ -141,7 +141,7 @@ static void test_zero_duration_seek_pause(void **state)
 {
     fixture *test = *state;
     sulfur_ui_animation_track *track = NULL;
-    sulfur_ui_animation_desc desc = offset_desc(0.0, 25.0, 0U);
+    sulfur_ui_animation_description desc = offset_desc(0.0, 25.0, 0U);
     assert_int_equal(sulfur_ui_animation_track_create_control(test->ui, test->label, &desc, &track),
         SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_ui_animation_track_play(track), SULFUR_STATUS_SUCCESS);
@@ -176,7 +176,7 @@ static void test_keyframes_bezier_spring(void **state)
         {.time = 0.5, .value = 10.0, .ease = SULFUR_UI_ANIMATION_QUAD_IN},
         {.time = 1.0, .value = 30.0, .ease = SULFUR_UI_ANIMATION_LINEAR},
     };
-    sulfur_ui_animation_desc desc = offset_desc(0.0, 30.0, 100000000U);
+    sulfur_ui_animation_description desc = offset_desc(0.0, 30.0, 100000000U);
     desc.keyframes = keys;
     desc.keyframe_count = 3U;
     sulfur_ui_animation_track *track = NULL;
@@ -229,9 +229,9 @@ static void test_keyframes_bezier_spring(void **state)
 static void test_blend_group_destroy_layout(void **state)
 {
     fixture *test = *state;
-    sulfur_ui_animation_desc add = offset_desc(0.0, 8.0, 100000000U);
+    sulfur_ui_animation_description add = offset_desc(0.0, 8.0, 100000000U);
     add.blend = SULFUR_UI_ANIMATION_BLEND_ADD;
-    sulfur_ui_animation_desc mul = offset_desc(1.0, 1.0, 100000000U);
+    sulfur_ui_animation_description mul = offset_desc(1.0, 1.0, 100000000U);
     mul.blend = SULFUR_UI_ANIMATION_BLEND_MULTIPLY;
     sulfur_ui_animation_track *a = NULL, *b = NULL;
     assert_int_equal(sulfur_ui_animation_track_create_control(test->ui, test->label, &add, &a),
@@ -256,7 +256,7 @@ static void test_blend_group_destroy_layout(void **state)
     assert_int_equal(sulfur_ui_control_get_animation_pose(test->label, &pose), SULFUR_STATUS_SUCCESS);
     assert_true(pose.offset_x > 0.0);
 
-    sulfur_ui_animation_desc pane_move = offset_desc(0.0, 16.0, 1000000000U);
+    sulfur_ui_animation_description pane_move = offset_desc(0.0, 16.0, 1000000000U);
     sulfur_ui_animation_track *pane_track = NULL;
     assert_int_equal(sulfur_ui_animation_track_create_pane(test->ui, test->pane, &pane_move, &pane_track),
         SULFUR_STATUS_SUCCESS);
@@ -277,7 +277,7 @@ static void test_blend_group_destroy_layout(void **state)
     assert_true(fabs(pose.offset_x - pane_pose.offset_x) < 1e-6);
 
     sulfur_ui_animation_track *doomed = NULL;
-    sulfur_ui_animation_desc doomed_desc = offset_desc(0.0, 5.0, 100000000U);
+    sulfur_ui_animation_description doomed_desc = offset_desc(0.0, 5.0, 100000000U);
     doomed_desc.auto_remove = true;
     assert_int_equal(sulfur_ui_animation_track_create_control(test->ui, test->child_label, &doomed_desc,
         &doomed), SULFUR_STATUS_SUCCESS);
@@ -301,7 +301,7 @@ static void test_blend_group_destroy_layout(void **state)
 static void test_hit_inverse(void **state)
 {
     fixture *test = *state;
-    sulfur_ui_animation_desc desc = offset_desc(0.0, 50.0, 100000000U);
+    sulfur_ui_animation_description desc = offset_desc(0.0, 50.0, 100000000U);
     sulfur_ui_animation_track *track = NULL;
     assert_int_equal(sulfur_ui_animation_track_create_control(test->ui, test->label, &desc, &track),
         SULFUR_STATUS_SUCCESS);
@@ -312,7 +312,7 @@ static void test_hit_inverse(void **state)
     assert_int_equal(sulfur_ui_hit_test(test->ui, 80.0, 30.0, &hit), SULFUR_STATUS_SUCCESS);
     assert_ptr_equal(hit, test->label);
 
-    sulfur_ui_animation_desc rotate = {
+    sulfur_ui_animation_description rotate = {
         .property = SULFUR_UI_ANIMATION_ROTATION, .blend = SULFUR_UI_ANIMATION_BLEND_REPLACE,
         .playback = SULFUR_UI_ANIMATION_ONCE, .ease = SULFUR_UI_ANIMATION_LINEAR,
         .from = 0.0, .to = 1.5707963267948966, .duration_ns = 100000000U, .speed = 1.0,
@@ -327,7 +327,7 @@ static void test_hit_inverse(void **state)
     assert_int_equal(sulfur_ui_hit_test(test->ui, 25.0, 35.0, &hit), SULFUR_STATUS_SUCCESS);
     assert_ptr_equal(hit, NULL);
 
-    sulfur_ui_animation_desc pane_move = offset_desc(0.0, 40.0, 100000000U);
+    sulfur_ui_animation_description pane_move = offset_desc(0.0, 40.0, 100000000U);
     sulfur_ui_animation_track *pane_track = NULL;
     assert_int_equal(sulfur_ui_animation_track_reset(spin), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_ui_control_set_hit_testable(test->child_label, true), SULFUR_STATUS_SUCCESS);

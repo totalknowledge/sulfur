@@ -28,22 +28,22 @@ typedef struct sulfur_http_header {
     const char *name, *value;
 } sulfur_http_header;
 
-typedef size_t (*sulfur_http_upload_fn)(void *user, void *buffer, size_t capacity);
-typedef bool (*sulfur_http_download_fn)(void *user, const void *bytes, size_t size);
-typedef void (*sulfur_http_ready_fn)(sulfur_http_request *request, void *user);
+typedef size_t (*sulfur_http_upload_function)(void *user, void *buffer, size_t capacity);
+typedef bool (*sulfur_http_download_function)(void *user, const void *bytes, size_t size);
+typedef void (*sulfur_http_ready_function)(sulfur_http_request *request, void *user);
 
-typedef struct sulfur_http_request_desc {
+typedef struct sulfur_http_request_description {
     sulfur_http_method method;
     const sulfur_http_header *headers;
     size_t header_count;
     const void *body;
     size_t body_size;
-    sulfur_http_upload_fn upload;
-    sulfur_http_download_fn download;
+    sulfur_http_upload_function upload;
+    sulfur_http_download_function download;
     void *user;
-} sulfur_http_request_desc;
+} sulfur_http_request_description;
 
-typedef struct sulfur_http_config {
+typedef struct sulfur_http_configuration {
     uint32_t connect_timeout_ms, transfer_timeout_ms;
     size_t max_response_bytes;
     unsigned max_redirects;
@@ -51,7 +51,7 @@ typedef struct sulfur_http_config {
     const char *const *allowed_hosts;
     size_t allowed_host_count;
     bool no_cache;
-} sulfur_http_config;
+} sulfur_http_configuration;
 
 typedef enum sulfur_http_result {
     SULFUR_HTTP_COMPLETE,
@@ -72,19 +72,19 @@ typedef struct sulfur_http_response {
     char diagnostic[256];
 } sulfur_http_response;
 
-void sulfur_http_config_default(sulfur_http_config *config);
+void sulfur_http_configuration_default(sulfur_http_configuration *config);
 sulfur_status sulfur_url_resolve(const char *base, const char *reference, char **url);
 sulfur_status sulfur_http_resolve_url(const char *base, const char *reference,
-    const sulfur_http_config *config, char **url);
-sulfur_status sulfur_http_get(const char *url, const sulfur_http_config *config, sulfur_http_request **request);
+    const sulfur_http_configuration *config, char **url);
+sulfur_status sulfur_http_get(const char *url, const sulfur_http_configuration *config, sulfur_http_request **request);
 sulfur_status sulfur_http_client_create(unsigned max_concurrent, sulfur_http_client **client);
 sulfur_status sulfur_http_client_destroy(sulfur_http_client *client);
-sulfur_status sulfur_http_submit(sulfur_http_client *client, const char *url, const sulfur_http_config *config,
-    const sulfur_http_request_desc *desc, sulfur_http_request **request);
+sulfur_status sulfur_http_submit(sulfur_http_client *client, const char *url, const sulfur_http_configuration *config,
+    const sulfur_http_request_description *desc, sulfur_http_request **request);
 sulfur_status sulfur_http_response_headers(const sulfur_http_request *request,
     const sulfur_http_header **headers, size_t *count);
 sulfur_status sulfur_http_request_attach_event_loop(sulfur_http_request *request, sulfur_event_loop *loop,
-    sulfur_http_ready_fn ready, void *user);
+    sulfur_http_ready_function ready, void *user);
 sulfur_status sulfur_http_request_detach_event_loop(sulfur_http_request *request);
 void sulfur_http_cancel(sulfur_http_request *request);
 sulfur_status sulfur_http_poll(sulfur_http_request *request, sulfur_http_response *response);

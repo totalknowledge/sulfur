@@ -48,7 +48,7 @@ static sulfur_status make_atlas(sulfur_image **image)
             rgba[row][column][3] = (uint8_t)(255 * core * core);
         }
     }
-    const sulfur_image_info info = {.width = WIDTH, .height = CELL, .stride = sizeof(rgba[0]),
+    const sulfur_image_information info = {.width = WIDTH, .height = CELL, .stride = sizeof(rgba[0]),
         .byte_count = sizeof(rgba), .pixel_format = SULFUR_IMAGE_RGBA8, .alpha_mode = SULFUR_IMAGE_ALPHA_STRAIGHT,
         .color_encoding = SULFUR_IMAGE_COLOR_SRGB};
     return sulfur_image_create(&info, rgba, NULL, image);
@@ -75,7 +75,7 @@ static sulfur_status make_decal_image(bool ring, sulfur_image **image)
             rgba[row][column][3] = (uint8_t)(255 * alpha);
         }
     }
-    const sulfur_image_info info = {.width = SIZE, .height = SIZE, .stride = sizeof(rgba[0]),
+    const sulfur_image_information info = {.width = SIZE, .height = SIZE, .stride = sizeof(rgba[0]),
         .byte_count = sizeof(rgba), .pixel_format = SULFUR_IMAGE_RGBA8, .alpha_mode = SULFUR_IMAGE_ALPHA_STRAIGHT,
         .color_encoding = SULFUR_IMAGE_COLOR_SRGB};
     return sulfur_image_create(&info, rgba, NULL, image);
@@ -114,7 +114,7 @@ static sulfur_status make_decals(struct particle_demo *demo)
     }
     const sulfur_quatd down = projection_rotation((sulfur_vec3d){0, -1, 0});
     for (unsigned i = 0; i < DECAL_COUNT && status == SULFUR_STATUS_SUCCESS; ++i) {
-        sulfur_scene_decal_desc decal = sulfur_scene_decal_default();
+        sulfur_scene_decal_description decal = sulfur_scene_decal_default();
         decal.material = &demo->decal_material;
         decal.images = &demo->decal_images[i <= SHADOW_RIGHT ? BLOB : MARK];
         decal.image_count = 1;
@@ -158,8 +158,8 @@ static sulfur_status make_scene(struct particle_demo *demo)
     if (status == SULFUR_STATUS_SUCCESS) {
         status = make_atlas(&demo->sprite);
     }
-    const sulfur_primitive_plane_desc sprite = {1, 1, 1, 1, {0,0,1}, {0,1,0}, false};
-    const sulfur_primitive_box_desc platform = {1,1,1,1,1,1,SULFUR_BOX_ALL_FACES};
+    const sulfur_primitive_plane_description sprite = {1, 1, 1, 1, {0,0,1}, {0,1,0}, false};
+    const sulfur_primitive_box_description platform = {1,1,1,1,1,1,SULFUR_BOX_ALL_FACES};
     demo->image = (sulfur_mesh_image){.image = demo->sprite, .has_transparency = true};
     uint32_t meshes[MESH_COUNT] = {0};
     for (unsigned i = 0; i < MESH_COUNT && status == SULFUR_STATUS_SUCCESS; ++i) {
@@ -227,7 +227,7 @@ static sulfur_status make_scene(struct particle_demo *demo)
     const sulfur_scene_particle_key world[] = {{0,.65f,{1,.82f,.37f,.8f}}, {.28f,1,{1,.47f,.15f,.85f}},
         {1,2,{.66f,.19f,.07f,0}}};
     const sulfur_scene_particle_key spark[] = {{0,1,{1,.94f,.55f,1}}, {.35f,1,{1,.40f,.14f,.95f}}, {1,.35f,{.85f,.13f,.03f,0}}};
-    sulfur_scene_particle_emitter_desc emitter = sulfur_scene_particle_emitter_default();
+    sulfur_scene_particle_emitter_description emitter = sulfur_scene_particle_emitter_default();
     emitter.max_particles = 320;
     emitter.shape = SULFUR_SAMPLE_DISC;
     emitter.dimensions.x = .30;
@@ -324,7 +324,7 @@ static sulfur_status open_demo(const showcase_frame *frame, unsigned mode, void 
 static sulfur_status prepare_demo(void *state, const showcase_frame *frame)
 {
     struct particle_demo *demo = state;
-    const uint64_t tick = sulfur_event_loop_now_ns(frame->loop);
+    const uint64_t tick = sulfur_event_loop_now_nanoseconds(frame->loop);
     const double elapsed = demo->last_tick == 0 || tick == 0 ? 1. / 60 :
         fmin((double)(tick - demo->last_tick) * 1e-9, .10);
     demo->last_tick = tick;

@@ -79,10 +79,10 @@ static sulfur_window_rect place_pane(const showcase_frame *frame, sulfur_window_
     return bounds;
 }
 
-sulfur_status showcase_create_pane(const showcase_frame *frame, const sulfur_pane_config *config,
+sulfur_status showcase_create_pane(const showcase_frame *frame, const sulfur_pane_configuration *config,
     uint32_t width, uint32_t height, sulfur_pane **pane)
 {
-    sulfur_pane_config placed = *config;
+    sulfur_pane_configuration placed = *config;
     placed.bounds = place_pane(frame, config->bounds, width, height);
     return sulfur_pane_create(frame->window, &placed, pane);
 }
@@ -254,8 +254,8 @@ int main(int argc, char **argv)
 {
     showcase app = {.dirty = true, .current = DEMO_COUNT,
         .frame = {.width = WIDTH, .height = HEIGHT, .top = TOOLBAR, .retention = .6f}};
-    sulfur_window_config config;
-    sulfur_window_config_default(&config);
+    sulfur_window_configuration config;
+    sulfur_window_configuration_default(&config);
     config.title = "Sulfur Graphics Showcase";
     config.width = WIDTH;
     config.height = HEIGHT;
@@ -328,13 +328,13 @@ int main(int argc, char **argv)
         STEP(sulfur_window_attach_event_loop(app.windows, app.loop));
         STEP(sulfur_window_attach_input(app.windows, app.input));
         STEP(sulfur_window_create(app.windows, &config, &app.frame.window));
-        STEP(sulfur_window_get_info(app.frame.window, &app.frame.window_info));
+        STEP(sulfur_window_get_information(app.frame.window, &app.frame.window_info));
         STEP(sulfur_window_context_get_graphics(app.windows, &app.frame.graphics));
-        const sulfur_pane_config pane = {.bounds = {0, TOOLBAR, WIDTH, HEIGHT - TOOLBAR}, .visible = true,
+        const sulfur_pane_configuration pane = {.bounds = {0, TOOLBAR, WIDTH, HEIGHT - TOOLBAR}, .visible = true,
             .stacking_order = -1};
         STEP(sulfur_pane_create(app.frame.window, &pane, &app.content));
         STEP(sulfur_pane_set_retention_override(app.content, 0));
-        const sulfur_ui_config ui = {.events = app.events, .loop = app.loop, .input = app.input,
+        const sulfur_ui_configuration ui = {.events = app.events, .loop = app.loop, .input = app.input,
             .graphics = app.frame.graphics, .context_id = 1, .window_id = app.frame.window_info.id,
             .width = WIDTH, .height = HEIGHT};
         STEP(sulfur_ui_context_create(&ui, &app.ui));
@@ -360,9 +360,9 @@ int main(int argc, char **argv)
                 limit != 0 || sulfur_ui_is_dirty(app.ui);
             STEP(active ? sulfur_event_loop_wait_timeout(app.loop, 16000000) : sulfur_event_loop_wait(app.loop));
             STEP(sulfur_event_loop_dispatch(app.loop, 0, NULL));
-            STEP(sulfur_window_get_info(app.frame.window, &app.frame.window_info));
+            STEP(sulfur_window_get_information(app.frame.window, &app.frame.window_info));
             if (status != SULFUR_STATUS_SUCCESS || sulfur_window_should_close(app.frame.window)) break;
-            const sulfur_window_info *info = &app.frame.window_info;
+            const sulfur_window_information *info = &app.frame.window_info;
             app.dirty |= info->display_scale != previous_scale;
             previous_scale = info->display_scale;
             if (info->minimized || info->logical_width == 0 || info->logical_height <= TOOLBAR) continue;

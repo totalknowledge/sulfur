@@ -29,11 +29,11 @@ typedef struct sulfur_scene_acoustic_room {
 
 enum { SULFUR_SCENE_ACOUSTIC_MAX_PROBES = 32 };
 
-typedef struct sulfur_scene_acoustic_occlusion_desc {
+typedef struct sulfur_scene_acoustic_occlusion_description {
     uint32_t probe_count;
     double probe_radius;
     float detour_gain[SULFUR_AUDIO_ACOUSTIC_BANDS];
-} sulfur_scene_acoustic_occlusion_desc;
+} sulfur_scene_acoustic_occlusion_description;
 
 typedef struct sulfur_scene_acoustic_occlusion {
     float obstruction;
@@ -42,14 +42,14 @@ typedef struct sulfur_scene_acoustic_occlusion {
     float gains[SULFUR_AUDIO_ACOUSTIC_BANDS];
 } sulfur_scene_acoustic_occlusion;
 
-typedef struct sulfur_scene_acoustic_ray_desc {
+typedef struct sulfur_scene_acoustic_ray_description {
     uint32_t ray_count;
     uint32_t max_order;
     double listener_radius;
     double speed_of_sound;
     double bin_seconds;
     size_t bin_count;
-} sulfur_scene_acoustic_ray_desc;
+} sulfur_scene_acoustic_ray_description;
 
 typedef struct sulfur_scene_acoustic_zone {
     uint32_t occurrence;
@@ -57,7 +57,7 @@ typedef struct sulfur_scene_acoustic_zone {
     double fade;
     int32_t priority;
     float transmission[SULFUR_AUDIO_ACOUSTIC_BANDS];
-    sulfur_audio_reverb_desc reverb;
+    sulfur_audio_reverb_description reverb;
 } sulfur_scene_acoustic_zone;
 
 typedef struct sulfur_scene_acoustic_zones sulfur_scene_acoustic_zones;
@@ -79,23 +79,23 @@ sulfur_status sulfur_scene_acoustic_geometry_trace(const sulfur_scene_acoustic_g
 sulfur_status sulfur_scene_acoustic_geometry_transmission(const sulfur_scene_acoustic_geometry *geometry,
                                                           sulfur_vec3d from, sulfur_vec3d to,
                                                           float gains[SULFUR_AUDIO_ACOUSTIC_BANDS]);
-sulfur_scene_acoustic_occlusion_desc sulfur_scene_acoustic_occlusion_desc_default(void);
+sulfur_scene_acoustic_occlusion_description sulfur_scene_acoustic_occlusion_description_default(void);
 sulfur_status sulfur_scene_acoustic_geometry_occlusion(const sulfur_scene_acoustic_geometry *geometry,
                                                        sulfur_vec3d source, sulfur_vec3d listener,
-                                                       const sulfur_scene_acoustic_occlusion_desc *desc,
+                                                       const sulfur_scene_acoustic_occlusion_description *desc,
                                                        sulfur_scene_acoustic_occlusion *occlusion);
-sulfur_scene_acoustic_ray_desc sulfur_scene_acoustic_ray_desc_default(void);
+sulfur_scene_acoustic_ray_description sulfur_scene_acoustic_ray_description_default(void);
 sulfur_status sulfur_scene_acoustic_geometry_trace_energy(const sulfur_scene_acoustic_geometry *geometry,
                                                           sulfur_vec3d source, sulfur_vec3d listener,
-                                                          const sulfur_scene_acoustic_ray_desc *desc,
+                                                          const sulfur_scene_acoustic_ray_description *desc,
                                                           float *energies);
 sulfur_status sulfur_scene_acoustic_geometry_trace_energy_accelerated(const sulfur_scene_acoustic_geometry *geometry,
                                                                      const sulfur_math_executor *executor,
                                                                      sulfur_vec3d source, sulfur_vec3d listener,
-                                                                     const sulfur_scene_acoustic_ray_desc *desc,
+                                                                     const sulfur_scene_acoustic_ray_description *desc,
                                                                      float *energies);
 sulfur_status sulfur_scene_acoustic_geometry_trace_reflections(const sulfur_scene_acoustic_geometry *geometry,
-    sulfur_vec3d source, sulfur_vec3d listener, const sulfur_scene_acoustic_ray_desc *desc, float *energies);
+    sulfur_vec3d source, sulfur_vec3d listener, const sulfur_scene_acoustic_ray_description *desc, float *energies);
 sulfur_status sulfur_scene_acoustic_geometry_room(const sulfur_scene_acoustic_geometry *geometry,
                                                   sulfur_audio_acoustic_surface *surfaces, size_t surface_capacity,
                                                   sulfur_scene_acoustic_room *room);
@@ -118,8 +118,8 @@ sulfur_status sulfur_scene_acoustic_zones_remove(sulfur_scene_acoustic_zones *zo
 sulfur_status sulfur_scene_acoustic_zones_weights(const sulfur_scene_acoustic_zones *zones, sulfur_vec3d point,
                                                   float *weights, uint32_t weight_count, float *outside);
 sulfur_status sulfur_scene_acoustic_zones_reverb(const sulfur_scene_acoustic_zones *zones, sulfur_vec3d point,
-                                                 const sulfur_audio_reverb_desc *outside,
-                                                 sulfur_audio_reverb_desc *desc);
+                                                 const sulfur_audio_reverb_description *outside,
+                                                 sulfur_audio_reverb_description *desc);
 sulfur_status sulfur_scene_acoustic_zones_transmission(const sulfur_scene_acoustic_zones *zones, sulfur_vec3d source,
                                                        sulfur_vec3d listener,
                                                        float gains[SULFUR_AUDIO_ACOUSTIC_BANDS]);

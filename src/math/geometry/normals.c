@@ -116,7 +116,7 @@ void sulfur_surface_normals_destroy(sulfur_surface_normals *normals)
     }
 }
 
-sulfur_status sulfur_surface_normals_generate(const sulfur_surface_normal_desc *desc,
+sulfur_status sulfur_surface_normals_generate(const sulfur_surface_normal_description *desc,
                                               sulfur_surface_normals *normals)
 {
     if (normals == NULL) {

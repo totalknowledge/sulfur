@@ -459,8 +459,8 @@ static bool scheduler_buffers_compatible(sulfur_buffer **buffers, uint32_t buffe
                 break;
             }
         }
-        sulfur_buffer_info info;
-        if (sulfur_buffer_get_info(buffers[i], &info) != SULFUR_STATUS_SUCCESS ||
+        sulfur_buffer_information info;
+        if (sulfur_buffer_get_information(buffers[i], &info) != SULFUR_STATUS_SUCCESS ||
             info.size < required || (info.usage & usage) == 0U) {
             return false;
         }
@@ -525,7 +525,7 @@ sulfur_status sulfur_scheduler_buffers(sulfur_scheduler_device *device,
                     break;
                 }
             }
-            const sulfur_buffer_desc desc = {
+            const sulfur_buffer_description desc = {
                 .size = size,
                 .usage = kind == SULFUR_COMPUTE_UNIFORM_BUFFER ? SULFUR_BUFFER_UNIFORM :
                          SULFUR_BUFFER_STORAGE,
@@ -583,8 +583,8 @@ sulfur_status sulfur_scheduler_buffers(sulfur_scheduler_device *device,
     uint64_t readback_size = 0U;
     for (uint32_t i = 0U; i < workload->binding_count; ++i) {
         const sulfur_scheduler_binding *binding = &workload->bindings[i];
-        sulfur_buffer_info info;
-        sulfur_status status = sulfur_buffer_get_info(device->buffers[i], &info);
+        sulfur_buffer_information info;
+        sulfur_status status = sulfur_buffer_get_information(device->buffers[i], &info);
         if (status != SULFUR_STATUS_SUCCESS) {
             return status;
         }
@@ -612,15 +612,15 @@ sulfur_status sulfur_scheduler_buffers(sulfur_scheduler_device *device,
         if (sizes[i] == 0U) {
             continue;
         }
-        sulfur_buffer_info info;
+        sulfur_buffer_information info;
         if (stages[i] != NULL &&
-            sulfur_buffer_get_info(stages[i], &info) == SULFUR_STATUS_SUCCESS &&
+            sulfur_buffer_get_information(stages[i], &info) == SULFUR_STATUS_SUCCESS &&
             info.size >= sizes[i] && info.memory.host_visible &&
             (info.usage & (i == 0U ? SULFUR_BUFFER_TRANSFER_SOURCE :
                            SULFUR_BUFFER_TRANSFER_DESTINATION)) != 0U) {
             continue;
         }
-        const sulfur_buffer_desc desc = {
+        const sulfur_buffer_description desc = {
             .size = sizes[i],
             .usage = i == 0U ? SULFUR_BUFFER_TRANSFER_SOURCE :
                      SULFUR_BUFFER_TRANSFER_DESTINATION,

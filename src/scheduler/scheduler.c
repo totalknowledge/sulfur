@@ -565,12 +565,12 @@ static sulfur_status ensure_resident_staging(sulfur_scheduler_device *dev, uint6
     dev->resident_upload_staging = NULL;
     dev->resident_readback_staging = NULL;
     dev->resident_staging_capacity = 0U;
-    const sulfur_buffer_desc up_desc = {
+    const sulfur_buffer_description up_desc = {
         .size = cap,
         .usage = SULFUR_BUFFER_TRANSFER_SOURCE,
         .preference = SULFUR_MEMORY_UPLOAD,
     };
-    const sulfur_buffer_desc dn_desc = {
+    const sulfur_buffer_description dn_desc = {
         .size = cap,
         .usage = SULFUR_BUFFER_TRANSFER_DESTINATION,
         .preference = SULFUR_MEMORY_READBACK,
@@ -689,7 +689,7 @@ sulfur_status sulfur_scheduler_resident_acquire(sulfur_scheduler *scheduler,
             }
         }
     }
-    const sulfur_buffer_desc desc = {
+    const sulfur_buffer_description desc = {
         .size = bytes,
         .usage = SULFUR_BUFFER_STORAGE | SULFUR_BUFFER_TRANSFER_SOURCE |
                  SULFUR_BUFFER_TRANSFER_DESTINATION,
@@ -726,8 +726,8 @@ static sulfur_status resident_raw_upload(sulfur_scheduler_device *dev, sulfur_bu
                                          const void *src, uint64_t offset, uint64_t size)
 {
     sulfur_status status = SULFUR_STATUS_SUCCESS;
-    sulfur_buffer_info binfo = {0};
-    if (sulfur_buffer_get_info(buffer, &binfo) == SULFUR_STATUS_SUCCESS &&
+    sulfur_buffer_information binfo = {0};
+    if (sulfur_buffer_get_information(buffer, &binfo) == SULFUR_STATUS_SUCCESS &&
         !binfo.memory.host_visible &&
         ensure_resident_staging(dev, size) == SULFUR_STATUS_SUCCESS) {
         uint64_t done = 0U;
@@ -749,8 +749,8 @@ static sulfur_status resident_raw_readback(sulfur_scheduler_device *dev, sulfur_
                                            void *dst, uint64_t offset, uint64_t size)
 {
     sulfur_status status = SULFUR_STATUS_SUCCESS;
-    sulfur_buffer_info binfo = {0};
-    if (sulfur_buffer_get_info(buffer, &binfo) == SULFUR_STATUS_SUCCESS &&
+    sulfur_buffer_information binfo = {0};
+    if (sulfur_buffer_get_information(buffer, &binfo) == SULFUR_STATUS_SUCCESS &&
         !binfo.memory.host_visible &&
         ensure_resident_staging(dev, size) == SULFUR_STATUS_SUCCESS) {
         uint64_t done = 0U;
@@ -1589,40 +1589,40 @@ static sulfur_status scheduler_execute(sulfur_scheduler *scheduler,
         }
         if (scheduler->devices[i].device != NULL) {
             sulfur_scheduler_device *device = &scheduler->devices[i];
-            sulfur_buffer_info info;
+            sulfur_buffer_information info;
             for (uint32_t j = 0U; j < device->buffer_count; ++j) {
-                if (sulfur_buffer_get_info(device->buffers[j], &info) == SULFUR_STATUS_SUCCESS) {
+                if (sulfur_buffer_get_information(device->buffers[j], &info) == SULFUR_STATUS_SUCCESS) {
                     detail->active_buffer_bytes += info.allocated_size;
                 }
             }
             for (uint32_t j = 0U; j < SULFUR_SCHEDULER_RESIDENT_SLOTS; ++j) {
                 if (device->resident_slots[j].buffer != NULL &&
-                    sulfur_buffer_get_info(device->resident_slots[j].buffer, &info) ==
+                    sulfur_buffer_get_information(device->resident_slots[j].buffer, &info) ==
                         SULFUR_STATUS_SUCCESS) {
                     detail->active_buffer_bytes += info.allocated_size;
                 }
             }
             for (uint32_t j = 0U; j < device->cached_count; ++j) {
-                if (sulfur_buffer_get_info(device->cached_buffers[j], &info) ==
+                if (sulfur_buffer_get_information(device->cached_buffers[j], &info) ==
                     SULFUR_STATUS_SUCCESS) {
                     detail->cached_buffer_bytes += info.allocated_size;
                 }
             }
             if (device->upload_staging != NULL &&
-                sulfur_buffer_get_info(device->upload_staging, &info) == SULFUR_STATUS_SUCCESS) {
+                sulfur_buffer_get_information(device->upload_staging, &info) == SULFUR_STATUS_SUCCESS) {
                 detail->staging_bytes += info.allocated_size;
             }
             if (device->readback_staging != NULL &&
-                sulfur_buffer_get_info(device->readback_staging, &info) == SULFUR_STATUS_SUCCESS) {
+                sulfur_buffer_get_information(device->readback_staging, &info) == SULFUR_STATUS_SUCCESS) {
                 detail->staging_bytes += info.allocated_size;
             }
             if (device->resident_upload_staging != NULL &&
-                sulfur_buffer_get_info(device->resident_upload_staging, &info) ==
+                sulfur_buffer_get_information(device->resident_upload_staging, &info) ==
                     SULFUR_STATUS_SUCCESS) {
                 detail->staging_bytes += info.allocated_size;
             }
             if (device->resident_readback_staging != NULL &&
-                sulfur_buffer_get_info(device->resident_readback_staging, &info) ==
+                sulfur_buffer_get_information(device->resident_readback_staging, &info) ==
                     SULFUR_STATUS_SUCCESS) {
                 detail->staging_bytes += info.allocated_size;
             }

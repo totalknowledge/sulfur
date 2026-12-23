@@ -23,7 +23,7 @@ static sulfur_status open_demo(const showcase_frame *frame, unsigned mode, void 
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
-    sulfur_physics_world_config config = sulfur_physics_world_defaults(SULFUR_PHYSICS_2D);
+    sulfur_physics_world_configuration config = sulfur_physics_world_defaults(SULFUR_PHYSICS_2D);
     config.gravity = (sulfur_vec3d){0, 180, 0};
     config.meters_per_unit = 0.01;
     status = sulfur_physics_world_create(context, &config, &demo->world);
@@ -34,7 +34,7 @@ static sulfur_status open_demo(const showcase_frame *frame, unsigned mode, void 
         {.kind = SULFUR_PHYSICS_PLANE, .plane = {{0, 1, 0}, 0}},
         {.kind = SULFUR_PHYSICS_PLANE, .plane = {{0, -1, 0}, -510}},
     };
-    sulfur_physics_body_desc boundary = sulfur_physics_body_defaults(SULFUR_PHYSICS_STATIC);
+    sulfur_physics_body_description boundary = sulfur_physics_body_defaults(SULFUR_PHYSICS_STATIC);
     boundary.shapes = walls;
     boundary.shape_count = sizeof(walls) / sizeof(*walls);
     boundary.material.friction = 0;
@@ -45,7 +45,7 @@ static sulfur_status open_demo(const showcase_frame *frame, unsigned mode, void 
     for (uint32_t i = 0; i < BALL_COUNT && status == SULFUR_STATUS_SUCCESS; ++i) {
         demo->radii[i] = 16.0f + (float)(i % 4U) * 3.0f;
         const sulfur_physics_shape circle = {.kind = SULFUR_PHYSICS_CIRCLE, .radius = demo->radii[i]};
-        sulfur_physics_body_desc ball = sulfur_physics_body_defaults(SULFUR_PHYSICS_DYNAMIC);
+        sulfur_physics_body_description ball = sulfur_physics_body_defaults(SULFUR_PHYSICS_DYNAMIC);
         ball.pose.position = (sulfur_vec3d){70.0 + (i % 6U) * 120.0, 65.0 + (i / 6U) * 125.0, 0};
         ball.linear_velocity = (sulfur_vec3d){
             (i % 2U == 0U ? 1.0 : -1.0) * (80.0 + i * 4.0), -120.0 + (i % 5U) * 45.0, 0};

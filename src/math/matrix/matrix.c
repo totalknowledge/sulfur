@@ -157,7 +157,7 @@ sulfur_mat2f sulfur_mat2f_scale(sulfur_mat2f a, float s)
     return out;
 }
 
-sulfur_mat2f sulfur_mat2f_component_mul(sulfur_mat2f a, sulfur_mat2f b)
+sulfur_mat2f sulfur_mat2f_component_multiply(sulfur_mat2f a, sulfur_mat2f b)
 {
     sulfur_mat2f out;
     for (size_t i = 0U; i < 4U; ++i) {
@@ -179,7 +179,7 @@ sulfur_vec2f sulfur_mat2f_mul_vec(sulfur_mat2f a, sulfur_vec2f v)
     };
 }
 
-sulfur_mat2f sulfur_mat2f_mul(sulfur_mat2f a, sulfur_mat2f b)
+sulfur_mat2f sulfur_mat2f_multiply(sulfur_mat2f a, sulfur_mat2f b)
 {
     sulfur_mat2f out = {0};
     for (size_t r = 0U; r < 2U; ++r) {
@@ -262,7 +262,7 @@ sulfur_mat2d sulfur_mat2d_scale(sulfur_mat2d a, double s)
     return out;
 }
 
-sulfur_mat2d sulfur_mat2d_component_mul(sulfur_mat2d a, sulfur_mat2d b)
+sulfur_mat2d sulfur_mat2d_component_multiply(sulfur_mat2d a, sulfur_mat2d b)
 {
     sulfur_mat2d out;
     for (size_t i = 0U; i < 4U; ++i) {
@@ -284,7 +284,7 @@ sulfur_vec2d sulfur_mat2d_mul_vec(sulfur_mat2d a, sulfur_vec2d v)
     };
 }
 
-sulfur_mat2d sulfur_mat2d_mul(sulfur_mat2d a, sulfur_mat2d b)
+sulfur_mat2d sulfur_mat2d_multiply(sulfur_mat2d a, sulfur_mat2d b)
 {
     sulfur_mat2d out = {0};
     for (size_t r = 0U; r < 2U; ++r) {
@@ -366,7 +366,7 @@ sulfur_mat3f sulfur_mat3f_scale(sulfur_mat3f a, float s)
     return out;
 }
 
-sulfur_mat3f sulfur_mat3f_component_mul(sulfur_mat3f a, sulfur_mat3f b)
+sulfur_mat3f sulfur_mat3f_component_multiply(sulfur_mat3f a, sulfur_mat3f b)
 {
     sulfur_mat3f out;
     for (size_t i = 0U; i < 9U; ++i) {
@@ -395,7 +395,7 @@ sulfur_vec3f sulfur_mat3f_mul_vec(sulfur_mat3f a, sulfur_vec3f v)
     };
 }
 
-sulfur_mat3f sulfur_mat3f_mul(sulfur_mat3f a, sulfur_mat3f b)
+sulfur_mat3f sulfur_mat3f_multiply(sulfur_mat3f a, sulfur_mat3f b)
 {
     sulfur_mat3f out = {0};
     for (size_t r = 0U; r < 3U; ++r) {
@@ -488,7 +488,7 @@ sulfur_mat3d sulfur_mat3d_scale(sulfur_mat3d a, double s)
     return out;
 }
 
-sulfur_mat3d sulfur_mat3d_component_mul(sulfur_mat3d a, sulfur_mat3d b)
+sulfur_mat3d sulfur_mat3d_component_multiply(sulfur_mat3d a, sulfur_mat3d b)
 {
     sulfur_mat3d out;
     for (size_t i = 0U; i < 9U; ++i) {
@@ -517,7 +517,7 @@ sulfur_vec3d sulfur_mat3d_mul_vec(sulfur_mat3d a, sulfur_vec3d v)
     };
 }
 
-sulfur_mat3d sulfur_mat3d_mul(sulfur_mat3d a, sulfur_mat3d b)
+sulfur_mat3d sulfur_mat3d_multiply(sulfur_mat3d a, sulfur_mat3d b)
 {
     sulfur_mat3d out = {0};
     for (size_t r = 0U; r < 3U; ++r) {
@@ -607,7 +607,7 @@ sulfur_mat4f sulfur_mat4f_scale(sulfur_mat4f a, float s)
     return out;
 }
 
-sulfur_mat4f sulfur_mat4f_component_mul(sulfur_mat4f a, sulfur_mat4f b)
+sulfur_mat4f sulfur_mat4f_component_multiply(sulfur_mat4f a, sulfur_mat4f b)
 {
     sulfur_mat4f out;
     for (size_t i = 0U; i < 16U; ++i) {
@@ -637,7 +637,7 @@ sulfur_vec4f sulfur_mat4f_mul_vec(sulfur_mat4f a, sulfur_vec4f v)
     };
 }
 
-sulfur_mat4f sulfur_mat4f_mul(sulfur_mat4f a, sulfur_mat4f b)
+sulfur_mat4f sulfur_mat4f_multiply(sulfur_mat4f a, sulfur_mat4f b)
 {
     sulfur_mat4f out = {0};
     for (size_t r = 0U; r < 4U; ++r) {
@@ -732,7 +732,7 @@ sulfur_mat4d sulfur_mat4d_scale(sulfur_mat4d a, double s)
     return out;
 }
 
-sulfur_mat4d sulfur_mat4d_component_mul(sulfur_mat4d a, sulfur_mat4d b)
+sulfur_mat4d sulfur_mat4d_component_multiply(sulfur_mat4d a, sulfur_mat4d b)
 {
     sulfur_mat4d out;
     for (size_t i = 0U; i < 16U; ++i) {
@@ -762,7 +762,7 @@ sulfur_vec4d sulfur_mat4d_mul_vec(sulfur_mat4d a, sulfur_vec4d v)
     };
 }
 
-sulfur_mat4d sulfur_mat4d_mul(sulfur_mat4d a, sulfur_mat4d b)
+sulfur_mat4d sulfur_mat4d_multiply(sulfur_mat4d a, sulfur_mat4d b)
 {
     sulfur_mat4d out = {0};
     for (size_t r = 0U; r < 4U; ++r) {

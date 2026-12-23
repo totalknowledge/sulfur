@@ -709,7 +709,7 @@ static void test_stream_destination(void **state)
     sulfur_audio_context *context = NULL;
     assert_int_equal(sulfur_audio_context_create(&context), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_audio_backend_initialize(context, sulfur_audio_offline_backend()), SULFUR_STATUS_SUCCESS);
-    sulfur_audio_playback_desc desc = {.format = mono_format(SULFUR_AUDIO_SAMPLE_S16), .queue_frames = 8U};
+    sulfur_audio_playback_description desc = {.format = mono_format(SULFUR_AUDIO_SAMPLE_S16), .queue_frames = 8U};
     sulfur_audio_stream *stream = NULL;
     assert_int_equal(sulfur_audio_playback_create(context, &desc, &stream), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_audio_stream_start(stream), SULFUR_STATUS_SUCCESS);
@@ -1699,7 +1699,7 @@ static void test_offline_playback(void **state)
     sulfur_audio_context *context = NULL;
     assert_int_equal(sulfur_audio_context_create(&context), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_audio_backend_initialize(context, sulfur_audio_offline_backend()), SULFUR_STATUS_SUCCESS);
-    sulfur_audio_playback_desc desc = {.format = mono_format(SULFUR_AUDIO_SAMPLE_S32), .queue_frames = 64U};
+    sulfur_audio_playback_description desc = {.format = mono_format(SULFUR_AUDIO_SAMPLE_S32), .queue_frames = 64U};
     sulfur_audio_stream *stream = NULL;
     assert_int_equal(sulfur_audio_playback_create(context, &desc, &stream), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_audio_stream_start(stream), SULFUR_STATUS_SUCCESS);
@@ -1864,7 +1864,7 @@ static void test_renderer_services_shared_gain_bus(void **state)
     assert_int_equal(sulfur_audio_context_create(&context), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_audio_backend_initialize(context, sulfur_audio_offline_backend()), SULFUR_STATUS_SUCCESS);
     const sulfur_audio_format format = stereo_format(SULFUR_AUDIO_SAMPLE_F32, SULFUR_AUDIO_INTERLEAVED);
-    const sulfur_audio_playback_desc desc = {.format = format, .queue_frames = 8};
+    const sulfur_audio_playback_description desc = {.format = format, .queue_frames = 8};
     sulfur_audio_stream *stream;
     sulfur_audio_destination *destination;
     assert_int_equal(sulfur_audio_playback_create(context, &desc, &stream), SULFUR_STATUS_SUCCESS);

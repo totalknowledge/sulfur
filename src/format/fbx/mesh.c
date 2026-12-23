@@ -52,7 +52,7 @@ sulfur_status fbx_convert_mesh(fbx_import *import, const ufbx_mesh *mesh, sulfur
     if (mesh->num_triangles == 0U || import->status != SULFUR_STATUS_SUCCESS) {
         return import->status;
     }
-    const sulfur_fbx_config *config = &import->config;
+    const sulfur_fbx_configuration *config = &import->config;
     const size_t scratch_width = sizeof(fbx_vertex) + sizeof(sulfur_mesh_vertex_source);
     if (mesh->num_triangles > (config->max_indices - import->indices) / 3U ||
         mesh->num_vertices > config->max_vertices || mesh->material_parts.count > (size_t)config->max_materials + 1U ||

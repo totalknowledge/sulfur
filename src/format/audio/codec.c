@@ -6,7 +6,7 @@
 enum { ENCODE_CHUNK_FRAMES = 1024 };
 
 struct sulfur_audio_decoder {
-    sulfur_audio_decoder_info info;
+    sulfur_audio_decoder_information info;
     void *state;
     const void *source;
     void (*release_source)(const void *, void *);
@@ -205,7 +205,7 @@ void sulfur_audio_decoder_destroy(sulfur_audio_decoder *decoder)
     free(decoder);
 }
 
-sulfur_status sulfur_audio_decoder_get_info(const sulfur_audio_decoder *decoder, sulfur_audio_decoder_info *info)
+sulfur_status sulfur_audio_decoder_get_information(const sulfur_audio_decoder *decoder, sulfur_audio_decoder_information *info)
 {
     if (decoder == NULL || info == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;

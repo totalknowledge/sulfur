@@ -948,7 +948,7 @@ static sulfur_status script_rotation(const char *method,const sulfur_embed_value
         if (count < 2 || !script_tuple(&args[1],components,4)) return SULFUR_STATUS_INVALID_ARGUMENT;
         status = sulfur_quatd_from_axis_angle((sulfur_vec3d){components[0],components[1],components[2]},components[3],&second);
         if (status != SULFUR_STATUS_SUCCESS) return status;
-        if (count == 2 && strcmp(method,"multiply") == 0) rotation = sulfur_quatd_mul(first,second);
+        if (count == 2 && strcmp(method,"multiply") == 0) rotation = sulfur_quatd_multiply(first,second);
         else if (count == 3 && strcmp(method,"slerp") == 0) {
             double amount;
             if (!script_number(&args[2],false,false,false,&amount) || amount < 0 || amount > 1)
@@ -1045,7 +1045,7 @@ static sulfur_status script_matrix(const sulfur_embed_value *args,size_t count,s
         memcpy(a.m,first,sizeof(a.m));
         if (count == 3) {
             memcpy(b.m,second,sizeof(b.m));
-            m = left ? sulfur_mat3d_mul(b,a) : sulfur_mat3d_mul(a,b);
+            m = left ? sulfur_mat3d_multiply(b,a) : sulfur_mat3d_multiply(a,b);
         } else if (transpose) m = sulfur_mat3d_transpose(a);
         else status = sulfur_mat3d_inverse(a,&m);
         if (status == SULFUR_STATUS_SUCCESS) memcpy(first,m.m,sizeof(m.m));
@@ -1054,7 +1054,7 @@ static sulfur_status script_matrix(const sulfur_embed_value *args,size_t count,s
         memcpy(a.m,first,sizeof(a.m));
         if (count == 3) {
             memcpy(b.m,second,sizeof(b.m));
-            m = left ? sulfur_mat4d_mul(b,a) : sulfur_mat4d_mul(a,b);
+            m = left ? sulfur_mat4d_multiply(b,a) : sulfur_mat4d_multiply(a,b);
         } else if (transpose) m = sulfur_mat4d_transpose(a);
         else status = sulfur_mat4d_inverse(a,&m);
         if (status == SULFUR_STATUS_SUCCESS) memcpy(first,m.m,sizeof(m.m));
@@ -1199,7 +1199,7 @@ static sulfur_status script_access_call(sulfur_embed_context *context,void *obje
         return SULFUR_STATUS_UNSUPPORTED;
     }
     const struct x3d_route_node *owner = &runtime->model->route_nodes[access->script];
-    const sulfur_x3d_info *document = sulfur_x3d_get_info(owner->document);
+    const sulfur_x3d_information *document = sulfur_x3d_get_information(owner->document);
     const char *source = x3d_document_node_source(owner->document,owner->document_node);
     if (length == 0 && x3d_internal_token_in("worldURL specificationVersion",operation)) {
         const char *text = strcmp(operation,"worldURL") == 0 ? source : document->version;
@@ -1226,7 +1226,7 @@ static sulfur_status script_access_call(sulfur_embed_context *context,void *obje
         }
         return SULFUR_STATUS_SUCCESS;
     }
-    const sulfur_x3d_script_config *config = &runtime->root->script_config;
+    const sulfur_x3d_script_configuration *config = &runtime->root->script_config;
     if (length == 1 && strcmp(operation,"print") == 0 && script_text(args)) {
         /* A finite policy's output budget also bounds console text; zero leaves it unbounded. */
         if (config->policy != NULL && config->policy->lifetime == SULFUR_EXECUTION_FINITE &&
@@ -1390,7 +1390,7 @@ static sulfur_status start_script(sulfur_x3d_runtime *runtime,uint32_t index,dou
     access->script = index;
     const sulfur_x3d_field *direct = sulfur_x3d_find_field(document,node->document_node,"directOutput");
     access->direct = direct != NULL && direct->value.boolean;
-    sulfur_x3d_script_config local = runtime->root->script_config;
+    sulfur_x3d_script_configuration local = runtime->root->script_config;
     sulfur_execution_policy policy;
     sulfur_execution_policy_default(SULFUR_EXECUTION_X3D,&policy);
     const sulfur_execution_policy *host = local.policy;
@@ -1909,7 +1909,7 @@ bool x3d_internal_request_scripts_prepare(sulfur_x3d_runtime *runtime,double tim
 }
 
 sulfur_status sulfur_x3d_runtime_enable_scripts_with_permission(sulfur_x3d_runtime *runtime,
-    const sulfur_x3d_script_config *config, sulfur_x3d_script_permission_fn allow_script, void *permission_user)
+    const sulfur_x3d_script_configuration *config, sulfur_x3d_script_permission_function allow_script, void *permission_user)
 {
     if (runtime == NULL || runtime->root != runtime || config == NULL ||
         config->worker_path == NULL || config->worker_path[0] != '/' || config->request_timeout_ns > UINT64_C(60000000000) ||
@@ -1967,7 +1967,7 @@ sulfur_status sulfur_x3d_runtime_enable_scripts_with_permission(sulfur_x3d_runti
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_x3d_runtime_enable_scripts(sulfur_x3d_runtime *runtime,const sulfur_x3d_script_config *config)
+sulfur_status sulfur_x3d_runtime_enable_scripts(sulfur_x3d_runtime *runtime,const sulfur_x3d_script_configuration *config)
 {
     return sulfur_x3d_runtime_enable_scripts_with_permission(runtime,config,NULL,NULL);
 }

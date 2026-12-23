@@ -18,7 +18,7 @@ static uint64_t timestamp_sample(uint64_t timestamp)
 
 sulfur_status sulfur_webm_audio_stream_create(sulfur_webm_reader *reader, uint64_t track, sulfur_webm_audio_stream **stream)
 {
-    const sulfur_webm_info *info = sulfur_webm_reader_info(reader);
+    const sulfur_webm_information *info = sulfur_webm_reader_information(reader);
     if (!info || !stream) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }

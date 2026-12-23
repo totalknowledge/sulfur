@@ -38,7 +38,7 @@ int main(int argc, char **argv)
             0, contact, &contacts, &subscription);
     }
     const sulfur_physics_shape plane = {.kind = SULFUR_PHYSICS_PLANE, .plane.normal = {0, 1, 0}};
-    sulfur_physics_body_desc desc = sulfur_physics_body_defaults(SULFUR_PHYSICS_STATIC);
+    sulfur_physics_body_description desc = sulfur_physics_body_defaults(SULFUR_PHYSICS_STATIC);
     desc.shapes = &plane;
     desc.shape_count = 1;
     sulfur_physics_body ground, sample;

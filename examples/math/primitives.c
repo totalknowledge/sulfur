@@ -49,7 +49,7 @@ int main(void)
     }
     printf("Ray reaches the unit sphere at distance %.2f.\n", distance);
 
-    const sulfur_primitive_box_desc box = {2.f, 1.f, 3.f, 2U, 2U, 3U, SULFUR_BOX_ALL_FACES};
+    const sulfur_primitive_box_description box = {2.f, 1.f, 3.f, 2U, 2U, 3U, SULFUR_BOX_ALL_FACES};
     sulfur_primitive_mesh *mesh = NULL;
     sulfur_status status = sulfur_primitive_box(&box, NULL, &mesh);
     if (!report("Box", status, mesh)) {
@@ -62,7 +62,7 @@ int main(void)
     }
 
     const float heights[] = {0, 1, 0, 1, 2, 1, 0, 1, 0};
-    const sulfur_primitive_elevation_desc grid = {.samples = heights, .sample_count = 9U, .columns = 3U, .rows = 3U,
+    const sulfur_primitive_elevation_description grid = {.samples = heights, .sample_count = 9U, .columns = 3U, .rows = 3U,
         .spacing_x = 1.f, .spacing_z = .75f, .height_scale = .5f, .diagonal = SULFUR_ELEVATION_DIAGONAL_ALTERNATING};
     status = sulfur_primitive_elevation_grid(&grid, NULL, &mesh);
     return report("Elevation grid", status, mesh) ? EXIT_SUCCESS : EXIT_FAILURE;

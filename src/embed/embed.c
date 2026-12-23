@@ -89,7 +89,7 @@ const sulfur_embed_adapter *sulfur_embed_registry_at(const sulfur_embed_registry
 }
 
 sulfur_status sulfur_embed_context_create(const sulfur_embed_adapter *adapter,
-    const sulfur_embed_config *config, sulfur_embed_context **context,
+    const sulfur_embed_configuration *config, sulfur_embed_context **context,
     sulfur_embed_diagnostic *diagnostic)
 {
     sulfur_embed_diagnostic local = {0};
@@ -104,7 +104,7 @@ sulfur_status sulfur_embed_context_create(const sulfur_embed_adapter *adapter,
     if (!valid_adapter(adapter)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    sulfur_embed_config requested = config == NULL ? (sulfur_embed_config){0} : *config;
+    sulfur_embed_configuration requested = config == NULL ? (sulfur_embed_configuration){0} : *config;
     const sulfur_execution_policy *policy = requested.execution_policy;
     if (policy != NULL) {
         if (sulfur_execution_policy_validate(policy) != SULFUR_STATUS_SUCCESS) {
@@ -298,7 +298,7 @@ static bool name_present(const char *name)
 }
 
 static sulfur_status check_bindings(const sulfur_embed_request *request,
-    const sulfur_embed_config *config, sulfur_embed_diagnostic *diagnostic)
+    const sulfur_embed_configuration *config, sulfur_embed_diagnostic *diagnostic)
 {
     if (request->as.bind.count != 0U && request->as.bind.bindings == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -487,7 +487,7 @@ sulfur_status sulfur_embed_execute(sulfur_embed_context *context,
     return status;
 }
 
-sulfur_status sulfur_embed_context_open(const char *language, const sulfur_embed_config *config,
+sulfur_status sulfur_embed_context_open(const char *language, const sulfur_embed_configuration *config,
     sulfur_embed_context **context, sulfur_embed_diagnostic *diagnostic)
 {
     sulfur_embed_diagnostic local = {0};
@@ -554,7 +554,7 @@ static bool artifact_language(const char *language)
     return strcmp(language, "java") == 0 || strcmp(language, "webassembly") == 0;
 }
 
-sulfur_status sulfur_embed_load(const char *location, const sulfur_embed_config *config,
+sulfur_status sulfur_embed_load(const char *location, const sulfur_embed_configuration *config,
     sulfur_embed_context **context, sulfur_embed_diagnostic *diagnostic)
 {
     sulfur_embed_diagnostic local = {0};
@@ -602,7 +602,7 @@ sulfur_status sulfur_embed_load(const char *location, const sulfur_embed_config 
 }
 
 sulfur_status sulfur_embed_load_memory(const char *language, const void *data, size_t size,
-    const sulfur_embed_config *config, sulfur_embed_context **context, sulfur_embed_diagnostic *diagnostic)
+    const sulfur_embed_configuration *config, sulfur_embed_context **context, sulfur_embed_diagnostic *diagnostic)
 {
     if (data == NULL) {
         if (context != NULL) {

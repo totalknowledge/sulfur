@@ -37,7 +37,7 @@ typedef struct rigid_body {
 
 typedef struct rigid_joint {
     sulfur_physics_joint id;
-    sulfur_physics_joint_desc description;
+    sulfur_physics_joint_description description;
     sulfur_quatd relative_rotation;
 } rigid_joint;
 

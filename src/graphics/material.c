@@ -167,7 +167,7 @@ sulfur_status graphics_material_attributes(sulfur_graphics_geometry *geometry,
         }
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        const sulfur_buffer_desc desc = {.size = bytes, .usage = SULFUR_BUFFER_STORAGE,
+        const sulfur_buffer_description desc = {.size = bytes, .usage = SULFUR_BUFFER_STORAGE,
             .preference = SULFUR_MEMORY_HOST, .required = {.host_visible = true}, .preferred = {.host_coherent = true}};
         status = sulfur_buffer_create_budgeted(geometry->context->device, &desc, budget, &geometry->material_attributes);
     }

@@ -107,8 +107,8 @@ static bool primitive_run(void *raw, bench_backend_id backend, void *state, benc
     struct primitive_benchmark *bench = raw;
     const uint32_t n = bench->segments;
     const uint32_t ring = n + 1U;
-    const sulfur_primitive_box_desc box = {2.f, 2.f, 2.f, n, n, n, SULFUR_BOX_ALL_FACES};
-    const sulfur_primitive_elevation_desc grid = {.samples = bench->samples, .sample_count = bench->vertices,
+    const sulfur_primitive_box_description box = {2.f, 2.f, 2.f, n, n, n, SULFUR_BOX_ALL_FACES};
+    const sulfur_primitive_elevation_description grid = {.samples = bench->samples, .sample_count = bench->vertices,
         .columns = ring, .rows = ring, .spacing_x = 2.f / n, .spacing_z = 2.f / n, .height_scale = 1.f};
     sulfur_primitive_mesh_destroy(bench->mesh);
     const double start = bench_now_seconds();

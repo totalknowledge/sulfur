@@ -13,7 +13,7 @@ struct sulfur_video_recording {
     sulfur_video_encoder *video;
     sulfur_audio_opus_packet_encoder *audio;
     sulfur_webm_writer *writer;
-    sulfur_video_frame_desc capture_frame;
+    sulfur_video_frame_description capture_frame;
     sulfur_audio_source *audio_source;
     sulfur_audio_renderer *audio_renderer;
     sulfur_audio_buffer *capture_audio;
@@ -30,11 +30,11 @@ const char *sulfur_video_recording_backend(const sulfur_video_recording *recordi
     return recording ? sulfur_video_encoder_backend(recording->video) : NULL;
 }
 
-void sulfur_video_recording_config_default(sulfur_video_recording_config *config)
+void sulfur_video_recording_configuration_default(sulfur_video_recording_configuration *config)
 {
     if (config) {
-        *config = (sulfur_video_recording_config){.queue_packets = 32, .allow_fallback = true};
-        sulfur_video_codec_config_default(&config->video);
+        *config = (sulfur_video_recording_configuration){.queue_packets = 32, .allow_fallback = true};
+        sulfur_video_codec_configuration_default(&config->video);
         sulfur_webm_limits_default(&config->limits);
     }
 }
@@ -101,7 +101,7 @@ static sulfur_status write_audio_packet(const sulfur_audio_opus_packet *packet, 
     });
 }
 
-static sulfur_status open_recording(const sulfur_video_context *context, const sulfur_video_recording_config *config,
+static sulfur_status open_recording(const sulfur_video_context *context, const sulfur_video_recording_configuration *config,
     const sulfur_video_recording_inputs *inputs, const char *path, sulfur_video_recording **recording)
 {
     if (!context || !config || !path || !recording || config->queue_packets < 4 ||
@@ -188,7 +188,7 @@ fail:
     return status;
 }
 
-sulfur_status sulfur_video_recording_create(const sulfur_video_recording_config *config,
+sulfur_status sulfur_video_recording_create(const sulfur_video_recording_configuration *config,
     const sulfur_video_recording_inputs *inputs, const char *path, sulfur_video_recording **recording)
 {
     if (!recording) {
@@ -205,7 +205,7 @@ sulfur_status sulfur_video_recording_create(const sulfur_video_recording_config 
 }
 
 sulfur_status sulfur_video_recording_open(const sulfur_video_context *context,
-    const sulfur_video_recording_config *config, const char *path, sulfur_video_recording **recording)
+    const sulfur_video_recording_configuration *config, const char *path, sulfur_video_recording **recording)
 {
     return open_recording(context, config, NULL, path, recording);
 }
@@ -323,7 +323,7 @@ sulfur_status sulfur_video_recording_capture(sulfur_video_recording *recording, 
     if (recording->pending_video.count == recording->capacity) {
         return SULFUR_STATUS_RESOURCE_BUSY;
     }
-    sulfur_video_frame_desc desc = recording->capture_frame;
+    sulfur_video_frame_description desc = recording->capture_frame;
     desc.timestamp_ns = timestamp_ns;
     desc.duration_ns = duration_ns;
     sulfur_video_frame *frame = NULL;

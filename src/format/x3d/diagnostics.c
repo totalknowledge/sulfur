@@ -23,7 +23,7 @@ void x3d_internal_conversion_diagnostic(sulfur_x3d_document_diagnostic *diagnost
 void x3d_internal_diagnostic_source_at(sulfur_x3d_document_diagnostic *diagnostic, const sulfur_x3d_document *document,
     const sulfur_x3d_node *node)
 {
-    const char *source = node != NULL ? x3d_document_node_source(document, node->id) : sulfur_x3d_get_info(document)->source;
+    const char *source = node != NULL ? x3d_document_node_source(document, node->id) : sulfur_x3d_get_information(document)->source;
     if (diagnostic != NULL && source != NULL) {
         if (diagnostic->source[0] == '\0') snprintf(diagnostic->source, sizeof(diagnostic->source), "%s", source);
         if (diagnostic->effective_url[0] == '\0' && (strncmp(source, "https://", 8) == 0 || strncmp(source, "http://", 7) == 0))
@@ -59,7 +59,7 @@ static bool accumulate_diagnostic(sulfur_x3d_document_diagnostic *list, size_t c
 void x3d_internal_retain_diagnostic(sulfur_x3d *model, const sulfur_x3d_document_diagnostic *diagnostic)
 {
     enum { MAX_DIAGNOSTICS = 512 };
-    sulfur_x3d_scene_info *info = &model->info;
+    sulfur_x3d_scene_information *info = &model->info;
     sulfur_x3d_document_diagnostic *list = (sulfur_x3d_document_diagnostic *)info->diagnostics;
     if (accumulate_diagnostic(list,info->diagnostic_count,diagnostic)) return;
     if (info->diagnostic_count < MAX_DIAGNOSTICS && info->diagnostic_count == model->diagnostic_capacity) {
@@ -113,7 +113,7 @@ void x3d_internal_conversion_warning(struct conversion *conversion, const sulfur
     sulfur_x3d_document_diagnostic diagnostic;
     x3d_internal_conversion_diagnostic(&diagnostic, kind, node, field, reason);
     x3d_internal_diagnostic_source_at(&diagnostic, conversion->document, node);
-    sulfur_x3d_scene_info *info = &conversion->model->info;
+    sulfur_x3d_scene_information *info = &conversion->model->info;
     diagnostic.recovered = recovered;
     size_t count = 0, omitted = 0;
     const sulfur_x3d_document_diagnostic *attempts = prototype != NULL ?
@@ -193,7 +193,7 @@ void x3d_internal_inspect_children(struct conversion *conversion, const sulfur_x
 void x3d_internal_inline_diagnostic(struct composition *composition, const struct inline_instance *instance,
     const sulfur_x3d_node *node, const char *reason, sulfur_x3d_diagnostic_kind kind, bool record)
 {
-    sulfur_x3d_scene_info *info = &composition->root->info;
+    sulfur_x3d_scene_information *info = &composition->root->info;
     sulfur_x3d_document_diagnostic diagnostic;
     x3d_internal_conversion_diagnostic(&diagnostic, kind, node, "url", reason);
     x3d_internal_diagnostic_source_at(&diagnostic, instance->document, node);

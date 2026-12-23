@@ -20,7 +20,7 @@ static const char icon_markup[] =
 
 static const char theme_stylesheet[] = ".theme { fill: #42d6b4 !important; }";
 
-static void base_svg_dimensions(const sulfur_svg_info *info, uint32_t *width, uint32_t *height)
+static void base_svg_dimensions(const sulfur_svg_information *info, uint32_t *width, uint32_t *height)
 {
     double w = 160.0;
     double h = 120.0;
@@ -87,7 +87,7 @@ sulfur_status images_svg_prepare(sulfur_graphics_context *graphics,
         }
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_svg_get_info(demo->artwork, &demo->artwork_info);
+        status = sulfur_svg_get_information(demo->artwork, &demo->artwork_info);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         (void)sulfur_svg_has_element(demo->artwork, "ribbon", &demo->has_ribbon);

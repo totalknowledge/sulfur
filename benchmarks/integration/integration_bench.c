@@ -226,14 +226,14 @@ static bool integration_init_backend(void *raw_ctx, bench_backend_id backend, vo
             return false;
         }
         be->partials = malloc((size_t)ctx->partial_bytes);
-        sulfur_device_info sinfo;
+        sulfur_device_information sinfo;
         if (be->partials == NULL ||
             !sulfur_bench_compute_create(ctx->cfg.gpu_index, ctx->fp64, &be->sc, &sinfo,
                                          skip_reason, skip_size)) {
             integration_cleanup_backend(raw_ctx, backend, be);
             return false;
         }
-        const sulfur_compute_binding_desc descs[1] = {
+        const sulfur_compute_binding_description descs[1] = {
             {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_WRITE},
         };
         const uint32_t local[3] = {256U, 1U, 1U};

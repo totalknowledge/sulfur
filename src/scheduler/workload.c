@@ -11,7 +11,7 @@ sulfur_status sulfur_scheduler_validate(const sulfur_scheduler_workload *workloa
     }
     for (uint32_t i = 0U; i < workload->binding_count; ++i) {
         const sulfur_scheduler_binding *binding = &workload->bindings[i];
-        const sulfur_compute_binding_desc *expected = NULL;
+        const sulfur_compute_binding_description *expected = NULL;
         for (uint32_t j = 0U; j < workload->program->binding_count; ++j) {
             if (binding->binding == workload->program->bindings[j].binding) {
                 expected = &workload->program->bindings[j];
@@ -101,7 +101,7 @@ sulfur_status sulfur_scheduler_validate(const sulfur_scheduler_workload *workloa
     return SULFUR_STATUS_SUCCESS;
 }
 
-static uint64_t heap_available_from_info(const sulfur_device_info *info,
+static uint64_t heap_available_from_info(const sulfur_device_information *info,
                                          const sulfur_memory_heap *heaps,
                                          uint32_t heap_count,
                                          bool prefer_device_local,
@@ -182,7 +182,7 @@ uint64_t sulfur_scheduler_device_available_bytes(const sulfur_scheduler_device *
     return available;
 }
 
-static uint64_t scheduler_capacity_core(const sulfur_device_info *info,
+static uint64_t scheduler_capacity_core(const sulfur_device_information *info,
                                         const sulfur_scheduler_device *dev,
                                         const sulfur_scheduler_workload *workload,
                                         uint64_t *preferred_out)
@@ -205,7 +205,7 @@ static uint64_t scheduler_capacity_core(const sulfur_device_info *info,
     uint64_t max_fixed_staging = 0U;
     for (uint32_t i = 0U; i < workload->binding_count; ++i) {
         const sulfur_scheduler_binding *binding = &workload->bindings[i];
-        const sulfur_compute_binding_desc *descriptor = NULL;
+        const sulfur_compute_binding_description *descriptor = NULL;
         for (uint32_t j = 0U; j < program->binding_count; ++j) {
             if (program->bindings[j].binding == binding->binding) {
                 descriptor = &program->bindings[j];
@@ -270,8 +270,8 @@ static uint64_t scheduler_capacity_core(const sulfur_device_info *info,
                     ? free_bytes - stats.allocated_bytes : 0U;
             }
             for (uint32_t b = 0U; b < dev->buffer_count; ++b) {
-                sulfur_buffer_info binfo = {0};
-                if (sulfur_buffer_get_info(dev->buffers[b], &binfo) == SULFUR_STATUS_SUCCESS) {
+                sulfur_buffer_information binfo = {0};
+                if (sulfur_buffer_get_information(dev->buffers[b], &binfo) == SULFUR_STATUS_SUCCESS) {
                     free_bytes = free_bytes > UINT64_MAX - binfo.allocated_size
                         ? UINT64_MAX : free_bytes + binfo.allocated_size;
                 }
@@ -340,7 +340,7 @@ static uint64_t scheduler_capacity_core(const sulfur_device_info *info,
     return legal;
 }
 
-uint64_t sulfur_scheduler_capacity(const sulfur_device_info *info,
+uint64_t sulfur_scheduler_capacity(const sulfur_device_information *info,
                                    const sulfur_scheduler_workload *workload)
 {
     return scheduler_capacity_core(info, NULL, workload, NULL);

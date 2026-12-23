@@ -72,7 +72,7 @@ static sulfur_status heat_execute_single_resident(sulfur_math_context *context,
 {
     const uint32_t wg_x = (width - 1U) / 16U + 1U;
     const uint32_t wg_y = (height - 1U) / 16U + 1U;
-    const sulfur_device_info *dinfo = &context->scheduler->devices[dev_idx].info;
+    const sulfur_device_information *dinfo = &context->scheduler->devices[dev_idx].info;
     if (wg_x > dinfo->limits.max_workgroup_count[0] ||
         wg_y > dinfo->limits.max_workgroup_count[1] ||
         grid_bytes > dinfo->limits.max_storage_buffer_range) {
@@ -303,7 +303,7 @@ static sulfur_status heat_execute_hetero_resident(sulfur_math_context *context,
         slab_bytes[i] = (uint64_t)local_rows * row_bytes;
 
         const uint32_t wg_y = (row_count[i] - 1U) / 16U + 1U;
-        const sulfur_device_info *dinfo = &context->scheduler->devices[dev_indices[i]].info;
+        const sulfur_device_information *dinfo = &context->scheduler->devices[dev_indices[i]].info;
         if (wg_x > dinfo->limits.max_workgroup_count[0] ||
             wg_y > dinfo->limits.max_workgroup_count[1] ||
             slab_bytes[i] > dinfo->limits.max_storage_buffer_range) {
@@ -706,13 +706,13 @@ static sulfur_status heat_run_internal(sulfur_math_context *context, bool fp64,
             }
         }
         if (context->scheduler != NULL) {
-            const sulfur_compute_binding_desc descs[2] = {
+            const sulfur_compute_binding_description descs[2] = {
                 {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER,
                  .access = SULFUR_COMPUTE_READ},
                 {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER,
                  .access = SULFUR_COMPUTE_READ | SULFUR_COMPUTE_WRITE},
             };
-            const sulfur_compute_program_desc prog_desc = {
+            const sulfur_compute_program_description prog_desc = {
                 .spirv = fp64 ? (const void *)sulfur_math_heat_diffusion_fp64_spirv :
                                 (const void *)sulfur_math_heat_diffusion_fp32_spirv,
                 .spirv_size = fp64 ? sizeof(sulfur_math_heat_diffusion_fp64_spirv) :
@@ -747,7 +747,7 @@ static sulfur_status heat_run_internal(sulfur_math_context *context, bool fp64,
                         size_t found = 0U;
                         for (size_t i = 0U; i < context->scheduler->count && found < 2U; ++i) {
                             sulfur_compute_pipeline *test_pipe = NULL;
-                            const sulfur_device_info *di = &context->scheduler->devices[i].info;
+                            const sulfur_device_information *di = &context->scheduler->devices[i].info;
                             if (grid_bytes <= di->limits.max_storage_buffer_range &&
                                 sulfur_scheduler_resident_pipeline(context->scheduler, i, program,
                                                                    &test_pipe) ==

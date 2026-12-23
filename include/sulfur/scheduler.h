@@ -5,7 +5,7 @@
 
 typedef struct sulfur_scheduler sulfur_scheduler;
 
-typedef sulfur_status (*sulfur_scheduler_collect_fn)(void *user, uint64_t first,
+typedef sulfur_status (*sulfur_scheduler_collect_function)(void *user, uint64_t first,
                                                      uint32_t count, const void *data,
                                                      uint64_t size);
 
@@ -17,24 +17,24 @@ typedef struct sulfur_scheduler_binding {
     uint64_t shared_bytes;
     uint64_t partial_bytes;
     uint64_t halo_elements;
-    sulfur_scheduler_collect_fn collect;
+    sulfur_scheduler_collect_function collect;
 } sulfur_scheduler_binding;
 
-typedef sulfur_status (*sulfur_scheduler_partition_fn)(void *user, uint64_t first,
+typedef sulfur_status (*sulfur_scheduler_partition_function)(void *user, uint64_t first,
                                                          uint32_t count, void *push_constants,
                                                          uint32_t push_constant_size,
                                                          uint32_t workgroups[3]);
-typedef void (*sulfur_scheduler_native_fn)(void *user, uint64_t first, uint64_t end, uint32_t worker);
+typedef void (*sulfur_scheduler_native_function)(void *user, uint64_t first, uint64_t end, uint32_t worker);
 
 typedef struct sulfur_scheduler_workload {
     sulfur_compute_program *program;
     uint64_t element_count;
     const sulfur_scheduler_binding *bindings;
     uint32_t binding_count;
-    sulfur_scheduler_partition_fn partition;
+    sulfur_scheduler_partition_function partition;
     void *user;
     uint64_t profile_key;
-    sulfur_scheduler_native_fn native_partition;
+    sulfur_scheduler_native_function native_partition;
     void *native_user;
 } sulfur_scheduler_workload;
 

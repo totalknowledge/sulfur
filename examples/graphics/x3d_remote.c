@@ -10,10 +10,10 @@
 
 enum { MAX_DOCUMENT_BYTES = 16 << 20 };
 
-void x3d_remote_http_config(sulfur_http_config *config)
+void x3d_remote_http_config(sulfur_http_configuration *config)
 {
     static const char *const hosts[] = {"sourceforge.net", "www.web3d.org", "web3d.org"};
-    sulfur_http_config_default(config);
+    sulfur_http_configuration_default(config);
     config->require_https = true;
     config->no_cache = true;
     config->allowed_hosts = hosts;
@@ -120,15 +120,15 @@ sulfur_status x3d_remote_open(x3d_remote_scene *job, const char *url)
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
 
-    sulfur_x3d_config compatibility;
-    sulfur_x3d_config_default(&compatibility);
+    sulfur_x3d_configuration compatibility;
+    sulfur_x3d_configuration_default(&compatibility);
     compatibility.composition.max_requests = 256;
     compatibility.composition.max_duration_ms = 30000;
     compatibility.skip_invalid_polygon_faces = true;
     compatibility.allow_nonplanar_polygons = true;
     compatibility.skip_invalid_interpolators = true;
     compatibility.recover_malformed_assets = true;
-    const sulfur_scene_document_config config = {
+    const sulfur_scene_document_configuration config = {
         .format = SULFUR_SCENE_DOCUMENT_X3D, .x3d = &compatibility, .retain_scripts = !job->disable_scripts,
         .resolver = {.relative = resolve_gallery_asset, .user = job},
         .cancelled = remote_cancelled, .cancel_user = job,

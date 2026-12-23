@@ -31,11 +31,11 @@ union parser_allocation {
     } info;
 };
 
-void sulfur_gltf_config_default(sulfur_gltf_config *config)
+void sulfur_gltf_configuration_default(sulfur_gltf_configuration *config)
 {
     if (config != NULL) {
         const size_t mib = 1024U * 1024U;
-        *config = (sulfur_gltf_config){.limits = {
+        *config = (sulfur_gltf_configuration){.limits = {
             .max_source_bytes = 128U * mib, .max_resource_bytes = 256U * mib,
             .max_external_bytes = 512U * mib, .max_external_requests = 256,
             .max_embedded_bytes = 256U * mib, .max_retained_bytes = 1536U * mib,
@@ -45,12 +45,12 @@ void sulfur_gltf_config_default(sulfur_gltf_config *config)
     }
 }
 
-static sulfur_gltf_config effective_config(const sulfur_gltf_config *requested)
+static sulfur_gltf_configuration effective_config(const sulfur_gltf_configuration *requested)
 {
-    sulfur_gltf_config result;
-    sulfur_gltf_config_default(&result);
+    sulfur_gltf_configuration result;
+    sulfur_gltf_configuration_default(&result);
     if (requested != NULL) {
-        const sulfur_gltf_config defaults = result;
+        const sulfur_gltf_configuration defaults = result;
         result = *requested;
 #define LIMIT(name) if (result.limits.name == 0) { result.limits.name = defaults.limits.name; }
         LIMIT(max_source_bytes)
@@ -241,7 +241,7 @@ static cgltf_result parse_json(sulfur_gltf_document *document, const void *bytes
     return result;
 }
 
-static sulfur_status parse(sulfur_gltf_document *document, const sulfur_gltf_config *config,
+static sulfur_status parse(sulfur_gltf_document *document, const sulfur_gltf_configuration *config,
     bool file, sulfur_gltf_diagnostic *diagnostic)
 {
     const uint8_t *json = document->source_bytes.data;
@@ -317,7 +317,7 @@ static sulfur_status parse(sulfur_gltf_document *document, const sulfur_gltf_con
 }
 
 static sulfur_status load(const void *bytes, size_t size, const char *source, bool file,
-    const sulfur_gltf_config *requested, sulfur_gltf_diagnostic *diagnostic, sulfur_gltf_document **out)
+    const sulfur_gltf_configuration *requested, sulfur_gltf_diagnostic *diagnostic, sulfur_gltf_document **out)
 {
     sulfur_gltf_diagnostic local = {.index = SULFUR_GLTF_NO_INDEX};
     if (diagnostic == NULL) {
@@ -332,7 +332,7 @@ static sulfur_status load(const void *bytes, size_t size, const char *source, bo
         return gltf_failure(diagnostic, SULFUR_GLTF_DIAGNOSTIC_STRUCTURE, SULFUR_GLTF_NO_INDEX, "",
             SULFUR_ASSET_FAILURE_NONE, SULFUR_STATUS_INVALID_ARGUMENT, "Expected a source and output handle");
     }
-    const sulfur_gltf_config config = effective_config(requested);
+    const sulfur_gltf_configuration config = effective_config(requested);
     if ((unsigned)config.format > SULFUR_GLTF_GLB) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
@@ -391,7 +391,7 @@ static sulfur_status load(const void *bytes, size_t size, const char *source, bo
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_gltf_document_load_file(const char *path, const sulfur_gltf_config *config,
+sulfur_status sulfur_gltf_document_load_file(const char *path, const sulfur_gltf_configuration *config,
     sulfur_gltf_diagnostic *diagnostic, sulfur_gltf_document **document)
 {
     if (!asset_location_is_uri(path)) {
@@ -410,7 +410,7 @@ sulfur_status sulfur_gltf_document_load_file(const char *path, const sulfur_gltf
         free(local);
         return status;
     }
-    const sulfur_gltf_config effective = effective_config(config);
+    const sulfur_gltf_configuration effective = effective_config(config);
     const asset_deadline deadline = asset_deadline_start(effective.limits.max_duration_ms,
         effective.cancelled, effective.cancel_user);
     asset_load_scope scope = {.deadline = &deadline};
@@ -434,7 +434,7 @@ sulfur_status sulfur_gltf_document_load_file(const char *path, const sulfur_gltf
 }
 
 sulfur_status sulfur_gltf_document_load_memory(const void *data, size_t size, const char *source,
-    const sulfur_gltf_config *config, sulfur_gltf_diagnostic *diagnostic, sulfur_gltf_document **document)
+    const sulfur_gltf_configuration *config, sulfur_gltf_diagnostic *diagnostic, sulfur_gltf_document **document)
 {
     asset_load_scope scope = {0};
     const bool owner = asset_scope_begin(&scope);
@@ -483,8 +483,8 @@ sulfur_status gltf_identify_json(const void *bytes, size_t size)
     if (bytes == NULL || size > INT_MAX || !gltf_json_valid(bytes, size, NULL)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    sulfur_gltf_config config;
-    sulfur_gltf_config_default(&config);
+    sulfur_gltf_configuration config;
+    sulfur_gltf_configuration_default(&config);
     sulfur_gltf_document document = {.budget = {.limits = config.limits}, .parsing = true};
     const cgltf_result result = parse_json(&document, bytes, size);
     const bool identified = result == cgltf_result_legacy_gltf || (result == cgltf_result_success &&

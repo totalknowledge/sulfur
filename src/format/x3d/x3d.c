@@ -173,7 +173,7 @@ const char *sulfur_x3d_get_font_language(const sulfur_x3d *model, uint32_t sourc
     return style->published.font_style == canonical ? (style->language != NULL ? style->language : "") : NULL;
 }
 
-const sulfur_x3d_scene_info *sulfur_x3d_get_scene_info(const sulfur_x3d *model)
+const sulfur_x3d_scene_information *sulfur_x3d_get_scene_information(const sulfur_x3d *model)
 {
     return model == NULL ? NULL : &model->info;
 }
@@ -192,15 +192,15 @@ const char *sulfur_x3d_get_document_source(const sulfur_x3d *model, uint32_t doc
 const sulfur_x3d_scene_document_api *sulfur_x3d_scene_document_adapter(void)
 {
     static const sulfur_x3d_scene_document_api adapter = {
-        .config_default = sulfur_x3d_config_default,
+        .config_default = sulfur_x3d_configuration_default,
         .destroy = sulfur_x3d_destroy,
         .document_convert = sulfur_x3d_document_convert,
         .document_destroy = sulfur_x3d_document_destroy,
         .document_load_file = sulfur_x3d_document_load_file,
         .document_load_memory = sulfur_x3d_document_load_memory,
-        .get_config = sulfur_x3d_get_config,
+        .get_config = sulfur_x3d_get_configuration,
         .get_scene = sulfur_x3d_get_scene,
-        .get_scene_info = sulfur_x3d_get_scene_info,
+        .get_scene_info = sulfur_x3d_get_scene_information,
         .inline_job_cancel = sulfur_x3d_inline_job_cancel,
         .inline_job_destroy = sulfur_x3d_inline_job_destroy,
         .inline_job_load = sulfur_x3d_inline_job_load,

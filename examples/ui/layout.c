@@ -52,7 +52,7 @@ static void create_pane(gallery *demo, sulfur_pane **pane, sulfur_pane *parent,
     sulfur_status status = parent == NULL && demo->window != NULL
         ? sulfur_window_get_default_pane(demo->window, pane)
         : demo->window != NULL
-            ? sulfur_pane_create(demo->window, &(sulfur_pane_config){
+            ? sulfur_pane_create(demo->window, &(sulfur_pane_configuration){
                 .visible = true, .buffered = buffered, .stacking_order = 1}, pane)
             : sulfur_pane_create_detached(pane);
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_pane_set_layout(*pane, &layout);
@@ -222,7 +222,7 @@ static sulfur_status diagram(sulfur_graphics_target *target, sulfur_layout_rect 
     return status;
 }
 
-static sulfur_status render(gallery *demo, sulfur_graphics_target *target, const sulfur_window_info *info)
+static sulfur_status render(gallery *demo, sulfur_graphics_target *target, const sulfur_window_information *info)
 {
     sulfur_status status = sulfur_graphics_set_orthographic(target, 0, (float)info->logical_width,
         0, (float)info->logical_height);
@@ -236,9 +236,9 @@ static sulfur_status render(gallery *demo, sulfur_graphics_target *target, const
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_pane_get_layout_bounds(demo->canvas, NULL, &content);
     if (status == SULFUR_STATUS_SUCCESS && demo->window == NULL) status = diagram(target, content);
     if (status == SULFUR_STATUS_SUCCESS && demo->window != NULL && content.width > 0 && content.height > 0) {
-        sulfur_window_info config = *info;
-        sulfur_pane_info pane;
-        status = sulfur_pane_get_info(demo->canvas, &pane);
+        sulfur_window_information config = *info;
+        sulfur_pane_information pane;
+        status = sulfur_pane_get_information(demo->canvas, &pane);
         if (status == SULFUR_STATUS_SUCCESS) status = sulfur_pane_frame_begin(demo->canvas, &target);
         if (status == SULFUR_STATUS_SUCCESS) {
             config.logical_width = pane.bounds.width;
@@ -255,7 +255,7 @@ static sulfur_status render(gallery *demo, sulfur_graphics_target *target, const
     return status;
 }
 
-static sulfur_status overlay(gallery *demo, sulfur_graphics_target *target, const sulfur_window_info *info)
+static sulfur_status overlay(gallery *demo, sulfur_graphics_target *target, const sulfur_window_information *info)
 {
     sulfur_status status = sulfur_graphics_set_orthographic(target, 0, (float)info->logical_width,
         0, (float)info->logical_height);
@@ -269,7 +269,7 @@ static sulfur_status overlay(gallery *demo, sulfur_graphics_target *target, cons
     return status;
 }
 
-static sulfur_status frame(gallery *demo, sulfur_graphics_target *offscreen, sulfur_window_info info)
+static sulfur_status frame(gallery *demo, sulfur_graphics_target *offscreen, sulfur_window_information info)
 {
     sulfur_graphics_target *target = offscreen;
     sulfur_status status = demo->window != NULL ? sulfur_window_frame_begin(demo->window, &target)
@@ -296,7 +296,7 @@ int main(int argc, char **argv)
     sulfur_input_context *input = NULL;
     sulfur_graphics_context *graphics = NULL;
     sulfur_graphics_target *offscreen = NULL;
-    sulfur_window_info info = {.logical_width = width, .logical_height = height, .display_scale = 1};
+    sulfur_window_information info = {.logical_width = width, .logical_height = height, .display_scale = 1};
     sulfur_status status = sulfur_event_context_create(NULL, &events);
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_event_loop_create(events, NULL, &loop);
     if (status == SULFUR_STATUS_SUCCESS && headless) {
@@ -309,18 +309,18 @@ int main(int argc, char **argv)
         if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_attach_event_loop(windows, loop);
         if (status == SULFUR_STATUS_SUCCESS) status = sulfur_input_context_create(&input);
         if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_attach_input(windows, input);
-        sulfur_window_config config;
-        sulfur_window_config_default(&config);
+        sulfur_window_configuration config;
+        sulfur_window_configuration_default(&config);
         config.title = "Sulfur Pane Layout";
         config.width = width;
         config.height = height;
         config.min_width = 500;
         config.min_height = 360;
         if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_create(windows, &config, &demo.window);
-        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_get_info(demo.window, &info);
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_get_information(demo.window, &info);
         if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_context_get_graphics(windows, &graphics);
     }
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_context_create(&(sulfur_ui_config){
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_context_create(&(sulfur_ui_configuration){
         .graphics = graphics, .events = events, .loop = loop, .input = input, .context_id = 1,
         .window_id = info.id, .width = info.logical_width, .height = info.logical_height}, &demo.ui);
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_set_theme(demo.ui, SULFUR_UI_THEME_DARK);
@@ -350,7 +350,7 @@ int main(int argc, char **argv)
     }
     uint32_t rendered = 0;
     while (!headless && status == SULFUR_STATUS_SUCCESS && !sulfur_window_should_close(demo.window)) {
-        status = sulfur_window_get_info(demo.window, &info);
+        status = sulfur_window_get_information(demo.window, &info);
         if (status == SULFUR_STATUS_SUCCESS && !info.minimized &&
             (frames != 0 || demo.redraw || sulfur_ui_is_dirty(demo.ui))) {
             if (demo.redraw) status = sulfur_ui_set_region(demo.ui, info.id, 0, 0, info.logical_width, info.logical_height);

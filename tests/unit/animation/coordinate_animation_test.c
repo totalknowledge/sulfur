@@ -131,7 +131,7 @@ static void test_shared_interpolator(void **state)
     (void)state;
     sulfur_animation_interpolator *sampler;
     float value[4], left[4], right[4];
-    sulfur_animation_interpolator_desc description = {
+    sulfur_animation_interpolator_description description = {
         .mode = SULFUR_ANIMATION_INTERPOLATE_LINEAR, .components = 1,
         .key_count = 4, .keys = (double[]){-2,1,1,5}, .value_count = 4, .values = (double[]){-3,6,9,17},
     };
@@ -181,7 +181,7 @@ static void test_shared_interpolator(void **state)
     sulfur_animation_interpolator_destroy(sampler);
 
     const double pi = SULFUR_MATH_PI_F64;
-    description = (sulfur_animation_interpolator_desc){.mode = SULFUR_ANIMATION_INTERPOLATE_ROTATION,
+    description = (sulfur_animation_interpolator_description){.mode = SULFUR_ANIMATION_INTERPOLATE_ROTATION,
         .components = 4, .keys = (double[]){0, 1}, .key_count = 2,
         .values = (double[]){0, 0, 0, 0, 0, 0, 2, 90}, .value_count = 2};
     assert_int_equal(sulfur_animation_interpolator_create_axis_angle(&description, pi / 180, &sampler), SULFUR_STATUS_SUCCESS);
@@ -209,7 +209,7 @@ static void test_shared_interpolator(void **state)
         (sulfur_vec4f){.x = 2}), SULFUR_STATUS_INVALID_ARGUMENT);
     assert_float_equal(material.shininess, 32, 0);
 
-    description = (sulfur_animation_interpolator_desc){.mode = SULFUR_ANIMATION_INTERPOLATE_SQUAD,
+    description = (sulfur_animation_interpolator_description){.mode = SULFUR_ANIMATION_INTERPOLATE_SQUAD,
         .components = 4, .keys = (double[]){0,1,3}, .key_count = 3,
         .values = (double[]){0,0,0,1,0,0,sin(pi/12),cos(pi/12),0,0,-sin(pi/3),-cos(pi/3)}, .value_count = 3};
     assert_int_equal(sulfur_animation_interpolator_create(&description, &sampler), SULFUR_STATUS_SUCCESS);
@@ -235,7 +235,7 @@ static void test_shared_interpolator(void **state)
     assert_float_equal(direction.x, cos(pi/8), .00001);
     assert_float_equal(direction.y, sin(pi/8), .00001);
 
-    description = (sulfur_animation_interpolator_desc){.mode = SULFUR_ANIMATION_INTERPOLATE_COLOR,
+    description = (sulfur_animation_interpolator_description){.mode = SULFUR_ANIMATION_INTERPOLATE_COLOR,
         .components = 3, .keys = (double[]){0,1,2,3}, .key_count = 4, .value_count = 4,
         .values = (double[]){1,0,.4, 1,.4,0, .5,.5,.5, 0,1,1}};
     assert_int_equal(sulfur_animation_interpolator_create(&description, &sampler), SULFUR_STATUS_SUCCESS);
@@ -250,7 +250,7 @@ static void test_shared_interpolator(void **state)
     sulfur_animation_interpolator_destroy(sampler);
 
     const double wrap = 85*pi/180;
-    description = (sulfur_animation_interpolator_desc){.mode = SULFUR_ANIMATION_INTERPOLATE_ROTATION,
+    description = (sulfur_animation_interpolator_description){.mode = SULFUR_ANIMATION_INTERPOLATE_ROTATION,
         .components = 4, .keys = (double[]){0,1}, .key_count = 2, .value_count = 2,
         .values = (double[]){0,sin(wrap),0,cos(wrap),0,-sin(wrap),0,cos(wrap)}};
     assert_int_equal(sulfur_animation_interpolator_create(&description, &sampler), SULFUR_STATUS_SUCCESS);

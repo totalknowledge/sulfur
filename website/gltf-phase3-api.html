@@ -68,7 +68,7 @@ own work.</p>
    release callback runs when the owner is destroyed. Scene instance
    overrides remain available with shared or locally registered materials.</li>
 <li>For direct Graphics, pass additional coordinate sets and optional
-   handed tangents in <code>sulfur_graphics_geometry_desc</code>, and create a sampled
+   handed tangents in <code>sulfur_graphics_geometry_description</code>, and create a sampled
    image with <code>sulfur_graphics_texture_create_material</code>. Request mipmaps
    for minification and numeric mipmaps for sRGB images used in mipmapped
    numeric bindings. Use <code>sulfur_graphics_map_sampling</code> to select a sampler
@@ -244,7 +244,7 @@ Scene copies the names and bindings. For a caller-authored flat asset
 with borrowed bindings, each variant's bindings must be ordered by mesh
 and section. Use <code>sulfur_scene_instance_resolve_material</code> to inspect the
 material that will be drawn.</p>
-<p><code>sulfur_scene_asset</code> and <code>sulfur_gltf_info</code> grew with the variant tables.
+<p><code>sulfur_scene_asset</code> and <code>sulfur_gltf_information</code> grew with the variant tables.
 Recompile SDK consumers against the updated public headers.</p>
 <h2 id="api-and-distribution-inventory">API and distribution inventory</h2>
 <table>
@@ -272,12 +272,12 @@ Recompile SDK consumers against the updated public headers.</p>
 <td>Model's shared material inventory and native Scene construction</td>
 </tr>
 <tr>
-<td><code>sulfur_gltf_image_info</code>, <code>sulfur_gltf_get_image</code> and the five <code>sulfur_gltf_config</code> image limit fields</td>
+<td><code>sulfur_gltf_image_information</code>, <code>sulfur_gltf_get_image</code> and the five <code>sulfur_gltf_configuration</code> image limit fields</td>
 <td>Public Format in <code>libsulfur-format-model</code></td>
 <td>Image inspection, configurable loading and data URI tests</td>
 </tr>
 <tr>
-<td><code>sulfur_graphics_texture_create_material</code>, extended <code>sulfur_graphics_geometry_desc</code> and <code>sulfur_graphics_map_sampling</code></td>
+<td><code>sulfur_graphics_texture_create_material</code>, extended <code>sulfur_graphics_geometry_description</code> and <code>sulfur_graphics_map_sampling</code></td>
 <td>Public Graphics in <code>libsulfur-graphics</code></td>
 <td>Native Vulkan sampling, texture replacement and Scene renderer</td>
 </tr>

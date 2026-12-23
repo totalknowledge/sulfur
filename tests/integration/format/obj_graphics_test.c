@@ -93,8 +93,8 @@ static sulfur_status resolve(const char *path, size_t max_size, void *user, sulf
 
 static sulfur_graphics_mesh *upload(graphics_fixture *fixture, const char *source)
 {
-    sulfur_obj_config config;
-    sulfur_obj_config_default(&config);
+    sulfur_obj_configuration config;
+    sulfur_obj_configuration_default(&config);
     config.resolve = resolve;
     sulfur_obj *obj = NULL;
     assert_int_equal(sulfur_obj_load_string(source, "model.obj", &config, NULL, &obj), SULFUR_STATUS_SUCCESS);
@@ -280,7 +280,7 @@ static void pbr_setup(graphics_fixture *fixture)
     const float uv[] = {0, 0, 1, 0, 1, 1, 0, 1};
     const float normals[] = {0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1};
     const uint32_t indices[] = {0, 1, 2, 0, 2, 3};
-    const sulfur_graphics_geometry_desc desc = {
+    const sulfur_graphics_geometry_description desc = {
         .positions = positions, .position_components = 2, .vertex_count = 4,
         .normals = normals, .texcoords = uv, .indices = indices, .index_count = 6,
     };
@@ -668,7 +668,7 @@ static void test_point_and_spot_shadows(void **state)
     assert_int_equal(sulfur_graphics_shadow_atlas_create(fixture->graphics, 192, 128, 0, &fixture->atlas), SULFUR_STATUS_SUCCESS);
     const float positions[] = {-.35f, -.35f, .5f, .35f, -.35f, .5f, .35f, .35f, .5f,
         -.35f, -.35f, .5f, .35f, .35f, .5f, -.35f, .35f, .5f};
-    const sulfur_graphics_geometry_desc desc = {.positions = positions, .position_components = 3, .vertex_count = 6};
+    const sulfur_graphics_geometry_description desc = {.positions = positions, .position_components = 3, .vertex_count = 6};
     assert_int_equal(sulfur_graphics_geometry_create(fixture->graphics, &desc, &fixture->caster), SULFUR_STATUS_SUCCESS);
     const sulfur_mat4f identity = sulfur_mat4f_identity();
     const sulfur_graphics_shadow_caster caster = {.geometry = fixture->caster, .model = identity};
@@ -799,8 +799,8 @@ static void test_shared_builder_mtl_maps(void **state)
         "refl -type cube_right channels.ppm\nrefl -type cube_left channels.ppm\n"
         "refl -type cube_top channels.ppm\nrefl -type cube_bottom channels.ppm\n"
         "refl -type cube_front -mm .1 .9 channels.ppm\nrefl -type cube_back channels.ppm\n";
-    sulfur_obj_config config;
-    sulfur_obj_config_default(&config);
+    sulfur_obj_configuration config;
+    sulfur_obj_configuration_default(&config);
     config.resolve = material_map_resource;
     sulfur_obj *library = NULL;
     assert_int_equal(sulfur_mtl_load_memory(mtl,sizeof(mtl)-1U,"materials.mtl",&config,NULL,&library),SULFUR_STATUS_SUCCESS);

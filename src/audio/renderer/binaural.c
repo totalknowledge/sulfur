@@ -80,8 +80,8 @@ static sulfur_status design_filters(binaural_engine *engine, const sulfur_audio_
 
 sulfur_status binaural_engine_create(const sulfur_audio_hrtf *hrtf, uint32_t order, binaural_engine **engine)
 {
-    sulfur_audio_hrtf_info info;
-    sulfur_audio_hrtf_get_info(hrtf, &info);
+    sulfur_audio_hrtf_information info;
+    sulfur_audio_hrtf_get_information(hrtf, &info);
     binaural_engine *created = calloc(1, sizeof(*created));
     if (created == NULL) {
         return SULFUR_STATUS_ALLOCATION_FAILED;

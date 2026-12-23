@@ -29,16 +29,16 @@ sulfur_status sulfur_audio_loudness_meter_get(const sulfur_audio_loudness_meter 
 sulfur_status sulfur_audio_loudness_normalization_gain(double program_lufs, double target_lufs,
                                                        double max_gain_db, float *gain);
 
-typedef struct sulfur_audio_limiter_desc {
+typedef struct sulfur_audio_limiter_description {
     double threshold_dbtp;
     double release_seconds;
     double lookahead_seconds;
-} sulfur_audio_limiter_desc;
+} sulfur_audio_limiter_description;
 
 typedef struct sulfur_audio_limiter sulfur_audio_limiter;
 
-sulfur_audio_limiter_desc sulfur_audio_limiter_desc_default(void);
-sulfur_status sulfur_audio_limiter_create(const sulfur_audio_limiter_desc *desc, uint32_t channel_count,
+sulfur_audio_limiter_description sulfur_audio_limiter_description_default(void);
+sulfur_status sulfur_audio_limiter_create(const sulfur_audio_limiter_description *desc, uint32_t channel_count,
                                           uint32_t sample_rate, sulfur_audio_limiter **limiter);
 void sulfur_audio_limiter_destroy(sulfur_audio_limiter *limiter);
 sulfur_status sulfur_audio_limiter_latency(const sulfur_audio_limiter *limiter, size_t *frames);
@@ -52,7 +52,7 @@ typedef struct sulfur_audio_post_processing {
     double target_loudness_lufs;
     double max_normalization_gain_db;
     bool limit;
-    sulfur_audio_limiter_desc limiter;
+    sulfur_audio_limiter_description limiter;
 } sulfur_audio_post_processing;
 
 sulfur_audio_post_processing sulfur_audio_post_processing_default(void);

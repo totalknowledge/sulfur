@@ -81,42 +81,42 @@ typedef struct sulfur_gltf_diagnostic {
     sulfur_asset_diagnostic asset;
 } sulfur_gltf_diagnostic;
 
-typedef struct sulfur_gltf_config {
+typedef struct sulfur_gltf_configuration {
     sulfur_gltf_format format;
     sulfur_asset_limits limits;
     const char *asset_root;
-    sulfur_asset_resolve_relative_fn resolve_relative;
-    sulfur_asset_resolve_fn resolve;
+    sulfur_asset_resolve_relative_function resolve_relative;
+    sulfur_asset_resolve_function resolve;
     void *resolve_user;
     bool (*cancelled)(void *user);
     void *cancel_user;
     size_t max_images, max_image_source_bytes, max_image_decoded_bytes, max_decoded_image_bytes;
     uint32_t max_image_dimension;
-} sulfur_gltf_config;
+} sulfur_gltf_configuration;
 
-typedef struct sulfur_gltf_info {
+typedef struct sulfur_gltf_information {
     sulfur_gltf_format format;
     const char *version, *min_version, *generator, *copyright, *extras, *asset_extras;
     size_t counts[SULFUR_GLTF_OBJECT_COUNT];
     size_t default_scene, extensions_used_count, extensions_required_count;
-} sulfur_gltf_info;
+} sulfur_gltf_information;
 
-typedef struct sulfur_gltf_image_info {
+typedef struct sulfur_gltf_image_information {
     const char *name, *uri, *mime_type, *resolved, *effective;
     size_t buffer_view;
     const sulfur_image *image;
-} sulfur_gltf_image_info;
+} sulfur_gltf_image_information;
 
-typedef struct sulfur_gltf_object_info {
+typedef struct sulfur_gltf_object_information {
     const char *name, *extras;
     size_t child_count;
-} sulfur_gltf_object_info;
+} sulfur_gltf_object_information;
 
-typedef struct sulfur_gltf_primitive_info {
+typedef struct sulfur_gltf_primitive_information {
     unsigned mode;
     size_t indices, material, attribute_count, morph_target_count;
     const char *extras;
-} sulfur_gltf_primitive_info;
+} sulfur_gltf_primitive_information;
 
 typedef struct sulfur_gltf_node_links {
     size_t mesh, camera, skin;
@@ -154,58 +154,58 @@ typedef struct sulfur_gltf_scene_sources {
     size_t accounted_bytes;
 } sulfur_gltf_scene_sources;
 
-typedef struct sulfur_gltf_buffer_info {
+typedef struct sulfur_gltf_buffer_information {
     const char *name, *uri;
     const void *data;
     size_t size;
     const char *resolved, *effective;
-} sulfur_gltf_buffer_info;
+} sulfur_gltf_buffer_information;
 
-typedef struct sulfur_gltf_buffer_view_info {
+typedef struct sulfur_gltf_buffer_view_information {
     const char *name;
     size_t buffer, offset, size, stride;
     sulfur_gltf_buffer_target target;
     bool compressed;
-} sulfur_gltf_buffer_view_info;
+} sulfur_gltf_buffer_view_information;
 
-typedef struct sulfur_gltf_accessor_info {
+typedef struct sulfur_gltf_accessor_information {
     const char *name;
     sulfur_gltf_component_type component_type;
     sulfur_gltf_element_type element_type;
     size_t view, offset, count, components, stride, sparse_count;
     bool normalized;
-} sulfur_gltf_accessor_info;
+} sulfur_gltf_accessor_information;
 
-void sulfur_gltf_config_default(sulfur_gltf_config *config);
-sulfur_status sulfur_gltf_document_load_file(const char *path, const sulfur_gltf_config *config,
+void sulfur_gltf_configuration_default(sulfur_gltf_configuration *config);
+sulfur_status sulfur_gltf_document_load_file(const char *path, const sulfur_gltf_configuration *config,
     sulfur_gltf_diagnostic *diagnostic, sulfur_gltf_document **document);
 sulfur_status sulfur_gltf_document_load_memory(const void *data, size_t size, const char *source,
-    const sulfur_gltf_config *config, sulfur_gltf_diagnostic *diagnostic, sulfur_gltf_document **document);
+    const sulfur_gltf_configuration *config, sulfur_gltf_diagnostic *diagnostic, sulfur_gltf_document **document);
 
 sulfur_status sulfur_gltf_document_validate(const sulfur_gltf_document *document, sulfur_gltf_diagnostic *diagnostic);
 const sulfur_gltf_diagnostic *sulfur_gltf_get_diagnostic(const sulfur_gltf_document *document);
 
-const sulfur_gltf_info *sulfur_gltf_get_info(const sulfur_gltf_document *document);
+const sulfur_gltf_information *sulfur_gltf_get_information(const sulfur_gltf_document *document);
 const char *sulfur_gltf_get_json(const sulfur_gltf_document *document, size_t *size);
 const char *sulfur_gltf_get_extension(const sulfur_gltf_document *document, bool required, size_t index);
 sulfur_status sulfur_gltf_get_object(const sulfur_gltf_document *document, sulfur_gltf_object_kind kind,
-    size_t index, sulfur_gltf_object_info *info);
+    size_t index, sulfur_gltf_object_information *info);
 sulfur_status sulfur_gltf_get_node_links(const sulfur_gltf_document *document, size_t node,
     sulfur_gltf_node_links *links);
 sulfur_status sulfur_gltf_get_animation_channel(const sulfur_gltf_document *document, size_t animation,
     size_t channel, sulfur_gltf_animation_channel *target);
 sulfur_status sulfur_gltf_get_primitive(const sulfur_gltf_document *document, size_t mesh, size_t primitive,
-    sulfur_gltf_primitive_info *info);
+    sulfur_gltf_primitive_information *info);
 sulfur_status sulfur_gltf_get_attribute(const sulfur_gltf_document *document, size_t mesh, size_t primitive,
     size_t attribute, const char **semantic, size_t *accessor);
 sulfur_status sulfur_gltf_get_morph_attribute(const sulfur_gltf_document *document, size_t mesh, size_t primitive,
     size_t target, size_t attribute, const char **semantic, size_t *accessor);
-sulfur_status sulfur_gltf_get_image(const sulfur_gltf_document *document, size_t index, sulfur_gltf_image_info *info);
-sulfur_status sulfur_gltf_get_buffer(const sulfur_gltf_document *document, size_t index, sulfur_gltf_buffer_info *info);
+sulfur_status sulfur_gltf_get_image(const sulfur_gltf_document *document, size_t index, sulfur_gltf_image_information *info);
+sulfur_status sulfur_gltf_get_buffer(const sulfur_gltf_document *document, size_t index, sulfur_gltf_buffer_information *info);
 sulfur_status sulfur_gltf_get_buffer_view(const sulfur_gltf_document *document, size_t index,
-    sulfur_gltf_buffer_view_info *info);
+    sulfur_gltf_buffer_view_information *info);
 sulfur_status sulfur_gltf_get_accessor(const sulfur_gltf_document *document, size_t index,
-    sulfur_gltf_accessor_info *info);
+    sulfur_gltf_accessor_information *info);
 
 sulfur_status sulfur_gltf_accessor_read_f32(const sulfur_gltf_document *document, size_t accessor,
     size_t first, size_t count, float *output, size_t capacity);

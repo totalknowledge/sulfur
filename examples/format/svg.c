@@ -4,8 +4,8 @@
 
 static sulfur_status report_document(const char *name, sulfur_svg *svg)
 {
-    sulfur_svg_info info = {0};
-    sulfur_status status = sulfur_svg_get_info(svg, &info);
+    sulfur_svg_information info = {0};
+    sulfur_status status = sulfur_svg_get_information(svg, &info);
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }

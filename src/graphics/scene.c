@@ -307,7 +307,7 @@ sulfur_status sulfur_graphics_scene_camera_ray(const sulfur_graphics_scene_camer
 {
     if (camera == NULL || ray == NULL || !isfinite(ndc.x) || !isfinite(ndc.y)) return SULFUR_STATUS_INVALID_ARGUMENT;
     sulfur_mat4d inverse;
-    const sulfur_mat4d clip = sulfur_mat4d_mul(sulfur_transform_widen_f32(camera->projection),
+    const sulfur_mat4d clip = sulfur_mat4d_multiply(sulfur_transform_widen_f32(camera->projection),
         sulfur_transform_widen_f32(camera->view));
     sulfur_status status = sulfur_mat4d_inverse(clip,&inverse);
     sulfur_vec3d near, far;
@@ -636,7 +636,7 @@ static sulfur_status prepare_particle_meshes(sulfur_graphics_scene_renderer *ren
             status = prepare_mesh(renderer, id, source);
         } else if (renderer->particle_billboard == NULL) {
             sulfur_primitive_mesh *plane = NULL;
-            const sulfur_primitive_plane_desc description = {1, 1, 1, 1, {0,0,1}, {0,1,0}, false};
+            const sulfur_primitive_plane_description description = {1, 1, 1, 1, {0,0,1}, {0,1,0}, false};
             status = sulfur_primitive_plane(&description, NULL, &plane);
             if (status == SULFUR_STATUS_SUCCESS) {
                 status = sulfur_graphics_mesh_create_from_primitive(renderer->context, plane, &renderer->particle_billboard);

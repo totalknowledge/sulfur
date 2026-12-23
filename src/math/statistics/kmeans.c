@@ -843,7 +843,7 @@ static sulfur_status kmeans_run(sulfur_math_context *context, bool fp64, const v
     const char *exclusion = "";
 
     if (strat == SULFUR_MATH_STRATEGY_SCHEDULED && allow_sched) {
-        const sulfur_compute_binding_desc descs[7] = {
+        const sulfur_compute_binding_description descs[7] = {
             {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
             {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ_WRITE},
             {.binding = 2U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ_WRITE},
@@ -852,7 +852,7 @@ static sulfur_status kmeans_run(sulfur_math_context *context, bool fp64, const v
             {.binding = 5U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ_WRITE},
             {.binding = 6U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ_WRITE},
         };
-        const sulfur_compute_program_desc prog_desc = {
+        const sulfur_compute_program_description prog_desc = {
             .spirv = fp64 ? (const void *)sulfur_math_kmeans_fp64_spirv
                           : (const void *)sulfur_math_kmeans_fp32_spirv,
             .spirv_size = fp64 ? sizeof(sulfur_math_kmeans_fp64_spirv)

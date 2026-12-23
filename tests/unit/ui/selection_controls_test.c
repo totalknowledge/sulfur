@@ -31,7 +31,7 @@ static sulfur_event_flow selection_changed(const void *payload, void *user)
 static void setup_fixture(selection_fixture *fixture)
 {
     assert_int_equal(sulfur_event_context_create(NULL, &fixture->events), SULFUR_STATUS_SUCCESS);
-    sulfur_ui_config config = {
+    sulfur_ui_configuration config = {
         .events = fixture->events, .context_id = 42U, .width = 320, .height = 240,
     };
     assert_int_equal(sulfur_ui_context_create(&config, &fixture->ui), SULFUR_STATUS_SUCCESS);
@@ -523,10 +523,10 @@ static void switch_animation_and_visibility(void **state)
     sulfur_pane *pane = NULL;
     uint64_t now = 100000000U;
     assert_int_equal(sulfur_event_context_create(NULL, &events), SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_event_loop_create(events, &(sulfur_event_loop_config){
+    assert_int_equal(sulfur_event_loop_create(events, &(sulfur_event_loop_configuration){
         .clock = test_clock, .clock_user = &now,
     }, &loop), SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_ui_context_create(&(sulfur_ui_config){
+    assert_int_equal(sulfur_ui_context_create(&(sulfur_ui_configuration){
         .events = events, .loop = loop, .context_id = 1U, .width = 160.0, .height = 100.0,
     }, &ui), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_ui_switch_create(ui, &toggle), SULFUR_STATUS_SUCCESS);
@@ -600,11 +600,11 @@ static void controller_and_modal_focus(void **state)
         {.kind = SULFUR_INPUT_CONTROL_BUTTON, .native_code = 310U},
     };
     sulfur_input_device_id device;
-    assert_int_equal(sulfur_input_device_register(input, &(sulfur_input_device_info){
+    assert_int_equal(sulfur_input_device_register(input, &(sulfur_input_device_information){
         .backend = SULFUR_INPUT_BACKEND_APPLICATION, .name = "Controller fixture",
         .classification = SULFUR_INPUT_CLASS_CONTROLLER, .virtual_device = true,
     }, buttons, sizeof buttons / sizeof buttons[0], &device), SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_ui_context_create(&(sulfur_ui_config){
+    assert_int_equal(sulfur_ui_context_create(&(sulfur_ui_configuration){
         .events = events, .input = input, .context_id = 1U, .width = 320.0, .height = 240.0,
         .bindings = {.controller_activate = 304U, .controller_next = 310U},
     }, &ui), SULFUR_STATUS_SUCCESS);

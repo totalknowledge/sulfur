@@ -219,14 +219,14 @@ static sulfur_status electrostatic_run(sulfur_math_context *context, bool fp64,
     const char *exclusion = "";
 
     if (strat == SULFUR_MATH_STRATEGY_SCHEDULED && allow_sched) {
-        const sulfur_compute_binding_desc descs[5] = {
+        const sulfur_compute_binding_description descs[5] = {
             {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
             {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
             {.binding = 2U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
             {.binding = 3U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_WRITE},
             {.binding = 4U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_WRITE},
         };
-        const sulfur_compute_program_desc prog_desc = {
+        const sulfur_compute_program_description prog_desc = {
             .spirv = fp64 ? (const void *)sulfur_math_electrostatic_fp64_spirv :
                             (const void *)sulfur_math_electrostatic_fp32_spirv,
             .spirv_size = fp64 ? sizeof(sulfur_math_electrostatic_fp64_spirv) :

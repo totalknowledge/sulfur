@@ -335,7 +335,7 @@ static sulfur_status extrusion_benchmark(void)
         spine[i] = (sulfur_vec3d){1.8 * sin(.025 * i), .19 * i, .8 * sin(.031 * i)};
     }
     sulfur_extrusion_profile stats;
-    const sulfur_primitive_extrusion_desc desc = {.cross_section = profile, .spine = spine,
+    const sulfur_primitive_extrusion_description desc = {.cross_section = profile, .spine = spine,
         .cross_section_count = PROFILE_POINTS, .spine_count = SPINE_POINTS, .closed_profile = true,
         .begin_cap = true, .end_cap = true, .crease_radians = .8, .retain_sources = true, .profile = &stats};
     sulfur_primitive_mesh *primitive;
@@ -616,7 +616,7 @@ static sulfur_status interpolation_benchmark(void)
                 frames[key*elements+x] = (double)x + 8*keys[key];
             }
         }
-        const sulfur_animation_interpolator_desc description = {.mode = SULFUR_ANIMATION_INTERPOLATE_LINEAR,
+        const sulfur_animation_interpolator_description description = {.mode = SULFUR_ANIMATION_INTERPOLATE_LINEAR,
             .keys = keys, .key_count = KEY_COUNT, .components = COMPONENTS, .values = frames, .value_count = KEY_COUNT*sizes[i]};
         sulfur_animation_interpolator *sampler = NULL;
         const double setup_start = now();

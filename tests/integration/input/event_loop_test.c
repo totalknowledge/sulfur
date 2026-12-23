@@ -65,7 +65,7 @@ int main(void)
         status = sulfur_input_attach_event_loop(input, loop);
     }
     sulfur_input_control control = {.kind = SULFUR_INPUT_CONTROL_BUTTON};
-    sulfur_input_device_info info = {.backend = SULFUR_INPUT_BACKEND_APPLICATION};
+    sulfur_input_device_information info = {.backend = SULFUR_INPUT_BACKEND_APPLICATION};
     pipe_source source = {.fd = fds[0], .input = input};
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_input_device_register(input, &info, &control, 1U,

@@ -23,7 +23,7 @@ typedef enum sulfur_scene_decal_projection {
     SULFUR_SCENE_DECAL_PERSPECTIVE,
 } sulfur_scene_decal_projection;
 
-typedef struct sulfur_scene_decal_desc {
+typedef struct sulfur_scene_decal_description {
     sulfur_scene_decal_projection projection;
     double width, height;
     double near_distance, far_distance;
@@ -39,7 +39,7 @@ typedef struct sulfur_scene_decal_desc {
     uint64_t receiver_include, receiver_exclude;
     int32_t order;
     bool active;
-} sulfur_scene_decal_desc;
+} sulfur_scene_decal_description;
 
 typedef enum sulfur_scene_particle_space {
     SULFUR_SCENE_PARTICLE_LOCAL,
@@ -90,7 +90,7 @@ typedef struct sulfur_scene_particle_presentation {
     double soft_min_distance, soft_max_distance;
 } sulfur_scene_particle_presentation;
 
-typedef struct sulfur_scene_particle_emitter_desc {
+typedef struct sulfur_scene_particle_emitter_description {
     sulfur_sample_shape shape;
     sulfur_vec3d dimensions;
     sulfur_scene_particle_space space;
@@ -116,7 +116,7 @@ typedef struct sulfur_scene_particle_emitter_desc {
        particle at zero speed without reversing it, and a stationary particle
        has no direction and is unaffected. Applied independently of damping. */
     double velocity_acceleration, velocity_acceleration_variation;
-} sulfur_scene_particle_emitter_desc;
+} sulfur_scene_particle_emitter_description;
 
 typedef struct sulfur_scene_particle_sample {
     sulfur_mat4d placement;
@@ -457,11 +457,11 @@ typedef struct sulfur_scene_asset {
 sulfur_status sulfur_scene_instance_create(const sulfur_scene_asset *asset, sulfur_scene_instance **instance);
 void sulfur_scene_instance_destroy(sulfur_scene_instance *instance);
 void sulfur_scene_instance_reset(sulfur_scene_instance *instance);
-sulfur_scene_particle_emitter_desc sulfur_scene_particle_emitter_default(void);
+sulfur_scene_particle_emitter_description sulfur_scene_particle_emitter_default(void);
 sulfur_status sulfur_scene_particle_emitter_create(sulfur_scene_instance *instance, uint32_t occurrence,
-    const sulfur_scene_particle_emitter_desc *description, sulfur_scene_particle_emitter **emitter);
+    const sulfur_scene_particle_emitter_description *description, sulfur_scene_particle_emitter **emitter);
 sulfur_status sulfur_scene_particle_emitter_configure(sulfur_scene_particle_emitter *emitter,
-    const sulfur_scene_particle_emitter_desc *description);
+    const sulfur_scene_particle_emitter_description *description);
 void sulfur_scene_particle_emitter_start(sulfur_scene_particle_emitter *emitter);
 void sulfur_scene_particle_emitter_stop(sulfur_scene_particle_emitter *emitter, bool clear);
 void sulfur_scene_particle_emitter_pause(sulfur_scene_particle_emitter *emitter);
@@ -483,10 +483,10 @@ uint32_t sulfur_scene_particle_emitter_count(const sulfur_scene_particle_emitter
 bool sulfur_scene_particle_emitter_visible(const sulfur_scene_particle_emitter *emitter);
 sulfur_status sulfur_scene_particle_emitter_sample(const sulfur_scene_particle_emitter *emitter, uint32_t index,
     sulfur_scene_particle_sample *sample);
-sulfur_scene_decal_desc sulfur_scene_decal_default(void);
+sulfur_scene_decal_description sulfur_scene_decal_default(void);
 sulfur_status sulfur_scene_decal_create(sulfur_scene_instance *instance, uint32_t occurrence,
-    const sulfur_scene_decal_desc *description, sulfur_scene_decal **decal);
-sulfur_status sulfur_scene_decal_configure(sulfur_scene_decal *decal, const sulfur_scene_decal_desc *description);
+    const sulfur_scene_decal_description *description, sulfur_scene_decal **decal);
+sulfur_status sulfur_scene_decal_configure(sulfur_scene_decal *decal, const sulfur_scene_decal_description *description);
 void sulfur_scene_decal_set_active(sulfur_scene_decal *decal, bool active);
 bool sulfur_scene_decal_is_active(const sulfur_scene_decal *decal);
 void sulfur_scene_decal_destroy(sulfur_scene_decal *decal);

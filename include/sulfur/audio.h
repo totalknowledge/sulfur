@@ -25,13 +25,13 @@ enum {
     SULFUR_AUDIO_DEVICE_CAPTURE = 2U,
 };
 
-typedef struct sulfur_audio_device_info {
+typedef struct sulfur_audio_device_information {
     sulfur_audio_device_id id;
     const char *name;
     const char *description;
     uint32_t directions;
     uint32_t default_directions;
-} sulfur_audio_device_info;
+} sulfur_audio_device_information;
 
 typedef enum sulfur_audio_device_event_type {
     SULFUR_AUDIO_DEVICE_ADDED = 1,
@@ -118,17 +118,17 @@ typedef struct sulfur_audio_buffer_view {
 
 typedef struct sulfur_audio_buffer sulfur_audio_buffer;
 
-typedef struct sulfur_audio_playback_desc {
+typedef struct sulfur_audio_playback_description {
     sulfur_audio_device_id device;
     sulfur_audio_format format;
     size_t queue_frames;
-} sulfur_audio_playback_desc;
+} sulfur_audio_playback_description;
 
-typedef struct sulfur_audio_capture_desc {
+typedef struct sulfur_audio_capture_description {
     sulfur_audio_device_id device;
     sulfur_audio_format format;
     size_t queue_frames;
-} sulfur_audio_capture_desc;
+} sulfur_audio_capture_description;
 
 typedef struct sulfur_audio_clock {
     uint64_t frame;
@@ -195,7 +195,7 @@ void sulfur_audio_resource_destroy(sulfur_audio_resource *resource);
 sulfur_status sulfur_audio_resource_get_view(const sulfur_audio_resource *resource,
                                              sulfur_audio_buffer_view *view);
 
-typedef sulfur_status (*sulfur_audio_generate_fn)(void *user, uint64_t frame,
+typedef sulfur_status (*sulfur_audio_generate_function)(void *user, uint64_t frame,
                                                   const sulfur_audio_buffer_view *destination,
                                                   size_t *frames_generated);
 
@@ -204,7 +204,7 @@ typedef struct sulfur_audio_source sulfur_audio_source;
 sulfur_status sulfur_audio_source_create_resource(const sulfur_audio_resource *resource,
                                                   sulfur_audio_source **source);
 sulfur_status sulfur_audio_source_create_generator(const sulfur_audio_format *format,
-                                                   sulfur_audio_generate_fn generate, void *user,
+                                                   sulfur_audio_generate_function generate, void *user,
                                                    sulfur_audio_source **source);
 sulfur_status sulfur_audio_source_create_stream(const sulfur_audio_format *format, size_t queue_frames,
                                                 sulfur_audio_source **source);
@@ -295,7 +295,7 @@ enum {
 
 sulfur_status sulfur_audio_sound_create(const sulfur_audio_resource *resource, sulfur_audio_sound **sound);
 sulfur_status sulfur_audio_sound_create_generator(const sulfur_audio_format *format,
-                                                  sulfur_audio_generate_fn generate, void *user,
+                                                  sulfur_audio_generate_function generate, void *user,
                                                   sulfur_audio_sound **sound);
 sulfur_status sulfur_audio_sound_create_stream(const sulfur_audio_format *format, size_t queue_frames,
                                                sulfur_audio_sound **sound);
@@ -403,10 +403,10 @@ sulfur_status sulfur_audio_element_get_kind(const sulfur_audio_element *element,
 sulfur_status sulfur_audio_element_get_sound(const sulfur_audio_element *element, sulfur_audio_sound **sound);
 sulfur_status sulfur_audio_element_set_gain(sulfur_audio_element *element, float gain);
 sulfur_status sulfur_audio_element_get_gain(const sulfur_audio_element *element, float *gain);
-typedef size_t (*sulfur_audio_object_position_fn)(void *user, uint64_t frame, size_t frames,
+typedef size_t (*sulfur_audio_object_position_function)(void *user, uint64_t frame, size_t frames,
                                                   sulfur_audio_polar *position);
 sulfur_status sulfur_audio_element_set_position_provider(sulfur_audio_element *element,
-    sulfur_audio_object_position_fn provider, void *user);
+    sulfur_audio_object_position_function provider, void *user);
 
 sulfur_status sulfur_audio_element_set_position(sulfur_audio_element *element, const sulfur_audio_polar *position);
 sulfur_status sulfur_audio_element_get_position(const sulfur_audio_element *element, sulfur_audio_polar *position);
@@ -498,7 +498,7 @@ sulfur_status sulfur_audio_mixer_render(sulfur_audio_mixer *mixer, uint64_t fram
 
 typedef struct sulfur_audio_destination sulfur_audio_destination;
 
-typedef sulfur_status (*sulfur_audio_destination_write_fn)(void *user, uint64_t frame,
+typedef sulfur_status (*sulfur_audio_destination_write_function)(void *user, uint64_t frame,
                                                            const sulfur_audio_buffer_view *samples);
 
 sulfur_status sulfur_audio_destination_create_stream(sulfur_audio_stream *stream, size_t block_frames,
@@ -506,7 +506,7 @@ sulfur_status sulfur_audio_destination_create_stream(sulfur_audio_stream *stream
 sulfur_status sulfur_audio_destination_create_buffer(const sulfur_audio_buffer_view *buffer,
                                                      sulfur_audio_destination **destination);
 sulfur_status sulfur_audio_destination_create_callback(const sulfur_audio_format *format, size_t block_frames,
-                                                       sulfur_audio_destination_write_fn write, void *user,
+                                                       sulfur_audio_destination_write_function write, void *user,
                                                        sulfur_audio_destination **destination);
 void sulfur_audio_destination_destroy(sulfur_audio_destination *destination);
 sulfur_status sulfur_audio_destination_get_format(const sulfur_audio_destination *destination,
@@ -533,17 +533,17 @@ const sulfur_audio_backend *sulfur_audio_context_backend(const sulfur_audio_cont
 sulfur_status sulfur_audio_device_refresh(sulfur_audio_context *context);
 sulfur_status sulfur_audio_device_count(const sulfur_audio_context *context, size_t *count);
 sulfur_status sulfur_audio_device_at(const sulfur_audio_context *context, size_t index,
-                                     sulfur_audio_device_info *info);
+                                     sulfur_audio_device_information *info);
 sulfur_status sulfur_audio_device_get(const sulfur_audio_context *context,
                                       sulfur_audio_device_id device_id,
-                                      sulfur_audio_device_info *info);
+                                      sulfur_audio_device_information *info);
 sulfur_status sulfur_audio_device_poll_event(sulfur_audio_context *context, sulfur_audio_device_event *event,
                                              bool *available);
 
 sulfur_status sulfur_audio_playback_create(sulfur_audio_context *context,
-                                           const sulfur_audio_playback_desc *desc,
+                                           const sulfur_audio_playback_description *desc,
                                            sulfur_audio_stream **stream);
-sulfur_status sulfur_audio_capture_create(sulfur_audio_context *context, const sulfur_audio_capture_desc *desc,
+sulfur_status sulfur_audio_capture_create(sulfur_audio_context *context, const sulfur_audio_capture_description *desc,
                                           sulfur_audio_stream **stream);
 void sulfur_audio_stream_destroy(sulfur_audio_stream *stream);
 sulfur_status sulfur_audio_stream_start(sulfur_audio_stream *stream);
@@ -567,13 +567,13 @@ sulfur_status sulfur_audio_stream_write_at(sulfur_audio_stream *stream, const su
                                            uint64_t frame, size_t *frames_consumed);
 
 sulfur_status sulfur_audio_stream_get_clock(const sulfur_audio_stream *stream, sulfur_audio_clock *clock);
-sulfur_status sulfur_audio_clock_frame_at(const sulfur_audio_clock *clock, uint64_t monotonic_ns,
+sulfur_status sulfur_audio_clock_frame_at(const sulfur_audio_clock *clock, uint64_t monotonic_nanoseconds,
                                           uint64_t *frame);
 sulfur_status sulfur_audio_clock_time_at(const sulfur_audio_clock *clock, uint64_t frame,
-                                         uint64_t *monotonic_ns);
+                                         uint64_t *monotonic_nanoseconds);
 sulfur_status sulfur_audio_video_sync(const sulfur_audio_clock *clock, uint64_t audio_anchor_frame,
-                                      uint64_t media_anchor_ns, uint64_t video_pts_ns, uint64_t video_duration_ns,
-                                      uint64_t now_ns, sulfur_audio_video_sync_result *result);
+                                      uint64_t media_anchor_nanoseconds, uint64_t video_pts_nanoseconds, uint64_t video_duration_nanoseconds,
+                                      uint64_t now_nanoseconds, sulfur_audio_video_sync_result *result);
 
 const sulfur_audio_backend *sulfur_audio_offline_backend(void);
 

@@ -45,7 +45,7 @@ sulfur_vec3f x3d_internal_document_vector(const struct conversion *conversion, c
 
 bool x3d_internal_version_four(const struct conversion *conversion)
 {
-    return sulfur_x3d_get_info(conversion->document)->version[0] == '4';
+    return sulfur_x3d_get_information(conversion->document)->version[0] == '4';
 }
 
 static sulfur_status shape_resources(struct conversion *conversion, const sulfur_x3d_node *shape,bool direct)
@@ -599,7 +599,7 @@ sulfur_status x3d_internal_spatial_definition(struct conversion *conversion, con
                 (child->container_field == NULL || strcmp(child->container_field,"displacers") == 0)) {
                 continue;
             } else if (joint && !x3d_internal_token_in("HAnimJoint HAnimSegment",child->type) &&
-                !(strcmp(child->type,"HAnimSite") == 0 && strcmp(sulfur_x3d_get_info(document)->version,"4.1") == 0)) {
+                !(strcmp(child->type,"HAnimSite") == 0 && strcmp(sulfur_x3d_get_information(document)->version,"4.1") == 0)) {
                 x3d_internal_conversion_warning(conversion,child,"containerField", "HAnimJoint children must be joints or segments",
                 SULFUR_X3D_DIAGNOSTIC_STRUCTURE, false);
                 continue;
@@ -654,7 +654,7 @@ sulfur_status x3d_internal_prepare_document(const sulfur_x3d_document *document,
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     *out = NULL;
-    const sulfur_x3d_info *info = sulfur_x3d_get_info(document);
+    const sulfur_x3d_information *info = sulfur_x3d_get_information(document);
     if (info == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
@@ -667,7 +667,7 @@ sulfur_status x3d_internal_prepare_document(const sulfur_x3d_document *document,
         x3d_internal_resolve_prototype_document,composition,
         diagnostic,&model->expanded_document);
     if (expansion == SULFUR_STATUS_SUCCESS && model->expanded_document != NULL) {
-        const sulfur_x3d_info *expanded = sulfur_x3d_get_info(model->expanded_document);
+        const sulfur_x3d_information *expanded = sulfur_x3d_get_information(model->expanded_document);
         const uint32_t nodes = expanded->node_count-info->node_count;
         const size_t bytes = expanded->retained_bytes-info->retained_bytes;
         if (nodes > composition->config->composition.max_nodes-composition->nodes ||

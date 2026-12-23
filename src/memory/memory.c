@@ -57,7 +57,7 @@ VkMappedMemoryRange sulfur_noncoherent_range(VkDeviceMemory memory, uint64_t off
     };
 }
 
-uint32_t sulfur_select_memory_type(const sulfur_device_info *info, uint32_t compatible,
+uint32_t sulfur_select_memory_type(const sulfur_device_information *info, uint32_t compatible,
                                     uint64_t size, sulfur_memory_preference preference,
                                     sulfur_memory_properties required,
                                     sulfur_memory_properties preferred)

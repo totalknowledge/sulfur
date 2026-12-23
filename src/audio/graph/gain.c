@@ -40,7 +40,7 @@ sulfur_status sulfur_audio_graph_create_gain(sulfur_audio_graph *graph, sulfur_a
         return status;
     }
     static const sulfur_audio_param names[] = {SULFUR_AUDIO_PARAM_GAIN};
-    static const sulfur_audio_param_info infos[] = {
+    static const sulfur_audio_param_information infos[] = {
         {.default_value = 1.0f, .minimum = -FLT_MAX, .maximum = FLT_MAX, .audio_rate = true},
     };
     status = graph_node_add_params(created, names, infos, 1U);

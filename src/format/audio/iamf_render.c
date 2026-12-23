@@ -570,7 +570,7 @@ sulfur_status sulfur_iamf_render(const sulfur_iamf_document *document, size_t mi
     if (status == SULFUR_STATUS_SUCCESS && binaural) {
         sulfur_audio_spherical_head head = sulfur_audio_spherical_head_default();
         status = sulfur_audio_hrtf_create_spherical_head(&head, presentation->sample_rate, &hrtf);
-        sulfur_audio_binaural_desc desc = {.hrtf = hrtf, .order = SULFUR_AUDIO_BINAURAL_DEFAULT_ORDER};
+        sulfur_audio_binaural_description desc = {.hrtf = hrtf, .order = SULFUR_AUDIO_BINAURAL_DEFAULT_ORDER};
         if (status == SULFUR_STATUS_SUCCESS) {
             status = sulfur_audio_renderer_create_binaural(&desc, presentation->sample_rate, presentation->count,
                                                            &renderer);

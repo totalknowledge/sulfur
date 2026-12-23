@@ -297,14 +297,14 @@ static bool intersect_init_backend(void *raw_ctx, bench_backend_id backend, void
         init_info->device_bytes = ctx->ray_gpu_bytes + ctx->tri_gpu_bytes + ctx->hit_gpu_bytes;
     } else if (backend == BENCH_BACKEND_SULFUR_COMPUTE) {
         be->gpu_hits = malloc((size_t)ctx->hit_gpu_bytes);
-        sulfur_device_info sinfo;
+        sulfur_device_information sinfo;
         if (be->gpu_hits == NULL ||
             !sulfur_bench_compute_create(ctx->cfg.gpu_index, ctx->fp64, &be->sc, &sinfo,
                                          skip_reason, skip_size)) {
             intersect_cleanup_backend(raw_ctx, backend, be);
             return false;
         }
-        const sulfur_compute_binding_desc descs[3] = {
+        const sulfur_compute_binding_description descs[3] = {
             {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
             {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
             {.binding = 2U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_WRITE},

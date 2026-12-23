@@ -15,7 +15,7 @@ typedef struct runtime_phase_entry {
 typedef struct runtime_hook_entry {
     sulfur_runtime_hook id;
     sulfur_runtime_phase phase;
-    sulfur_runtime_hook_fn callback;
+    sulfur_runtime_hook_function callback;
     void *user;
     int priority;
     bool active;
@@ -26,8 +26,8 @@ struct sulfur_runtime {
     sulfur_event_context *events;
     sulfur_event_loop *loop;
     pthread_t owner;
-    sulfur_runtime_config config;
-    sulfur_event_clock_fn clock;
+    sulfur_runtime_configuration config;
+    sulfur_event_clock_function clock;
     void *clock_user;
     runtime_phase_entry *phases;
     sulfur_runtime_phase *order;
@@ -198,7 +198,7 @@ static sulfur_status execute_phase(sulfur_runtime *runtime,
         ? execute_hooks(runtime, phase) : status;
 }
 
-sulfur_status sulfur_runtime_create(const sulfur_runtime_config *config,
+sulfur_status sulfur_runtime_create(const sulfur_runtime_configuration *config,
                                      sulfur_runtime **runtime)
 {
     if (runtime == NULL || (config != NULL &&
@@ -214,7 +214,7 @@ sulfur_status sulfur_runtime_create(const sulfur_runtime_config *config,
         return SULFUR_STATUS_ALLOCATION_FAILED;
     }
     created->owner = pthread_self();
-    created->config = config != NULL ? *config : (sulfur_runtime_config){0};
+    created->config = config != NULL ? *config : (sulfur_runtime_configuration){0};
     if (created->config.max_elapsed_ns == 0U) {
         created->config.max_elapsed_ns = 250000000U;
     }
@@ -243,7 +243,7 @@ sulfur_status sulfur_runtime_create(const sulfur_runtime_config *config,
         status = sulfur_event_context_create(NULL, &created->events);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        sulfur_event_loop_config loop_config = {
+        sulfur_event_loop_configuration loop_config = {
             .clock = created->clock, .clock_user = created->clock_user,
         };
         status = sulfur_event_loop_create(created->events, &loop_config,
@@ -331,7 +331,7 @@ sulfur_status sulfur_runtime_get_frame_rate_limit(const sulfur_runtime *runtime,
 }
 
 sulfur_status sulfur_runtime_on(sulfur_runtime *runtime,
-    const sulfur_event_type *type, int priority, sulfur_event_handler_fn handler,
+    const sulfur_event_type *type, int priority, sulfur_event_handler_function handler,
     void *user, sulfur_event_subscription *subscription)
 {
     return runtime == NULL ? SULFUR_STATUS_INVALID_ARGUMENT
@@ -376,7 +376,7 @@ sulfur_status sulfur_runtime_add_phase(sulfur_runtime *runtime,
 }
 
 sulfur_status sulfur_runtime_hook_add(sulfur_runtime *runtime,
-    sulfur_runtime_phase phase, int priority, sulfur_runtime_hook_fn callback,
+    sulfur_runtime_phase phase, int priority, sulfur_runtime_hook_function callback,
     void *user, sulfur_runtime_hook *hook)
 {
     if (!runtime_owner(runtime) || callback == NULL || hook == NULL ||

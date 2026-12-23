@@ -14,7 +14,7 @@ struct sulfur_compute_program {
     uint32_t *words;
     size_t word_count;
     char *entry_point;
-    sulfur_compute_binding_desc *bindings;
+    sulfur_compute_binding_description *bindings;
     uint32_t binding_count;
     uint32_t push_constant_size;
     uint32_t local_size[3];

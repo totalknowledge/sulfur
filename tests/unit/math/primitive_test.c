@@ -51,7 +51,7 @@ static void test_basic_primitives(void **state)
     (void)state;
     sulfur_primitive_mesh *mesh = NULL;
     const sulfur_primitive_options options = {.vertex_colors = true, .color = {.5f,.7f,.2f,1.f}, .tangents = true};
-    sulfur_primitive_box_desc box = {2,4,6,2,3,4,SULFUR_BOX_ALL_FACES};
+    sulfur_primitive_box_description box = {2,4,6,2,3,4,SULFUR_BOX_ALL_FACES};
     assert_int_equal(sulfur_primitive_box(&box,&options,&mesh), SULFUR_STATUS_SUCCESS);
     check_primitive(mesh, 6U);
     assert_int_equal(mesh->geometry.index_count, 312U);
@@ -94,7 +94,7 @@ static void test_basic_primitives(void **state)
     check_primitive(mesh, 2U);
     assert_float_equal(mesh->normals[0].y,.5547002f,.00001f);
     sulfur_primitive_mesh_destroy(mesh);
-    const sulfur_primitive_frustum_desc frustum = {0.f,1.f,2.f,16,2,SULFUR_REVOLVED_SIDE|SULFUR_REVOLVED_TOP};
+    const sulfur_primitive_frustum_description frustum = {0.f,1.f,2.f,16,2,SULFUR_REVOLVED_SIDE|SULFUR_REVOLVED_TOP};
     assert_int_equal(sulfur_primitive_frustum(&frustum,NULL,&mesh), SULFUR_STATUS_SUCCESS);
     check_primitive(mesh, 2U);
     assert_float_equal(mesh->normals[0].y,-.4472136f,.00001f);
@@ -105,7 +105,7 @@ static void test_other_primitives(void **state)
 {
     (void)state;
     sulfur_primitive_mesh *mesh = NULL;
-    sulfur_primitive_plane_desc plane = {4,2,3,2,{0,1,0},{0,0,-1},true};
+    sulfur_primitive_plane_description plane = {4,2,3,2,{0,1,0},{0,0,-1},true};
     assert_int_equal(sulfur_primitive_plane(&plane,NULL,&mesh), SULFUR_STATUS_SUCCESS);
     check_primitive(mesh, 2U);
     assert_float_equal(mesh->normals[0].y,1.f,.00001f);
@@ -114,7 +114,7 @@ static void test_other_primitives(void **state)
     plane.up = plane.normal;
     assert_int_equal(sulfur_primitive_plane(&plane,NULL,&mesh), SULFUR_STATUS_INVALID_ARGUMENT);
     assert_null(mesh);
-    sulfur_primitive_disk_desc disk = {1,2,2,16,0.,1.5707963267948966};
+    sulfur_primitive_disk_description disk = {1,2,2,16,0.,1.5707963267948966};
     assert_int_equal(sulfur_primitive_disk(&disk,NULL,&mesh), SULFUR_STATUS_SUCCESS);
     check_primitive(mesh, 1U);
     assert_float_equal(mesh->geometry.bounds.box.min.z,-2.f,.00001f);
@@ -157,7 +157,7 @@ static void test_elevation_primitive(void **state)
     (void)state;
     const float heights[] = {0,0,0, 0,1,0};
     const sulfur_vec4f colors[] = {{1,0,0,1},{0,1,0,1},{0,0,1,1},{1,1,0,1},{1,0,1,1},{0,1,1,1}};
-    sulfur_primitive_elevation_desc desc = {.samples=heights,.sample_count=6,.columns=3,.rows=2,
+    sulfur_primitive_elevation_description desc = {.samples=heights,.sample_count=6,.columns=3,.rows=2,
         .spacing_x=2,.spacing_z=1,.height_scale=2,.colors=colors,.color_count=6};
     sulfur_primitive_mesh *mesh = NULL;
     assert_int_equal(sulfur_primitive_elevation_grid(&desc,NULL,&mesh), SULFUR_STATUS_SUCCESS);
@@ -201,7 +201,7 @@ static void test_elevation_frame(void **state)
         {0,3,1,3,4,1,1,4,2,4,5,2}, {0,4,1,0,3,4,1,5,2,1,4,5}, {0,3,1,3,4,1,1,5,2,1,4,5},
     };
     sulfur_elevation_frame frame = {.column = {1,0,0}, .row = {0,0,1}, .up = {0,1,0}};
-    sulfur_primitive_elevation_desc desc = {.samples = heights, .sample_count = 6, .columns = 3, .rows = 2,
+    sulfur_primitive_elevation_description desc = {.samples = heights, .sample_count = 6, .columns = 3, .rows = 2,
         .spacing_x = 2, .spacing_z = 3, .height_scale = 1, .frame = &frame, .retain_sources = true,
         .topology_only = true};
     sulfur_primitive_mesh *mesh = NULL;
@@ -267,7 +267,7 @@ static const sulfur_vec3d upright_spine[] = {{0,0,0},{0,1,0}};
 static void test_extrusion_primitive(void **state)
 {
     (void)state;
-    sulfur_primitive_extrusion_desc desc = {.cross_section = square_profile, .cross_section_count = 5,
+    sulfur_primitive_extrusion_description desc = {.cross_section = square_profile, .cross_section_count = 5,
         .spine = upright_spine, .spine_count = 2, .closed_profile = true, .begin_cap = true, .end_cap = true,
         .retain_sources = true};
     sulfur_primitive_mesh *mesh;
@@ -335,7 +335,7 @@ static void test_extrusion_frames_and_seams(void **state)
         {{0,0,0},{0,2,0},{2,2,0},{2,0,0},{0,0,0}},
     };
     const uint32_t counts[] = {2,2,5,5};
-    sulfur_primitive_extrusion_desc desc = {.cross_section = profile, .cross_section_count = 4,
+    sulfur_primitive_extrusion_description desc = {.cross_section = profile, .cross_section_count = 4,
         .closed_profile = true, .retain_sources = true, .crease_radians = SULFUR_MATH_PI_F64};
     for (unsigned j = 0; j < 4; ++j) {
         desc.spine = spines[j];
@@ -446,7 +446,7 @@ static void test_extrusion_concave_cap(void **state)
 {
     (void)state;
     const sulfur_vec2d profile[] = {{0,0},{0,2},{1,2},{1,1},{3,1},{3,0}};
-    sulfur_primitive_extrusion_desc desc = {.cross_section = profile, .cross_section_count = 6,
+    sulfur_primitive_extrusion_description desc = {.cross_section = profile, .cross_section_count = 6,
         .spine = upright_spine, .spine_count = 2, .end_cap = true};
     sulfur_primitive_mesh *mesh;
     assert_int_equal(sulfur_primitive_extrusion(&desc, NULL, &mesh), SULFUR_STATUS_SUCCESS);
@@ -484,7 +484,7 @@ static void test_extrusion_cap_policies(void **state)
 {
     (void)state;
     const sulfur_vec2d touching[] = {{0,0},{-2,-1},{-2,1},{0,0},{2,1},{2,-1},{0,0},{0,0}};
-    sulfur_primitive_extrusion_desc desc = {.cross_section = touching, .cross_section_count = 8,
+    sulfur_primitive_extrusion_description desc = {.cross_section = touching, .cross_section_count = 8,
         .spine = upright_spine, .spine_count = 2, .closed_profile = true,
         .begin_cap = true, .end_cap = true, .retain_sources = true};
     sulfur_extrusion_options policy = {0};
@@ -552,7 +552,7 @@ static void test_extrusion_coordinate_precision(void **state)
         const double scale = scales[i];
         const sulfur_vec2d profile[] = {{0,0},{0,scale},{scale,scale},{scale,0}};
         const sulfur_vec3d spine[] = {{0,0,0},{scale,scale,0}};
-        const sulfur_primitive_extrusion_desc desc = {.cross_section = profile,.cross_section_count = 4,
+        const sulfur_primitive_extrusion_description desc = {.cross_section = profile,.cross_section_count = 4,
             .spine = spine,.spine_count = 2,.begin_cap = true,.end_cap = true};
         sulfur_primitive_mesh *mesh;
         assert_int_equal(sulfur_primitive_extrusion(&desc,NULL,&mesh),SULFUR_STATUS_SUCCESS);
@@ -560,7 +560,7 @@ static void test_extrusion_coordinate_precision(void **state)
         sulfur_primitive_mesh_destroy(mesh);
     }
     const sulfur_vec3d placed[] = {{1e10,0,0},{1e10,1,0}};
-    sulfur_primitive_extrusion_desc desc = {.cross_section = square_profile,.cross_section_count = 5,
+    sulfur_primitive_extrusion_description desc = {.cross_section = square_profile,.cross_section_count = 5,
         .spine = placed,.spine_count = 2,.begin_cap = true,.end_cap = true,.closed_profile = true};
     sulfur_extrusion_result result;
     sulfur_primitive_mesh *mesh;
@@ -594,7 +594,7 @@ static void test_oriented_tangents_and_invalid_inputs(void **state)
 {
     (void)state;
     const sulfur_primitive_options tangent_options = {.tangents = true};
-    sulfur_primitive_plane_desc plane = {4.f, 2.f, 2U, 1U, {0, 1, 0}, {0, 0, -1}, true};
+    sulfur_primitive_plane_description plane = {4.f, 2.f, 2U, 1U, {0, 1, 0}, {0, 0, -1}, true};
     sulfur_primitive_mesh *mesh = NULL;
     assert_int_equal(sulfur_primitive_plane(&plane, &tangent_options, &mesh), SULFUR_STATUS_SUCCESS);
     assert_int_equal(mesh->geometry.vertex_count, 12U);
@@ -632,7 +632,7 @@ static void test_oriented_tangents_and_invalid_inputs(void **state)
     assert_int_equal(sulfur_primitive_sphere(1.f, 16U, 8U, &invalid_color, &mesh), SULFUR_STATUS_INVALID_ARGUMENT);
     assert_null(mesh);
 
-    const sulfur_primitive_box_desc box = {1.f, 1.f, 1.f, 65535U, 65535U, 65535U, SULFUR_BOX_ALL_FACES};
+    const sulfur_primitive_box_description box = {1.f, 1.f, 1.f, 65535U, 65535U, 65535U, SULFUR_BOX_ALL_FACES};
     assert_int_equal(sulfur_primitive_box(&box, NULL, &mesh), SULFUR_STATUS_INVALID_RANGE);
     assert_int_equal(sulfur_primitive_sphere(1.f, 65536U, 8U, NULL, &mesh), SULFUR_STATUS_INVALID_ARGUMENT);
     assert_int_equal(sulfur_primitive_capsule(1.f, 2.f, 65535U, 65535U, NULL, &mesh), SULFUR_STATUS_INVALID_RANGE);
@@ -661,7 +661,7 @@ static void test_primitive_allocation_failures(void **state)
 {
     (void)state;
     const float samples[] = {0, 1, 2, 3};
-    const sulfur_primitive_elevation_desc grid = {.samples = samples, .sample_count = 4U, .columns = 2U, .rows = 2U,
+    const sulfur_primitive_elevation_description grid = {.samples = samples, .sample_count = 4U, .columns = 2U, .rows = 2U,
         .spacing_x = 1.f, .spacing_z = 1.f, .height_scale = 1.f};
     const sulfur_primitive_options options = {.vertex_colors = true, .color = {1, 1, 1, 1}, .tangents = true};
     for (unsigned i = 0U; i < 64U; ++i) {

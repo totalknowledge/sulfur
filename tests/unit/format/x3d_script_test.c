@@ -61,8 +61,8 @@ static void drain(sulfur_x3d_runtime *runtime, double time)
 static void test_time_sensor_script_session(void **unused)
 {
     (void)unused;
-    sulfur_x3d_config config;
-    sulfur_x3d_config_default(&config);
+    sulfur_x3d_configuration config;
+    sulfur_x3d_configuration_default(&config);
     config.enable_scripts = true;
     sulfur_x3d_document *document;
     sulfur_x3d *model;
@@ -88,7 +88,7 @@ static void test_time_sensor_script_session(void **unused)
     assert_int_equal(sulfur_execution_policy_default(SULFUR_EXECUTION_X3D, &policy), SULFUR_STATUS_SUCCESS);
     policy.grants = &grant;
     policy.grant_count = 1;
-    const sulfur_x3d_script_config scripts = {
+    const sulfur_x3d_script_configuration scripts = {
         .worker_path = worker, .policy = &policy, .print = print_console, .print_user = &console};
     assert_int_equal(sulfur_x3d_runtime_enable_scripts(runtime, &scripts), SULFUR_STATUS_SUCCESS);
     sulfur_x3d_runtime_trace(runtime, true);
@@ -196,8 +196,8 @@ static void test_script_origins(void **unused)
         "<Script url='&quot;redirect.js&quot; &quot;fallback.js&quot;'/>"
         "<Inline url='&quot;inline.x3d&quot;'/><Inline url='&quot;inline.x3d&quot;'/>"
         "</Scene></X3D>";
-    sulfur_scene_document_config config;
-    sulfur_scene_document_config_default(&config);
+    sulfur_scene_document_configuration config;
+    sulfur_scene_document_configuration_default(&config);
     config.retain_scripts = true;
     config.resolver.relative = resolve_script_origin;
     sulfur_scene_document *document;
@@ -210,8 +210,8 @@ static void test_script_origins(void **unused)
     assert_true(snprintf(worker, sizeof(worker), "%s/%s/sulfur_embed_javascript_worker",
         getenv("TEST_SRCDIR"), getenv("TEST_WORKSPACE")) < (int)sizeof(worker));
     struct permission_observations seen = {0};
-    sulfur_scene_document_runtime_config runtime_config;
-    sulfur_scene_document_runtime_config_default(&runtime_config);
+    sulfur_scene_document_runtime_configuration runtime_config;
+    sulfur_scene_document_runtime_configuration_default(&runtime_config);
     runtime_config.script_worker_path = worker;
     runtime_config.print = observe_script_origin;
     runtime_config.print_user = &seen;
@@ -279,16 +279,16 @@ static double translation_x(sulfur_scene_instance *instance, uint32_t occurrence
 static void test_runtime_state_restore(void **unused)
 {
     (void)unused;
-    sulfur_scene_document_config config;
-    sulfur_scene_document_config_default(&config);
+    sulfur_scene_document_configuration config;
+    sulfur_scene_document_configuration_default(&config);
     config.retain_scripts = true;
     sulfur_scene_document *document;
     assert_int_equal(sulfur_scene_document_load_memory(counting_scene, sizeof(counting_scene) - 1, "counter.x3d",
         &config, NULL, &document), SULFUR_STATUS_SUCCESS);
     const sulfur_x3d *model = sulfur_scene_document_get_x3d(document);
     sulfur_x3d_binding target;
-    sulfur_x3d_config parse;
-    sulfur_x3d_config_default(&parse);
+    sulfur_x3d_configuration parse;
+    sulfur_x3d_configuration_default(&parse);
     sulfur_x3d_document *source;
     assert_int_equal(sulfur_x3d_document_load_memory(counting_scene, sizeof(counting_scene) - 1, "counter.x3d",
         &parse, NULL, &source), SULFUR_STATUS_SUCCESS);
@@ -306,8 +306,8 @@ static void test_runtime_state_restore(void **unused)
     policy.grants = &grant;
     policy.grant_count = 1;
     size_t first_initializations = 0, second_initializations = 0;
-    sulfur_scene_document_runtime_config runtime_config;
-    sulfur_scene_document_runtime_config_default(&runtime_config);
+    sulfur_scene_document_runtime_configuration runtime_config;
+    sulfur_scene_document_runtime_configuration_default(&runtime_config);
     runtime_config.script_worker_path = worker;
     runtime_config.script_policy = &policy;
     runtime_config.print = count_initializations;
@@ -380,8 +380,8 @@ static void test_direct_skin_coordinate(void **unused)
         "<![CDATA[function initialize(){var p=humanoid.skinCoord.point;"
         "Browser.println(p.length+' '+p[0].x+' '+p[1].z);}]]>"
         "</Script></Scene></X3D>";
-    sulfur_x3d_config config;
-    sulfur_x3d_config_default(&config);
+    sulfur_x3d_configuration config;
+    sulfur_x3d_configuration_default(&config);
     config.enable_scripts = true;
     sulfur_x3d_document *document;
     sulfur_x3d *model;
@@ -396,7 +396,7 @@ static void test_direct_skin_coordinate(void **unused)
     char worker[4096], line[64] = "";
     assert_true(snprintf(worker, sizeof(worker), "%s/%s/sulfur_embed_javascript_worker",
         getenv("TEST_SRCDIR"), getenv("TEST_WORKSPACE")) < (int)sizeof(worker));
-    const sulfur_x3d_script_config scripts = {.worker_path = worker, .print = capture_line, .print_user = line};
+    const sulfur_x3d_script_configuration scripts = {.worker_path = worker, .print = capture_line, .print_user = line};
     assert_int_equal(sulfur_x3d_runtime_enable_scripts(runtime, &scripts), SULFUR_STATUS_SUCCESS);
     drain(runtime, 1);
     const char *error = sulfur_x3d_runtime_script_error(runtime);
@@ -421,8 +421,8 @@ static void test_color_array_interpolation(void **unused)
         "var mixed=dawn[0]+(day[0]-dawn[0])*f;"
         "Browser.println(mixed.r+' '+mixed.g+' '+mixed.b);}]]>"
         "</Script></Scene></X3D>";
-    sulfur_x3d_config config;
-    sulfur_x3d_config_default(&config);
+    sulfur_x3d_configuration config;
+    sulfur_x3d_configuration_default(&config);
     config.enable_scripts = true;
     sulfur_x3d_document *document;
     sulfur_x3d *model;
@@ -436,7 +436,7 @@ static void test_color_array_interpolation(void **unused)
     char worker[4096], line[64] = "";
     assert_true(snprintf(worker, sizeof(worker), "%s/%s/sulfur_embed_javascript_worker",
         getenv("TEST_SRCDIR"), getenv("TEST_WORKSPACE")) < (int)sizeof(worker));
-    const sulfur_x3d_script_config scripts = {.worker_path = worker, .print = capture_line, .print_user = line};
+    const sulfur_x3d_script_configuration scripts = {.worker_path = worker, .print = capture_line, .print_user = line};
     assert_int_equal(sulfur_x3d_runtime_enable_scripts(runtime, &scripts), SULFUR_STATUS_SUCCESS);
     drain(runtime, 1);
     const char *error = sulfur_x3d_runtime_script_error(runtime);
@@ -482,8 +482,8 @@ static char *large_scene(void)
 
 static double run_large_scene(const char *text, const sulfur_execution_policy *policy, const char *name, bool *failed)
 {
-    sulfur_x3d_config config;
-    sulfur_x3d_config_default(&config);
+    sulfur_x3d_configuration config;
+    sulfur_x3d_configuration_default(&config);
     config.enable_scripts = true;
     sulfur_x3d_document *document;
     sulfur_x3d *model;
@@ -502,7 +502,7 @@ static double run_large_scene(const char *text, const sulfur_execution_policy *p
     char worker[4096];
     assert_true(snprintf(worker, sizeof(worker), "%s/%s/sulfur_embed_javascript_worker",
         getenv("TEST_SRCDIR"), getenv("TEST_WORKSPACE")) < (int)sizeof(worker));
-    const sulfur_x3d_script_config scripts = {.worker_path = worker, .policy = policy};
+    const sulfur_x3d_script_configuration scripts = {.worker_path = worker, .policy = policy};
     const sulfur_status enabled = sulfur_x3d_runtime_enable_scripts(runtime, &scripts);
     /* Large values and many references take several requests; allow time for the round trips. */
     for (size_t i = 0; enabled == SULFUR_STATUS_SUCCESS && i < 4; ++i) {

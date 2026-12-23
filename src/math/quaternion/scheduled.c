@@ -53,14 +53,14 @@ static void quat_batch_native(void *user, uint64_t first, uint64_t end, uint32_t
         const sulfur_quatf *qb = b;
         sulfur_quatf *qo = out;
         for (uint64_t i = first; i < end; ++i) {
-            qo[i] = sulfur_quatf_mul(qa[i], qb[i]);
+            qo[i] = sulfur_quatf_multiply(qa[i], qb[i]);
         }
     } else if (opcode == QUAT_OP_MUL) {
         const sulfur_quatd *qa = a;
         const sulfur_quatd *qb = b;
         sulfur_quatd *qo = out;
         for (uint64_t i = first; i < end; ++i) {
-            qo[i] = sulfur_quatd_mul(qa[i], qb[i]);
+            qo[i] = sulfur_quatd_multiply(qa[i], qb[i]);
         }
     } else if (!fp64) {
         const sulfur_quatf *qa = a;
@@ -111,12 +111,12 @@ static sulfur_status quat_batch_run(sulfur_math_context *context, uint32_t opcod
     const double work_ops = (double)count * (opcode == QUAT_OP_MUL ? 28.0 : 32.0);
     if (sulfur_math_should_schedule(context, SULFUR_MATH_CLASS_QUATERNION, fp64,
                                     work_ops, a_bytes + b_bytes * 2U)) {
-        const sulfur_compute_binding_desc descs[3] = {
+        const sulfur_compute_binding_description descs[3] = {
             {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
             {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
             {.binding = 2U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_WRITE},
         };
-        const sulfur_compute_program_desc prog_desc = {
+        const sulfur_compute_program_description prog_desc = {
             .spirv = fp64 ? (const void *)sulfur_math_quat_op_fp64_spirv :
                             (const void *)sulfur_math_quat_op_fp32_spirv,
             .spirv_size = fp64 ? sizeof(sulfur_math_quat_op_fp64_spirv) :
@@ -166,13 +166,13 @@ static sulfur_status quat_batch_run(sulfur_math_context *context, uint32_t opcod
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_quatf_batch_mul(sulfur_math_context *context, const sulfur_quatf *a,
+sulfur_status sulfur_quatf_batch_multiply(sulfur_math_context *context, const sulfur_quatf *a,
                                      const sulfur_quatf *b, sulfur_quatf *out, uint64_t count)
 {
     return quat_batch_run(context, QUAT_OP_MUL, false, a, b, out, count);
 }
 
-sulfur_status sulfur_quatd_batch_mul(sulfur_math_context *context, const sulfur_quatd *a,
+sulfur_status sulfur_quatd_batch_multiply(sulfur_math_context *context, const sulfur_quatd *a,
                                      const sulfur_quatd *b, sulfur_quatd *out, uint64_t count)
 {
     return quat_batch_run(context, QUAT_OP_MUL, true, a, b, out, count);

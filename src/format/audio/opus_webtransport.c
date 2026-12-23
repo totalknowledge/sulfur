@@ -47,7 +47,7 @@ static void remove_track(sulfur_audio_opus_webtransport *bridge, receiver_route 
     *track = bridge->routes[--bridge->count];
 }
 
-static bool same_stream(const sulfur_audio_opus_stream_desc *left, const sulfur_audio_opus_stream_desc *right)
+static bool same_stream(const sulfur_audio_opus_stream_description *left, const sulfur_audio_opus_stream_description *right)
 {
     return left->stream_id == right->stream_id && left->channel_count == right->channel_count &&
         left->packet_frames == right->packet_frames && left->positional == right->positional;
@@ -61,8 +61,8 @@ static sulfur_status ready(const sulfur_audio_opus_webtransport *bridge)
     if (!bridge->negotiated) {
         return SULFUR_STATUS_SUCCESS;
     }
-    sulfur_webtransport_stream_info info;
-    if (sulfur_webtransport_stream_get_info(bridge->control, &info) != SULFUR_STATUS_SUCCESS ||
+    sulfur_webtransport_stream_information info;
+    if (sulfur_webtransport_stream_get_information(bridge->control, &info) != SULFUR_STATUS_SUCCESS ||
         info.send != SULFUR_WEBTRANSPORT_STREAM_OPEN || info.receive != SULFUR_WEBTRANSPORT_STREAM_OPEN) {
         return SULFUR_STATUS_TRANSFER_FAILED;
     }
@@ -81,10 +81,10 @@ sulfur_status sulfur_audio_opus_webtransport_create(sulfur_webtransport_session 
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     *out = NULL;
-    sulfur_webtransport_stream_info info;
+    sulfur_webtransport_stream_information info;
     if (session == NULL || max_receivers == 0 || max_receivers > (SIZE_MAX - sizeof(**out)) / sizeof(receiver_route) ||
         sulfur_webtransport_stream_get_session(control) != session ||
-        sulfur_webtransport_stream_get_info(control, &info) != SULFUR_STATUS_SUCCESS ||
+        sulfur_webtransport_stream_get_information(control, &info) != SULFUR_STATUS_SUCCESS ||
         info.direction != SULFUR_WEBTRANSPORT_BIDIRECTIONAL || info.send != SULFUR_WEBTRANSPORT_STREAM_OPEN ||
         info.receive != SULFUR_WEBTRANSPORT_STREAM_OPEN ||
         sulfur_webtransport_session_state(session, NULL) != SULFUR_WEBTRANSPORT_OPEN) {
@@ -118,7 +118,7 @@ sulfur_status sulfur_audio_opus_webtransport_bind(sulfur_audio_opus_webtransport
             return receiver == NULL ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_INVALID_ARGUMENT;
         }
         if (receiver != NULL) {
-            sulfur_audio_opus_stream_desc desc;
+            sulfur_audio_opus_stream_description desc;
             if ((track->receiver != NULL && track->receiver != receiver) ||
                 sulfur_audio_opus_receiver_get_stream(receiver, &desc) != SULFUR_STATUS_SUCCESS ||
                 !same_stream(&desc, &track->offer.stream)) {
@@ -187,7 +187,7 @@ static sulfur_status queue_control(sulfur_audio_opus_webtransport *bridge, const
 }
 
 sulfur_status sulfur_audio_opus_webtransport_create_negotiated(sulfur_webtransport_session *session,
-    sulfur_webtransport_stream *control, const sulfur_audio_opus_webtransport_config *config,
+    sulfur_webtransport_stream *control, const sulfur_audio_opus_webtransport_configuration *config,
     sulfur_audio_opus_webtransport **out)
 {
     if (out == NULL) {
@@ -521,7 +521,7 @@ static sulfur_status sender_ready(sulfur_audio_opus_webtransport *bridge, sulfur
     if (status != SULFUR_STATUS_SUCCESS || !bridge->negotiated) {
         return status;
     }
-    sulfur_audio_opus_stream_desc desc;
+    sulfur_audio_opus_stream_description desc;
     bool voice;
     status = sulfur_audio_opus_sender_get_stream(sender, &desc, &voice);
     if (status != SULFUR_STATUS_SUCCESS) {

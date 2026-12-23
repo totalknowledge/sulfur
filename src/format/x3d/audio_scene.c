@@ -34,7 +34,7 @@ sulfur_status x3d_internal_resolve_acoustic_properties(struct conversion *conver
 }
 
 static sulfur_status mono_audio(const struct composition *composition, size_t used, sulfur_audio_decoder *decoder,
-    const sulfur_audio_decoder_info *info, int16_t **samples, size_t *frames)
+    const sulfur_audio_decoder_information *info, int16_t **samples, size_t *frames)
 {
     sulfur_audio_format block_format = info->format;
     block_format.sample_type = SULFUR_AUDIO_SAMPLE_F32;
@@ -87,21 +87,21 @@ static sulfur_status mono_audio(const struct composition *composition, size_t us
 }
 
 sulfur_status x3d_internal_open_audio_decoder(const void *data, size_t size, sulfur_audio_decoder **decoder,
-    sulfur_audio_decoder_info *info)
+    sulfur_audio_decoder_information *info)
 {
     sulfur_status status = sulfur_audio_decoder_load_memory(data, size, decoder);
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_audio_decoder_get_info(*decoder,info);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_audio_decoder_get_information(*decoder,info);
     return status;
 }
 
-static bool streams_audio(const sulfur_audio_decoder_info *info)
+static bool streams_audio(const sulfur_audio_decoder_information *info)
 {
     return info->frame_count != SULFUR_AUDIO_UNKNOWN_FRAME_COUNT &&
         info->frame_count > (uint64_t)X3D_AUDIO_STREAM_SECONDS * info->format.sample_rate;
 }
 
 static sulfur_status keep_encoded_clip(size_t *used, const sulfur_asset_resource *resource,
-    const sulfur_audio_decoder_info *info, struct x3d_audio_clip *clip)
+    const sulfur_audio_decoder_information *info, struct x3d_audio_clip *clip)
 {
     if (*used > X3D_AUDIO_DECODED_BYTES || resource->size > X3D_AUDIO_DECODED_BYTES - *used) return SULFUR_STATUS_INVALID_RANGE;
     clip->encoded = malloc(resource->size);
@@ -117,7 +117,7 @@ sulfur_status x3d_internal_decode_audio_clip(const struct composition *compositi
     struct x3d_audio_clip *clip)
 {
     sulfur_audio_decoder *decoder = NULL;
-    sulfur_audio_decoder_info info;
+    sulfur_audio_decoder_information info;
     sulfur_status status = x3d_internal_open_audio_decoder(resource->data,resource->size,&decoder,&info);
     if (status == SULFUR_STATUS_SUCCESS && clip->kind == AUDIO_BUFFER) {
         sulfur_audio_format format = info.format;
@@ -197,7 +197,7 @@ static void resolve_audio_clip(struct conversion *conversion, const sulfur_x3d_n
         if (source_name != NULL) snprintf(attempt.source,sizeof(attempt.source),"%s",source_name);
         attempts[attempt_count++] = attempt;
     }
-    sulfur_x3d_scene_info *info = &conversion->model->info;
+    sulfur_x3d_scene_information *info = &conversion->model->info;
     for (size_t i = 0; i < attempt_count; ++i) {
         attempts[i].recovered = x3d_internal_audio_clip_loaded(clip);
         x3d_internal_record_diagnostic(conversion->model,&attempts[i]);
@@ -587,7 +587,7 @@ static sulfur_status audio_processor_samples(struct conversion *conversion,const
 static sulfur_status audio_processor_fields(struct conversion *conversion,const sulfur_x3d_node *node,
     struct x3d_audio_processor *processor,sulfur_time_sensor_inputs *timer)
 {
-    processor->channels = (sulfur_audio_channel_config){
+    processor->channels = (sulfur_audio_channel_configuration){
         .channel_count = 2,
         .mode = x3d_internal_audio_channel_count_mode(audio_string(conversion,node,"channelCountMode","MAX")),
         .interpretation = x3d_internal_audio_channel_interpretation(audio_string(conversion,node,"channelInterpretation","SPEAKERS")),
@@ -643,11 +643,11 @@ static sulfur_status audio_processor_fields(struct conversion *conversion,const 
     }
     if (processor->kind == SULFUR_AUDIO_NODE_ANALYSER) {
         const sulfur_x3d_field *fft = sulfur_x3d_find_field(conversion->document,node->id,"fftSize");
-        processor->analyser = (sulfur_audio_analyser_config){.fft_size = fft == NULL ? 2048 : (uint32_t)fft->value.integers[0],
+        processor->analyser = (sulfur_audio_analyser_configuration){.fft_size = fft == NULL ? 2048 : (uint32_t)fft->value.integers[0],
             .min_decibels = x3d_internal_document_number(conversion,node,"minDecibels",-100),
             .max_decibels = x3d_internal_document_number(conversion,node,"maxDecibels",-30),
             .smoothing = x3d_internal_document_number(conversion,node,"smoothingTimeConstant",0.8f)};
-        if (!sulfur_audio_analyser_config_valid(&processor->analyser))
+        if (!sulfur_audio_analyser_configuration_valid(&processor->analyser))
             return x3d_internal_invalid_field(conversion,node,"fftSize","Invalid analyser FFT size, decibel interval, or smoothing");
     }
     if (processor->kind == SULFUR_AUDIO_NODE_COMPRESSOR) {

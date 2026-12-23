@@ -38,7 +38,7 @@ Subscribe on the shared `sulfur_event_context` (or `sulfur_runtime_on`) using `&
   - Pointer & Touch: `POINTER_ENTERED`, `POINTER_LEFT`, `POINTER_MOVED`, `BUTTON_PRESSED`, `BUTTON_RELEASED`, `SCROLLED`, `CONTACT_{BEGAN,MOVED,ENDED,CANCELLED}`, `GESTURE_{BEGAN,UPDATED,ENDED}`.
   - Axes / Switches / Feedback / Native: `ABSOLUTE_CHANGED`, `RELATIVE_CHANGED`, `SWITCH_CHANGED`, `FEEDBACK_STATUS`, `NATIVE`.
   - Text: `TEXT_PREEDIT`, `TEXT_COMMITTED`.
-- **Payload Fields (`sulfur_input_event`)**: `device_id`, `sequence`, `monotonic_ns` (`CLOCK_MONOTONIC`), `native_timestamp`, `window_id` (logical window ID from `sulfur_window_info.id`), `contact_id`, `control_index`, `value`, logical `(x, y)`, `focused`, `modifiers`, `lost_count`, text session fields (`text_session_id`, `text`, `preedit_caret`, `preedit_selection_{start,end}`, `delete_{before,after}`, `text_transaction`), and `native_data`/`native_size`.
+- **Payload Fields (`sulfur_input_event`)**: `device_id`, `sequence`, `monotonic_ns` (`CLOCK_MONOTONIC`), `native_timestamp`, `window_id` (logical window ID from `sulfur_window_information.id`), `contact_id`, `control_index`, `value`, logical `(x, y)`, `focused`, `modifiers`, `lost_count`, text session fields (`text_session_id`, `text`, `preedit_caret`, `preedit_selection_{start,end}`, `delete_{before,after}`, `text_transaction`), and `native_data`/`native_size`.
 - **Consumption**: Returning `SULFUR_EVENT_STOP` from a higher-priority subscriber (e.g., `sulfur_ui_context`) stops lower-priority handlers without rolling back polled state.
 
 ### Polling Immediate State & Device Discovery
@@ -54,7 +54,7 @@ State updates **immediately** on event publication (before queued subscribers ru
 
 ### Per-Window Text Sessions (`<sulfur/input.h>`)
 - Manage IME / text editing sessions per `window_id` with `sulfur_input_text_session_{start,update,stop,cancel,get_active,get_config,available}`.
-- `sulfur_input_text_config` specifies `purpose` (`GENERAL`, `MULTILINE`, `NUMBER`, `DECIMAL`, `TELEPHONE`, `EMAIL`, `URL`, `PASSWORD`, `PIN`, `SEARCH`), `hints` (`AUTOCORRECT`, `SPELLCHECK`, `CAPITALIZATION`, `COMPLETION`, `SENSITIVE`, `HIDDEN_TEXT`), opt-in `surrounding_text` (rejected for `PASSWORD`/`PIN`), UTF-8 byte offsets (`caret_offset`, `selection_anchor_offset`), and `caret_rect`.
+- `sulfur_input_text_configuration` specifies `purpose` (`GENERAL`, `MULTILINE`, `NUMBER`, `DECIMAL`, `TELEPHONE`, `EMAIL`, `URL`, `PASSWORD`, `PIN`, `SEARCH`), `hints` (`AUTOCORRECT`, `SPELLCHECK`, `CAPITALIZATION`, `COMPLETION`, `SENSITIVE`, `HIDDEN_TEXT`), opt-in `surrounding_text` (rejected for `PASSWORD`/`PIN`), UTF-8 byte offsets (`caret_offset`, `selection_anchor_offset`), and `caret_rect`.
 - Handle `SULFUR_INPUT_TEXT_PREEDIT` and `SULFUR_INPUT_TEXT_COMMITTED` on `sulfur_input_event_type`. Wayland keyboard input currently emits committed UTF-8 from `libxkbcommon` keysyms; full compositor IME protocol integration is not yet implemented.
 
 ### Input-Context Clipboard (`<sulfur/clipboard.h>`)

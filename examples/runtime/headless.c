@@ -35,7 +35,7 @@ static sulfur_status tick(sulfur_runtime *runtime,
 
 int main(void)
 {
-    sulfur_runtime_config config = {
+    sulfur_runtime_configuration config = {
         .mode = SULFUR_RUNTIME_FIXED_RATE,
         .fixed_delta_ns = 16666667U,
         .tick_interval_ns = 16666667U,

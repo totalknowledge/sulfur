@@ -117,11 +117,11 @@ sulfur_status sulfur_transform_spatial_f64(const sulfur_spatial_transform *trans
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
-    const sulfur_mat4d scale = sulfur_mat4d_mul(basis, sulfur_mat4d_mul(sulfur_transform_scale_f64(transform->scale), inverse));
-    const sulfur_mat4d linear = sulfur_mat4d_mul(rotation, scale);
+    const sulfur_mat4d scale = sulfur_mat4d_multiply(basis, sulfur_mat4d_multiply(sulfur_transform_scale_f64(transform->scale), inverse));
+    const sulfur_mat4d linear = sulfur_mat4d_multiply(rotation, scale);
     const sulfur_vec3d translation = sulfur_vec3d_add(transform->translation,
         sulfur_vec3d_sub(transform->center, sulfur_transform_direction_f64(linear, transform->center)));
-    const sulfur_mat4d result = sulfur_mat4d_mul(sulfur_transform_translation_f64(translation), linear);
+    const sulfur_mat4d result = sulfur_mat4d_multiply(sulfur_transform_translation_f64(translation), linear);
     if (!sulfur_transform_is_affine_f64(result)) {
         return SULFUR_STATUS_INVALID_RANGE;
     }
@@ -315,9 +315,9 @@ sulfur_mat3d sulfur_transform_2d_rotation_f64(double radians)
 
 sulfur_mat3d sulfur_transform_2d_rotation_about_f64(double radians, double cx, double cy)
 {
-    return sulfur_mat3d_mul(
+    return sulfur_mat3d_multiply(
         sulfur_transform_2d_translation_f64(cx, cy),
-        sulfur_mat3d_mul(
+        sulfur_mat3d_multiply(
             sulfur_transform_2d_rotation_f64(radians),
             sulfur_transform_2d_translation_f64(-cx, -cy)));
 }
@@ -613,12 +613,12 @@ sulfur_status sulfur_transform_orthographic_f32(float left, float right,
 
 sulfur_mat4f sulfur_transform_compose_f32(sulfur_mat4f outer, sulfur_mat4f inner)
 {
-    return sulfur_mat4f_mul(outer, inner);
+    return sulfur_mat4f_multiply(outer, inner);
 }
 
 sulfur_mat4d sulfur_transform_compose_f64(sulfur_mat4d outer, sulfur_mat4d inner)
 {
-    return sulfur_mat4d_mul(outer, inner);
+    return sulfur_mat4d_multiply(outer, inner);
 }
 
 sulfur_status sulfur_transform_inverse_f32(sulfur_mat4f transform, sulfur_mat4f *out)

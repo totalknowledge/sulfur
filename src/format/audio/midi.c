@@ -26,7 +26,7 @@ typedef struct parsed_event {
 } parsed_event;
 
 struct sulfur_audio_midi_sequence {
-    sulfur_audio_midi_info info;
+    sulfur_audio_midi_information info;
     parsed_event *events;
     size_t capacity;
 };
@@ -290,8 +290,8 @@ void sulfur_audio_midi_sequence_destroy(sulfur_audio_midi_sequence *sequence)
     free(sequence);
 }
 
-sulfur_status sulfur_audio_midi_sequence_get_info(const sulfur_audio_midi_sequence *sequence,
-                                                  sulfur_audio_midi_info *info)
+sulfur_status sulfur_audio_midi_sequence_get_information(const sulfur_audio_midi_sequence *sequence,
+                                                  sulfur_audio_midi_information *info)
 {
     if (sequence == NULL || info == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;

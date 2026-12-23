@@ -7,25 +7,25 @@
 extern "C" {
 #endif
 
-typedef sulfur_status (*sulfur_embed_native_fn)(sulfur_embed_context *context,
+typedef sulfur_status (*sulfur_embed_native_function)(sulfur_embed_context *context,
     void *object, const sulfur_embed_value *arguments, size_t count,
     sulfur_embed_value *result, sulfur_embed_diagnostic *diagnostic, void *user);
 
 typedef struct sulfur_embed_native_method {
     const char *name;
-    sulfur_embed_native_fn call;
+    sulfur_embed_native_function call;
     void *user;
 } sulfur_embed_native_method;
 
 typedef struct sulfur_embed_native_property {
     const char *name;
-    sulfur_embed_native_fn get;
-    sulfur_embed_native_fn set;
+    sulfur_embed_native_function get;
+    sulfur_embed_native_function set;
     void *user;
 } sulfur_embed_native_property;
 
 struct sulfur_embed_native_class {
-    sulfur_embed_native_fn construct;
+    sulfur_embed_native_function construct;
     void (*destroy)(void *object, void *user);
     void *user;
     const sulfur_embed_native_method *methods;
@@ -63,7 +63,7 @@ struct sulfur_embed_binding {
     const char *name;
     sulfur_embed_binding_kind kind;
     union {
-        struct { sulfur_embed_native_fn call; void *user; } function;
+        struct { sulfur_embed_native_function call; void *user; } function;
         sulfur_embed_value constant;
         const sulfur_embed_native_class *native_class;
     } as;

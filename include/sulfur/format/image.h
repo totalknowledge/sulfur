@@ -60,7 +60,7 @@ typedef enum sulfur_image_color_encoding {
     SULFUR_IMAGE_COLOR_LINEAR,
 } sulfur_image_color_encoding;
 
-typedef struct sulfur_image_info {
+typedef struct sulfur_image_information {
     uint32_t width;
     uint32_t height;
     size_t stride;
@@ -69,13 +69,13 @@ typedef struct sulfur_image_info {
     sulfur_image_alpha_mode alpha_mode;
     sulfur_image_color_encoding color_encoding;
     bool has_separate_data;
-} sulfur_image_info;
+} sulfur_image_information;
 
-typedef struct sulfur_image_animation_info {
+typedef struct sulfur_image_animation_information {
     uint32_t frame_count;
     uint32_t loop_count;
     uint64_t duration_ms;
-} sulfur_image_animation_info;
+} sulfur_image_animation_information;
 
 typedef struct sulfur_image_frame {
     const uint8_t *pixels;
@@ -113,7 +113,7 @@ typedef struct sulfur_image_limits {
     bool retain_png_samples;
 } sulfur_image_limits;
 
-typedef struct sulfur_image_png_info {
+typedef struct sulfur_image_png_information {
     uint8_t color_type;
     uint8_t bit_depth;
     bool interlaced;
@@ -122,7 +122,7 @@ typedef struct sulfur_image_png_info {
     bool srgb;
     bool chromaticities;
     double gamma;
-} sulfur_image_png_info;
+} sulfur_image_png_information;
 
 typedef enum sulfur_image_jpeg_color {
     SULFUR_IMAGE_JPEG_GRAYSCALE,
@@ -144,7 +144,7 @@ typedef struct sulfur_image_jpeg_component {
     uint8_t vertical_sampling;
 } sulfur_image_jpeg_component;
 
-typedef struct sulfur_image_jpeg_info {
+typedef struct sulfur_image_jpeg_information {
     uint32_t source_width;
     uint32_t source_height;
     uint32_t scans;
@@ -161,29 +161,29 @@ typedef struct sulfur_image_jpeg_info {
     sulfur_image_jpeg_density_unit density_unit;
     double horizontal_density;
     double vertical_density;
-} sulfur_image_jpeg_info;
+} sulfur_image_jpeg_information;
 
-sulfur_status sulfur_image_create(const sulfur_image_info *info, const void *pixels,
+sulfur_status sulfur_image_create(const sulfur_image_information *info, const void *pixels,
     const sulfur_image_limits *limits, sulfur_image **image);
 /* Converts a 2D RGBA8 or RGBA32F image to RGBA8 or RGBA32F with the requested
    color encoding. RGBA32F is always linear. */
 sulfur_status sulfur_image_convert(const sulfur_image *image, sulfur_image_pixel_format format,
     sulfur_image_color_encoding color_encoding, sulfur_image **converted);
-sulfur_status sulfur_image_get_info(const sulfur_image *image,
-                                    sulfur_image_info *info);
+sulfur_status sulfur_image_get_information(const sulfur_image *image,
+                                    sulfur_image_information *info);
 uint32_t sulfur_image_mip_level_count(const sulfur_image *image);
 sulfur_status sulfur_image_get_layout(const sulfur_image *image, sulfur_image_layout *layout);
 sulfur_status sulfur_image_get_mip_level(const sulfur_image *image, uint32_t level,
-    sulfur_image_info *info, const void **bytes);
+    sulfur_image_information *info, const void **bytes);
 sulfur_status sulfur_image_get_pixels(const sulfur_image *image,
                                       const uint8_t **pixels);
 sulfur_status sulfur_image_get_data_pixels(const sulfur_image *image, const uint8_t **pixels);
 sulfur_status sulfur_image_get_pixels_rgba32f(const sulfur_image *image, const float **pixels);
-sulfur_status sulfur_image_get_png_info(const sulfur_image *image, sulfur_image_png_info *info);
-sulfur_status sulfur_image_get_jpeg_info(const sulfur_image *image, sulfur_image_jpeg_info *info);
-sulfur_status sulfur_image_get_animation_info(const sulfur_image *image, sulfur_image_animation_info *info);
+sulfur_status sulfur_image_get_png_information(const sulfur_image *image, sulfur_image_png_information *info);
+sulfur_status sulfur_image_get_jpeg_information(const sulfur_image *image, sulfur_image_jpeg_information *info);
+sulfur_status sulfur_image_get_animation_information(const sulfur_image *image, sulfur_image_animation_information *info);
 sulfur_status sulfur_image_get_animation_frame(const sulfur_image *image, uint32_t index, sulfur_image_frame *frame);
-sulfur_status sulfur_image_animation_frame_at(const sulfur_image *image, uint64_t elapsed_ms, uint32_t *index);
+sulfur_status sulfur_image_animation_frame_at(const sulfur_image *image, uint64_t elapsed_milliseconds, uint32_t *index);
 sulfur_status sulfur_image_load(const char *location, const sulfur_image_limits *limits, sulfur_image **image);
 sulfur_status sulfur_image_load_file(const char *path, const sulfur_image_limits *limits, sulfur_image **image);
 sulfur_status sulfur_image_decode_memory_with_limits(const void *data, size_t byte_count,
@@ -203,9 +203,9 @@ sulfur_status sulfur_image_decode_data_uri(const char *uri,
 sulfur_status sulfur_image_create_packed_u32(uint32_t width, uint32_t height, unsigned components,
     const uint32_t *pixels, size_t count, bool bottom_up, const sulfur_image_limits *limits, sulfur_image **image);
 
-typedef const sulfur_image *(*sulfur_image_lookup_fn)(uint32_t index, const void *user);
+typedef const sulfur_image *(*sulfur_image_lookup_function)(uint32_t index, const void *user);
 uint32_t sulfur_image_find_equivalent(const sulfur_image *image, uint32_t count,
-    sulfur_image_lookup_fn lookup, const void *user);
+    sulfur_image_lookup_function lookup, const void *user);
 bool sulfur_image_charge_retention(const sulfur_image *image, size_t overhead, size_t limit, size_t *used);
 
 sulfur_status sulfur_image_retain(const sulfur_image *image, sulfur_image **reference);

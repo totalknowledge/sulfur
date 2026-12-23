@@ -45,7 +45,7 @@ int main(void)
     sulfur_event_loop *loop = NULL;
     sulfur_runtime *runtime = NULL;
     sulfur_status status = sulfur_event_context_create(
-        &(sulfur_event_config){.queue_capacity = iterations,
+        &(sulfur_event_configuration){.queue_capacity = iterations,
                                .dispatch_limit = iterations}, &events);
     uint64_t observed = 0U;
     sulfur_event_subscription subscription = 0U;
@@ -86,7 +86,7 @@ int main(void)
         status = sulfur_event_loop_wait_timeout(loop, 20000000U);
     }
     uint64_t idle_cpu_ns = now_ns(CLOCK_THREAD_CPUTIME_ID) - idle_cpu_start;
-    sulfur_runtime_config config = {.mode = SULFUR_RUNTIME_MANUAL};
+    sulfur_runtime_configuration config = {.mode = SULFUR_RUNTIME_MANUAL};
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_runtime_create(&config, &runtime);
     }

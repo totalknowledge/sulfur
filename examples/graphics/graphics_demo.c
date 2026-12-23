@@ -42,7 +42,7 @@ static sulfur_status create_assets(sulfur_graphics_context *graphics,
         0U, 1U, 5U, 0U, 5U, 4U, 3U, 7U, 6U, 3U, 6U, 2U,
         1U, 2U, 6U, 1U, 6U, 5U, 0U, 4U, 7U, 0U, 7U, 3U,
     };
-    const sulfur_graphics_geometry_desc cube_desc = {
+    const sulfur_graphics_geometry_description cube_desc = {
         .positions = &cube_positions[0][0], .position_components = 3U,
         .vertex_count = 8U, .colors = &cube_colors[0][0],
         .indices = cube_indices, .index_count = 36U,
@@ -60,12 +60,12 @@ static sulfur_status create_assets(sulfur_graphics_context *graphics,
         {0.0f, 0.0f}, {1.0f, 0.0f}, {1.0f, 1.0f}, {0.0f, 1.0f},
     };
     const uint32_t quad_indices[6] = {0U, 1U, 2U, 0U, 2U, 3U};
-    const sulfur_graphics_geometry_desc tile_desc = {
+    const sulfur_graphics_geometry_description tile_desc = {
         .positions = &tile_positions[0][0], .position_components = 2U,
         .vertex_count = 4U, .indices = quad_indices, .index_count = 6U,
         .topology = SULFUR_GRAPHICS_TRIANGLES,
     };
-    const sulfur_graphics_geometry_desc screen_desc = {
+    const sulfur_graphics_geometry_description screen_desc = {
         .positions = &screen_positions[0][0], .position_components = 2U,
         .vertex_count = 4U, .texcoords = &uv[0][0],
         .indices = quad_indices, .index_count = 6U,
@@ -406,7 +406,7 @@ typedef struct graphics_demo {
     sulfur_pane *panes[6];
 } graphics_demo;
 
-static const sulfur_pane_config configs[6] = {
+static const sulfur_pane_configuration configs[6] = {
         {.bounds = {24, 70, 590U, 470U}, .stacking_order = 1, .visible = true},
         {.bounds = {650, 70, 590U, 260U}, .stacking_order = 2, .visible = true},
         {.bounds = {650, 300, 590U, 350U}, .stacking_order = 3, .visible = true},

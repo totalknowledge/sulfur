@@ -28,7 +28,7 @@ struct sulfur_graphics_video {
     size_t pixels;
 };
 
-static sulfur_status conversion_for(const sulfur_video_frame_desc *desc, bool to_video, video_conversion *conversion)
+static sulfur_status conversion_for(const sulfur_video_frame_description *desc, bool to_video, video_conversion *conversion)
 {
     uint32_t depth = 8, step_x = 2, step_y = 2;
     switch (desc->format) {
@@ -88,16 +88,16 @@ sulfur_status sulfur_graphics_video_create(sulfur_graphics_context *context,
         sulfur_graphics_video_destroy(created);
         return SULFUR_STATUS_UNSUPPORTED;
     }
-    static const sulfur_compute_binding_desc bindings[] = {
+    static const sulfur_compute_binding_description bindings[] = {
         {0, SULFUR_COMPUTE_STORAGE_BUFFER, SULFUR_COMPUTE_READ},
         {1, SULFUR_COMPUTE_STORAGE_BUFFER, SULFUR_COMPUTE_WRITE},
     };
-    const sulfur_compute_program_desc program = {
+    const sulfur_compute_program_description program = {
         .spirv = sulfur_graphics_video_spirv, .spirv_size = sizeof(sulfur_graphics_video_spirv),
         .entry_point = "main", .bindings = bindings, .binding_count = 2,
         .push_constant_size = sizeof(video_conversion), .local_size = {8, 8, 1},
     };
-    const sulfur_buffer_desc buffer = {
+    const sulfur_buffer_description buffer = {
         .size = buffer_bytes, .usage = SULFUR_BUFFER_STORAGE,
         .preference = SULFUR_MEMORY_SHARED, .required.host_visible = true,
     };
@@ -186,7 +186,7 @@ static void transfer_planes(uint32_t *data, sulfur_video_plane planes[3], size_t
 
 sulfur_status sulfur_graphics_video_update(sulfur_graphics_video *video, const sulfur_video_frame *frame)
 {
-    const sulfur_video_frame_desc *desc = sulfur_video_frame_description(frame);
+    const sulfur_video_frame_description *desc = sulfur_video_frame_get_description(frame);
     if (!video || !desc || desc->width != video->width || desc->height != video->height) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
@@ -274,7 +274,7 @@ sulfur_graphics_texture *sulfur_graphics_video_texture(sulfur_graphics_video *vi
 sulfur_status sulfur_graphics_video_capture(sulfur_graphics_video *video,
     sulfur_graphics_target *target, sulfur_video_frame *destination)
 {
-    const sulfur_video_frame_desc *desc = sulfur_video_frame_description(destination);
+    const sulfur_video_frame_description *desc = sulfur_video_frame_get_description(destination);
     sulfur_video_plane planes[3];
     const size_t count = sulfur_video_frame_planes(destination, planes);
     if (!video || !target || !desc || !count || desc->width != video->width || desc->height != video->height ||

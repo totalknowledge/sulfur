@@ -123,14 +123,14 @@ typedef struct sulfur_x3d_metadata {
     size_t line, column, first_field, field_count;
 } sulfur_x3d_metadata;
 
-typedef struct sulfur_x3d_info {
+typedef struct sulfur_x3d_information {
     const char *version, *profile, *title, *source;
     const char *xml_version, *xml_encoding;
     int xml_standalone;
     uint32_t first_node, node_count, unsupported_nodes;
     size_t root_field_count, head_first_field, head_field_count, scene_first_field, scene_field_count;
     size_t metadata_count, unsupported_fields, resource_count, retained_bytes;
-} sulfur_x3d_info;
+} sulfur_x3d_information;
 
 typedef struct sulfur_x3d_document_limits {
     size_t max_bytes, max_parser_bytes, max_parser_allocations, max_retained_bytes;
@@ -144,17 +144,17 @@ typedef struct sulfur_x3d_composition_limits {
     uint32_t max_duration_ms;
 } sulfur_x3d_composition_limits;
 
-typedef struct sulfur_x3d_config {
+typedef struct sulfur_x3d_configuration {
     sulfur_x3d_document_limits limits;
-    sulfur_asset_resolve_fn resolve;
+    sulfur_asset_resolve_function resolve;
     void *resolve_user;
-    sulfur_asset_resolve_relative_fn resolve_relative;
+    sulfur_asset_resolve_relative_function resolve_relative;
     bool (*cancelled)(void *user);
     void *cancel_user;
     sulfur_x3d_composition_limits composition;
     bool skip_invalid_polygon_faces, skip_invalid_interpolators, recover_malformed_assets, suppress_headlight, enable_scripts;
     bool allow_nonplanar_polygons, frame_default_viewpoint;
-} sulfur_x3d_config;
+} sulfur_x3d_configuration;
 
 typedef enum sulfur_x3d_diagnostic_kind {
     SULFUR_X3D_DIAGNOSTIC_NONE,
@@ -200,13 +200,13 @@ typedef struct sulfur_x3d_document_diagnostic {
     bool has_timestamp, recovered;
 } sulfur_x3d_document_diagnostic;
 
-void sulfur_x3d_config_default(sulfur_x3d_config *config);
+void sulfur_x3d_configuration_default(sulfur_x3d_configuration *config);
 sulfur_status sulfur_x3d_document_load_memory(const void *data, size_t size, const char *source,
-    const sulfur_x3d_config *config, sulfur_x3d_document_diagnostic *diagnostic, sulfur_x3d_document **document);
-sulfur_status sulfur_x3d_document_load_file(const char *path, const sulfur_x3d_config *config,
+    const sulfur_x3d_configuration *config, sulfur_x3d_document_diagnostic *diagnostic, sulfur_x3d_document **document);
+sulfur_status sulfur_x3d_document_load_file(const char *path, const sulfur_x3d_configuration *config,
     sulfur_x3d_document_diagnostic *diagnostic, sulfur_x3d_document **document);
-const sulfur_x3d_info *sulfur_x3d_get_info(const sulfur_x3d_document *document);
-const sulfur_x3d_config *sulfur_x3d_get_config(const sulfur_x3d_document *document);
+const sulfur_x3d_information *sulfur_x3d_get_information(const sulfur_x3d_document *document);
+const sulfur_x3d_configuration *sulfur_x3d_get_configuration(const sulfur_x3d_document *document);
 const sulfur_x3d_node *sulfur_x3d_get_node(const sulfur_x3d_document *document, uint32_t id);
 const sulfur_x3d_node *sulfur_x3d_find_def(const sulfur_x3d_document *document, const char *name);
 const sulfur_x3d_metadata *sulfur_x3d_get_metadata(const sulfur_x3d_document *document, size_t index);

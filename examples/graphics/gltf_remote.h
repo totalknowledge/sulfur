@@ -78,7 +78,7 @@ typedef struct gltf_transfer_record {
 } gltf_transfer_record;
 
 typedef struct gltf_remote_scene {
-    sulfur_http_config http;
+    sulfur_http_configuration http;
     bool (*cancelled)(void *user);
     void *cancel_user;
     uint64_t deadline_ms;
@@ -99,14 +99,14 @@ typedef struct gltf_remote_scene {
     size_t cache_hits;
 } gltf_remote_scene;
 
-void gltf_remote_http_config(sulfur_http_config *config);
+void gltf_remote_http_config(sulfur_http_configuration *config);
 
 bool gltf_extension_supported(const char *name);
 const char *const *gltf_supported_extensions(size_t *count);
 
 sulfur_status gltf_catalog_init_fallback(gltf_catalog *catalog, const char *base_url);
 sulfur_status gltf_catalog_parse_json(const char *json, size_t size, const char *base_url, gltf_catalog *catalog);
-sulfur_status gltf_catalog_fetch(const sulfur_http_config *http, const char *index_url,
+sulfur_status gltf_catalog_fetch(const sulfur_http_configuration *http, const char *index_url,
     bool (*cancelled)(void *), void *cancel_user, gltf_catalog *catalog, char diagnostic[256]);
 bool gltf_catalog_model_url(const gltf_catalog *catalog, size_t model_index, size_t variant_index,
     char *buffer, size_t capacity);

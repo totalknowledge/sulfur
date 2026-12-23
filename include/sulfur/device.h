@@ -131,7 +131,7 @@ typedef struct sulfur_compute_limits {
     uint64_t min_uniform_buffer_offset_alignment;
 } sulfur_compute_limits;
 
-typedef struct sulfur_device_info {
+typedef struct sulfur_device_information {
     char name[256];
     char driver_name[256];
     char driver_info[4096];
@@ -157,14 +157,14 @@ typedef struct sulfur_device_info {
     sulfur_compute_capabilities capabilities;
     sulfur_compute_limits limits;
     sulfur_specialized_properties specialized;
-} sulfur_device_info;
+} sulfur_device_information;
 
 typedef struct sulfur_device_context sulfur_device_context;
 typedef struct sulfur_device sulfur_device;
 
 sulfur_status sulfur_device_init(sulfur_device_context **context);
 sulfur_status sulfur_device_count(const sulfur_device_context *context, size_t *count);
-sulfur_status sulfur_device_get(const sulfur_device_context *context, size_t index, sulfur_device_info *info);
+sulfur_status sulfur_device_get(const sulfur_device_context *context, size_t index, sulfur_device_information *info);
 void sulfur_device_destroy(sulfur_device_context *context);
 sulfur_status sulfur_device_open(sulfur_device_context *context, size_t index,
                                  const sulfur_compute_capabilities *requested_features,

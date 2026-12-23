@@ -27,19 +27,19 @@ typedef struct sulfur_audio_midi_event {
     size_t payload_size;
 } sulfur_audio_midi_event;
 
-typedef struct sulfur_audio_midi_info {
+typedef struct sulfur_audio_midi_information {
     uint16_t format;
     uint16_t track_count;
     uint16_t division;
     size_t event_count;
     uint64_t duration_ns;
-} sulfur_audio_midi_info;
+} sulfur_audio_midi_information;
 
 sulfur_status sulfur_audio_midi_sequence_create(const void *data, size_t size,
                                                 sulfur_audio_midi_sequence **sequence);
 void sulfur_audio_midi_sequence_destroy(sulfur_audio_midi_sequence *sequence);
-sulfur_status sulfur_audio_midi_sequence_get_info(const sulfur_audio_midi_sequence *sequence,
-                                                  sulfur_audio_midi_info *info);
+sulfur_status sulfur_audio_midi_sequence_get_information(const sulfur_audio_midi_sequence *sequence,
+                                                  sulfur_audio_midi_information *info);
 sulfur_status sulfur_audio_midi_sequence_get_event(const sulfur_audio_midi_sequence *sequence, size_t index,
                                                    sulfur_audio_midi_event *event);
 

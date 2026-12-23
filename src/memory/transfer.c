@@ -170,7 +170,7 @@ static sulfur_status sulfur_transfer_host(sulfur_buffer *buffer, uint64_t offset
     }
     const bool owned = staging == NULL;
     if (owned) {
-        const sulfur_buffer_desc desc = {
+        const sulfur_buffer_description desc = {
             .size = size < SULFUR_TRANSFER_CHUNK ? size : SULFUR_TRANSFER_CHUNK,
             .usage = write ? SULFUR_BUFFER_TRANSFER_SOURCE : SULFUR_BUFFER_TRANSFER_DESTINATION,
             .preference = write ? SULFUR_MEMORY_UPLOAD : SULFUR_MEMORY_READBACK,

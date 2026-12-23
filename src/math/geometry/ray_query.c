@@ -551,7 +551,7 @@ static sulfur_status ray_query_execute_f32(sulfur_math_context *context, size_t 
     const uint64_t hit_bytes = ray_count * sizeof(hit_gpu_f32);
     const uint64_t tri_bytes = (uint64_t)triangle_count * sizeof(tri_gpu_f32);
     const uint64_t aabb_bytes = (uint64_t)triangle_count * sizeof(VkAabbPositionsKHR);
-    const sulfur_device_info *dinfo = &context->scheduler->devices[dev_idx].info;
+    const sulfur_device_information *dinfo = &context->scheduler->devices[dev_idx].info;
     const uint32_t wg_x = (uint32_t)((ray_count - 1U) / 128U + 1U);
     if (wg_x > dinfo->limits.max_workgroup_count[0] ||
         ray_bytes > dinfo->limits.max_storage_buffer_range ||
@@ -1118,13 +1118,13 @@ static sulfur_status ray_intersect_batch(sulfur_math_context *context, bool fp64
             }
         }
 
-        const sulfur_compute_binding_desc descs[3] = {
+        const sulfur_compute_binding_description descs[3] = {
             {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
             {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
             {.binding = 2U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_WRITE},
         };
         const uint64_t elem = fp64 ? sizeof(double) : sizeof(float);
-        const sulfur_compute_program_desc prog_desc = {
+        const sulfur_compute_program_description prog_desc = {
             .spirv = fp64 ? (const void *)sulfur_math_ray_triangle_fp64_spirv :
                             (const void *)sulfur_math_ray_triangle_fp32_spirv,
             .spirv_size = fp64 ? sizeof(sulfur_math_ray_triangle_fp64_spirv) :

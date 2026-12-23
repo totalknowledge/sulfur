@@ -24,7 +24,7 @@ typedef struct reverb_line {
 } reverb_line;
 
 struct sulfur_audio_reverb {
-    sulfur_audio_reverb_desc desc;
+    sulfur_audio_reverb_description desc;
     uint32_t channel_count;
     uint32_t sample_rate;
     reverb_line lines[LINES];
@@ -34,7 +34,7 @@ struct sulfur_audio_reverb {
     uint32_t pre_delay_position;
 };
 
-static bool valid_desc(const sulfur_audio_reverb_desc *desc)
+static bool valid_desc(const sulfur_audio_reverb_description *desc)
 {
     if (desc == NULL || !isfinite(desc->pre_delay_seconds) || desc->pre_delay_seconds < 0.0 ||
         desc->pre_delay_seconds > maximum_pre_delay_seconds || !isfinite(desc->size) || desc->size < minimum_size ||
@@ -50,22 +50,22 @@ static bool valid_desc(const sulfur_audio_reverb_desc *desc)
     return true;
 }
 
-sulfur_audio_reverb_desc sulfur_audio_reverb_desc_default(void)
+sulfur_audio_reverb_description sulfur_audio_reverb_description_default(void)
 {
-    sulfur_audio_reverb_desc desc = {.pre_delay_seconds = 0.02, .size = 1.0, .wet = 0.3f, .dry = 1.0f};
+    sulfur_audio_reverb_description desc = {.pre_delay_seconds = 0.02, .size = 1.0, .wet = 0.3f, .dry = 1.0f};
     for (uint32_t band = 0U; band < SULFUR_AUDIO_ACOUSTIC_BANDS; band++) {
         desc.decay_seconds[band] = 1.5;
     }
     return desc;
 }
 
-sulfur_status sulfur_audio_reverb_desc_from_room(const double decay_seconds[SULFUR_AUDIO_ACOUSTIC_BANDS],
-                                                 double volume_cubic_meters, sulfur_audio_reverb_desc *desc)
+sulfur_status sulfur_audio_reverb_description_from_room(const double decay_seconds[SULFUR_AUDIO_ACOUSTIC_BANDS],
+                                                 double volume_cubic_meters, sulfur_audio_reverb_description *desc)
 {
     if (decay_seconds == NULL || desc == NULL || !isfinite(volume_cubic_meters) || volume_cubic_meters <= 0.0) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    sulfur_audio_reverb_desc built = sulfur_audio_reverb_desc_default();
+    sulfur_audio_reverb_description built = sulfur_audio_reverb_description_default();
     double width = cbrt(volume_cubic_meters);
     built.size = fmin(fmax(width / reference_room_meters, minimum_size), maximum_size);
     built.pre_delay_seconds = fmin(width / speed_of_sound, maximum_pre_delay_seconds);
@@ -79,7 +79,7 @@ sulfur_status sulfur_audio_reverb_desc_from_room(const double decay_seconds[SULF
     return SULFUR_STATUS_SUCCESS;
 }
 
-static double mean_decay(const sulfur_audio_reverb_desc *desc, uint32_t first, uint32_t last)
+static double mean_decay(const sulfur_audio_reverb_description *desc, uint32_t first, uint32_t last)
 {
     double sum = 0.0;
     for (uint32_t band = first; band <= last; band++) {
@@ -114,7 +114,7 @@ void sulfur_audio_reverb_destroy(sulfur_audio_reverb *reverb)
     free(reverb);
 }
 
-sulfur_status sulfur_audio_reverb_create(const sulfur_audio_reverb_desc *desc, uint32_t channel_count,
+sulfur_status sulfur_audio_reverb_create(const sulfur_audio_reverb_description *desc, uint32_t channel_count,
                                          uint32_t sample_rate, sulfur_audio_reverb **reverb)
 {
     if (reverb != NULL) {
@@ -149,7 +149,7 @@ sulfur_status sulfur_audio_reverb_create(const sulfur_audio_reverb_desc *desc, u
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_audio_reverb_set_desc(sulfur_audio_reverb *reverb, const sulfur_audio_reverb_desc *desc)
+sulfur_status sulfur_audio_reverb_set_description(sulfur_audio_reverb *reverb, const sulfur_audio_reverb_description *desc)
 {
     if (reverb == NULL || !valid_desc(desc)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -162,7 +162,7 @@ sulfur_status sulfur_audio_reverb_set_desc(sulfur_audio_reverb *reverb, const su
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_audio_reverb_get_desc(const sulfur_audio_reverb *reverb, sulfur_audio_reverb_desc *desc)
+sulfur_status sulfur_audio_reverb_get_description(const sulfur_audio_reverb *reverb, sulfur_audio_reverb_description *desc)
 {
     if (reverb == NULL || desc == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;

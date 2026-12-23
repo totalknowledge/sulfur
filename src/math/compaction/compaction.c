@@ -319,7 +319,7 @@ static sulfur_status compact_execute_gpu(sulfur_math_context *context, sulfur_ma
             return SULFUR_STATUS_INVALID_ARGUMENT;
     }
 
-    const sulfur_compute_binding_desc bindings[5] = {
+    const sulfur_compute_binding_description bindings[5] = {
         {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
         {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_WRITE},
         {.binding = 2U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ_WRITE},
@@ -328,7 +328,7 @@ static sulfur_status compact_execute_gpu(sulfur_math_context *context, sulfur_ma
     };
     const uint32_t shared_mem = (uint32_t)(1024U * sizeof(uint32_t) + 256U * sizeof(uint32_t) +
                                            32U * sizeof(uint32_t));
-    const sulfur_compute_program_desc prog_desc = {
+    const sulfur_compute_program_description prog_desc = {
         .spirv = spirv,
         .spirv_size = spirv_size,
         .entry_point = "main",
@@ -406,7 +406,7 @@ static sulfur_status compact_execute_gpu(sulfur_math_context *context, sulfur_ma
         plans[i].sums0_bytes = plans[i].g0 * sizeof(uint32_t);
         plans[i].sums1_bytes = plans[i].g1 * sizeof(uint32_t);
 
-        const sulfur_device_info *dinfo = &context->scheduler->devices[dev_indices[i]].info;
+        const sulfur_device_information *dinfo = &context->scheduler->devices[dev_indices[i]].info;
         const uint64_t max_range = dinfo->limits.max_storage_buffer_range;
         if (plans[i].in_bytes > max_range || plans[i].out_alloc_bytes > max_range ||
             plans[i].flags_bytes > max_range || plans[i].offsets_bytes > max_range) {
@@ -484,7 +484,7 @@ static sulfur_status compact_execute_gpu(sulfur_math_context *context, sulfur_ma
 
     uint64_t total_dispatches = 0U;
     for (size_t i = 0U; i < dev_count; ++i) {
-        const sulfur_device_info *dinfo = &context->scheduler->devices[plans[i].dev_index].info;
+        const sulfur_device_information *dinfo = &context->scheduler->devices[plans[i].dev_index].info;
         const uint32_t max_x = dinfo->limits.max_workgroup_count[0];
         const uint32_t max_y = dinfo->limits.max_workgroup_count[1];
         uint32_t wg_blocks[3] = {1U, 1U, 1U};

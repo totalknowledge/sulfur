@@ -22,7 +22,7 @@ typedef struct analyser_node {
     atomic_uint_least32_t *history;
     atomic_uint_least64_t written;
     float *mono;
-    sulfur_audio_analyser_config config;
+    sulfur_audio_analyser_configuration config;
     analyser_spectrum spectrum;
     uint64_t analysed_frame;
     bool analysed;
@@ -90,7 +90,7 @@ static sulfur_status allocate_spectrum(uint32_t fft_size, analyser_spectrum *spe
     return SULFUR_STATUS_SUCCESS;
 }
 
-static bool valid_config(const sulfur_audio_analyser_config *config)
+static bool valid_config(const sulfur_audio_analyser_configuration *config)
 {
     uint32_t size = config->fft_size;
     return size >= SULFUR_AUDIO_ANALYSER_MIN_FFT_SIZE && size <= SULFUR_AUDIO_ANALYSER_MAX_FFT_SIZE &&
@@ -112,7 +112,7 @@ sulfur_status sulfur_audio_graph_create_analyser(sulfur_audio_graph *graph, sulf
         return status;
     }
     analyser_node *analyser = created->state;
-    analyser->config = (sulfur_audio_analyser_config){
+    analyser->config = (sulfur_audio_analyser_configuration){
         .fft_size = 2048U,
         .min_decibels = -100.0f,
         .max_decibels = -30.0f,
@@ -150,19 +150,19 @@ static analyser_node *analyser_of(const sulfur_audio_node *node, sulfur_status *
     return node->state;
 }
 
-bool sulfur_audio_analyser_config_valid(const sulfur_audio_analyser_config *config)
+bool sulfur_audio_analyser_configuration_valid(const sulfur_audio_analyser_configuration *config)
 {
     return config != NULL && valid_config(config);
 }
 
-sulfur_status sulfur_audio_node_set_analyser(sulfur_audio_node *node, const sulfur_audio_analyser_config *config)
+sulfur_status sulfur_audio_node_set_analyser(sulfur_audio_node *node, const sulfur_audio_analyser_configuration *config)
 {
     sulfur_status status = SULFUR_STATUS_SUCCESS;
     analyser_node *analyser = analyser_of(node, &status);
     if (analyser == NULL) {
         return status;
     }
-    if (!sulfur_audio_analyser_config_valid(config)) {
+    if (!sulfur_audio_analyser_configuration_valid(config)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     if (config->fft_size != analyser->config.fft_size) {
@@ -179,7 +179,7 @@ sulfur_status sulfur_audio_node_set_analyser(sulfur_audio_node *node, const sulf
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_audio_node_get_analyser(const sulfur_audio_node *node, sulfur_audio_analyser_config *config)
+sulfur_status sulfur_audio_node_get_analyser(const sulfur_audio_node *node, sulfur_audio_analyser_configuration *config)
 {
     sulfur_status status = SULFUR_STATUS_SUCCESS;
     const analyser_node *analyser = analyser_of(node, &status);

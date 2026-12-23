@@ -54,7 +54,7 @@ static void check_x3d_audio(void)
     assert(sulfur_audio_layout_get_standard(SULFUR_AUDIO_LAYOUT_MONO, &layout) == SULFUR_STATUS_SUCCESS);
     sulfur_audio_renderer *renderer;
     assert(sulfur_audio_renderer_create(&layout, 48000U, 1U, &renderer) == SULFUR_STATUS_SUCCESS);
-    assert(sulfur_x3d_runtime_enable_audio(runtime, &(sulfur_x3d_audio_config){
+    assert(sulfur_x3d_runtime_enable_audio(runtime, &(sulfur_x3d_audio_configuration){
         .renderer = renderer, .sample_rate = 48000U, .time_origin = 1.0}) == SULFUR_STATUS_SUCCESS);
     assert(sulfur_x3d_runtime_step(runtime, 1.0, 1.0f) == SULFUR_STATUS_SUCCESS);
     float samples[2];
@@ -115,8 +115,8 @@ static void check_scene_document(void)
     sulfur_scene_document_destroy(same_scene);
     sulfur_asset_cache_destroy(cache);
     assert(sulfur_asset_provider_unregister("consumer") == SULFUR_STATUS_SUCCESS);
-    sulfur_scene_document_info info;
-    assert(sulfur_scene_document_get_info(document, &info) == SULFUR_STATUS_SUCCESS);
+    sulfur_scene_document_information info;
+    assert(sulfur_scene_document_get_information(document, &info) == SULFUR_STATUS_SUCCESS);
     assert(info.format == SULFUR_SCENE_DOCUMENT_OBJ);
     sulfur_scene_instance *instance;
     assert(sulfur_scene_document_instance_create(document, &instance) == SULFUR_STATUS_SUCCESS);
@@ -153,7 +153,7 @@ static void check_primary(void)
     assert(strcmp(sulfur_version_string(), SULFUR_VERSION_STRING) == 0);
     sulfur_cache *cache;
     sulfur_cache_stats stats;
-    assert(sulfur_cache_create(&(sulfur_cache_desc){.budget_bytes = 4096}, &cache) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_cache_create(&(sulfur_cache_description){.budget_bytes = 4096}, &cache) == SULFUR_STATUS_SUCCESS);
     assert(sulfur_cache_get_stats(cache, &stats) == SULFUR_STATUS_SUCCESS);
     assert(stats.budget_bytes == 4096 && stats.entry_count == 0);
     assert(sulfur_cache_destroy(cache) == SULFUR_STATUS_SUCCESS);
@@ -165,7 +165,7 @@ static void check_primary(void)
 
     const sulfur_vec2d profile[] = {{0,0},{-2,-1},{-2,1},{0,0},{2,1},{2,-1},{0,0}};
     const sulfur_vec3d spine[] = {{0,0,0},{0,1,0}};
-    const sulfur_primitive_extrusion_desc extrusion = {.cross_section = profile, .cross_section_count = 7,
+    const sulfur_primitive_extrusion_description extrusion = {.cross_section = profile, .cross_section_count = 7,
         .spine = spine, .spine_count = 2, .closed_profile = true, .begin_cap = true, .retain_sources = true};
     const sulfur_extrusion_options extrusion_options = {.split_touching_caps = true};
     sulfur_extrusion_result extrusion_result;
@@ -183,14 +183,14 @@ static void check_primary(void)
     const uint32_t value = UINT32_C(0x87654321);
     uint32_t readback = 0U;
     sulfur_buffer *buffer = NULL;
-    const sulfur_buffer_desc buffer_desc = {.size = sizeof(value), .usage = SULFUR_BUFFER_STORAGE,
+    const sulfur_buffer_description buffer_desc = {.size = sizeof(value), .usage = SULFUR_BUFFER_STORAGE,
         .preference = SULFUR_MEMORY_HOST};
     assert(sulfur_buffer_create(&buffer_desc, &buffer) == SULFUR_STATUS_SUCCESS);
     assert(sulfur_buffer_write(buffer, 0U, &value, sizeof(value)) == SULFUR_STATUS_SUCCESS);
     assert(sulfur_buffer_read(buffer, 0U, &readback, sizeof(readback)) == SULFUR_STATUS_SUCCESS);
     assert(readback == value);
     sulfur_buffer_destroy(buffer);
-    const sulfur_compute_program_desc invalid = {0};
+    const sulfur_compute_program_description invalid = {0};
     sulfur_compute_program *program = NULL;
     assert(sulfur_compute_program_create(&invalid, &program) == SULFUR_STATUS_INVALID_PROGRAM);
     assert(program == NULL);
@@ -250,20 +250,20 @@ static void check_primary(void)
     sulfur_scene_instance_destroy(instance);
 
     const uint8_t pixel[4] = {255, 128, 0, 255};
-    const sulfur_image_info pixel_info = {.width = 1, .height = 1, .stride = 4, .byte_count = 4};
+    const sulfur_image_information pixel_info = {.width = 1, .height = 1, .stride = 4, .byte_count = 4};
     sulfur_image *image = NULL, *retained = NULL;
     assert(sulfur_image_create(&pixel_info, pixel, NULL, &image) == SULFUR_STATUS_SUCCESS);
     assert(sulfur_image_retain(image, &retained) == SULFUR_STATUS_SUCCESS && retained == image);
     sulfur_image_destroy(image);
-    sulfur_image_info retained_info;
-    assert(sulfur_image_get_info(retained, &retained_info) == SULFUR_STATUS_SUCCESS && retained_info.width == 1);
+    sulfur_image_information retained_info;
+    assert(sulfur_image_get_information(retained, &retained_info) == SULFUR_STATUS_SUCCESS && retained_info.width == 1);
     sulfur_image_destroy(retained);
 
     sulfur_svg *svg = NULL;
-    sulfur_svg_info svg_info = {0};
+    sulfur_svg_information svg_info = {0};
     assert(sulfur_svg_load_string("<svg xmlns='http://www.w3.org/2000/svg' width='8' height='4'/>", &svg)
         == SULFUR_STATUS_SUCCESS);
-    assert(sulfur_svg_get_info(svg, &svg_info) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_svg_get_information(svg, &svg_info) == SULFUR_STATUS_SUCCESS);
     assert(svg_info.intrinsic_pixel_width == 8 && svg_info.intrinsic_pixel_height == 4);
     sulfur_svg_destroy(svg);
 
@@ -276,8 +276,8 @@ static void check_primary(void)
     check_x3d_audio();
     check_scene_document();
 
-    sulfur_window_config window;
-    sulfur_window_config_default(&window);
+    sulfur_window_configuration window;
+    sulfur_window_configuration_default(&window);
     assert(window.width == 1280 && window.height == 720 && window.resizable);
     assert(sulfur_window_create(NULL, &window, NULL) == SULFUR_STATUS_INVALID_ARGUMENT);
 
@@ -286,7 +286,7 @@ static void check_primary(void)
     sulfur_ui_button *button = NULL;
     sulfur_ui_button_state button_state = {0};
     assert(sulfur_event_context_create(NULL, &events) == SULFUR_STATUS_SUCCESS);
-    const sulfur_ui_config ui_config = {.events = events, .context_id = 1, .width = 80, .height = 40};
+    const sulfur_ui_configuration ui_config = {.events = events, .context_id = 1, .width = 80, .height = 40};
     assert(sulfur_ui_context_create(&ui_config, &ui) == SULFUR_STATUS_SUCCESS);
     sulfur_ui_control *label = NULL;
     assert(sulfur_ui_label_create(ui, &label) == SULFUR_STATUS_SUCCESS);
@@ -343,16 +343,16 @@ static void check_primary(void)
     assert(sulfur_pane_create_detached(&tab_page) == SULFUR_STATUS_SUCCESS);
     assert(sulfur_ui_tabs_create(ui, tab_host, NULL, &tabs) == SULFUR_STATUS_SUCCESS);
     assert(sulfur_ui_tabs_insert(tabs, tab_page, 0U,
-        &(sulfur_ui_tab_config){.label = "Details"}) == SULFUR_STATUS_SUCCESS);
+        &(sulfur_ui_tab_configuration){.label = "Details"}) == SULFUR_STATUS_SUCCESS);
     assert(sulfur_pane_id(tab_page) != 0U && sulfur_ui_tabs_selected(tabs) == sulfur_pane_id(tab_page));
     sulfur_ui_text_field *edit = NULL;
     assert(sulfur_ui_text_field_create(ui, &edit) == SULFUR_STATUS_SUCCESS);
-    assert(sulfur_ui_text_field_configure(edit, &(sulfur_ui_text_field_config){.multiline = true}) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_ui_text_field_configure(edit, &(sulfur_ui_text_field_configuration){.multiline = true}) == SULFUR_STATUS_SUCCESS);
     assert(sulfur_ui_text_field_set_text(edit, "one\ntwo") == SULFUR_STATUS_SUCCESS);
     assert(strcmp(sulfur_ui_text_field_text(edit), "one\ntwo") == 0);
     sulfur_ui_modal *dialog = NULL;
-    sulfur_ui_modal_variant_config dialog_config;
-    sulfur_ui_modal_dialog_config_default(SULFUR_UI_MODAL_INFORMATION, &dialog_config);
+    sulfur_ui_modal_variant_configuration dialog_config;
+    sulfur_ui_modal_dialog_configuration_default(SULFUR_UI_MODAL_INFORMATION, &dialog_config);
     assert(sulfur_ui_modal_create(ui, &dialog) == SULFUR_STATUS_SUCCESS);
     assert(sulfur_ui_modal_configure(dialog, &dialog_config) == SULFUR_STATUS_SUCCESS);
     assert(sulfur_ui_modal_open(dialog) == SULFUR_STATUS_SUCCESS);
@@ -374,8 +374,8 @@ static void check_primary(void)
     sulfur_pane_destroy(tab_host);
     sulfur_event_context_destroy(events);
 
-    sulfur_http_config http;
-    sulfur_http_config_default(&http);
+    sulfur_http_configuration http;
+    sulfur_http_configuration_default(&http);
     char *url = NULL;
     assert(sulfur_http_resolve_url("https://example.invalid/assets/model.gltf", "../image.png", &http, &url)
         == SULFUR_STATUS_SUCCESS);
@@ -396,7 +396,7 @@ static void check_primary(void)
     }
     assert(sulfur_audio_backend_shutdown(audio) == SULFUR_STATUS_SUCCESS);
     assert(sulfur_audio_backend_initialize(audio, sulfur_audio_offline_backend()) == SULFUR_STATUS_SUCCESS);
-    sulfur_audio_playback_desc offline = {
+    sulfur_audio_playback_description offline = {
         .format = {.sample_type = SULFUR_AUDIO_SAMPLE_F32, .layout = SULFUR_AUDIO_INTERLEAVED, .sample_rate = 48000,
                    .channel_count = 1, .channels = {SULFUR_AUDIO_CHANNEL_FRONT_CENTER}},
         .queue_frames = 4,
@@ -437,7 +437,7 @@ static void check_primary(void)
     assert(sulfur_audio_video_sync(&clock, 0U, 0U, 0U, 40000000U, clock.monotonic_ns, &video) ==
            SULFUR_STATUS_SUCCESS);
     assert(video.action == SULFUR_AUDIO_VIDEO_PRESENT);
-    const sulfur_audio_opus_stream_desc remote = {.stream_id = 7U, .channel_count = 1U, .packet_frames = 120U};
+    const sulfur_audio_opus_stream_description remote = {.stream_id = 7U, .channel_count = 1U, .packet_frames = 120U};
     sulfur_audio_opus_sender *sender;
     sulfur_audio_opus_receiver *receiver;
     assert(sulfur_audio_opus_sender_create(&remote, NULL, &sender) == SULFUR_STATUS_SUCCESS);
@@ -518,7 +518,7 @@ static void check_graphics(void)
         {-1, -1, 0, 1, 0, 0, 1, 0, 0}, {1, -1, 0, 1, 0, 0, 1, 0, 0}, {0, 1, 0, 1, 0, 0, 1, 0, 0},
     };
     sulfur_buffer *buffer = NULL;
-    assert(sulfur_graphics_buffer_create(graphics, &(sulfur_buffer_desc){.size = sizeof vertices,
+    assert(sulfur_graphics_buffer_create(graphics, &(sulfur_buffer_description){.size = sizeof vertices,
         .usage = SULFUR_BUFFER_VERTEX | SULFUR_BUFFER_STORAGE}, &buffer) == SULFUR_STATUS_SUCCESS);
     assert(sulfur_buffer_write(buffer, 0U, vertices, sizeof vertices) == SULFUR_STATUS_SUCCESS);
     sulfur_graphics_geometry *geometry = NULL;
@@ -634,8 +634,8 @@ static void check_worker(const char *workers, const char *directory, const char 
 
 static void check_adapters(void)
 {
-    const sulfur_embed_python_config missing = {.home = "/nonexistent/sulfur-python"};
-    const sulfur_embed_config unavailable = {.adapter_config = &missing};
+    const sulfur_embed_python_configuration missing = {.home = "/nonexistent/sulfur-python"};
+    const sulfur_embed_configuration unavailable = {.adapter_config = &missing};
     sulfur_embed_context *invalid = NULL;
     assert(sulfur_embed_context_create(sulfur_embed_python_adapter(),&unavailable,&invalid,NULL) == SULFUR_STATUS_SUCCESS);
     assert(sulfur_embed_context_initialize(invalid) == SULFUR_STATUS_INITIALIZATION_FAILED);
@@ -689,7 +689,7 @@ static void check_ui_tables_and_disclosure(void)
     sulfur_ui_context *ui = NULL;
     sulfur_pane *root = NULL, *header = NULL, *body = NULL;
     assert(sulfur_event_context_create(NULL, &events) == SULFUR_STATUS_SUCCESS);
-    assert(sulfur_ui_context_create(&(sulfur_ui_config){.events = events, .context_id = 1, .width = 300, .height = 200}, &ui)
+    assert(sulfur_ui_context_create(&(sulfur_ui_configuration){.events = events, .context_id = 1, .width = 300, .height = 200}, &ui)
         == SULFUR_STATUS_SUCCESS);
     assert(sulfur_pane_create_detached(&root) == SULFUR_STATUS_SUCCESS);
     assert(sulfur_pane_create_detached(&header) == SULFUR_STATUS_SUCCESS);

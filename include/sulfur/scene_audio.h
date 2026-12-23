@@ -39,7 +39,7 @@ sulfur_status sulfur_scene_audio_emitter_spatial(const sulfur_scene_audio *bridg
 sulfur_status sulfur_scene_audio_update(sulfur_scene_audio *bridge, const sulfur_audio_listener *listener);
 sulfur_status sulfur_scene_audio_set_acoustics(sulfur_scene_audio *bridge,
                                                const sulfur_scene_acoustic_geometry *geometry,
-                                               const sulfur_scene_acoustic_occlusion_desc *desc);
+                                               const sulfur_scene_acoustic_occlusion_description *desc);
 sulfur_status sulfur_scene_audio_set_reflections(sulfur_scene_audio *bridge, bool enabled);
 sulfur_status sulfur_scene_audio_set_zones(sulfur_scene_audio *bridge, const sulfur_scene_acoustic_zones *zones);
 sulfur_status sulfur_scene_audio_set_loudspeaker_distance(sulfur_scene_audio *bridge, double meters);

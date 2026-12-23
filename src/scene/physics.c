@@ -16,7 +16,7 @@ typedef struct scene_physics_binding {
 
 struct sulfur_scene_physics {
     sulfur_physics_world *world;
-    sulfur_physics_world_config config;
+    sulfur_physics_world_configuration config;
     scene_physics_binding *bindings;
     size_t count, capacity;
 };
@@ -81,7 +81,7 @@ static sulfur_status asset_to_scene(const sulfur_scene_instance *instance, sulfu
     sulfur_mat4d basis;
     status = sulfur_coordinate_axes_transform_f64(from, to, authored / meters, &basis);
     if (status == SULFUR_STATUS_SUCCESS) {
-        *transform = sulfur_mat4d_mul(root, basis);
+        *transform = sulfur_mat4d_multiply(root, basis);
     }
     return status;
 }
@@ -121,7 +121,7 @@ static sulfur_status convert_shapes(sulfur_mat4d transform, const sulfur_physics
     if (!isfinite(scale) || scale <= 0) {
         return SULFUR_STATUS_INVALID_RANGE;
     }
-    const sulfur_mat3d gram = sulfur_mat3d_mul(sulfur_mat3d_transpose(linear), linear);
+    const sulfur_mat3d gram = sulfur_mat3d_multiply(sulfur_mat3d_transpose(linear), linear);
     for (unsigned row = 0; row < 3; ++row) {
         for (unsigned column = 0; column < 3; ++column) {
             const double expected = row == column ? scale * scale : 0;
@@ -160,7 +160,7 @@ static sulfur_status convert_shapes(sulfur_mat4d transform, const sulfur_physics
         sulfur_mat3d rotation;
         sulfur_status status = sulfur_quatd_to_mat3(shape.local.rotation, &rotation);
         if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_quatd_from_mat3(sulfur_mat3d_mul(sulfur_mat3d_mul(basis, rotation), mirror),
+            status = sulfur_quatd_from_mat3(sulfur_mat3d_multiply(sulfur_mat3d_multiply(basis, rotation), mirror),
                 &shape.local.rotation);
         }
         if (status == SULFUR_STATUS_SUCCESS) {
@@ -235,8 +235,8 @@ static sulfur_status convert_shapes(sulfur_mat4d transform, const sulfur_physics
 /* Converts the shapes, velocities and inertia of a body description from a source frame into the
    physics world. `body` maps the source body frame to the physics body frame and `space` maps source
    world vectors to physics vectors. */
-static sulfur_status convert_body(sulfur_mat4d body, sulfur_mat4d space, const sulfur_physics_body_desc *source,
-    sulfur_physics_body_desc *description, converted_shapes *shapes)
+static sulfur_status convert_body(sulfur_mat4d body, sulfur_mat4d space, const sulfur_physics_body_description *source,
+    sulfur_physics_body_description *description, converted_shapes *shapes)
 {
     sulfur_status status = convert_shapes(body, source->shapes, source->shape_count, shapes);
     if (status == SULFUR_STATUS_SUCCESS) {
@@ -311,8 +311,8 @@ static sulfur_status scene_pose(const sulfur_scene_physics *bridge, const scene_
     rigid.m[3] = position.x;
     rigid.m[7] = position.y;
     rigid.m[11] = position.z;
-    const sulfur_mat4d physics = sulfur_mat4d_mul(binding->to_physics,
-        sulfur_mat4d_mul(rigid, binding->to_scene));
+    const sulfur_mat4d physics = sulfur_mat4d_multiply(binding->to_physics,
+        sulfur_mat4d_multiply(rigid, binding->to_scene));
     sulfur_vec3d unit_scale;
     status = sulfur_transform_decompose_trs_f64(physics, &pose->position, &pose->rotation, &unit_scale);
     if (status == SULFUR_STATUS_SUCCESS && bridge->config.dimension == SULFUR_PHYSICS_2D) {
@@ -348,9 +348,9 @@ static sulfur_status push_binding(const sulfur_scene_physics *bridge, const scen
         status = pose_matrix(state.pose, &physics);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        const sulfur_mat4d converted = sulfur_mat4d_mul(binding->to_scene,
-            sulfur_mat4d_mul(physics, binding->to_physics));
-        const sulfur_mat4d world = sulfur_mat4d_mul(converted, sulfur_transform_scale_f64(binding->scale));
+        const sulfur_mat4d converted = sulfur_mat4d_multiply(binding->to_scene,
+            sulfur_mat4d_multiply(physics, binding->to_physics));
+        const sulfur_mat4d world = sulfur_mat4d_multiply(converted, sulfur_transform_scale_f64(binding->scale));
         status = binding->occurrence == UINT32_MAX ? sulfur_scene_instance_set_root_f64(binding->instance, world) :
             sulfur_scene_instance_set_external_world(binding->instance, binding->occurrence, bridge, &world);
     }
@@ -368,7 +368,7 @@ sulfur_status sulfur_scene_physics_create(sulfur_physics_world *world, sulfur_sc
         return SULFUR_STATUS_ALLOCATION_FAILED;
     }
     bridge->world = world;
-    const sulfur_status status = sulfur_physics_world_get_config(world, &bridge->config);
+    const sulfur_status status = sulfur_physics_world_get_configuration(world, &bridge->config);
     if (status != SULFUR_STATUS_SUCCESS) {
         free(bridge);
         return status;
@@ -411,7 +411,7 @@ static sulfur_status read_occurrence(const sulfur_scene_physics *bridge, scene_p
 }
 
 sulfur_status sulfur_scene_physics_body_add(sulfur_scene_physics *bridge, sulfur_scene_instance *instance,
-    uint32_t occurrence, const sulfur_physics_body_desc *desc, sulfur_scene_physics_geometry geometry,
+    uint32_t occurrence, const sulfur_physics_body_description *desc, sulfur_scene_physics_geometry geometry,
     sulfur_physics_body *body)
 {
     if (bridge == NULL || instance == NULL || occurrence == UINT32_MAX || desc == NULL || body == NULL ||
@@ -423,7 +423,7 @@ sulfur_status sulfur_scene_physics_body_add(sulfur_scene_physics *bridge, sulfur
     scene_physics_binding binding = {.instance = instance, .occurrence = occurrence};
     sulfur_mat4d world, geometry_world;
     sulfur_status status = read_occurrence(bridge, &binding, &world, derive ? &geometry_world : NULL);
-    sulfur_physics_body_desc description = *desc;
+    sulfur_physics_body_description description = *desc;
     if (status == SULFUR_STATUS_SUCCESS) {
         status = scene_pose(bridge, &binding, world, &description.pose, &binding.scale);
     }
@@ -461,7 +461,7 @@ sulfur_status sulfur_scene_physics_body_add(sulfur_scene_physics *bridge, sulfur
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
-    const sulfur_mat4d to_local = sulfur_mat4d_mul(inverse, sulfur_mat4d_mul(binding.to_physics, geometry_world));
+    const sulfur_mat4d to_local = sulfur_mat4d_multiply(inverse, sulfur_mat4d_multiply(binding.to_physics, geometry_world));
     const uint32_t vertex_count = asset->vertex_count;
     if (SIZE_MAX / vertex_count < sizeof(sulfur_vec3d)) {
         return SULFUR_STATUS_INVALID_RANGE;
@@ -630,7 +630,7 @@ sulfur_status sulfur_scene_physics_unbind(sulfur_scene_physics *bridge, sulfur_p
 }
 
 sulfur_status sulfur_scene_physics_pull_evaluated(sulfur_scene_physics *bridge, double scene_time, double duration,
-    sulfur_scene_physics_evaluate_fn evaluate, void *user)
+    sulfur_scene_physics_evaluate_function evaluate, void *user)
 {
     if (bridge == NULL || !isfinite(scene_time) || !isfinite(duration) || duration <= 0) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -765,8 +765,8 @@ sulfur_status sulfur_scene_physics_convert_pose(const sulfur_scene_physics *brid
     }
     const bool forward = direction == SULFUR_SCENE_PHYSICS_TO_PHYSICS;
     /* Conjugating by the conversion keeps the pose rigid: a reflection of both frames is a rotation. */
-    const sulfur_mat4d converted = forward ? sulfur_mat4d_mul(to_physics, sulfur_mat4d_mul(rigid, to_scene)) :
-        sulfur_mat4d_mul(to_scene, sulfur_mat4d_mul(rigid, to_physics));
+    const sulfur_mat4d converted = forward ? sulfur_mat4d_multiply(to_physics, sulfur_mat4d_multiply(rigid, to_scene)) :
+        sulfur_mat4d_multiply(to_scene, sulfur_mat4d_multiply(rigid, to_physics));
     sulfur_vec3d scale;
     return sulfur_transform_decompose_trs_f64(converted, &result->position, &result->rotation, &scale);
 }
@@ -803,7 +803,7 @@ sulfur_status sulfur_scene_physics_raycast(const sulfur_scene_physics *bridge, c
 }
 
 sulfur_status sulfur_scene_physics_body_add_authored(sulfur_scene_physics *bridge, sulfur_scene_instance *instance,
-    const sulfur_physics_body_desc *desc, sulfur_physics_body *body)
+    const sulfur_physics_body_description *desc, sulfur_physics_body *body)
 {
     if (bridge == NULL || instance == NULL || desc == NULL || body == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -817,10 +817,10 @@ sulfur_status sulfur_scene_physics_body_add_authored(sulfur_scene_physics *bridg
     if (status == SULFUR_STATUS_SUCCESS) {
         status = pose_matrix(desc->pose, &authored);
     }
-    sulfur_physics_body_desc description = *desc;
+    sulfur_physics_body_description description = *desc;
     sulfur_vec3d scale;
     if (status == SULFUR_STATUS_SUCCESS) {
-        world = sulfur_mat4d_mul(asset, authored);
+        world = sulfur_mat4d_multiply(asset, authored);
         status = scene_pose(bridge, &binding, world, &description.pose, &scale);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
@@ -833,8 +833,8 @@ sulfur_status sulfur_scene_physics_body_add_authored(sulfur_scene_physics *bridg
         return status;
     }
     converted_shapes shapes;
-    const sulfur_mat4d to_body = sulfur_mat4d_mul(inverse, sulfur_mat4d_mul(binding.to_physics, world));
-    status = convert_body(to_body, sulfur_mat4d_mul(binding.to_physics, asset), desc, &description, &shapes);
+    const sulfur_mat4d to_body = sulfur_mat4d_multiply(inverse, sulfur_mat4d_multiply(binding.to_physics, world));
+    status = convert_body(to_body, sulfur_mat4d_multiply(binding.to_physics, asset), desc, &description, &shapes);
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_physics_body_add(bridge->world, &description, body);
         release_shapes(&shapes);
@@ -843,7 +843,7 @@ sulfur_status sulfur_scene_physics_body_add_authored(sulfur_scene_physics *bridg
 }
 
 sulfur_status sulfur_scene_physics_joint_add(sulfur_scene_physics *bridge, const sulfur_scene_instance *instance,
-    const sulfur_physics_joint_desc *desc, sulfur_physics_joint *joint)
+    const sulfur_physics_joint_description *desc, sulfur_physics_joint *joint)
 {
     sulfur_mat4d transform;
     sulfur_status status = instance_conversion(bridge, instance, SULFUR_SCENE_PHYSICS_TO_PHYSICS, &transform);
@@ -854,7 +854,7 @@ sulfur_status sulfur_scene_physics_joint_add(sulfur_scene_physics *bridge, const
         return status;
     }
     /* Anchors and axes are body-relative, so they follow the axes and units alone. */
-    sulfur_physics_joint_desc description = *desc;
+    sulfur_physics_joint_description description = *desc;
     const sulfur_mat4d linear = linear_part(transform);
     status = sulfur_coordinate_transform_vector_f64(linear, SULFUR_COORDINATE_DISPLACEMENT, desc->anchor_a,
         &description.anchor_a);

@@ -129,12 +129,12 @@ static void test_matrix_algebra_and_solvers(void **state)
         1.0, 3.0, 1.0,
         0.0, 1.0, 4.0,
     }};
-    assert_true(sulfur_mat3d_approx_equal(sulfur_mat3d_mul(m, id), m, 1.0e-12, 0.0));
+    assert_true(sulfur_mat3d_approx_equal(sulfur_mat3d_multiply(m, id), m, 1.0e-12, 0.0));
     assert_true(sulfur_mat3d_approx_equal(sulfur_mat3d_transpose(sulfur_mat3d_transpose(m)),
                                           m, 1.0e-12, 0.0));
     sulfur_mat3d inv = {0};
     assert_int_equal(sulfur_mat3d_inverse(m, &inv), SULFUR_STATUS_SUCCESS);
-    assert_true(sulfur_mat3d_approx_equal(sulfur_mat3d_mul(m, inv), id, 1.0e-12, 1.0e-12));
+    assert_true(sulfur_mat3d_approx_equal(sulfur_mat3d_multiply(m, inv), id, 1.0e-12, 1.0e-12));
     assert_true(sulfur_math_approx_equal_f64(sulfur_mat3d_determinant(m), 18.0, 1.0e-12, 0.0));
     assert_true(sulfur_math_approx_equal_f64(sulfur_mat3d_trace(m), 9.0, 1.0e-12, 0.0));
 
@@ -750,7 +750,7 @@ static void test_parallel_integer_and_strategy_regressions(void **state)
 static void test_circle_motion_and_contacts(void **state)
 {
     (void)state;
-    sulfur_circle_step_config_f32 config = {
+    sulfur_circle_step_configuration_f32 config = {
         .min = {0.0f, 0.0f}, .max = {20.0f, 20.0f},
         .acceleration = {0.0f, 0.0f}, .dt = 0.5f,
         .restitution = 1.0f, .substeps = 1U, .solver_iterations = 2U,
@@ -809,7 +809,7 @@ static void test_circle_motion_and_contacts(void **state)
     assert_int_equal(sulfur_circles_step_f32(positions, velocities, radii,
                      inverse_masses, 1U, &config), SULFUR_STATUS_INVALID_RANGE);
 
-    sulfur_circle_step_config_f64 precise = {
+    sulfur_circle_step_configuration_f64 precise = {
         .min = {0.0, 0.0}, .max = {20.0, 20.0},
         .dt = 0.1, .restitution = 1.0,
         .substeps = 1U, .solver_iterations = 2U,
@@ -866,7 +866,7 @@ static void test_surface_normals(void **state)
 
     const sulfur_vec3f points[] = {{0, 0, 0}, {1, 0, 0}, {0, 2, 0}, {0, 0, 1}};
     const uint32_t indices[] = {0U, 1U, 2U, 1U, 0U, 3U};
-    sulfur_surface_normal_desc desc = {
+    sulfur_surface_normal_description desc = {
         .positions = points, .vertex_count = 4U, .indices = indices, .index_count = 6U,
     };
     sulfur_surface_normals mesh = {0};
@@ -911,14 +911,14 @@ static void test_surface_normals(void **state)
 
     const uint32_t planar_triangles[] = {0U, 1U, 2U, 0U, 2U, 3U};
     const uint32_t faces[] = {17U, 17U};
-    desc = (sulfur_surface_normal_desc){
+    desc = (sulfur_surface_normal_description){
         .positions = quad, .vertex_count = 4U, .indices = planar_triangles, .index_count = 6U, .face_ids = faces,
     };
     assert_int_equal(sulfur_surface_normals_generate(&desc, &mesh), SULFUR_STATUS_SUCCESS);
     assert_int_equal(mesh.vertex_count, 4U);
     sulfur_surface_normals_destroy(&mesh);
     const uint32_t inconsistent[] = {0U, 1U, 2U, 0U, 1U, 3U};
-    desc = (sulfur_surface_normal_desc){
+    desc = (sulfur_surface_normal_description){
         .positions = points, .vertex_count = 4U, .indices = inconsistent, .index_count = 6U,
         .smooth = true, .crease_radians = SULFUR_MATH_PI_F64,
     };

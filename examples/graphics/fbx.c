@@ -195,9 +195,9 @@ static sulfur_status camera_matrices(const viewer *view, float aspect, sulfur_gr
             }
         }
     }
-    const sulfur_mat4f rotation = sulfur_mat4f_mul(sulfur_transform_rotate_x_f32(view->pitch),
+    const sulfur_mat4f rotation = sulfur_mat4f_multiply(sulfur_transform_rotate_x_f32(view->pitch),
         sulfur_transform_rotate_y_f32(view->yaw));
-    camera->view = sulfur_mat4f_mul(
+    camera->view = sulfur_mat4f_multiply(
         sulfur_transform_translation_f32((sulfur_vec3f){0,0,-3.3f*view->extent*view->zoom}),rotation);
     camera->origin = view->center;
     camera->near_plane = .02f*view->extent;
@@ -210,7 +210,7 @@ static sulfur_status draw_bones(sulfur_graphics_target *target, const viewer *vi
 {
     sulfur_status status = SULFUR_STATUS_SUCCESS;
     const sulfur_graphics_color accent = {.25f,.95f,.76f,1.f};
-    const sulfur_mat4f projection = sulfur_mat4f_mul(camera->projection,camera->view);
+    const sulfur_mat4f projection = sulfur_mat4f_multiply(camera->projection,camera->view);
     for (uint32_t i = 0U; i < view->scene->node_count && status == SULFUR_STATUS_SUCCESS; ++i) {
         const sulfur_scene_node *node = &view->scene->nodes[i];
         if (!node->joint || node->parent == UINT32_MAX) continue;
@@ -329,11 +329,11 @@ int main(int argc, char **argv)
     }
     sulfur_scene_document_diagnostic diagnostic = {0};
     if (status == SULFUR_STATUS_SUCCESS && animation != NULL) {
-        sulfur_fbx_config options;
-        sulfur_fbx_config_default(&options);
+        sulfur_fbx_configuration options;
+        sulfur_fbx_configuration_default(&options);
         options.load_geometry = false;
-        const sulfur_model_config adapters = {.fbx = &options};
-        const sulfur_scene_document_config settings = {.model = &adapters};
+        const sulfur_model_configuration adapters = {.fbx = &options};
+        const sulfur_scene_document_configuration settings = {.model = &adapters};
         status = sulfur_scene_document_load_location(animation, &settings, &diagnostic, &motion);
     }
     if (status != SULFUR_STATUS_SUCCESS) {
@@ -371,8 +371,8 @@ int main(int argc, char **argv)
         status = sulfur_graphics_context_create(&graphics);
         if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_offscreen_target_create(graphics,WIDTH,HEIGHT,&offscreen);
     } else if (status == SULFUR_STATUS_SUCCESS) {
-        sulfur_window_config config;
-        sulfur_window_config_default(&config);
+        sulfur_window_configuration config;
+        sulfur_window_configuration_default(&config);
         config.title = "Sulfur FBX Gallery";
         config.width = WIDTH;
         config.height = HEIGHT;
@@ -381,8 +381,8 @@ int main(int argc, char **argv)
         status = sulfur_window_context_create(&windows);
         if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_create(windows,&config,&window);
         if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_context_get_graphics(windows,&graphics);
-        sulfur_window_info info;
-        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_get_info(window,&info);
+        sulfur_window_information info;
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_get_information(window,&info);
         if (status == SULFUR_STATUS_SUCCESS) {
             view.window_id = info.id;
             status = sulfur_event_context_create(NULL,&events);
@@ -394,7 +394,7 @@ int main(int argc, char **argv)
         if (status == SULFUR_STATUS_SUCCESS) status = sulfur_event_on(events,&sulfur_input_event_type,0,on_key,&view,&subscription);
         if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_attach_input(windows,input);
         if (status == SULFUR_STATUS_SUCCESS && clip_count(&view) > 1) {
-            const sulfur_ui_config settings = {.events = events, .loop = loop, .input = input,
+            const sulfur_ui_configuration settings = {.events = events, .loop = loop, .input = input,
                 .graphics = graphics, .context_id = 1, .window_id = view.window_id,
                 .width = WIDTH, .height = HEIGHT};
             status = sulfur_ui_context_create(&settings, &ui);
@@ -416,12 +416,12 @@ int main(int argc, char **argv)
     const struct timespec delay = {.tv_nsec = 16666667L};
     size_t frames = 0U;
     while (status == SULFUR_STATUS_SUCCESS && (limit == 0U || frames < limit)) {
-        sulfur_window_info info = {.logical_width = WIDTH,.logical_height = HEIGHT};
+        sulfur_window_information info = {.logical_width = WIDTH,.logical_height = HEIGHT};
         sulfur_graphics_target *target = offscreen;
         if (window != NULL) {
             status = sulfur_event_loop_poll(loop);
             if (status == SULFUR_STATUS_SUCCESS) status = sulfur_event_loop_dispatch(loop,0U,NULL);
-            if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_get_info(window,&info);
+            if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_get_information(window,&info);
             if (status != SULFUR_STATUS_SUCCESS || sulfur_window_should_close(window)) break;
             if (info.minimized || info.logical_width == 0U || info.logical_height == 0U) {
                 nanosleep(&delay,NULL);

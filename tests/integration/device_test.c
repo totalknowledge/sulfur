@@ -27,7 +27,7 @@ int main(void)
     }
 
     for (size_t i = 0U; i < count; ++i) {
-        sulfur_device_info info;
+        sulfur_device_information info;
         status = sulfur_device_get(context, i, &info);
         if (status != SULFUR_STATUS_SUCCESS) {
             fprintf(stderr, "FAIL: device retrieval failed: %s\n", sulfur_status_string(status));
@@ -112,7 +112,7 @@ int main(void)
         }
     }
 
-    if (sulfur_device_get(context, count, &(sulfur_device_info){0}) != SULFUR_STATUS_INVALID_DEVICE_INDEX) {
+    if (sulfur_device_get(context, count, &(sulfur_device_information){0}) != SULFUR_STATUS_INVALID_DEVICE_INDEX) {
         fprintf(stderr, "FAIL: invalid device index was not rejected\n");
         sulfur_device_destroy(context);
         return 1;

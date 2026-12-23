@@ -81,11 +81,11 @@ static sulfur_status test_deferred_budget(sulfur_graphics_context *graphics)
         "<rect width='16' height='16'/></g></defs>"
         "<use href='#group'/><use href='#group'/><use href='#group'/>"
         "<use href='#group'/><use href='#group'/><use href='#group'/></svg>";
-    sulfur_svg_config cfg;
-    sulfur_svg_config_default(&cfg);
+    sulfur_svg_configuration cfg;
+    sulfur_svg_configuration_default(&cfg);
     cfg.max_output_bytes = 32U * 32U * 4U;
     sulfur_svg *svg = NULL;
-    sulfur_status status = sulfur_svg_load_memory_config(
+    sulfur_status status = sulfur_svg_load_memory_configuration(
         markup, sizeof(markup) - 1U, &cfg, &svg);
     sulfur_graphics_target *target = NULL;
     if (status == SULFUR_STATUS_SUCCESS) {
@@ -708,7 +708,7 @@ int main(void)
     const float positions[] = {0.0f, 0.0f, 64.0f, 0.0f, 64.0f, 64.0f, 0.0f, 64.0f};
     const float texcoords[] = {0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 1.0f, 0.0f, 1.0f};
     const uint32_t indices[] = {0U, 1U, 2U, 0U, 2U, 3U};
-    sulfur_graphics_geometry_desc quad_desc = {
+    sulfur_graphics_geometry_description quad_desc = {
         .positions = positions, .position_components = 2U,
         .vertex_count = 4U, .texcoords = texcoords,
         .indices = indices, .index_count = 6U,

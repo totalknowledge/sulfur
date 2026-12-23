@@ -32,7 +32,7 @@ static sulfur_status open_demo(const showcase_frame *frame, unsigned mode, void 
     const uint32_t star_counts[] = {10U};
     const uint32_t concave_counts[] = {8U};
     const uint32_t holed_counts[] = {4U, 4U};
-    const sulfur_graphics_polygon_desc polygons[4] = {
+    const sulfur_graphics_polygon_description polygons[4] = {
         {.positions = rectangle, .contour_vertex_counts = rectangle_counts,
          .contour_count = 1U},
         {.positions = star, .contour_vertex_counts = star_counts,

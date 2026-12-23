@@ -221,7 +221,7 @@ static void update_size(sulfur_window *window)
         client.right <= 0 || client.bottom <= 0) {
         return;
     }
-    const sulfur_window_info *info = &window->confirmed;
+    const sulfur_window_information *info = &window->confirmed;
     bool maximized = !native->fullscreen && IsZoomed(native->hwnd);
     bool changed = info->width != (uint32_t)client.right || info->height != (uint32_t)client.bottom ||
         info->fullscreen != native->fullscreen || info->maximized != maximized;
@@ -272,7 +272,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
             break;
         }
         MINMAXINFO *limits = (MINMAXINFO *)lparam;
-        sulfur_window_info *info = &window->requested;
+        sulfur_window_information *info = &window->requested;
         DWORD style = window_style(window);
         UINT dpi = window_dpi(hwnd);
         RECT bounds;
@@ -417,7 +417,7 @@ static void pane_cursor(sulfur_pane *pane, bool horizontal, bool active)
     SetCursor(native->cursor != NULL ? native->cursor : LoadCursorW(NULL, IDC_ARROW));
 }
 
-sulfur_status sulfur_window_backend_create(sulfur_window *window, const sulfur_window_config *config)
+sulfur_status sulfur_window_backend_create(sulfur_window *window, const sulfur_window_configuration *config)
 {
     win32_context *context = window->context->native;
     if (context->thread != GetCurrentThreadId()) {
@@ -600,7 +600,7 @@ sulfur_status sulfur_window_backend_attach_input(sulfur_window_context *context)
     for (size_t i = 0U; i < sizeof(keys) / sizeof(*keys); ++i) {
         keys[i] = (sulfur_input_control){.kind = SULFUR_INPUT_CONTROL_KEY, .native_code = (uint32_t)i, .maximum = 1.0};
     }
-    sulfur_input_device_info info = {
+    sulfur_input_device_information info = {
         .backend = SULFUR_INPUT_BACKEND_WIN32, .classification = SULFUR_INPUT_CLASS_KEYBOARD,
         .name = "Windows keyboard", .seat_id = 1U, .logical_source = true,
     };
@@ -767,9 +767,9 @@ static sulfur_status set_icon(sulfur_window *window, const sulfur_image *image, 
     }
     HICON icon = NULL;
     if (image != NULL) {
-        sulfur_image_info info;
+        sulfur_image_information info;
         const uint8_t *rgba;
-        sulfur_status status = sulfur_image_get_info(image, &info);
+        sulfur_status status = sulfur_image_get_information(image, &info);
         if (status == SULFUR_STATUS_SUCCESS) {
             status = sulfur_image_get_pixels(image, &rgba);
         }

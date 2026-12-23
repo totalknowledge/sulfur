@@ -302,7 +302,7 @@ static bool matrix_init_backend(void *raw_ctx, bench_backend_id backend, void **
             snprintf(skip_reason, skip_size, "dimensions exceed 32-bit shader indices");
             return false;
         }
-        sulfur_device_info sinfo;
+        sulfur_device_information sinfo;
         if (!sulfur_bench_compute_create(ctx->cfg.gpu_index, ctx->fp64, &be->sc, &sinfo,
                                          skip_reason, skip_size)) {
             matrix_cleanup_backend(raw_ctx, backend, be);
@@ -315,7 +315,7 @@ static bool matrix_init_backend(void *raw_ctx, bench_backend_id backend, void **
             snprintf(skip_reason, skip_size, "matrix exceeds max_storage_buffer_range");
             return false;
         }
-        const sulfur_compute_binding_desc descs[3] = {
+        const sulfur_compute_binding_description descs[3] = {
             {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
             {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
             {.binding = 2U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_WRITE},

@@ -251,7 +251,7 @@ static void walk_reset(sulfur_cache_entry *entry)
     }
 }
 
-sulfur_status sulfur_cache_create(const sulfur_cache_desc *desc, sulfur_cache **out)
+sulfur_status sulfur_cache_create(const sulfur_cache_description *desc, sulfur_cache **out)
 {
     if (out == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -681,7 +681,7 @@ sulfur_status sulfur_cache_invalidate(sulfur_cache *cache, uint32_t class_id, co
 }
 
 sulfur_status sulfur_cache_invalidate_matching(sulfur_cache *cache, uint32_t class_id,
-    sulfur_cache_match_fn matches, void *user, bool match_aliases)
+    sulfur_cache_match_function matches, void *user, bool match_aliases)
 {
     if (cache == NULL || matches == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;

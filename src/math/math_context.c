@@ -125,7 +125,7 @@ sulfur_status sulfur_math_last_sort_diagnostics(const sulfur_math_context *conte
 
 sulfur_status sulfur_math_get_program(sulfur_math_context *context,
                                       sulfur_math_program_id id,
-                                      const sulfur_compute_program_desc *desc,
+                                      const sulfur_compute_program_description *desc,
                                       sulfur_compute_program **program)
 {
     if (context == NULL || desc == NULL || program == NULL || id >= SULFUR_MATH_PROG_COUNT) {

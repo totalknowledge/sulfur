@@ -34,12 +34,12 @@ struct sulfur_buffer {
     bool destroy_pending, owns_device;
 };
 
-sulfur_status sulfur_buffer_create_on_device(sulfur_device *device, const sulfur_buffer_desc *desc,
+sulfur_status sulfur_buffer_create_on_device(sulfur_device *device, const sulfur_buffer_description *desc,
     sulfur_buffer **buffer);
 sulfur_status sulfur_buffer_create_shared_queue(sulfur_device *device, uint32_t family,
-    const sulfur_buffer_desc *desc, sulfur_buffer **buffer);
+    const sulfur_buffer_description *desc, sulfur_buffer **buffer);
 sulfur_status sulfur_buffer_create_budgeted(sulfur_device *device,
-    const sulfur_buffer_desc *desc, struct sulfur_memory_budget *budget,
+    const sulfur_buffer_description *desc, struct sulfur_memory_budget *budget,
     sulfur_buffer **buffer);
 void sulfur_buffer_release_compute(sulfur_buffer *buffer);
 sulfur_status sulfur_buffer_retain_graphics(sulfur_buffer *buffer);
@@ -49,7 +49,7 @@ bool sulfur_buffer_range_valid(uint64_t buffer_size, uint64_t offset, uint64_t s
 VkMappedMemoryRange sulfur_noncoherent_range(VkDeviceMemory memory, uint64_t offset,
                                               uint64_t size, uint64_t allocation_size,
                                               uint64_t atom_size);
-uint32_t sulfur_select_memory_type(const sulfur_device_info *info, uint32_t compatible,
+uint32_t sulfur_select_memory_type(const sulfur_device_information *info, uint32_t compatible,
                                     uint64_t size, sulfur_memory_preference preference,
                                     sulfur_memory_properties required,
                                     sulfur_memory_properties preferred);

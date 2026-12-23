@@ -22,7 +22,7 @@ struct sulfur_scene_audio {
     size_t emitter_capacity;
     double loudspeaker_meters;
     const sulfur_scene_acoustic_geometry *acoustics;
-    sulfur_scene_acoustic_occlusion_desc occlusion;
+    sulfur_scene_acoustic_occlusion_description occlusion;
     bool reflections;
     const sulfur_scene_acoustic_zones *zones;
 };
@@ -244,7 +244,7 @@ static sulfur_status reflect_emitter(const sulfur_scene_audio *bridge,attached_e
         sulfur_vec3d_distance(attached->reflection_source,location) < 1e-9 &&
         sulfur_vec3d_distance(attached->reflection_listener,listener->position) < 1e-9) return SULFUR_STATUS_SUCCESS;
     enum { bins = 32 };
-    sulfur_scene_acoustic_ray_desc rays = sulfur_scene_acoustic_ray_desc_default();
+    sulfur_scene_acoustic_ray_description rays = sulfur_scene_acoustic_ray_description_default();
     rays.ray_count = 96;
     rays.max_order = 1;
     rays.bin_count = bins;
@@ -312,7 +312,7 @@ sulfur_status sulfur_scene_audio_update(sulfur_scene_audio *bridge, const sulfur
 
 sulfur_status sulfur_scene_audio_set_acoustics(sulfur_scene_audio *bridge,
                                                const sulfur_scene_acoustic_geometry *geometry,
-                                               const sulfur_scene_acoustic_occlusion_desc *desc)
+                                               const sulfur_scene_acoustic_occlusion_description *desc)
 {
     if (bridge == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -321,7 +321,7 @@ sulfur_status sulfur_scene_audio_set_acoustics(sulfur_scene_audio *bridge,
         for (size_t index = 0; index < bridge->emitter_count; ++index)
             bridge->emitters[index].reflection_valid = false;
     bridge->acoustics = geometry;
-    bridge->occlusion = desc != NULL ? *desc : sulfur_scene_acoustic_occlusion_desc_default();
+    bridge->occlusion = desc != NULL ? *desc : sulfur_scene_acoustic_occlusion_description_default();
     return SULFUR_STATUS_SUCCESS;
 }
 

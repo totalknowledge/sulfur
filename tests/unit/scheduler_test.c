@@ -27,7 +27,7 @@ static sulfur_status partition(void *user, uint64_t first, uint32_t count, void 
 static void test_large_workload_partition_capacity(void **state)
 {
     (void)state;
-    sulfur_compute_binding_desc descriptors[2] = {
+    sulfur_compute_binding_description descriptors[2] = {
         {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
         {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_WRITE},
     };
@@ -47,7 +47,7 @@ static void test_large_workload_partition_capacity(void **state)
         .binding_count = 2U,
         .partition = partition,
     };
-    sulfur_device_info info = {0};
+    sulfur_device_information info = {0};
     info.limits.max_workgroup_count[0] = 65535U;
     info.limits.max_storage_buffer_range = 128ULL * 1024ULL * 1024ULL;
     info.memory_heap_count = 1U;
@@ -64,7 +64,7 @@ static void test_large_workload_partition_capacity(void **state)
 static void test_invalid_workloads(void **state)
 {
     (void)state;
-    sulfur_compute_binding_desc descriptor = {
+    sulfur_compute_binding_description descriptor = {
         .binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ,
     };
     sulfur_compute_program program = {.bindings = &descriptor, .binding_count = 1U};
@@ -89,7 +89,7 @@ static void test_invalid_workloads(void **state)
 static void test_overlapping_outputs(void **state)
 {
     (void)state;
-    sulfur_compute_binding_desc descriptors[2] = {
+    sulfur_compute_binding_description descriptors[2] = {
         {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_WRITE},
         {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_WRITE},
     };
@@ -538,12 +538,12 @@ static void test_input_output_overlap_validation(void **state)
 {
     (void)state;
     uint32_t data[64] = {0};
-    const sulfur_compute_binding_desc halo_desc[2] = {
+    const sulfur_compute_binding_description halo_desc[2] = {
         {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
         {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_WRITE},
     };
     sulfur_compute_program halo_prog = {
-        .bindings = (sulfur_compute_binding_desc *)halo_desc,
+        .bindings = (sulfur_compute_binding_description *)halo_desc,
         .binding_count = 2U,
         .local_size = {16U, 1U, 1U},
     };
@@ -587,11 +587,11 @@ static void test_input_output_overlap_validation(void **state)
     };
     assert_int_equal(sulfur_scheduler_validate(&inplace_wl), SULFUR_STATUS_SUCCESS);
 
-    const sulfur_compute_binding_desc rw_desc[1] = {
+    const sulfur_compute_binding_description rw_desc[1] = {
         {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ_WRITE},
     };
     sulfur_compute_program rw_prog = {
-        .bindings = (sulfur_compute_binding_desc *)rw_desc,
+        .bindings = (sulfur_compute_binding_description *)rw_desc,
         .binding_count = 1U,
         .local_size = {16U, 1U, 1U},
     };

@@ -73,8 +73,8 @@ static sulfur_status benchmark(sulfur_graphics_context *graphics, const char *pa
     sulfur_graphics_target *target = NULL;
     sulfur_status status = sulfur_graphics_offscreen_target_create(graphics, WIDTH, HEIGHT, &target);
     sulfur_obj_profile profile;
-    sulfur_obj_config config;
-    sulfur_obj_config_default(&config);
+    sulfur_obj_configuration config;
+    sulfur_obj_configuration_default(&config);
     config.profile = &profile;
     sulfur_obj *obj = NULL;
     sulfur_obj_diagnostic diagnostic;
@@ -193,7 +193,7 @@ static sulfur_status benchmark_pbr(sulfur_graphics_context *graphics)
     const float normals[] = {0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1};
     const float uv[] = {0, 0, 1, 0, 1, 1, 0, 1};
     const uint32_t indices[] = {0, 1, 2, 0, 2, 3};
-    const sulfur_graphics_geometry_desc desc = {
+    const sulfur_graphics_geometry_description desc = {
         .positions = positions, .position_components = 2, .vertex_count = 4, .texcoords = uv,
         .normals = normals, .indices = indices, .index_count = 6,
     };

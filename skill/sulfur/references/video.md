@@ -45,8 +45,8 @@ if (status == SULFUR_STATUS_SUCCESS && frame != NULL) {
 ## 2. High-Level API: Recording Video & Audio to WebM (`<sulfur/format/video/recording.h>`)
 
 ```c
-sulfur_video_recording_config cfg;
-sulfur_video_recording_config_default(&cfg);
+sulfur_video_recording_configuration cfg;
+sulfur_video_recording_configuration_default(&cfg);
 cfg.video.frame.width = width;
 cfg.video.frame.height = height;
 cfg.video.frame.format = SULFUR_VIDEO_I420;

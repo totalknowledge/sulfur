@@ -707,7 +707,7 @@ static bool compaction_init_backend(void *raw_ctx, bench_backend_id backend, voi
                 return false;
             }
         } else {
-            sulfur_device_info sinfo;
+            sulfur_device_information sinfo;
             if (!sulfur_bench_compute_create(ctx->cfg.gpu_index, req_fp64, &be->sc, &sinfo,
                                              skip_reason, skip_size)) {
                 compaction_cleanup_backend(raw_ctx, backend, be);
@@ -725,7 +725,7 @@ static bool compaction_init_backend(void *raw_ctx, bench_backend_id backend, voi
                 snprintf(skip_reason, skip_size, "buffer, dispatch or shared memory exceeds limits");
                 return false;
             }
-            const sulfur_compute_binding_desc descs[5] = {
+            const sulfur_compute_binding_description descs[5] = {
                 {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
                 {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_WRITE},
                 {.binding = 2U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER,

@@ -147,7 +147,7 @@ struct scene_particle {
 struct sulfur_scene_particle_emitter {
     sulfur_scene_instance *instance;
     sulfur_scene_particle_emitter *next;
-    sulfur_scene_particle_emitter_desc description;
+    sulfur_scene_particle_emitter_description description;
     sulfur_scene_particle_key *keys;
     sulfur_scene_particle_curve_point *curve_points;
     struct scene_particle *particles;
@@ -370,7 +370,7 @@ static sulfur_status validate_definition_placement(const sulfur_scene_asset *ass
     if (placement->frame != NULL) {
         uint64_t revision;
         bool moving;
-        const sulfur_status status = sulfur_reference_frame_info(placement->frame, &revision, &moving);
+        const sulfur_status status = sulfur_reference_frame_information(placement->frame, &revision, &moving);
         if (status != SULFUR_STATUS_SUCCESS) {
             return status;
         }
@@ -1712,7 +1712,7 @@ static sulfur_mat4d presented_root(const sulfur_scene_instance *instance)
 {
     sulfur_mat4d root;
     (void)sulfur_scene_instance_get_root_f64(instance, &root);
-    return instance->convert_convention ? sulfur_mat4d_mul(root, instance->convention) : root;
+    return instance->convert_convention ? sulfur_mat4d_multiply(root, instance->convention) : root;
 }
 
 static bool valid_axes(sulfur_scene_axes axes)
@@ -2217,9 +2217,9 @@ static sulfur_status update_spatial(sulfur_scene_instance *instance, uint32_t in
         if (status != SULFUR_STATUS_SUCCESS) {
             return status;
         }
-        base = sulfur_mat4d_mul(root, frame);
+        base = sulfur_mat4d_multiply(root, frame);
     }
-    const sulfur_mat4d world = sulfur_mat4d_mul(base, local);
+    const sulfur_mat4d world = sulfur_mat4d_multiply(base, local);
     if (!sulfur_transform_is_affine_f64(world)) {
         return SULFUR_STATUS_INVALID_RANGE;
     }
@@ -2248,7 +2248,7 @@ sulfur_status sulfur_scene_instance_update_at(sulfur_scene_instance *instance, d
             }
             uint64_t revision;
             bool moving;
-            const sulfur_status status = sulfur_reference_frame_info(frame, &revision, &moving);
+            const sulfur_status status = sulfur_reference_frame_information(frame, &revision, &moving);
             if (status != SULFUR_STATUS_SUCCESS) {
                 return status;
             }
@@ -2284,7 +2284,7 @@ sulfur_status sulfur_scene_instance_update_at(sulfur_scene_instance *instance, d
             status = update_spatial(instance, i, parent, time, root);
         } else {
             const sulfur_mat4f base = parent == UINT32_MAX ? instance->root : instance->world[parent];
-            const sulfur_mat4f world = sulfur_mat4f_mul(base, *effective_local(instance, i));
+            const sulfur_mat4f world = sulfur_mat4f_multiply(base, *effective_local(instance, i));
             if (!sulfur_transform_is_affine_f32(world)) {
                 status = SULFUR_STATUS_INVALID_RANGE;
             } else {
@@ -2375,10 +2375,10 @@ sulfur_status sulfur_scene_instance_get_world_f64(const sulfur_scene_instance *i
         if (mesh != NULL && mesh->skin != NULL && mesh->skin->translation_only_mesh_frame) {
             *geometry_world = sulfur_transform_translation_f64((sulfur_vec3d){value.m[3], value.m[7], value.m[11]});
             if (instance->convert_convention) {
-                *geometry_world = sulfur_mat4d_mul(*geometry_world, instance->convention);
+                *geometry_world = sulfur_mat4d_multiply(*geometry_world, instance->convention);
             }
         } else {
-            *geometry_world = sulfur_mat4d_mul(value,
+            *geometry_world = sulfur_mat4d_multiply(value,
                 sulfur_transform_widen_f32(instance->asset->nodes[node].geometry_to_node));
         }
     }
@@ -2393,9 +2393,9 @@ sulfur_status sulfur_scene_instance_get_render_transform(const sulfur_scene_inst
     return status == SULFUR_STATUS_SUCCESS ? sulfur_transform_relative_f32(world, origin, geometry) : status;
 }
 
-sulfur_scene_particle_emitter_desc sulfur_scene_particle_emitter_default(void)
+sulfur_scene_particle_emitter_description sulfur_scene_particle_emitter_default(void)
 {
-    return (sulfur_scene_particle_emitter_desc){.max_particles = 128, .lifetime = 1, .size = 1,
+    return (sulfur_scene_particle_emitter_description){.max_particles = 128, .lifetime = 1, .size = 1,
         .direction = {0,1,0}, .spin_axis = {0,0,1}, .presentation = {.mesh = UINT32_MAX, .billboard_axis = {0,1,0}},
         .time_scale = 1, .step = 1. / 60};
 }
@@ -2447,12 +2447,12 @@ static bool particle_vector_nonnegative(sulfur_vec3d value)
 }
 
 sulfur_status sulfur_scene_particle_emitter_configure(sulfur_scene_particle_emitter *emitter,
-    const sulfur_scene_particle_emitter_desc *description)
+    const sulfur_scene_particle_emitter_description *description)
 {
     if (emitter == NULL || description == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    sulfur_scene_particle_emitter_desc value = *description;
+    sulfur_scene_particle_emitter_description value = *description;
     const sulfur_scene_particle_presentation *view = &value.presentation;
     if (value.shape < SULFUR_SAMPLE_POINT || value.shape > SULFUR_SAMPLE_DISC ||
         value.space < SULFUR_SCENE_PARTICLE_LOCAL || value.space > SULFUR_SCENE_PARTICLE_WORLD ||
@@ -2605,7 +2605,7 @@ sulfur_status sulfur_scene_particle_emitter_configure(sulfur_scene_particle_emit
 }
 
 sulfur_status sulfur_scene_particle_emitter_create(sulfur_scene_instance *instance, uint32_t occurrence,
-    const sulfur_scene_particle_emitter_desc *description, sulfur_scene_particle_emitter **out)
+    const sulfur_scene_particle_emitter_description *description, sulfur_scene_particle_emitter **out)
 {
     if (out == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -2739,7 +2739,7 @@ static double particle_variation(sulfur_scene_particle_emitter *emitter, double 
 
 static void particle_birth(sulfur_scene_particle_emitter *emitter, long double time, sulfur_mat4d frame)
 {
-    const sulfur_scene_particle_emitter_desc *description = &emitter->description;
+    const sulfur_scene_particle_emitter_description *description = &emitter->description;
     double random[11];
     for (size_t i = 0; i < sizeof(random) / sizeof(*random); ++i) {
         random[i] = sulfur_random_uniform_f64(&emitter->random);
@@ -2747,7 +2747,7 @@ static void particle_birth(sulfur_scene_particle_emitter *emitter, long double t
     const sulfur_vec3d direction = description->planar ?
         sulfur_sample_planar_angle_f64(description->direction, description->angular_spread, random[3]) :
         sulfur_sample_solid_angle_f64(description->direction, emitter->cosine_spread, (sulfur_vec2d){random[3],random[4]});
-    const sulfur_vec3d jitter = sulfur_vec3d_mul(description->velocity_variation,
+    const sulfur_vec3d jitter = sulfur_vec3d_multiply(description->velocity_variation,
         (sulfur_vec3d){2 * random[5] - 1, 2 * random[6] - 1, 2 * random[7] - 1});
     const double speed = description->speed + description->speed_variation * (2 * random[8] - 1);
     const double lifetime = description->lifetime + description->lifetime_variation * (2 * random[9] - 1);
@@ -3270,7 +3270,7 @@ sulfur_status sulfur_scene_instance_get_node(const sulfur_scene_instance *instan
             const sulfur_mat4f value = instance->world[node];
             *geometry_world = mesh != NULL && mesh->skin != NULL && mesh->skin->translation_only_mesh_frame ?
                 sulfur_transform_translation_f32((sulfur_vec3f){value.m[3], value.m[7], value.m[11]}) :
-                sulfur_mat4f_mul(value, instance->asset->nodes[node].geometry_to_node);
+                sulfur_mat4f_multiply(value, instance->asset->nodes[node].geometry_to_node);
         }
         return SULFUR_STATUS_SUCCESS;
     }
@@ -6705,7 +6705,7 @@ sulfur_status sulfur_scene_instance_get_world_rotation(const sulfur_scene_instan
                 sulfur_transform_direction_f64(matrix,up),&local);
             if (status != SULFUR_STATUS_SUCCESS) return status;
         }
-        orientation = sulfur_quatd_mul(local,orientation);
+        orientation = sulfur_quatd_multiply(local,orientation);
         if (absolute_frame) break;
     }
     if (i == UINT32_MAX) {
@@ -6720,7 +6720,7 @@ sulfur_status sulfur_scene_instance_get_world_rotation(const sulfur_scene_instan
         status = sulfur_transform_view_rotation_f64(sulfur_transform_direction_f64(root,root_forward),
             sulfur_transform_direction_f64(root,root_up),&rotation);
         if (status != SULFUR_STATUS_SUCCESS) return status;
-        orientation = instance->convert_convention ? rotation : sulfur_quatd_mul(rotation,orientation);
+        orientation = instance->convert_convention ? rotation : sulfur_quatd_multiply(rotation,orientation);
     }
     return sulfur_quatd_normalize(orientation,rotation);
 }
@@ -6748,7 +6748,7 @@ sulfur_status sulfur_scene_instance_background(const sulfur_scene_instance *inst
     }
     sulfur_mat3f rotation;
     for (unsigned i = 0; i < 9; ++i) rotation.m[i] = (float)axes.m[i];
-    background->settings.orientation = sulfur_mat3f_mul(source->settings.orientation,sulfur_mat3f_transpose(rotation));
+    background->settings.orientation = sulfur_mat3f_multiply(source->settings.orientation,sulfur_mat3f_transpose(rotation));
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -6935,7 +6935,7 @@ static sulfur_status camera_authored(const sulfur_scene_instance *instance, uint
         sulfur_quatd world_rotation, basis;
         status = sulfur_scene_instance_get_world_rotation(instance,occurrence,&world_rotation);
         if (status == SULFUR_STATUS_SUCCESS) status = sulfur_transform_view_rotation_f64(forward,up,&basis);
-        if (status == SULFUR_STATUS_SUCCESS) value.orientation = sulfur_quatd_mul(world_rotation,basis);
+        if (status == SULFUR_STATUS_SUCCESS) value.orientation = sulfur_quatd_multiply(world_rotation,basis);
     } else {
         status = sulfur_transform_view_rotation_f64(sulfur_transform_direction_f64(world,forward),sulfur_transform_direction_f64(world,up),
             &value.orientation);
@@ -7059,7 +7059,7 @@ sulfur_status sulfur_scene_instance_camera_pose(const sulfur_scene_instance *ins
         if (status != SULFUR_STATUS_SUCCESS) return status;
         value.origin = sulfur_vec3d_add(value.origin,displacement);
         value.pivot = sulfur_vec3d_add(value.pivot,pivot);
-        value.orientation = sulfur_quatd_mul(value.orientation,offset->rotation);
+        value.orientation = sulfur_quatd_multiply(value.orientation,offset->rotation);
         value.orthographic_center.x += offset->center_offset.x;
         value.orthographic_center.y += offset->center_offset.y;
         value.orthographic_size.x *= offset->size_scale.x;
@@ -7117,7 +7117,7 @@ sulfur_status sulfur_scene_instance_set_camera_pose(sulfur_scene_instance *insta
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_quatd_rotate_vec3(inverse,sulfur_vec3d_sub(pose->pivot,authored.pivot),&value.pivot);
     }
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_quatd_normalize(sulfur_quatd_mul(inverse,pose->orientation),&value.rotation);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_quatd_normalize(sulfur_quatd_multiply(inverse,pose->orientation),&value.rotation);
     if (status != SULFUR_STATUS_SUCCESS) return status;
     if (authored.orthographic) {
         value.size_scale = (sulfur_vec2f){pose->orthographic_size.x/authored.orthographic_size.x,
@@ -8060,7 +8060,7 @@ bool sulfur_scene_drag_move_constrained(sulfur_scene_drag *drag, sulfur_rayd ray
         }
         result->axis = drag_rotate(axis, (sulfur_vec3d){0, 1, 0});
     } else {
-        result->rotation = sulfur_quatd_mul(rotation, constraints->orientation);
+        result->rotation = sulfur_quatd_multiply(rotation, constraints->orientation);
     }
     return true;
 }
@@ -8165,7 +8165,7 @@ sulfur_status sulfur_scene_camera_navigate_hit(const sulfur_scene_instance *inst
         const sulfur_status status = sulfur_transform_view_rotation_f64(forward,vertical,&result.orientation);
         if (status != SULFUR_STATUS_SUCCESS) return status;
         if (mode == SULFUR_SCENE_NAV_EXAMINE) {
-            const sulfur_quatd rotation = sulfur_quatd_mul(result.orientation,sulfur_quatd_conjugate(pose->orientation));
+            const sulfur_quatd rotation = sulfur_quatd_multiply(result.orientation,sulfur_quatd_conjugate(pose->orientation));
             result.origin = sulfur_vec3d_add(result.pivot,camera_vector(rotation,
                 sulfur_vec3d_sub(result.origin,result.pivot)));
         }
@@ -8278,7 +8278,7 @@ sulfur_status sulfur_scene_instance_get_decal_layers(const sulfur_scene_instance
 struct sulfur_scene_decal {
     sulfur_scene_instance *instance;
     sulfur_scene_decal *next;
-    sulfur_scene_decal_desc description;
+    sulfur_scene_decal_description description;
     sulfur_mesh_material material;
     sulfur_mesh_image *images;
     uint32_t occurrence;
@@ -8295,9 +8295,9 @@ struct sulfur_scene_decal {
     sulfur_mesh_asset asset;
 };
 
-sulfur_scene_decal_desc sulfur_scene_decal_default(void)
+sulfur_scene_decal_description sulfur_scene_decal_default(void)
 {
-    return (sulfur_scene_decal_desc){.projection = SULFUR_SCENE_DECAL_ORTHOGRAPHIC, .width = 1, .height = 1,
+    return (sulfur_scene_decal_description){.projection = SULFUR_SCENE_DECAL_ORTHOGRAPHIC, .width = 1, .height = 1,
         .near_distance = -0.5, .far_distance = 0.5, .rotation = {0, 0, 0, 1}, .scale = {1, 1, 1},
         .color = {1, 1, 1, 1}, .angle_fade_start = 1.0471975511965976, .angle_fade_end = 1.3962634015954636,
         .distance_fade_start = 1, .distance_fade_end = 1, .receiver_include = UINT64_MAX, .order = 0,
@@ -8309,12 +8309,12 @@ static bool finite_vec3(sulfur_vec3d v)
     return isfinite(v.x) && isfinite(v.y) && isfinite(v.z);
 }
 
-sulfur_status sulfur_scene_decal_configure(sulfur_scene_decal *decal, const sulfur_scene_decal_desc *description)
+sulfur_status sulfur_scene_decal_configure(sulfur_scene_decal *decal, const sulfur_scene_decal_description *description)
 {
     if (decal == NULL || description == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    const sulfur_scene_decal_desc *d = description;
+    const sulfur_scene_decal_description *d = description;
     const bool perspective = d->projection == SULFUR_SCENE_DECAL_PERSPECTIVE;
     const double q = d->rotation.x * d->rotation.x + d->rotation.y * d->rotation.y + d->rotation.z * d->rotation.z +
         d->rotation.w * d->rotation.w;
@@ -8358,7 +8358,7 @@ sulfur_status sulfur_scene_decal_configure(sulfur_scene_decal *decal, const sulf
 }
 
 sulfur_status sulfur_scene_decal_create(sulfur_scene_instance *instance, uint32_t occurrence,
-    const sulfur_scene_decal_desc *description, sulfur_scene_decal **out)
+    const sulfur_scene_decal_description *description, sulfur_scene_decal **out)
 {
     if (out == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -8457,7 +8457,7 @@ uint64_t sulfur_scene_decal_material_revision(const sulfur_scene_decal *decal)
 /* The decal frame in scene space: its placement, relative to the occurrence it is attached to. */
 static sulfur_status decal_frame(const sulfur_scene_decal *decal, sulfur_mat4d *frame)
 {
-    const sulfur_scene_decal_desc *d = &decal->description;
+    const sulfur_scene_decal_description *d = &decal->description;
     sulfur_quatd rotation;
     sulfur_status status = sulfur_quatd_normalize(d->rotation, &rotation);
     sulfur_mat4d turn;
@@ -8467,12 +8467,12 @@ static sulfur_status decal_frame(const sulfur_scene_decal *decal, sulfur_mat4d *
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
-    sulfur_mat4d placement = sulfur_mat4d_mul(sulfur_transform_translation_f64(d->position),
-        sulfur_mat4d_mul(turn, sulfur_transform_scale_f64(d->scale)));
+    sulfur_mat4d placement = sulfur_mat4d_multiply(sulfur_transform_translation_f64(d->position),
+        sulfur_mat4d_multiply(turn, sulfur_transform_scale_f64(d->scale)));
     if (decal->occurrence != UINT32_MAX) {
         sulfur_mat4d world;
         status = sulfur_scene_instance_get_world_f64(decal->instance, decal->occurrence, &world, NULL);
-        placement = sulfur_mat4d_mul(world, placement);
+        placement = sulfur_mat4d_multiply(world, placement);
     }
     *frame = placement;
     return status;
@@ -8480,7 +8480,7 @@ static sulfur_status decal_frame(const sulfur_scene_decal *decal, sulfur_mat4d *
 
 /* Maps decal-frame points to the projection volume -w <= x, y <= w, 0 <= z <= w. The decal projects
    along its local -Z axis; distances are measured from the frame origin. */
-static sulfur_mat4d decal_projection(const sulfur_scene_decal_desc *d)
+static sulfur_mat4d decal_projection(const sulfur_scene_decal_description *d)
 {
     const double n = d->near_distance, f = d->far_distance;
     if (d->projection == SULFUR_SCENE_DECAL_PERSPECTIVE) {
@@ -8551,7 +8551,7 @@ static sulfur_status decal_grow(sulfur_scene_decal *decal, uint32_t vertices, ui
 static sulfur_status decal_triangle(sulfur_scene_decal *decal, sulfur_mat4d clip, sulfur_vec3d eye,
     sulfur_vec3d forward, const sulfur_vec3d world[3])
 {
-    const sulfur_scene_decal_desc *d = &decal->description;
+    const sulfur_scene_decal_description *d = &decal->description;
     const sulfur_vec3d face = sulfur_vec3d_cross(sulfur_vec3d_sub(world[1], world[0]), sulfur_vec3d_sub(world[2], world[0]));
     const double area = sulfur_vec3d_length(face);
     if (!(area > 0)) {
@@ -8627,7 +8627,7 @@ static sulfur_status decal_triangle(sulfur_scene_decal *decal, sulfur_mat4d clip
 /* Whether a receiver's bounds, in scene space by `world`, lie entirely outside one projection plane. */
 static bool decal_outside(sulfur_mat4d clip, sulfur_mat4d world, sulfur_aabbf box)
 {
-    const sulfur_mat4d to_clip = sulfur_mat4d_mul(clip, world);
+    const sulfur_mat4d to_clip = sulfur_mat4d_multiply(clip, world);
     unsigned outside[6] = {0};
     for (unsigned corner = 0; corner < 8; ++corner) {
         const double x = corner & 1U ? box.max.x : box.min.x, y = corner & 2U ? box.max.y : box.min.y;
@@ -8654,7 +8654,7 @@ static bool decal_outside(sulfur_mat4d clip, sulfur_mat4d world, sulfur_aabbf bo
 static sulfur_status decal_build(sulfur_scene_decal *decal)
 {
     sulfur_scene_instance *instance = decal->instance;
-    const sulfur_scene_decal_desc *d = &decal->description;
+    const sulfur_scene_decal_description *d = &decal->description;
     decal->vertex_count = 0;
     decal->index_count = 0;
     sulfur_mat4d frame, inverse;
@@ -8665,7 +8665,7 @@ static sulfur_status decal_build(sulfur_scene_decal *decal)
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
-    const sulfur_mat4d clip = sulfur_mat4d_mul(decal_projection(d), inverse);
+    const sulfur_mat4d clip = sulfur_mat4d_multiply(decal_projection(d), inverse);
     decal->origin = (sulfur_vec3d){frame.m[3], frame.m[7], frame.m[11]};
     sulfur_vec3d forward = {-frame.m[2], -frame.m[6], -frame.m[10]};
     status = sulfur_vec3d_normalize(forward, &forward);

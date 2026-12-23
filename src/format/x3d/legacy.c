@@ -194,11 +194,11 @@ static sulfur_mat4d transform(struct parser *parser, const XML_Char **attributes
     const sulfur_mat4d turned = rotation(parser,attributes,"rotation");
     sulfur_mat4d unorient = sulfur_mat4d_transpose(orientation);
     sulfur_mat4d result = sulfur_transform_translation_f64(sulfur_vec3d_add(offset,center));
-    result = sulfur_mat4d_mul(result,turned);
-    result = sulfur_mat4d_mul(result,orientation);
-    result = sulfur_mat4d_mul(result,sulfur_transform_scale_f64(scale));
-    result = sulfur_mat4d_mul(result,unorient);
-    return sulfur_mat4d_mul(result,sulfur_transform_translation_f64(sulfur_vec3d_scale(center,-1.)));
+    result = sulfur_mat4d_multiply(result,turned);
+    result = sulfur_mat4d_multiply(result,orientation);
+    result = sulfur_mat4d_multiply(result,sulfur_transform_scale_f64(scale));
+    result = sulfur_mat4d_multiply(result,unorient);
+    return sulfur_mat4d_multiply(result,sulfur_transform_translation_f64(sulfur_vec3d_scale(center,-1.)));
 }
 
 static struct definition *find_definition(const struct parser *parser, const char *name)

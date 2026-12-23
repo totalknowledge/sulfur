@@ -45,7 +45,7 @@ static sulfur_status create_textured_cube(sulfur_graphics_context *graphics,
             indices[6U * face + i] = 4U * face + corners[i];
         }
     }
-    const sulfur_graphics_geometry_desc desc = {
+    const sulfur_graphics_geometry_description desc = {
         .positions = positions[0],
         .normals = normals[0],
         .position_components = 3U,
@@ -77,9 +77,9 @@ sulfur_status images_jpeg_prepare(sulfur_graphics_context *graphics,
     sulfur_status status = SULFUR_STATUS_SUCCESS;
     if (use_external) {
         images_jpeg_sample *sample = &demo->samples[0];
-        status = sulfur_image_get_info(external->image, &sample->info);
+        status = sulfur_image_get_information(external->image, &sample->info);
         if (status == SULFUR_STATUS_SUCCESS) {
-            sample->has_jpeg_info = sulfur_image_get_jpeg_info(external->image, &sample->jpeg) ==
+            sample->has_jpeg_info = sulfur_image_get_jpeg_information(external->image, &sample->jpeg) ==
                 SULFUR_STATUS_SUCCESS;
             status = sulfur_graphics_texture_create_from_image(graphics, external->image,
                 &sample->texture);
@@ -91,11 +91,11 @@ sulfur_status images_jpeg_prepare(sulfur_graphics_context *graphics,
             sulfur_image *image = NULL;
             status = sulfur_image_load(resolved, NULL, &image);
             if (status == SULFUR_STATUS_SUCCESS) {
-                status = sulfur_image_get_jpeg_info(image, &demo->samples[i].jpeg);
+                status = sulfur_image_get_jpeg_information(image, &demo->samples[i].jpeg);
                 demo->samples[i].has_jpeg_info = status == SULFUR_STATUS_SUCCESS;
             }
             if (status == SULFUR_STATUS_SUCCESS) {
-                status = sulfur_image_get_info(image, &demo->samples[i].info);
+                status = sulfur_image_get_information(image, &demo->samples[i].info);
             }
             if (status == SULFUR_STATUS_SUCCESS) {
                 status = sulfur_graphics_texture_create_from_image(graphics, image,
@@ -118,7 +118,7 @@ sulfur_status images_jpeg_prepare(sulfur_graphics_context *graphics,
                 demo->samples[0].info.width, demo->samples[0].info.height,
                 demo->samples[1].jpeg.scans, demo->samples[2].jpeg.component_count);
         } else if (demo->samples[0].has_jpeg_info) {
-            const sulfur_image_jpeg_info *j = &demo->samples[0].jpeg;
+            const sulfur_image_jpeg_information *j = &demo->samples[0].jpeg;
             snprintf(demo->subtitle, sizeof(demo->subtitle),
                 "Format: JPEG · %s · %u × %u px · %s · %u scan%s · %u ch",
                 external->display_name, demo->samples[0].info.width, demo->samples[0].info.height,

@@ -3,7 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-static bool valid_buffer_desc(const sulfur_buffer_desc *desc)
+static bool valid_buffer_desc(const sulfur_buffer_description *desc)
 {
     return desc != NULL && desc->size != 0U && desc->usage != 0U &&
         (desc->usage & ~((1U << 7) - 1U)) == 0U &&
@@ -11,7 +11,7 @@ static bool valid_buffer_desc(const sulfur_buffer_desc *desc)
 }
 
 static sulfur_status create_buffer(sulfur_device *device, uint32_t sharing_family,
-    const sulfur_buffer_desc *desc, struct sulfur_memory_budget *budget,
+    const sulfur_buffer_description *desc, struct sulfur_memory_budget *budget,
     sulfur_buffer **buffer)
 {
     if (buffer == NULL) {
@@ -116,26 +116,26 @@ static sulfur_status create_buffer(sulfur_device *device, uint32_t sharing_famil
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_buffer_create_on_device(sulfur_device *device, const sulfur_buffer_desc *desc,
+sulfur_status sulfur_buffer_create_on_device(sulfur_device *device, const sulfur_buffer_description *desc,
                                    sulfur_buffer **buffer)
 {
     return sulfur_buffer_create_budgeted(device, desc, NULL, buffer);
 }
 
 sulfur_status sulfur_buffer_create_budgeted(sulfur_device *device,
-    const sulfur_buffer_desc *desc, struct sulfur_memory_budget *budget, sulfur_buffer **buffer)
+    const sulfur_buffer_description *desc, struct sulfur_memory_budget *budget, sulfur_buffer **buffer)
 {
     return create_buffer(device, VK_QUEUE_FAMILY_IGNORED, desc, budget, buffer);
 }
 
 sulfur_status sulfur_buffer_create_shared_queue(sulfur_device *device, uint32_t family,
-    const sulfur_buffer_desc *desc, sulfur_buffer **buffer)
+    const sulfur_buffer_description *desc, sulfur_buffer **buffer)
 {
     return create_buffer(device, family, desc, NULL, buffer);
 }
 
 struct buffer_placement {
-    const sulfur_buffer_desc *desc;
+    const sulfur_buffer_description *desc;
     sulfur_buffer **buffer;
 };
 
@@ -145,7 +145,7 @@ static sulfur_status place_buffer(sulfur_device *device, void *user)
     return sulfur_buffer_create_on_device(device, placement->desc, placement->buffer);
 }
 
-sulfur_status sulfur_buffer_create(const sulfur_buffer_desc *desc, sulfur_buffer **buffer)
+sulfur_status sulfur_buffer_create(const sulfur_buffer_description *desc, sulfur_buffer **buffer)
 {
     if (buffer == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -216,12 +216,12 @@ void sulfur_buffer_release_graphics(sulfur_buffer *buffer)
     }
 }
 
-sulfur_status sulfur_buffer_get_info(const sulfur_buffer *buffer, sulfur_buffer_info *info)
+sulfur_status sulfur_buffer_get_information(const sulfur_buffer *buffer, sulfur_buffer_information *info)
 {
     if (buffer == NULL || info == NULL || buffer->destroy_pending) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    *info = (sulfur_buffer_info){
+    *info = (sulfur_buffer_information){
         .size = buffer->size,
         .allocated_size = buffer->allocated_size,
         .usage = buffer->usage,

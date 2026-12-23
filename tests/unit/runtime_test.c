@@ -49,7 +49,7 @@ static void test_manual_phases_and_timing(void **state)
 {
     (void)state;
     runtime_test_state observed = {0};
-    sulfur_runtime_config config = {
+    sulfur_runtime_configuration config = {
         .mode = SULFUR_RUNTIME_MANUAL,
         .fixed_delta_ns = 10U,
         .max_elapsed_ns = 100U,
@@ -106,7 +106,7 @@ static void test_initialization_failure_cleanup(void **state)
 {
     (void)state;
     runtime_test_state observed = {.fail_initialize = true};
-    sulfur_runtime_config config = {
+    sulfur_runtime_configuration config = {
         .mode = SULFUR_RUNTIME_MANUAL,
         .clock = fake_clock,
         .clock_user = &observed,
@@ -181,7 +181,7 @@ static void test_hook_priorities_enable_and_removal(void **state)
 {
     (void)state;
     runtime_test_state clock_state = {0};
-    sulfur_runtime_config config = {
+    sulfur_runtime_configuration config = {
         .mode = SULFUR_RUNTIME_MANUAL,
         .clock = fake_clock,
         .clock_user = &clock_state,
@@ -289,7 +289,7 @@ static void test_pacing_catchup_and_run_modes(void **state)
 {
     (void)state;
     pacing_state observed = {.now = 100U};
-    sulfur_runtime_config config = {
+    sulfur_runtime_configuration config = {
         .mode = SULFUR_RUNTIME_MANUAL,
         .fixed_delta_ns = 10U,
         .frame_interval_ns = 20U,
@@ -326,7 +326,7 @@ static void test_pacing_catchup_and_run_modes(void **state)
     sulfur_runtime_destroy(runtime);
 
     pacing_state run_state = {.now = 0U};
-    sulfur_runtime_config cont_config = {
+    sulfur_runtime_configuration cont_config = {
         .mode = SULFUR_RUNTIME_CONTINUOUS,
         .clock = pacing_clock,
         .clock_user = &run_state,
@@ -356,7 +356,7 @@ static void test_live_frame_rate_limit(void **state)
     (void)state;
     pacing_state observed = {.now = 100U};
     sulfur_runtime *runtime = NULL;
-    sulfur_runtime_config config = {
+    sulfur_runtime_configuration config = {
         .mode = SULFUR_RUNTIME_MANUAL,
         .frame_interval_ns = 20U,
         .clock = pacing_clock,
@@ -428,7 +428,7 @@ static void test_render_requests_during_dispatch_and_render(void **state)
 {
     (void)state;
     render_request_state observed = {0};
-    sulfur_runtime_config config = {
+    sulfur_runtime_configuration config = {
         .mode = SULFUR_RUNTIME_MANUAL,
         .render_on_demand = true,
         .clock = render_request_clock,

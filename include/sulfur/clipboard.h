@@ -51,7 +51,7 @@ extern const sulfur_event_type sulfur_input_clipboard_event_type;
 
 sulfur_status sulfur_input_clipboard_set_limits(sulfur_input_context *context,
     size_t payload_limit, size_t simultaneous_limit,
-    size_t retained_memory_limit, uint64_t timeout_ns);
+    size_t retained_memory_limit, uint64_t timeout_nanoseconds);
 sulfur_status sulfur_input_clipboard_offer(sulfur_input_context *context,
     uint64_t window_id, const sulfur_input_clipboard_data *formats,
     size_t format_count, const char *mime_type,

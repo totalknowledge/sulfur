@@ -112,12 +112,12 @@ static void window_remove_pane(sulfur_window *window, sulfur_pane *pane)
     }
 }
 
-void sulfur_window_config_default(sulfur_window_config *config)
+void sulfur_window_configuration_default(sulfur_window_configuration *config)
 {
     if (config == NULL) {
         return;
     }
-    *config = (sulfur_window_config){
+    *config = (sulfur_window_configuration){
         .title = "Sulfur",
         .width = 1280U,
         .height = 720U,
@@ -134,13 +134,13 @@ void sulfur_window_config_default(sulfur_window_config *config)
     };
 }
 
-sulfur_status sulfur_window_config_resolve(const sulfur_window_config *config,
-                                           sulfur_window_config *effective)
+sulfur_status sulfur_window_config_resolve(const sulfur_window_configuration *config,
+                                           sulfur_window_configuration *effective)
 {
     if (effective == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    sulfur_window_config_default(effective);
+    sulfur_window_configuration_default(effective);
     if (config != NULL) {
         *effective = *config;
         if (effective->title == NULL) {
@@ -167,7 +167,7 @@ sulfur_status sulfur_window_config_resolve(const sulfur_window_config *config,
         (effective->max_width != 0U && effective->width > effective->max_width) ||
         (effective->max_height != 0U && effective->height > effective->max_height) ||
         effective->width < effective->min_width || effective->height < effective->min_height ||
-        strlen(effective->title) >= sizeof(((sulfur_window_info *)0)->title)) {
+        strlen(effective->title) >= sizeof(((sulfur_window_information *)0)->title)) {
         return SULFUR_STATUS_INVALID_RANGE;
     }
     return SULFUR_STATUS_SUCCESS;
@@ -205,8 +205,8 @@ void sulfur_window_configure(sulfur_window *window, uint32_t width,
     window->default_pane->bounds.height = window->confirmed.logical_height;
 }
 
-sulfur_status sulfur_window_get_info(const sulfur_window *window,
-                                     sulfur_window_info *info)
+sulfur_status sulfur_window_get_information(const sulfur_window *window,
+                                     sulfur_window_information *info)
 {
     if (window == NULL || info == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -238,8 +238,8 @@ sulfur_status sulfur_window_get_render_stats(const sulfur_window *window,
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_window_get_requested_info(const sulfur_window *window,
-                                               sulfur_window_info *info)
+sulfur_status sulfur_window_get_requested_information(const sulfur_window *window,
+                                               sulfur_window_information *info)
 {
     if (window == NULL || info == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -264,7 +264,7 @@ sulfur_status sulfur_window_get_default_pane(sulfur_window *window,
 }
 
 sulfur_status sulfur_pane_create(sulfur_window *window,
-                                  const sulfur_pane_config *config,
+                                  const sulfur_pane_configuration *config,
                                   sulfur_pane **pane)
 {
     if (window == NULL || pane == NULL) {
@@ -411,8 +411,8 @@ sulfur_status sulfur_pane_get_texture(sulfur_pane *pane,
     return sulfur_graphics_target_get_texture(pane->virtual_target, borrowed_texture);
 }
 
-sulfur_status sulfur_pane_get_info(const sulfur_pane *pane,
-                                    sulfur_pane_info *info)
+sulfur_status sulfur_pane_get_information(const sulfur_pane *pane,
+                                    sulfur_pane_information *info)
 {
     if (pane == NULL || info == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -421,7 +421,7 @@ sulfur_status sulfur_pane_get_info(const sulfur_pane *pane,
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
-    *info = (sulfur_pane_info){
+    *info = (sulfur_pane_information){
         .bounds = pane->bounds,
         .stacking_order = pane->stacking_order,
         .visible = sulfur_pane_layout_visible(pane),
@@ -1770,7 +1770,7 @@ static sulfur_status dispatch_pane_input(sulfur_pane *pane, const sulfur_input_e
     return pane->input(pane, &local, (sulfur_layout_rect){0, 0, bounds.width, bounds.height}, result, pane->input_user);
 }
 
-sulfur_status sulfur_pane_set_input_handler(sulfur_pane *pane, sulfur_pane_input_fn handler, void *user)
+sulfur_status sulfur_pane_set_input_handler(sulfur_pane *pane, sulfur_pane_input_function handler, void *user)
 {
     if (pane == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
     pane->input = handler;
@@ -2452,7 +2452,7 @@ sulfur_status sulfur_pane_frame_begin(sulfur_pane *pane,
             const float texcoords[] = {0.0f, 0.0f, 1.0f, 0.0f,
                                        1.0f, 1.0f, 0.0f, 1.0f};
             const uint32_t indices[] = {0U, 1U, 2U, 0U, 2U, 3U};
-            const sulfur_graphics_geometry_desc desc = {
+            const sulfur_graphics_geometry_description desc = {
                 .positions = positions, .position_components = 2U,
                 .vertex_count = 4U, .texcoords = texcoords,
                 .indices = indices, .index_count = 6U,
@@ -2487,7 +2487,7 @@ sulfur_status sulfur_pane_frame_begin(sulfur_pane *pane,
         }
         if (status == SULFUR_STATUS_SUCCESS) {
             status = sulfur_graphics_begin(pane->buffer_target,
-                pane->bounds.width, pane->bounds.height, scale);
+                pane->bounds.width, pane->bounds.height, (float)scale);
         }
         if (status == SULFUR_STATUS_SUCCESS) {
             status = sulfur_pane_render_layout(pane, pane->buffer_target, true, true);

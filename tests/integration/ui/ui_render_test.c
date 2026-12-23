@@ -14,9 +14,9 @@ static bool unavailable(sulfur_status status)
 }
 
 static sulfur_status frame(sulfur_ui_context *ui, sulfur_graphics_target *target,
-                            double scale)
+                            float scale)
 {
-    sulfur_status status = sulfur_graphics_begin(target, 160U, 100U, (uint32_t)scale);
+    sulfur_status status = sulfur_graphics_begin(target, 160U, 100U, scale);
     bool active = status == SULFUR_STATUS_SUCCESS;
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_graphics_set_orthographic(target,
@@ -108,14 +108,14 @@ static sulfur_status test_color_selector(sulfur_graphics_context *graphics, sulf
     sulfur_ui_context *ui = NULL;
     sulfur_ui_modal *modal = NULL;
     sulfur_graphics_target *target = NULL;
-    sulfur_status status = sulfur_ui_context_create(&(sulfur_ui_config){
+    sulfur_status status = sulfur_ui_context_create(&(sulfur_ui_configuration){
         .graphics = graphics, .events = events, .context_id = 56, .width = width, .height = height,
     }, &ui);
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_graphics_offscreen_target_create(graphics, width, height, &target);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_ui_color_selector_create(ui, &(sulfur_ui_color_selector_config){
+        status = sulfur_ui_color_selector_create(ui, &(sulfur_ui_color_selector_configuration){
             .initial_color = {1, 0, 0, 0.5f}}, &modal);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
@@ -208,7 +208,7 @@ static sulfur_status test_preview_render_pixels(sulfur_graphics_context *graphic
     sulfur_ui_button *normal = NULL;
     sulfur_ui_button *hidden = NULL;
     sulfur_ui_button *visible = NULL;
-    sulfur_status status = sulfur_ui_context_create(&(sulfur_ui_config){
+    sulfur_status status = sulfur_ui_context_create(&(sulfur_ui_configuration){
         .events = events, .graphics = graphics, .context_id = 73U,
         .width = width, .height = height,
     }, &ui);
@@ -336,7 +336,7 @@ int main(void)
     if (status == SULFUR_STATUS_SUCCESS) {
         status = test_preview_render_pixels(graphics, events);
     }
-    sulfur_ui_config config = {
+    sulfur_ui_configuration config = {
         .events = events, .graphics = graphics,
         .context_id = 55U, .width = 160.0, .height = 100.0,
     };
@@ -548,10 +548,10 @@ int main(void)
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_ui_checkbox_set_value(checkbox, SULFUR_UI_CHECKBOX_CHECKED, false);
     }
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_begin(target, 160U, 100U, 1U);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_begin(target, 160U, 100U, 1.0f);
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_graphics_set_orthographic(target, 0.0f, 160.0f, 0.0f, 100.0f);
-        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_render(ui, target, 1.0);
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_render(ui, target, 1.0f);
         sulfur_ui_button_destroy(button);
         sulfur_ui_context_destroy(ui);
         ui = NULL;
