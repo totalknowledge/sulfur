@@ -91,8 +91,8 @@ static const sulfur_event_type my_event_type = {
 ### Linux `epoll` / `timerfd` Event Loop (`sulfur_event_loop`)
 - **Lifecycle**: `sulfur_event_loop_create(borrowed_events, &cfg, &loop)` / `sulfur_event_loop_destroy(loop)`. Borrow its event bus with `sulfur_event_loop_get_events`.
 - **FD Sources**: `sulfur_event_loop_add_source(loop, fd, SULFUR_EVENT_{READABLE|WRITABLE|ERROR}, prepare_fn, ready_fn, cancel_fn, user, &source)`, `update_source`, `remove_source`.
-- **Timers (nanoseconds)**: `sulfur_event_loop_after(loop, delay_ns, cb, user, &timer)` (one-shot), `sulfur_event_loop_every(loop, interval_ns, cb, user, &timer)` (repeating), `reschedule_timer`, `cancel_timer`.
-- **Polling & Dispatch**: `sulfur_event_loop_poll` (non-blocking), `sulfur_event_loop_wait` (blocks until FD/timer/wake/stop), `sulfur_event_loop_wait_timeout(loop, timeout_ns)`, `sulfur_event_loop_dispatch(loop, limit, &dispatched)`.
+- **Timers (nanoseconds)**: `sulfur_event_loop_after(loop, delay_nanoseconds, cb, user, &timer)` (one-shot), `sulfur_event_loop_every(loop, interval_nanoseconds, cb, user, &timer)` (repeating), `reschedule_timer`, `cancel_timer`.
+- **Polling & Dispatch**: `sulfur_event_loop_poll` (non-blocking), `sulfur_event_loop_wait` (blocks until FD/timer/wake/stop), `sulfur_event_loop_wait_timeout(loop, timeout_nanoseconds)`, `sulfur_event_loop_dispatch(loop, limit, &dispatched)`.
 - **Cross-Thread Control**: `sulfur_event_loop_wake(loop)` (writes `eventfd`) and `sulfur_event_loop_stop(loop)` (`sulfur_event_loop_stopped`).
 
 ## 4. Resource Lifetime & Thread-Safety Rules

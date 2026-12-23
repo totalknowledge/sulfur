@@ -20,12 +20,12 @@ Sulfur Video provides a modular frame, codec, playback, WebM container, and reco
 sulfur_video_playback *playback = NULL;
 sulfur_status status = sulfur_video_load(location, &playback); /* File, URL, data:, or provider URI */
 if (status == SULFUR_STATUS_SUCCESS) {
-    status = sulfur_video_playback_play(playback, now_ns); /* CLOCK_MONOTONIC nanoseconds */
+    status = sulfur_video_playback_play(playback, now_nanoseconds); /* CLOCK_MONOTONIC nanoseconds */
 }
 
 /* Each frame in update loop: */
 sulfur_video_frame *frame = NULL;
-status = sulfur_video_playback_update(playback, now_ns, NULL, &frame);
+status = sulfur_video_playback_update(playback, now_nanoseconds, NULL, &frame);
 if (status == SULFUR_STATUS_SUCCESS && frame != NULL) {
     /* Present frame (e.g., sulfur_graphics_video_update), then release it: */
     sulfur_video_frame_release(frame);
@@ -69,7 +69,7 @@ sulfur_video_recording_destroy(rec);
 
 ## 3. A/V Presentation Timing & Synchronization
 
-- **Integrated Playback**: Passing `NULL` for `active_audio` in `sulfur_video_playback_update(playback, now_ns, NULL, &frame)` lets Sulfur drive presentation automatically from the integrated Audio stream's clock (`CLOCK_MONOTONIC`).
+- **Integrated Playback**: Passing `NULL` for `active_audio` in `sulfur_video_playback_update(playback, now_nanoseconds, NULL, &frame)` lets Sulfur drive presentation automatically from the integrated Audio stream's clock (`CLOCK_MONOTONIC`).
 - **External Audio Coordination**: For custom producers (`sulfur_video_playback_create_with_source` or manual `sulfur_video_playback_queue`), snapshot the active playback stream clock with `sulfur_audio_stream_get_clock` (see [audio.md](audio.md)) and pass `&audio_clock` to `sulfur_video_playback_update`, or compute frame actions directly with `sulfur_audio_video_sync` (`<sulfur/audio.h>`) returning `SULFUR_AUDIO_VIDEO_{HOLD,PRESENT,DROP}` and `presentation_ns`. Refresh the A/V anchor after every seek or discontinuity.
 
 ## 4. Vulkan Video Hardware Discovery & Automatic `libaom` Fallback

@@ -44,12 +44,12 @@ sulfur_math_context_destroy(ctx);
 
 ### Math Submodules Overview
 - **Arithmetic (`math/arithmetic.h`)**: `SULFUR_MATH_PI_{F32,F64}`, native scalars `sulfur_math_{abs,min,max,clamp,lerp,approx_equal,deg_to_rad,rad_to_deg,wrap_angle}_{f32,f64}`, overflow-checked `sulfur_math_abs_{i32,i64}`, and scheduled bulk `sulfur_array_{add,sub,mul,div,neg,abs,min,max,scale,add_scalar,scalar_div,clamp,lerp}_*`.
-- **Vectors & Quaternions (`math/vector.h`, `math/quaternion.h`)**: `sulfur_vec{2,3,4}{f,d}_*`, `sulfur_quat{f,d}_*` (`nlerp`, `slerp`, `from_axis_angle`, `to_mat3`/`to_mat4`, `rotate_vec3`), and scheduled batch `sulfur_vec3{f,d}_array_*` / `sulfur_quat{f,d}_batch_{mul,rotate_vec3}`.
-- **Matrices & Solvers (`math/matrix.h`)**: Fixed `sulfur_mat{2,3,4}{f,d}_*`; dynamic `sulfur_matrix_{create,view,destroy}` with native `transpose`/`mul_vec`/`determinant`/`trace`/`inverse` and scheduled `sulfur_matrix_{add,sub,scale,component_mul,multiply}`, `sulfur_mat{3,4}{f,d}_batch_mul`, `sulfur_matrix_lu_{factor,solve}`, `sulfur_matrix_solve`, and `sulfur_matrix_cholesky`.
+- **Vectors & Quaternions (`math/vector.h`, `math/quaternion.h`)**: `sulfur_vec{2,3,4}{f,d}_*`, `sulfur_quat{f,d}_*` (`nlerp`, `slerp`, `from_axis_angle`, `to_mat3`/`to_mat4`, `rotate_vec3`), and scheduled batch `sulfur_vec3{f,d}_array_*` / `sulfur_quat{f,d}_batch_{multiply,rotate_vec3}`.
+- **Matrices & Solvers (`math/matrix.h`)**: Fixed `sulfur_mat{2,3,4}{f,d}_*`; dynamic `sulfur_matrix_{create,view,destroy}` with native `transpose`/`mul_vec`/`determinant`/`trace`/`inverse` and scheduled `sulfur_matrix_{add,sub,scale,component_multiply,multiply}`, `sulfur_mat{3,4}{f,d}_batch_multiply`, `sulfur_matrix_lu_{factor,solve}`, `sulfur_matrix_solve`, and `sulfur_matrix_cholesky`.
 - **Transforms & Coordinates (`math/transform.h`, `math/coordinate.h`)**:
   - 3D/2D transforms (`sulfur_transform_relative_f32` for camera-relative FP64-to-FP32 rebasing, `sulfur_transform_spatial_f64`, `sulfur_transform_2d_*_f64`, batch `sulfur_transform_{points,directions,rotate_mat3_batch}_*`).
   - Built-in (`CARTESIAN_{2D,3D}`, `POLAR`, `CYLINDRICAL`, `SPHERICAL`, `GEODETIC`) and `CUSTOM` coordinate systems (`sulfur_coordinate_{validate,evaluate,convert,convert_bulk,convert_scheduled,vector,measure,axes_transform}_*`).
-  - Hierarchical moving reference frames (`sulfur_reference_frame_{resolve,convert,kinematics,info}`).
+  - Hierarchical moving reference frames (`sulfur_reference_frame_{resolve,convert,kinematics,information}`).
 - **Reductions, Stats, Sort, Compaction, Signal, ODE, Hash**:
   - `math/reduction.h`: `sulfur_reduce_{sum,product,min,max,mean,dot}_*`, `sulfur_reduce_integrate_midpoint_{f32,f64}`.
   - `math/statistics.h`: `sulfur_random_walk_2d_*`, `sulfur_kmeans_*`, `sulfur_histogram_*`.
@@ -60,7 +60,7 @@ sulfur_math_context_destroy(ctx);
 ## 2. Geometry, Primitives, NURBS, and Spatial Queries (`<sulfur/math/geometry.h>`)
 
 All geometric generation, tessellation, triangulation, normals, tangents, bounds, and intersection belong in Math (native CPU unless taking `sulfur_math_context *`):
-- **Polygons, Normals & Tangents**: `sulfur_polygon_triangulate_f32` (2D with holes; caller `free()`s `indices`), `sulfur_polygon_triangulate_3d[_ex]_{f32,f64}`, `sulfur_face_{area,normal}_f32`, `sulfur_surface_normals_generate` / `_destroy`, `sulfur_surface_tangents_generate`, `sulfur_mesh_bounds_f32`, `sulfur_geometry_map_coordinates`, `sulfur_geometry_planar_texcoords_f32`.
+- **Polygons, Normals & Tangents**: `sulfur_polygon_triangulate_f32` (2D with holes; caller `free()`s `indices`), `sulfur_polygon_triangulate_3d_f32` / `sulfur_polygon_triangulate_3d_ex_{f32,f64}`, `sulfur_face_{area,normal}_f32`, `sulfur_surface_normals_generate` / `_destroy`, `sulfur_surface_tangents_generate`, `sulfur_mesh_bounds_f32`, `sulfur_geometry_map_coordinates`, `sulfur_geometry_planar_texcoords_f32`.
 - **2D Vector Geometry**: `sulfur_arc_to_cubics_f64`, `sulfur_bezier_{quadratic,cubic}_{bounds,flatten}_f64`, `sulfur_stroke_expand_contours_f64`, `sulfur_contours_{triangulate,free}_f64`, `sulfur_point_in_contours_f64`.
 - **Spatial Primitive Meshes** (destroy with `sulfur_primitive_mesh_destroy`; upload via `sulfur_graphics_mesh_create_from_primitive` in [graphics.md](graphics.md)):
   - `sulfur_primitive_{box,sphere,ellipsoid,cylinder,cone,frustum,plane,disk,disk_xy,torus,capsule,elevation_grid,extrusion,extrusion_ex}` and `sulfur_primitive_mesh_update_bounds`.
