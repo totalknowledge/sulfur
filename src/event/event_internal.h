@@ -34,13 +34,21 @@ typedef struct sulfur_event_endpoint_record {
     sulfur_event_endpoint id;
 } sulfur_event_endpoint_record;
 
+#include <stdalign.h>
+#include <stddef.h>
+
+enum {
+    SULFUR_EVENT_INLINE_BYTES = 256U,
+};
+
 typedef struct sulfur_event_queued {
-    struct sulfur_event_queued *next;
     const sulfur_event_type *type;
     void *payload;
     sulfur_event_connected_payload *connected;
     sulfur_event_connection connection;
     sulfur_event_endpoint destination;
+    alignas(max_align_t) unsigned char inline_payload[SULFUR_EVENT_INLINE_BYTES];
+    bool is_inline;
 } sulfur_event_queued;
 
 struct sulfur_event_context {
@@ -49,8 +57,9 @@ struct sulfur_event_context {
     size_t registration_count;
     size_t registration_capacity;
     sulfur_event_subscription next_subscription;
-    sulfur_event_queued *head;
-    sulfur_event_queued *tail;
+    sulfur_event_queued *queue;
+    size_t queue_head;
+    size_t queue_allocated;
     size_t pending;
     size_t queue_capacity;
     size_t dispatch_limit;

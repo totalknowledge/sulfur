@@ -1929,6 +1929,24 @@ sulfur_status sulfur_graphics_draw_mesh(sulfur_graphics_target *target,
     return status;
 }
 
+sulfur_status sulfur_graphics_draw_mesh_batch(sulfur_graphics_target *target,
+    const sulfur_graphics_mesh_batch_item *items, size_t item_count)
+{
+    if (target == NULL || (item_count != 0U && items == NULL)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    for (size_t i = 0U; i < item_count; ++i) {
+        if (items[i].mesh == NULL || items[i].draw == NULL) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        sulfur_status status = sulfur_graphics_draw_mesh(target, items[i].mesh, items[i].draw);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
 sulfur_status sulfur_graphics_draw_mesh_instances(sulfur_graphics_target *target, const sulfur_graphics_mesh *mesh,
     const sulfur_graphics_mesh_draw *draw, const sulfur_mat4f *models, uint32_t count)
 {

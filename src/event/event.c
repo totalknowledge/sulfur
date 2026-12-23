@@ -19,19 +19,86 @@ static void release_cascade(sulfur_event_context *context, sulfur_event_cascade 
     }
 }
 
+static sulfur_event_queued *queue_slot(sulfur_event_context *context, size_t offset)
+{
+    return &context->queue[(context->queue_head + offset) % context->queue_allocated];
+}
+
+static void *entry_payload_ptr(sulfur_event_queued *entry)
+{
+    return entry->is_inline ? (void *)entry->inline_payload : entry->payload;
+}
+
 static void release_queued(sulfur_event_context *context, sulfur_event_queued *entry)
 {
-    sulfur_event_connected_payload *shared = entry->connected;
-    free(entry);
-    if (shared != NULL && --shared->references == 0) {
-        if (shared->type->destroy != NULL) {
-            shared->type->destroy(shared->data, shared->type->user);
+    if (entry->connected != NULL) {
+        sulfur_event_connected_payload *shared = entry->connected;
+        if (--shared->references == 0) {
+            if (shared->type->destroy != NULL) {
+                shared->type->destroy(shared->data, shared->type->user);
+            }
+            context->retained_bytes -= shared->bytes;
+            release_cascade(context, shared->cascade);
+            free(shared->data);
+            free(shared);
         }
-        context->retained_bytes -= shared->bytes;
-        release_cascade(context, shared->cascade);
-        free(shared->data);
-        free(shared);
+        return;
     }
+    if (entry->type != NULL) {
+        void *payload = entry_payload_ptr(entry);
+        if (entry->type->destroy != NULL) {
+            entry->type->destroy(payload, entry->type->user);
+        }
+        if (!entry->is_inline) {
+            free(entry->payload);
+        }
+    }
+}
+
+static sulfur_status ensure_queue_space(sulfur_event_context *context, size_t extra)
+{
+    if (extra > context->queue_capacity - context->pending) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    const size_t needed = context->pending + extra;
+    if (needed <= context->queue_allocated) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    size_t next = context->queue_allocated == 0U ? 64U : context->queue_allocated;
+    while (next < needed) {
+        if (next > SIZE_MAX / 2U) {
+            next = context->queue_capacity;
+            break;
+        }
+        next *= 2U;
+    }
+    if (next > context->queue_capacity) {
+        next = context->queue_capacity;
+    }
+    if (next < needed) {
+        next = needed;
+    }
+    if (next > SIZE_MAX / sizeof(*context->queue)) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    sulfur_event_queued *grown = malloc(next * sizeof(*grown));
+    if (grown == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    if (context->pending != 0U) {
+        const size_t first = context->queue_allocated - context->queue_head;
+        if (first >= context->pending) {
+            memcpy(grown, context->queue + context->queue_head, context->pending * sizeof(*grown));
+        } else {
+            memcpy(grown, context->queue + context->queue_head, first * sizeof(*grown));
+            memcpy(grown + first, context->queue, (context->pending - first) * sizeof(*grown));
+        }
+    }
+    free(context->queue);
+    context->queue = grown;
+    context->queue_allocated = next;
+    context->queue_head = 0U;
+    return SULFUR_STATUS_SUCCESS;
 }
 
 static int compare_registration(const void *left, const void *right)
@@ -82,20 +149,10 @@ void sulfur_event_context_destroy(sulfur_event_context *context)
     if (context == NULL) {
         return;
     }
-    sulfur_event_queued *entry = context->head;
-    while (entry != NULL) {
-        sulfur_event_queued *next = entry->next;
-        if (entry->connected != NULL) {
-            release_queued(context, entry);
-        } else {
-            if (entry->type->destroy != NULL) {
-                entry->type->destroy(entry->payload, entry->type->user);
-            }
-            free(entry->payload);
-            free(entry);
-        }
-        entry = next;
+    for (size_t i = 0U; i < context->pending; ++i) {
+        release_queued(context, queue_slot(context, i));
     }
+    free(context->queue);
     if (context->latest != NULL) {
         release_cascade(context, context->latest);
     }
@@ -260,23 +317,35 @@ sulfur_status sulfur_event_emit(sulfur_event_context *context,
     return SULFUR_STATUS_SUCCESS;
 }
 
-static void append_queue(sulfur_event_context *context, sulfur_event_queued *head, sulfur_event_queued *tail, size_t count)
+static void append_queue_entries(sulfur_event_context *context, const sulfur_event_queued *entries, size_t count)
 {
-    if (context->ordered_connected && head->connected != NULL && context->tail != NULL &&
-        context->tail->connected != NULL &&
-        context->tail->connected->cascade->timestamp > head->connected->cascade->timestamp) {
-        sulfur_event_queued **slot = &context->head;
-        const double timestamp = head->connected->cascade->timestamp;
-        while (*slot != NULL && ((*slot)->connected == NULL ||
-            (*slot)->connected->cascade->timestamp <= timestamp)) slot = &(*slot)->next;
-        tail->next = *slot;
-        *slot = head;
-    } else if (context->tail == NULL) {
-        context->head = head;
-        context->tail = tail;
-    } else {
-        context->tail->next = head;
-        context->tail = tail;
+    if (context->ordered_connected && entries[0].connected != NULL && context->pending != 0U) {
+        const sulfur_event_queued *tail = queue_slot(context, context->pending - 1U);
+        const double timestamp = entries[0].connected->cascade->timestamp;
+        if (tail->connected != NULL && tail->connected->cascade->timestamp > timestamp) {
+            size_t pos = 0U;
+            while (pos < context->pending) {
+                const sulfur_event_queued *current = queue_slot(context, pos);
+                if (current->connected != NULL && current->connected->cascade->timestamp > timestamp) {
+                    break;
+                }
+                ++pos;
+            }
+            for (size_t i = context->pending; i > pos; --i) {
+                *queue_slot(context, i + count - 1U) = *queue_slot(context, i - 1U);
+            }
+            for (size_t i = 0U; i < count; ++i) {
+                *queue_slot(context, pos + i) = entries[i];
+            }
+            context->pending += count;
+            if (context->loop != NULL) {
+                (void)sulfur_event_loop_wake(context->loop);
+            }
+            return;
+        }
+    }
+    for (size_t i = 0U; i < count; ++i) {
+        *queue_slot(context, context->pending + i) = entries[i];
     }
     context->pending += count;
     if (context->loop != NULL) {
@@ -291,42 +360,47 @@ sulfur_status sulfur_event_enqueue(sulfur_event_context *context,
     if (context == NULL || !valid_type(type, payload)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    sulfur_event_queued *entry = calloc(1U, sizeof(*entry));
-    if (entry == NULL) {
-        return SULFUR_STATUS_ALLOCATION_FAILED;
-    }
-    entry->type = type;
+    sulfur_event_queued entry = {.type = type};
+    void *destination = NULL;
     if (type->size != 0U) {
-        entry->payload = calloc(1U, type->size);
-        if (entry->payload == NULL) {
-            free(entry);
-            return SULFUR_STATUS_ALLOCATION_FAILED;
+        if (type->size <= SULFUR_EVENT_INLINE_BYTES) {
+            entry.is_inline = true;
+            destination = entry.inline_payload;
+        } else {
+            entry.payload = calloc(1U, type->size);
+            if (entry.payload == NULL) {
+                return SULFUR_STATUS_ALLOCATION_FAILED;
+            }
+            destination = entry.payload;
         }
         if (type->copy != NULL) {
-            sulfur_status status = type->copy(entry->payload, payload, type->user);
+            sulfur_status status = type->copy(destination, payload, type->user);
             if (status != SULFUR_STATUS_SUCCESS) {
                 if (type->destroy != NULL) {
-                    type->destroy(entry->payload, type->user);
+                    type->destroy(destination, type->user);
                 }
-                free(entry->payload);
-                free(entry);
+                if (!entry.is_inline) {
+                    free(entry.payload);
+                }
                 return status;
             }
         } else {
-            memcpy(entry->payload, payload, type->size);
+            memcpy(destination, payload, type->size);
         }
     }
     (void)pthread_mutex_lock(&context->mutex);
-    if (context->pending >= context->queue_capacity) {
+    const sulfur_status status = ensure_queue_space(context, 1U);
+    if (status != SULFUR_STATUS_SUCCESS) {
         (void)pthread_mutex_unlock(&context->mutex);
-        if (type->destroy != NULL) {
-            type->destroy(entry->payload, type->user);
+        if (type->destroy != NULL && destination != NULL) {
+            type->destroy(destination, type->user);
         }
-        free(entry->payload);
-        free(entry);
-        return SULFUR_STATUS_RESOURCE_BUSY;
+        if (!entry.is_inline) {
+            free(entry.payload);
+        }
+        return status;
     }
-    append_queue(context, entry, entry, 1);
+    append_queue_entries(context, &entry, 1U);
     (void)pthread_mutex_unlock(&context->mutex);
     return SULFUR_STATUS_SUCCESS;
 }
@@ -585,14 +659,22 @@ sulfur_event_cascade *sulfur_event_capture_pending_cascade(sulfur_event_context 
 {
     if (!connection_owner(context) || timestamp == NULL || count == NULL) return NULL;
     (void)pthread_mutex_lock(&context->mutex);
-    const sulfur_event_queued *entry = context->head;
-    sulfur_event_cascade *cascade = entry != NULL && entry->connected != NULL ? entry->connected->cascade : NULL;
+    sulfur_event_cascade *cascade = NULL;
     *count = 0;
-    if (cascade != NULL) {
-        ++cascade->references;
-        *timestamp = cascade->timestamp;
-        for (; entry != NULL && entry->connected != NULL && entry->connected->cascade == cascade; entry = entry->next)
-            ++*count;
+    if (context->pending != 0U) {
+        const sulfur_event_queued *entry = queue_slot(context, 0U);
+        if (entry->connected != NULL) {
+            cascade = entry->connected->cascade;
+            ++cascade->references;
+            *timestamp = cascade->timestamp;
+            for (size_t i = 0U; i < context->pending; ++i) {
+                const sulfur_event_queued *current = queue_slot(context, i);
+                if (current->connected == NULL || current->connected->cascade != cascade) {
+                    break;
+                }
+                ++*count;
+            }
+        }
     }
     (void)pthread_mutex_unlock(&context->mutex);
     return cascade;
@@ -653,10 +735,11 @@ static sulfur_status enqueue_connected(sulfur_event_context *context, sulfur_eve
     const size_t extra = type->retained_size != NULL ? type->retained_size(data,type->user) : 0;
     const size_t budget = context->retained_limit-context->retained_bytes;
     const size_t fixed = sizeof(sulfur_event_connected_payload) + (new_cascade ? sizeof(*cascade) : 0);
-    if (budget < fixed || count > (budget-fixed)/sizeof(sulfur_event_queued)) {
+    const size_t entry_bytes = offsetof(sulfur_event_queued, inline_payload);
+    if (budget < fixed || count > (budget - fixed) / entry_bytes) {
         return SULFUR_STATUS_INVALID_RANGE;
     }
-    const size_t overhead = fixed+count*sizeof(sulfur_event_queued);
+    const size_t overhead = fixed + count * entry_bytes;
     if (type->size > budget-overhead || extra > budget-overhead-type->size) {
         return SULFUR_STATUS_INVALID_RANGE;
     }
@@ -678,30 +761,26 @@ static sulfur_status enqueue_connected(sulfur_event_context *context, sulfur_eve
             memcpy(shared->data,data,type->size);
         }
     }
-    sulfur_event_queued *head = NULL, *tail = NULL;
+    sulfur_event_queued local_entries[16];
+    sulfur_event_queued *entries = local_entries;
+    if (status == SULFUR_STATUS_SUCCESS && count > 16U) {
+        entries = calloc(count, sizeof(*entries));
+        if (entries == NULL) {
+            status = SULFUR_STATUS_ALLOCATION_FAILED;
+        }
+    }
     size_t at = 0;
     for (size_t i = 0; status == SULFUR_STATUS_SUCCESS && i < count; ++i) {
-        sulfur_event_queued *entry = calloc(1,sizeof(*entry));
-        if (entry == NULL) {
-            status = SULFUR_STATUS_ALLOCATION_FAILED;
-            break;
-        }
+        entries[i] = (sulfur_event_queued){.connected = shared};
         if (direction == SULFUR_EVENT_OUTPUT) {
             while (context->connections[at].source != id) {
                 ++at;
             }
-            entry->connection = context->connections[at].id;
-            entry->destination = context->connections[at++].destination;
+            entries[i].connection = context->connections[at].id;
+            entries[i].destination = context->connections[at++].destination;
         } else {
-            entry->destination = id;
+            entries[i].destination = id;
         }
-        entry->connected = shared;
-        if (tail == NULL) {
-            head = entry;
-        } else {
-            tail->next = entry;
-        }
-        tail = entry;
     }
     if (status == SULFUR_STATUS_SUCCESS && new_cascade) {
         cascade = calloc(1,sizeof(*cascade));
@@ -714,9 +793,8 @@ static sulfur_status enqueue_connected(sulfur_event_context *context, sulfur_eve
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         (void)pthread_mutex_lock(&context->mutex);
-        if (count > context->queue_capacity-context->pending) {
-            status = SULFUR_STATUS_RESOURCE_BUSY;
-        } else {
+        status = ensure_queue_space(context, count);
+        if (status == SULFUR_STATUS_SUCCESS) {
             if (new_cascade) {
                 if (context->latest != NULL) {
                     release_cascade(context,context->latest);
@@ -731,16 +809,14 @@ static sulfur_status enqueue_connected(sulfur_event_context *context, sulfur_eve
             shared->bytes = overhead - (new_cascade ? sizeof(*cascade) : 0) + type->size + extra;
             context->retained_bytes += shared->bytes;
             ++cascade->references;
-            append_queue(context,head,tail,count);
+            append_queue_entries(context, entries, count);
         }
         (void)pthread_mutex_unlock(&context->mutex);
     }
+    if (entries != local_entries) {
+        free(entries);
+    }
     if (status != SULFUR_STATUS_SUCCESS) {
-        while (head != NULL) {
-            sulfur_event_queued *next = head->next;
-            free(head);
-            head = next;
-        }
         if (new_cascade && cascade != context->latest) {
             free(cascade);
         }
@@ -781,51 +857,149 @@ sulfur_status sulfur_event_dispatch(sulfur_event_context *context,
     if (limit == 0U) {
         limit = context->dispatch_limit;
     }
-    (void)pthread_mutex_lock(&context->mutex);
-    sulfur_event_queued *batch = context->head;
-    sulfur_event_queued *last = NULL;
+    sulfur_event_queued local[64];
+    sulfur_event_queued *batch = local;
     size_t count = 0U;
-    for (sulfur_event_queued *entry = batch; entry != NULL && count < limit;
-         entry = entry->next) {
-        if (entry->connected != NULL && !owner) {
-            (void)pthread_mutex_unlock(&context->mutex);
-            return SULFUR_STATUS_INVALID_ARGUMENT;
+    (void)pthread_mutex_lock(&context->mutex);
+    if (context->pending != 0U) {
+        const size_t available = context->pending < limit ? context->pending : limit;
+        for (size_t i = 0U; i < available; ++i) {
+            if (queue_slot(context, i)->connected != NULL && !owner) {
+                (void)pthread_mutex_unlock(&context->mutex);
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            }
         }
-        last = entry;
-        ++count;
-    }
-    if (last != NULL) {
-        context->head = last->next;
-        last->next = NULL;
-        if (context->head == NULL) {
-            context->tail = NULL;
+        if (available > 64U) {
+            batch = malloc(available * sizeof(*batch));
+            if (batch == NULL) {
+                (void)pthread_mutex_unlock(&context->mutex);
+                return SULFUR_STATUS_ALLOCATION_FAILED;
+            }
         }
-        context->pending -= count;
+        for (size_t i = 0U; i < available; ++i) {
+            batch[i] = *queue_slot(context, i);
+        }
+        context->queue_head = (context->queue_head + available) % context->queue_allocated;
+        context->pending -= available;
+        count = available;
     }
     (void)pthread_mutex_unlock(&context->mutex);
     sulfur_status status = SULFUR_STATUS_SUCCESS;
-    while (batch != NULL) {
-        sulfur_event_queued *next = batch->next;
-        const sulfur_status result = batch->connected != NULL ? deliver_connected(context,batch) :
-            sulfur_event_emit(context,batch->type,batch->payload);
+    for (size_t i = 0U; i < count; ++i) {
+        sulfur_event_queued *entry = &batch[i];
+        const sulfur_status result = entry->connected != NULL ? deliver_connected(context, entry) :
+            sulfur_event_emit(context, entry->type, entry_payload_ptr(entry));
         if (status == SULFUR_STATUS_SUCCESS) {
             status = result;
         }
-        if (batch->connected != NULL) {
-            release_queued(context,batch);
-        } else {
-            if (batch->type->destroy != NULL) {
-                batch->type->destroy(batch->payload,batch->type->user);
-            }
-            free(batch->payload);
-            free(batch);
-        }
-        batch = next;
+        release_queued(context, entry);
+    }
+    if (batch != local) {
+        free(batch);
     }
     if (dispatched != NULL) {
         *dispatched = count;
     }
     return status;
+}
+
+static size_t align_up(size_t value, size_t alignment)
+{
+    const size_t mask = alignment - 1U;
+    if (value > SIZE_MAX - mask) {
+        return SIZE_MAX;
+    }
+    return (value + mask) & ~mask;
+}
+
+sulfur_status sulfur_event_drain(sulfur_event_context *context,
+                                 sulfur_event_batch_entry *entries, size_t capacity,
+                                 void *payload_buffer, size_t payload_capacity,
+                                 size_t *drained, size_t *payload_bytes)
+{
+    if (context == NULL || (capacity != 0U && entries == NULL) ||
+        (payload_capacity != 0U && payload_buffer == NULL) || drained == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *drained = 0U;
+    if (payload_bytes != NULL) {
+        *payload_bytes = 0U;
+    }
+    if (capacity == 0U) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    const size_t alignment = alignof(max_align_t);
+    size_t count = 0U;
+    size_t used_bytes = 0U;
+    unsigned char *out = payload_buffer;
+    (void)pthread_mutex_lock(&context->mutex);
+    while (count < capacity && count < context->pending) {
+        sulfur_event_queued *slot = queue_slot(context, count);
+        if (slot->connected != NULL) {
+            if (count == 0U) {
+                (void)pthread_mutex_unlock(&context->mutex);
+                return SULFUR_STATUS_UNSUPPORTED;
+            }
+            break;
+        }
+        const size_t size = slot->type->size;
+        const void *destination = NULL;
+        size_t next_used = used_bytes;
+        if (size != 0U) {
+            const size_t start = align_up(used_bytes, alignment);
+            if (start == SIZE_MAX || size > SIZE_MAX - start) {
+                if (count == 0U) {
+                    (void)pthread_mutex_unlock(&context->mutex);
+                    return SULFUR_STATUS_INVALID_RANGE;
+                }
+                break;
+            }
+            next_used = start + size;
+            if (next_used > payload_capacity) {
+                if (count == 0U) {
+                    if (payload_bytes != NULL) {
+                        *payload_bytes = next_used;
+                    }
+                    (void)pthread_mutex_unlock(&context->mutex);
+                    return SULFUR_STATUS_INVALID_RANGE;
+                }
+                break;
+            }
+            memcpy(out + start, entry_payload_ptr(slot), size);
+            destination = out + start;
+        }
+        if (!slot->is_inline) {
+            free(slot->payload);
+        }
+        entries[count++] = (sulfur_event_batch_entry){
+            .type = slot->type,
+            .payload = destination,
+            .size = size,
+        };
+        used_bytes = next_used;
+    }
+    if (count != 0U) {
+        context->queue_head = (context->queue_head + count) % context->queue_allocated;
+        context->pending -= count;
+    }
+    (void)pthread_mutex_unlock(&context->mutex);
+    *drained = count;
+    if (payload_bytes != NULL) {
+        *payload_bytes = used_bytes;
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+void sulfur_event_drain_release(const sulfur_event_batch_entry *entries, size_t count)
+{
+    if (entries == NULL) {
+        return;
+    }
+    for (size_t i = 0U; i < count; ++i) {
+        if (entries[i].type != NULL && entries[i].type->destroy != NULL && entries[i].payload != NULL) {
+            entries[i].type->destroy((void *)entries[i].payload, entries[i].type->user);
+        }
+    }
 }
 
 sulfur_status sulfur_event_pending(sulfur_event_context *context,

@@ -652,6 +652,12 @@ typedef struct sulfur_graphics_shader_dispatch {
     uint32_t push_constant_size;
 } sulfur_graphics_shader_dispatch;
 
+typedef struct sulfur_graphics_compute_stage {
+    sulfur_graphics_shader *shader;
+    sulfur_graphics_shader_dispatch dispatch;
+    uint32_t dependencies;
+} sulfur_graphics_compute_stage;
+
 sulfur_status sulfur_graphics_shader_create(sulfur_graphics_context *context,
     const sulfur_graphics_shader_description *desc, sulfur_graphics_shader **shader);
 sulfur_status sulfur_graphics_shader_create_with_buffers(sulfur_graphics_context *context,
@@ -661,6 +667,8 @@ sulfur_status sulfur_graphics_compute_shader_create(sulfur_graphics_context *con
     const sulfur_graphics_compute_shader_description *desc, sulfur_graphics_shader **shader);
 sulfur_status sulfur_graphics_shader_dispatch_compute(sulfur_graphics_shader *shader,
     const sulfur_graphics_shader_dispatch *dispatch);
+sulfur_status sulfur_graphics_shader_dispatch_compute_batch(sulfur_graphics_context *context,
+    const sulfur_graphics_compute_stage *stages, size_t stage_count);
 sulfur_status sulfur_graphics_shader_wait(sulfur_graphics_shader *shader);
 sulfur_status sulfur_graphics_shader_destroy(sulfur_graphics_shader *shader);
 sulfur_status sulfur_graphics_draw_shader(sulfur_graphics_target *target, sulfur_graphics_geometry *geometry,
@@ -1132,6 +1140,164 @@ sulfur_status sulfur_graphics_text_measure(sulfur_graphics_context *context,
                                            const char *text, float size, float *width);
 float sulfur_graphics_text_baseline(sulfur_graphics_context *context,
                                     float top, float height, float size);
+typedef struct sulfur_graphics_command_list sulfur_graphics_command_list;
+
+typedef enum sulfur_graphics_command_kind {
+    SULFUR_GRAPHICS_COMMAND_CLEAR,
+    SULFUR_GRAPHICS_COMMAND_PUSH_STATE,
+    SULFUR_GRAPHICS_COMMAND_POP_STATE,
+    SULFUR_GRAPHICS_COMMAND_SET_MAPPING,
+    SULFUR_GRAPHICS_COMMAND_APPLY_TRANSFORM,
+    SULFUR_GRAPHICS_COMMAND_SET_ORTHOGRAPHIC,
+    SULFUR_GRAPHICS_COMMAND_SET_CLIP,
+    SULFUR_GRAPHICS_COMMAND_SET_CLIP_MAPPED,
+    SULFUR_GRAPHICS_COMMAND_FILL_RECT,
+    SULFUR_GRAPHICS_COMMAND_FILL_ROUNDED_RECT,
+    SULFUR_GRAPHICS_COMMAND_FILL_ELLIPSE,
+    SULFUR_GRAPHICS_COMMAND_STROKE_LINE,
+    SULFUR_GRAPHICS_COMMAND_STROKE_RECT,
+    SULFUR_GRAPHICS_COMMAND_DRAW,
+    SULFUR_GRAPHICS_COMMAND_DRAW_TEXTURED,
+    SULFUR_GRAPHICS_COMMAND_DRAW_SPATIAL,
+    SULFUR_GRAPHICS_COMMAND_DRAW_SPATIAL_NORMALS,
+    SULFUR_GRAPHICS_COMMAND_DRAW_SPATIAL_TEXTURED,
+    SULFUR_GRAPHICS_COMMAND_DRAW_SPATIAL_MATERIAL,
+    SULFUR_GRAPHICS_COMMAND_DRAW_SPATIAL_LIT,
+    SULFUR_GRAPHICS_COMMAND_DRAW_SHADER,
+    SULFUR_GRAPHICS_COMMAND_DRAW_SPATIAL_SHADER,
+    SULFUR_GRAPHICS_COMMAND_DRAW_TEXT,
+    SULFUR_GRAPHICS_COMMAND_DRAW_COMMAND_LIST,
+} sulfur_graphics_command_kind;
+
+typedef struct sulfur_graphics_command {
+    sulfur_graphics_command_kind kind;
+    union {
+        sulfur_graphics_color clear;
+        sulfur_mat4f transform;
+        struct {
+            float left;
+            float right;
+            float top;
+            float bottom;
+        } orthographic;
+        struct {
+            float x;
+            float y;
+            float width;
+            float height;
+        } clip;
+        struct {
+            float x;
+            float y;
+            float width;
+            float height;
+            float radius;
+            sulfur_graphics_color color;
+        } rect;
+        struct {
+            float x1;
+            float y1;
+            float x2;
+            float y2;
+            float thickness;
+            sulfur_graphics_color color;
+        } line;
+        struct {
+            float x;
+            float y;
+            float width;
+            float height;
+            float thickness;
+            sulfur_graphics_color color;
+        } stroke_rect;
+        struct {
+            sulfur_graphics_geometry *geometry;
+            sulfur_graphics_color color;
+        } draw;
+        struct {
+            sulfur_graphics_geometry *geometry;
+            sulfur_graphics_texture *texture;
+            const sulfur_graphics_image_region *region;
+            sulfur_graphics_filter filter;
+            sulfur_graphics_color color;
+        } draw_textured;
+        struct {
+            sulfur_graphics_geometry *geometry;
+            sulfur_graphics_color color;
+            sulfur_mat4f model;
+            sulfur_mat4f view;
+            sulfur_mat4f projection;
+            sulfur_graphics_depth_state depth;
+        } draw_spatial;
+        struct {
+            sulfur_graphics_geometry *geometry;
+            sulfur_mat4f model;
+            sulfur_mat4f view;
+            sulfur_mat4f projection;
+            sulfur_graphics_depth_state depth;
+        } draw_spatial_normals;
+        struct {
+            sulfur_graphics_geometry *geometry;
+            sulfur_graphics_texture *texture;
+            const sulfur_graphics_image_region *region;
+            sulfur_graphics_filter filter;
+            sulfur_graphics_color color;
+            sulfur_mat4f model;
+            sulfur_mat4f view;
+            sulfur_mat4f projection;
+            sulfur_graphics_depth_state depth;
+        } draw_spatial_textured;
+        struct {
+            sulfur_graphics_geometry *geometry;
+            const sulfur_graphics_material *material;
+            const sulfur_graphics_light *lights;
+            size_t light_count;
+            sulfur_mat4f model;
+            sulfur_mat4f view;
+            sulfur_mat4f projection;
+            sulfur_graphics_depth_state depth;
+        } draw_spatial_material;
+        struct {
+            sulfur_graphics_geometry *geometry;
+            const sulfur_graphics_lit_material *material;
+            const sulfur_graphics_lighting *lighting;
+            sulfur_mat4f model;
+            sulfur_mat4f view;
+            sulfur_mat4f projection;
+            sulfur_graphics_depth_state depth;
+        } draw_spatial_lit;
+        struct {
+            sulfur_graphics_geometry *geometry;
+            const sulfur_graphics_shader_material *material;
+        } draw_shader;
+        struct {
+            sulfur_graphics_geometry *geometry;
+            const sulfur_graphics_shader_material *material;
+            sulfur_mat4f model;
+            sulfur_mat4f view;
+            sulfur_mat4f projection;
+            sulfur_graphics_depth_state depth;
+        } draw_spatial_shader;
+        struct {
+            const char *text;
+            float x;
+            float baseline;
+            float size;
+            float max_width;
+            sulfur_graphics_color color;
+        } draw_text;
+        const sulfur_graphics_command_list *command_list;
+    } as;
+} sulfur_graphics_command;
+
+sulfur_status sulfur_graphics_submit_commands(sulfur_graphics_target *target,
+    const sulfur_graphics_command *commands, size_t command_count);
+sulfur_status sulfur_graphics_command_list_capture(sulfur_graphics_target *target,
+    sulfur_graphics_command_list **list);
+sulfur_status sulfur_graphics_command_list_replay(sulfur_graphics_target *target,
+    const sulfur_graphics_command_list *list);
+void sulfur_graphics_command_list_destroy(sulfur_graphics_command_list *list);
+
 sulfur_status sulfur_graphics_present(sulfur_graphics_target *target);
 sulfur_status sulfur_graphics_end(sulfur_graphics_target *target);
 
