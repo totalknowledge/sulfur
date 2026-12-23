@@ -97,7 +97,10 @@ def validate(dist, config):
     for header_dir in (dist / "include").iterdir():
         require(header_dir.name in ("sulfur", "vulkan", "vk_video"), f"unexpected include tree: {header_dir}")
     version_header = dist / "include/sulfur/version_values.h"
-    major, year, date = VERSION.split(".")
+    parts = VERSION.split(".")
+    require(len(parts) in (3, 4) and (len(parts) == 3 or parts[3].isdigit()),
+            f"invalid release version: {VERSION}")
+    major, year, date = parts[0], parts[1], parts[2]
     values = {"MAJOR": int(major), "YEAR": int(year), "MONTH": int(date[:2]), "DAY": int(date[2:]),
               "STRING": f'"{VERSION}"'}
     require(all(f"#define SULFUR_VERSION_{key} {value}" in version_header.read_text().splitlines()

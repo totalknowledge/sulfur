@@ -13,6 +13,27 @@
 </div></header>
 <main id="content" class="layout"><article class="prose"><h1 id="changelog">Changelog</h1>
 <p>Each release lists its changes by capability. Download releases from <a href="https://github.com/totalknowledge/sulfur/releases">GitHub Releases</a>.</p>
+<h2 id="02612231">0.26.1223.1</h2>
+<p>Released <time datetime="2026-12-23">December 23, 2026</time>. <a href="https://github.com/totalknowledge/sulfur/issues/88">Release issue</a></p>
+<h3 id="graphics-12231">Graphics and compute</h3>
+<ul>
+<li>Batched command submission for heterogeneous 2D and 3D draws, state, clips, text and command-list replay via <code>sulfur_graphics_submit_commands</code>, batched mesh drawing via <code>sulfur_graphics_draw_mesh_batch</code>, and batched resident buffer-only compute dispatches via <code>sulfur_graphics_shader_dispatch_compute_batch</code>. <a href="https://github.com/totalknowledge/sulfur/issues/82">Issue 82</a></li>
+<li>Public replayable command lists (<code>sulfur_graphics_command_list_capture</code>, <code>sulfur_graphics_command_list_replay</code>, <code>sulfur_graphics_command_list_destroy</code>) generalized from the internal pane cache. Snapshots retain referenced geometries, shaders and textures, replay across window, virtual-pane, offscreen and HDR targets with scaling and clip intersection, and reject non-replayable <code>sulfur_graphics_draw_native</code> callbacks and busy resources. <a href="https://github.com/totalknowledge/sulfur/issues/82">Issue 82</a></li>
+</ul>
+<h3 id="events-12231">Events</h3>
+<ul>
+<li>The event queue uses a bounded contiguous ring buffer with 256-byte inline payload storage and stack-batched dispatch, eliminating steady-state per-event linked-list heap allocations while preserving backpressure and connected-event limits. <a href="https://github.com/totalknowledge/sulfur/issues/82">Issue 82</a></li>
+<li><code>sulfur_event_drain</code> and <code>sulfur_event_drain_release</code> let callers pull a tick's queued events in a single call into caller-owned storage without per-event callbacks. <a href="https://github.com/totalknowledge/sulfur/issues/82">Issue 82</a></li>
+</ul>
+<h3 id="windows-12231">Windows</h3>
+<ul>
+<li>Java embedding (<code>sulfur-embed-java.lib</code>) builds and ships in the Windows x64 SDK with pinned Eclipse Temurin OpenJDK 25.0.5.1 and Win32 runtime loading. <a href="https://github.com/totalknowledge/sulfur/issues/84">Issue 84</a></li>
+</ul>
+<h3 id="release-12231">Testing and release</h3>
+<ul>
+<li>Fixed <code>//tests/integration/math:math_test</code> by removing the timing-dependent RK4 GPU scheduling assertion and replacing a vertex-grazing synthetic ray, and added caller-line reporting to <code>sandbox_test</code> limit assertions. <a href="https://github.com/totalknowledge/sulfur/issues/83">Issue 83</a></li>
+<li>Release publishing now gates on passing <code>//tests/...</code> and verifies that the release tag commit is reachable from <code>main</code>. The release workflow and <code>tools/release/update_version.py</code> also accept <code>major.YY.MMDD.patch</code> versions. <a href="https://github.com/totalknowledge/sulfur/issues/83">Issue 83</a></li>
+</ul>
 <h2 id="0261223">0.26.1223</h2>
 <p>Released <time datetime="2026-12-23">December 23, 2026</time>. <a href="https://github.com/totalknowledge/sulfur/issues/81">Release issue</a></p>
 <h3 id="api-1223">API</h3>

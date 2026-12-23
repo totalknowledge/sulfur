@@ -81,6 +81,7 @@ static const sulfur_event_type my_event_type = {
   - `sulfur_event_emit(events, &type, &payload)` — Synchronous delivery on the calling thread, bypassing the queue.
   - `sulfur_event_enqueue(events, &type, &payload)` — Thread-safe FIFO enqueue into bounded capacity (`queue_capacity`; returns `SULFUR_STATUS_RESOURCE_BUSY` when full).
   - `sulfur_event_dispatch(events, limit, &dispatched)` — Drains up to `limit` queued events (`0` drains `dispatch_limit` or current snapshot so re-enqueued events cannot loop forever). Check occupancy with `sulfur_event_pending(events, &pending, &capacity)`.
+  - `sulfur_event_drain(events, entries, capacity, payload_buf, payload_cap, &drained, &bytes)` — Single-call contiguous batch drain into caller-owned storage without invoking per-event callbacks (stops before connected endpoint events or when buffer space runs out; release drained managed payloads with `sulfur_event_drain_release(entries, drained)`).
   - *UI Dispatch Note*: Because UI handlers enqueue semantic `sulfur_ui_*_event`s while processing `sulfur_input_event`s, run a second `sulfur_event_dispatch` (or next loop tick) to deliver semantic UI events immediately.
 
 ### Typed Endpoint Connections (Dataflow / Route Graphs)
