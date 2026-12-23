@@ -13,10 +13,24 @@
 </div></header>
 <main id="content" class="layout"><article class="prose"><h1 id="changelog">Changelog</h1>
 <p>Each release lists its changes by capability. Download releases from <a href="https://github.com/totalknowledge/sulfur/releases">GitHub Releases</a>.</p>
-<h2 id="unreleased">Unreleased</h2>
-<h3 id="ui-unreleased">UI</h3>
+<h2 id="0261223">0.26.1223</h2>
+<p>Released <time datetime="2026-12-23">December 23, 2026</time>.</p>
+<h3 id="api-1223">API</h3>
+<ul>
+<li>Public <code>sulfur_*</code> names no longer use abbreviated suffixes: <code>_config</code> is <code>_configuration</code>, <code>_desc</code> is <code>_description</code>, <code>_info</code> is <code>_information</code>, <code>_fn</code> is <code>_function</code>, a trailing <code>_mul</code> is <code>_multiply</code>, and <code>sulfur_event_loop_now_ns</code> is <code>sulfur_event_loop_now_nanoseconds</code>. The old names are removed, so existing code must be updated. Struct fields ending in <code>_ns</code> or <code>_ms</code> keep their names. <a href="https://github.com/totalknowledge/sulfur/issues/75">Issue 75</a></li>
+<li>The getter <code>sulfur_video_frame_description</code> is <code>sulfur_video_frame_get_description</code>. <code>sulfur_video_frame_description</code> now names the struct that was <code>sulfur_video_frame_desc</code>.</li>
+<li><code>sulfur_graphics_begin</code> and <code>sulfur_ui_render</code> take <code>float scale</code>. They previously took <code>uint32_t</code> and <code>double</code>.</li>
+</ul>
+<h3 id="ui-1223">UI</h3>
 <ul>
 <li id="ui-animation">Shared visual animation for every UI element. Tracks animate offset, scale, rotation, pivot, opacity, tint, and clip insets on controls and panes without changing layout. Playback supports delays, repeats, keyframes, cubic-bezier and spring curves, blending, groups, and inverse hit-testing. <a href="https://github.com/totalknowledge/sulfur/issues/68">Issue 68</a></li>
+<li><code>sulfur_ui_control_set_visual_state_override</code> forces a control's rendered visual state without changing its semantic state. <code>sulfur_ui_set_preview_options</code> can lay out, draw and hit-test hidden controls, and hit-test disabled controls. <a href="https://github.com/totalknowledge/sulfur/issues/73">Issue 73</a></li>
+<li>Labels accept raster and SVG background skins through the shared control skin functions. <a href="https://github.com/totalknowledge/sulfur/issues/67">Issue 67</a></li>
+<li>A card's SVG skin replaces the default fill, border and shadow instead of drawing over them. <a href="https://github.com/totalknowledge/sulfur/issues/71">Issue 71</a></li>
+</ul>
+<h3 id="embed-1223">Embedded scripting</h3>
+<ul>
+<li>The default WebAssembly instruction limit is 10,000,000 per exported function invocation, up from 1,000,000. Set <code>instruction_limit</code> in <code>sulfur_embed_webassembly_configuration</code> to choose another limit. <a href="https://github.com/totalknowledge/sulfur/issues/77">Issue 77</a></li>
 </ul>
 <h2 id="0261221">0.26.1221</h2>
 <p>Released <time datetime="2026-12-21">December 21, 2026</time>. <a href="https://github.com/totalknowledge/sulfur/issues/65">Release issue</a></p>

@@ -53,12 +53,12 @@ State updates **immediately** on event publication (before queued subscribers ru
 ## 2. Text Sessions & Clipboard
 
 ### Per-Window Text Sessions (`<sulfur/input.h>`)
-- Manage IME / text editing sessions per `window_id` with `sulfur_input_text_session_{start,update,stop,cancel,get_active,get_config,available}`.
+- Manage IME / text editing sessions per `window_id` with `sulfur_input_text_session_{start,update,stop,cancel,get_active,get_configuration,available}`.
 - `sulfur_input_text_configuration` specifies `purpose` (`GENERAL`, `MULTILINE`, `NUMBER`, `DECIMAL`, `TELEPHONE`, `EMAIL`, `URL`, `PASSWORD`, `PIN`, `SEARCH`), `hints` (`AUTOCORRECT`, `SPELLCHECK`, `CAPITALIZATION`, `COMPLETION`, `SENSITIVE`, `HIDDEN_TEXT`), opt-in `surrounding_text` (rejected for `PASSWORD`/`PIN`), UTF-8 byte offsets (`caret_offset`, `selection_anchor_offset`), and `caret_rect`.
 - Handle `SULFUR_INPUT_TEXT_PREEDIT` and `SULFUR_INPUT_TEXT_COMMITTED` on `sulfur_input_event_type`. Wayland keyboard input currently emits committed UTF-8 from `libxkbcommon` keysyms; full compositor IME protocol integration is not yet implemented.
 
 ### Input-Context Clipboard (`<sulfur/clipboard.h>`)
-- `sulfur_input_clipboard_set_limits(input, payload_limit, simultaneous_limit, retained_memory_limit, timeout_ns)`
+- `sulfur_input_clipboard_set_limits(input, payload_limit, simultaneous_limit, retained_memory_limit, timeout_nanoseconds)`
 - `sulfur_input_clipboard_offer(input, window_id, formats, count, mime_type, data, size)` / `clear`
 - `sulfur_input_clipboard_query(input, window_id, &available, mime_types, cap, &count)`
 - `sulfur_input_clipboard_request(input, window_id, mime_type, &request_id)` / `cancel` / `get_status`
