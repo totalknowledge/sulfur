@@ -41,6 +41,8 @@ jobs:
           bazelisk-version: 1.x
           bazelisk-cache: true
           repository-cache: true
+      - name: Run test suite
+        run: bazel test --config=release --test_output=errors //tests/...
       - name: Build, package and test the Linux SDK
         run: ./scripts/package-release "$RUNNER_TEMP/sdk-download"
       - name: Upload SDK archive and checksum
@@ -133,7 +135,19 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+          fetch-depth: 0
           path: source
+      - name: Verify release tag is reachable from main
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          cd source
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            printf 'Release tag %s (%s) is not reachable from origin/main (%s)\n' \
+              "$TAG" "$(git rev-parse HEAD)" "$(git rev-parse origin/main)" >&2
+            exit 1
+          fi
       - uses: actions/download-artifact@v8
         with:
           name: sulfur-linux-x86_64
