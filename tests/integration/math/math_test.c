@@ -227,11 +227,12 @@ static bool test_scheduled_scientific_modules(sulfur_math_context *ctx)
         return false;
     }
     sulfur_vec3f ray_dir = {0};
-    ok &= sulfur_vec3f_normalize(sulfur_vec3f_make(0.02f, -0.01f, 1.0f), &ray_dir) ==
+    ok &= sulfur_vec3f_normalize(sulfur_vec3f_make(0.0213f, -0.0137f, 1.0f), &ray_dir) ==
           SULFUR_STATUS_SUCCESS;
     for (uint64_t i = 0U; i < ray_count; ++i) {
         rays[i] = (sulfur_rayf){
-            .origin = {(float)(i % 32U) * 0.1f - 1.5f, (float)((i / 32U) % 32U) * 0.1f - 1.5f, -3.0f},
+            .origin = {(float)(i % 32U) * 0.1f - 1.5f + 0.0029f,
+                       (float)((i / 32U) % 32U) * 0.1f - 1.5f + 0.0053f, -3.0f},
             .direction = ray_dir,
         };
     }

@@ -71,8 +71,8 @@ static sulfur_sandbox *start(const sulfur_execution_policy *policy)
     return start_worker(worker_path, policy);
 }
 
-static void expect_limit(sulfur_sandbox *sandbox, sulfur_sandbox_state state, sulfur_sandbox_failure failure,
-    sulfur_sandbox_limit_scope scope)
+static void expect_limit_at(sulfur_sandbox *sandbox, sulfur_sandbox_state state, sulfur_sandbox_failure failure,
+    sulfur_sandbox_limit_scope scope, int line)
 {
     assert_int_equal(await(sandbox, state), SULFUR_SANDBOX_STOPPED);
     sulfur_sandbox_cancel(sandbox);
@@ -80,13 +80,15 @@ static void expect_limit(sulfur_sandbox *sandbox, sulfur_sandbox_state state, su
     char reason[192];
     sulfur_sandbox_format_diagnostic(&diagnostic, reason, sizeof(reason));
     if (diagnostic.failure != failure || diagnostic.scope != scope) {
-        print_error("%s\n", reason);
+        print_error("line %d: %s\n", line, reason);
     }
     assert_int_equal(diagnostic.failure, failure);
     assert_int_equal(diagnostic.scope, scope);
     assert_true(diagnostic.consumption >= diagnostic.allowance);
     sulfur_sandbox_destroy(sandbox);
 }
+
+#define expect_limit(sandbox, state, failure, scope) expect_limit_at(sandbox, state, failure, scope, __LINE__)
 
 static sulfur_sandbox_reply request_reply(sulfur_sandbox *sandbox, const void *data, size_t size)
 {
