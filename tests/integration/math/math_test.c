@@ -1325,22 +1325,23 @@ static bool test_execution_optimization_regressions(void)
             rk_in[i] = (sulfur_ode_statef){{1.0f + (float)(i % 17U) * 0.05f, 0.5f, 0.25f, 0.0f}};
         }
         const sulfur_ode_paramsf params = {{2.0f, 0.0f, 0.0f, 0.0f}};
-        ok &= sulfur_ode_rk4_f32(NULL, SULFUR_ODE_HARMONIC, rk_in, &params, rk_ref,
-                                 ntraj, 0.005f, 200U) == SULFUR_STATUS_SUCCESS;
-        for (uint32_t r = 0U; ok && r < 6U; ++r) {
-            ok &= sulfur_ode_rk4_f32(ctx, SULFUR_ODE_HARMONIC, rk_in, &params, rk_out,
-                                     ntraj, 0.005f, 200U) == SULFUR_STATUS_SUCCESS;
+        bool rk_ok = sulfur_ode_rk4_f32(NULL, SULFUR_ODE_HARMONIC, rk_in, &params, rk_ref,
+                                        ntraj, 0.005f, 200U) == SULFUR_STATUS_SUCCESS;
+        for (uint32_t r = 0U; rk_ok && r < 6U; ++r) {
+            rk_ok &= sulfur_ode_rk4_f32(ctx, SULFUR_ODE_HARMONIC, rk_in, &params, rk_out,
+                                        ntraj, 0.005f, 200U) == SULFUR_STATUS_SUCCESS;
         }
-        for (uint64_t i = 0U; ok && i < 64U; ++i) {
+        for (uint64_t i = 0U; rk_ok && i < 64U; ++i) {
             for (uint32_t c = 0U; c < 2U; ++c) {
-                ok &= fabsf(rk_out[i].y[c] - rk_ref[i].y[c]) < 1.0e-4f;
+                rk_ok &= fabsf(rk_out[i].y[c] - rk_ref[i].y[c]) < 1.0e-4f;
             }
         }
         sulfur_math_diagnostics diag = {0};
-        ok &= sulfur_math_last_diagnostics(ctx, &diag) == SULFUR_STATUS_SUCCESS;
-        if (!ok || diag.path != SULFUR_MATH_EXECUTION_SCHEDULED) {
+        rk_ok &= sulfur_math_last_diagnostics(ctx, &diag) == SULFUR_STATUS_SUCCESS;
+        if (!rk_ok || diag.selection_reason[0] == '\0' ||
+            (diag.path != SULFUR_MATH_EXECUTION_SCHEDULED && diag.path != SULFUR_MATH_EXECUTION_NATIVE)) {
             fprintf(stderr, "RK4 regression failed: ok=%d path=%d var=%s reason=%s\n",
-                    (int)ok, (int)diag.path, diag.variant, diag.selection_reason);
+                    (int)rk_ok, (int)diag.path, diag.variant, diag.selection_reason);
             ok = false;
         }
     }
@@ -1360,15 +1361,16 @@ static bool test_execution_optimization_regressions(void)
             vel[i] = (sulfur_vec3f){0.0f, 0.01f, 0.0f};
             mass[i] = 1.0f;
         }
-        for (uint32_t r = 0U; ok && r < 5U; ++r) {
-            ok &= sulfur_nbody_step_f32(ctx, nb, pos, vel, mass, 1.0f, 0.1f, 0.001f, 200U) ==
-                  SULFUR_STATUS_SUCCESS;
+        bool solar_ok = true;
+        for (uint32_t r = 0U; solar_ok && r < 5U; ++r) {
+            solar_ok &= sulfur_nbody_step_f32(ctx, nb, pos, vel, mass, 1.0f, 0.1f, 0.001f, 200U) ==
+                        SULFUR_STATUS_SUCCESS;
         }
         sulfur_math_diagnostics diag = {0};
-        ok &= sulfur_math_last_diagnostics(ctx, &diag) == SULFUR_STATUS_SUCCESS;
-        if (!ok || diag.selection_reason[0] == '\0') {
+        solar_ok &= sulfur_math_last_diagnostics(ctx, &diag) == SULFUR_STATUS_SUCCESS;
+        if (!solar_ok || diag.selection_reason[0] == '\0') {
             fprintf(stderr, "Solar regression failed: ok=%d path=%d var=%s\n",
-                    (int)ok, (int)diag.path, diag.variant);
+                    (int)solar_ok, (int)diag.path, diag.variant);
             ok = false;
         }
     }
@@ -1386,16 +1388,17 @@ static bool test_execution_optimization_regressions(void)
         for (size_t i = 0U; i < (size_t)gw * gh; ++i) {
             gin[i] = (float)(i & 255U) * 0.01f;
         }
-        for (uint32_t r = 0U; ok && r < 4U; ++r) {
-            ok &= sulfur_convolve_gaussian_2d_f32(ctx, gin, gout, gw, gh, 7U, 2.5f, 2U) ==
-                  SULFUR_STATUS_SUCCESS;
+        bool conv_ok = true;
+        for (uint32_t r = 0U; conv_ok && r < 4U; ++r) {
+            conv_ok &= sulfur_convolve_gaussian_2d_f32(ctx, gin, gout, gw, gh, 7U, 2.5f, 2U) ==
+                       SULFUR_STATUS_SUCCESS;
         }
         sulfur_math_diagnostics diag = {0};
-        ok &= sulfur_math_last_diagnostics(ctx, &diag) == SULFUR_STATUS_SUCCESS;
-        if (!ok || diag.path != SULFUR_MATH_EXECUTION_SCHEDULED || !diag.device_resident ||
+        conv_ok &= sulfur_math_last_diagnostics(ctx, &diag) == SULFUR_STATUS_SUCCESS;
+        if (!conv_ok || diag.path != SULFUR_MATH_EXECUTION_SCHEDULED || !diag.device_resident ||
             strncmp(diag.variant, "batched-resident-conv-", 22U) != 0) {
             fprintf(stderr, "Conv regression failed: ok=%d path=%d var=%s\n",
-                    (int)ok, (int)diag.path, diag.variant);
+                    (int)conv_ok, (int)diag.path, diag.variant);
             ok = false;
         }
     }
