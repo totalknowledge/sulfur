@@ -98,10 +98,12 @@ cc_library(
     alwayslink = True,
     srcs = ["src/embed/java.c", ":java_bridge_header"],
     hdrs = ["include/sulfur/embed/java.h"],
-    copts = ["-Wextra", "-Wpedantic", "-Werror"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"] + select({"@platforms//os:windows": ["-Wno-language-extension-token"], "//conditions:default": []}),
     includes = ["include"],
-    deps = [":sulfur_embed", "@temurin_embed//:jni"],
-    target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
+    deps = [":sulfur_embed"] + select({
+        "@platforms//os:windows": ["@windows_temurin_embed//:jni"],
+        "//conditions:default": ["@temurin_embed//:jni"],
+    }),
     visibility = ["//visibility:public"],
 )
 
@@ -110,14 +112,25 @@ genrule(
     srcs = ["src/embed/SulfurJavaBridge.java"],
     outs = ["src/embed/java_bridge.h"],
     cmd = """
-java_dir=$$(mktemp -d)
-trap 'rm -rf "$$java_dir"' EXIT
-$(location @temurin_embed//:bin/javac) --release 25 -d "$$java_dir" $(location src/embed/SulfurJavaBridge.java)
-xxd -i -n sulfur_java_bridge "$$java_dir/SulfurJavaBridge.class" $@
-xxd -i -n sulfur_java_typed_buffer "$$java_dir/"'SulfurJavaBridge$$TypedBuffer.class' >> $@
-""",
-    tools = ["@temurin_embed//:bin/javac", "@temurin_embed//:compiler"],
-    target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
+if python3 -c '' >/dev/null 2>&1; then py=python3; else py=python; fi
+"$$py" -c 'import pathlib, subprocess, sys, tempfile
+javac, src, out = sys.argv[1:]
+with tempfile.TemporaryDirectory() as directory:
+    subprocess.run([javac, "--release", "25", "-d", directory, src], check=True)
+    parts = []
+    for name, cls in [("sulfur_java_bridge", "SulfurJavaBridge.class"), ("sulfur_java_typed_buffer", "SulfurJavaBridge$$TypedBuffer.class")]:
+        data = (pathlib.Path(directory) / cls).read_bytes()
+        rows = [", ".join(f"0x{b:02x}" for b in data[i:i + 12]) for i in range(0, len(data), 12)]
+        parts.append(f"unsigned char {name}[] = {{\\n  " + ",\\n  ".join(rows) + f"\\n}};\\nunsigned int {name}_len = {len(data)};\\n")
+    pathlib.Path(out).write_text("\\n".join(parts), encoding="ascii")
+' """ + select({
+        "@platforms//os:windows": "$(execpath @windows_temurin_embed//:bin/javac.exe)",
+        "//conditions:default": "$(execpath @temurin_embed//:bin/javac)",
+    }) + " $(location src/embed/SulfurJavaBridge.java) $@",
+    tools = select({
+        "@platforms//os:windows": ["@windows_temurin_embed//:bin/javac.exe", "@windows_temurin_embed//:compiler"],
+        "//conditions:default": ["@temurin_embed//:bin/javac", "@temurin_embed//:compiler"],
+    }),
 )
 
 cc_library(
@@ -2035,10 +2048,11 @@ filegroup(
 
 filegroup(name = "sdk_vulkan_headers", srcs = ["@vulkan_sdk_tools//:distribution_headers"], target_compatible_with = _LINUX)
 
-# Windows SDK inputs: Vulkan headers and loader import library, and the CPython notice.
+# Windows SDK inputs: Vulkan headers and loader import library, and runtime notices.
 filegroup(name = "sdk_windows_vulkan_headers", srcs = ["@sulfur_windows_vulkan//:distribution_headers"], target_compatible_with = ["@platforms//os:windows"])
 filegroup(name = "sdk_windows_vulkan_loader", srcs = ["@sulfur_windows_vulkan//:lib/vulkan-1.lib"], target_compatible_with = ["@platforms//os:windows"])
 filegroup(name = "sdk_license_cpython_windows", srcs = ["@windows_cpython//:license"], target_compatible_with = ["@platforms//os:windows"])
+filegroup(name = "sdk_license_temurin_windows", srcs = ["@windows_temurin_embed//:legal/java.base/LICENSE"], target_compatible_with = ["@platforms//os:windows"])
 filegroup(name = "sdk_python_notices", srcs = ["@cpython_embed_notices//:distribution_notices"], target_compatible_with = _LINUX)
 
 sdk_libraries()

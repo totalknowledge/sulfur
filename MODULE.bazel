@@ -624,6 +624,43 @@ exports_files(["legal/java.base/LICENSE"])
 """,
 )
 
+http_archive(
+    name = "windows_temurin_embed",
+    urls = ["https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/OpenJDK25U-jdk_x64_windows_hotspot_25.0.5.1_2.zip"],
+    sha256 = "849d380ab0a64d9098e7d3a2de28beb73841c3b255c8284f019ccd8748c5eb5b",
+    strip_prefix = "jdk-25.0.5.1+2",
+    build_file_content = """
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:cc_import.bzl", "cc_import")
+
+cc_import(
+    name = "jvm",
+    interface_library = "lib/jvm.lib",
+    shared_library = "bin/server/jvm.dll",
+)
+
+cc_library(
+    name = "jni",
+    hdrs = glob(["include/**/*.h"]),
+    includes = ["include", "include/win32"],
+    data = glob(["lib/**", "conf/**", "bin/**"]) + ["release"],
+    deps = [":jvm"],
+    visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "compiler",
+    srcs = ["bin/jar.exe", "bin/javac.exe"] + glob(["lib/**", "conf/**", "bin/**"]) + ["release"],
+    visibility = ["//visibility:public"],
+)
+
+exports_files(["bin/jar.exe", "bin/javac.exe", "bin/server/jvm.dll", "lib/jvm.lib"])
+
+exports_files(["legal/java.base/LICENSE"])
+
+""",
+)
+
 python_embed_build = """
 load("@rules_cc//cc:cc_import.bzl", "cc_import")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
