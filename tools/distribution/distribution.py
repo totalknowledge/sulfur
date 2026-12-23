@@ -441,7 +441,7 @@ WINDOWS_LIBRARIES = tuple(name for name in LIBRARIES if name not in WINDOWS_UNSU
 WINDOWS_PRIMARY = tuple(name for name in PRIMARY if name in WINDOWS_LIBRARIES)
 WINDOWS_NAME = f"sulfur-{VERSION}-windows-x86_64"
 WINDOWS_VULKAN_LOADER = Path("lib/vulkan-1.lib")
-WINDOWS_LICENSES = {"cpython": "CPython-LICENSE.txt"}
+WINDOWS_LICENSES = {"cpython": "CPython-LICENSE.txt", "temurin": "Temurin/java.base/LICENSE"}
 
 
 def windows_library(subsystem):

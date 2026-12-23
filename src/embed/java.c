@@ -1,4 +1,6 @@
+#ifndef _WIN32
 #define _GNU_SOURCE
+#endif
 
 #include <sulfur/embed/java.h>
 
@@ -8,14 +10,19 @@
 
 #include <jni.h>
 
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
 #include <dirent.h>
 #include <dlfcn.h>
+#include <sys/stat.h>
+#endif
 #include <limits.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 
 
 typedef struct java_binding {
@@ -738,6 +745,41 @@ static bool initialize_bridge(java_state *state)
     return !(*jni)->ExceptionCheck(jni);
 }
 
+#ifdef _WIN32
+static bool java_runtime_image(char path[static MAX_PATH])
+{
+    LPCSTR address;
+    jint (JNICALL *create_vm)(JavaVM **, void **, void *) = JNI_CreateJavaVM;
+    static_assert(sizeof(address) == sizeof(create_vm));
+    memcpy(&address, &create_vm, sizeof(address));
+    HMODULE module = NULL;
+    if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+            GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, address, &module)) {
+        return false;
+    }
+    const DWORD length = GetModuleFileNameA(module, path, MAX_PATH);
+    if (length == 0 || length >= MAX_PATH) {
+        return false;
+    }
+    for (DWORD i = 0; i < length; ++i) {
+        if (path[i] == '/') {
+            path[i] = '\\';
+        }
+    }
+    const char suffix[] = "\\bin\\server\\jvm.dll";
+    const size_t suffix_length = sizeof(suffix) - 1;
+    if (length < suffix_length || _stricmp(path + length - suffix_length, suffix) != 0) {
+        return false;
+    }
+    const char modules[] = "\\lib\\modules";
+    if (length - suffix_length + sizeof(modules) > MAX_PATH) {
+        return false;
+    }
+    memcpy(path + length - suffix_length, modules, sizeof(modules));
+    const DWORD attributes = GetFileAttributesA(path);
+    return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0;
+}
+#else
 static bool java_runtime_image(char path[static PATH_MAX], struct stat *image)
 {
     void *address;
@@ -756,6 +798,7 @@ static bool java_runtime_image(char path[static PATH_MAX], struct stat *image)
     strcpy(path + length - sizeof(suffix) + 1, "/modules");
     return stat(path, image) == 0 && S_ISREG(image->st_mode);
 }
+#endif
 
 static jint start_jvm(JNIEnv **jni)
 {
@@ -779,6 +822,15 @@ static jint start_jvm(JNIEnv **jni)
 static sulfur_status initialize(void *user, sulfur_embed_diagnostic *diagnostic)
 {
     java_state *state = user;
+#ifdef _WIN32
+    char image_path[MAX_PATH];
+    if (!java_runtime_image(image_path)) {
+        diagnostic->kind = SULFUR_EMBED_ERROR_RUNTIME;
+        snprintf(diagnostic->message, sizeof(diagnostic->message),
+            "Cannot locate Java 25 runtime modules alongside the loaded jvm.dll");
+        return SULFUR_STATUS_INITIALIZATION_FAILED;
+    }
+#else
     char image_path[PATH_MAX];
     struct stat image;
     if (!java_runtime_image(image_path, &image)) {
@@ -787,6 +839,7 @@ static sulfur_status initialize(void *user, sulfur_embed_diagnostic *diagnostic)
             "Cannot locate Java 25 runtime modules alongside the loaded libjvm.so");
         return SULFUR_STATUS_INITIALIZATION_FAILED;
     }
+#endif
     call_once(&jvm_once, initialize_jvm_lock);
     if (!jvm_lock_ready) return SULFUR_STATUS_INITIALIZATION_FAILED;
     mtx_lock(&jvm_lock);
@@ -978,6 +1031,9 @@ const sulfur_embed_adapter *sulfur_embed_java_adapter(void)
 
 int sulfur_embed_java_runtime_image_fd(void)
 {
+#ifdef _WIN32
+    return -1;
+#else
     char path[PATH_MAX];
     struct stat expected;
     if (!java_runtime_image(path, &expected)) {
@@ -1000,4 +1056,5 @@ int sulfur_embed_java_runtime_image_fd(void)
     }
     closedir(files);
     return found;
+#endif
 }
