@@ -122,6 +122,16 @@ int grow(unsigned pages)
     return (int)__builtin_wasm_memory_grow(0, pages);
 }
 
+unsigned count(unsigned iterations)
+{
+    unsigned completed = 0;
+    while (completed < iterations) {
+        ++completed;
+        __asm__ volatile("" : "+r"(completed));
+    }
+    return completed;
+}
+
 void spin(void)
 {
     for (;;) {

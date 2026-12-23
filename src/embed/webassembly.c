@@ -137,7 +137,7 @@ static sulfur_status create(sulfur_embed_context *context, const sulfur_embed_co
         created->config.stack_bytes = 64U << 10;
     }
     if (created->config.instruction_limit == 0) {
-        created->config.instruction_limit = 1000000U;
+        created->config.instruction_limit = 10000000U;
     }
     *state = created;
     return SULFUR_STATUS_SUCCESS;
