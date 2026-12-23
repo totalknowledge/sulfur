@@ -1,6 +1,9 @@
 def _release_impl(ctx):
     version = ctx.read(ctx.attr.module).split('version = "')[1].split('"')[0]
-    major, year, date = version.split(".")
+    parts = version.split(".")
+    if len(parts) not in (3, 4) or (len(parts) == 4 and not parts[3].isdigit()):
+        fail("release version must be major.YY.MMDD or major.YY.MMDD.patch: " + version)
+    major, year, date = parts[0], parts[1], parts[2]
     ctx.file("release.bzl", 'SULFUR_RELEASE_VERSION = "%s"\nSULFUR_RELEASE_MAJOR = "%s"\n' % (version, major))
     ctx.file("include/sulfur/version_values.h", """#ifndef SULFUR_VERSION_VALUES_H
 #define SULFUR_VERSION_VALUES_H

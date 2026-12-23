@@ -7,9 +7,9 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def validate(version: str) -> tuple[int, int, int, int]:
-    match = re.fullmatch(r"([0-9]+)\.([0-9]{2})\.([0-9]{4})", version)
+    match = re.fullmatch(r"([0-9]+)\.([0-9]{2})\.([0-9]{4})(?:\.([0-9]+))?", version)
     if match is None:
-        raise ValueError("release version must be major.YY.MMDD")
+        raise ValueError("release version must be major.YY.MMDD or major.YY.MMDD.patch")
     major, year2, month_day = int(match.group(1)), int(match.group(2)), int(match.group(3))
     month, day = divmod(month_day, 100)
     full_year = 2000 + year2
@@ -19,7 +19,7 @@ def validate(version: str) -> tuple[int, int, int, int]:
 
 def main() -> int:
     if len(sys.argv) != 2:
-        print("usage: update_version.py <major.YY.MMDD>", file=sys.stderr)
+        print("usage: update_version.py <major.YY.MMDD[.patch]>", file=sys.stderr)
         return 2
     try:
         validate(sys.argv[1])
