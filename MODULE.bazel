@@ -650,7 +650,7 @@ cc_library(
 
 filegroup(
     name = "compiler",
-    srcs = ["bin/jar.exe", "bin/javac.exe"] + glob(["lib/**", "conf/**", "bin/**"]) + ["release"],
+    srcs = glob(["lib/**", "conf/**", "bin/**"]) + ["release"],
     visibility = ["//visibility:public"],
 )
 
