@@ -8,3 +8,19 @@ cc_test(
     tags = ["exclusive"],
     target_compatible_with = ["@platforms//os:linux"],
 )
+
+cc_test(
+    name = "wayland_clipboard_test",
+    srcs = ["wayland_clipboard_test.c"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
+    linkopts = ["-lwayland-server"],
+    deps = ["//:sulfur_input", "//:sulfur_window", "@cmocka//:cmocka"],
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+cc_test(
+    name = "win32_clipboard_test",
+    srcs = ["win32_clipboard_test.c"],
+    deps = ["//:sulfur_input", "//:sulfur_window"],
+    target_compatible_with = ["@platforms//os:windows"],
+)

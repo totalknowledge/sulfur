@@ -9,6 +9,7 @@
 
 #include "event/event_internal.h"
 #include "graphics/graphics_internal.h"
+#include "window/win32_clipboard.h"
 #include "window/window_internal.h"
 
 #include <limits.h>
@@ -21,6 +22,7 @@ typedef struct win32_context {
     DWORD thread;
     sulfur_graphics_context *graphics;
     sulfur_input_device_id pointer, keyboard;
+    sulfur_win32_clipboard *clipboard;
 } win32_context;
 
 typedef struct win32_window {
@@ -620,13 +622,17 @@ sulfur_status sulfur_window_backend_attach_input(sulfur_window_context *context)
     };
     info.classification = SULFUR_INPUT_CLASS_POINTER;
     info.name = "Windows pointer";
-    return sulfur_input_device_register(context->input, &info, pointer,
+    status = sulfur_input_device_register(context->input, &info, pointer,
         sizeof(pointer) / sizeof(*pointer), &native->pointer);
+    return status == SULFUR_STATUS_SUCCESS
+        ? sulfur_win32_clipboard_attach(context->input, &native->clipboard) : status;
 }
 
 void sulfur_window_backend_detach_input(sulfur_window_context *context)
 {
     win32_context *native = context->native;
+    sulfur_win32_clipboard_detach(native->clipboard);
+    native->clipboard = NULL;
     if (native->pointer != 0U) {
         report_status(context, sulfur_input_device_remove(context->input, native->pointer));
         native->pointer = 0U;

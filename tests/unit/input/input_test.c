@@ -5,7 +5,7 @@
 #include <setjmp.h>
 #include <cmocka.h>
 
-#include <sulfur/input.h>
+#include "input/input_internal.h"
 
 #include <pthread.h>
 #include <stdio.h>
@@ -463,6 +463,165 @@ static void test_text_and_clipboard_application_backend(void **state)
     sulfur_event_context_destroy(events);
 }
 
+typedef struct clipboard_double {
+    sulfur_status offer_status;
+    unsigned offers, clears, cancels;
+    sulfur_input_clipboard_request_id request;
+} clipboard_double;
+
+static sulfur_status double_offer(void *user, sulfur_input_clipboard_selection *selection)
+{
+    clipboard_double *clipboard = user;
+    assert_int_equal(selection->count, 1U);
+    ++clipboard->offers;
+    return clipboard->offer_status;
+}
+
+static void double_clear(void *user)
+{
+    ++((clipboard_double *)user)->clears;
+}
+
+static sulfur_status double_request(void *user, sulfur_input_clipboard_request_id id, const char *mime)
+{
+    assert_string_equal(mime, SULFUR_CLIPBOARD_TEXT);
+    ((clipboard_double *)user)->request = id;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static void double_cancel(void *user, sulfur_input_clipboard_request_id id)
+{
+    clipboard_double *clipboard = user;
+    assert_int_equal(id, clipboard->request);
+    ++clipboard->cancels;
+}
+
+typedef struct clipboard_log {
+    unsigned counts[SULFUR_INPUT_CLIPBOARD_TRANSFER_CANCELLED + 1];
+    sulfur_status status;
+    char text[32];
+} clipboard_log;
+
+static sulfur_event_flow log_clipboard(const void *payload, void *user)
+{
+    const sulfur_input_clipboard_event *event = payload;
+    clipboard_log *log = user;
+    ++log->counts[event->kind];
+    log->status = event->status;
+    if (event->kind == SULFUR_INPUT_CLIPBOARD_DATA_COMPLETE) {
+        assert_true(event->size < sizeof(log->text));
+        if (event->size != 0U) memcpy(log->text, event->data, event->size);
+        log->text[event->size] = '\0';
+    }
+    return SULFUR_EVENT_CONTINUE;
+}
+
+static uint64_t clipboard_clock(void *user)
+{
+    return *(const uint64_t *)user;
+}
+
+static void test_system_clipboard(void **state)
+{
+    (void)state;
+    static const sulfur_input_clipboard_backend backend = {
+        .offer = double_offer, .clear = double_clear, .request = double_request, .cancel = double_cancel,
+    };
+    uint64_t now = 1000U;
+    sulfur_event_context *events = NULL;
+    sulfur_event_loop *loop = NULL;
+    sulfur_input_context *input = NULL;
+    assert_int_equal(sulfur_event_context_create(NULL, &events), SULFUR_STATUS_SUCCESS);
+    const sulfur_event_loop_configuration config = {.clock = clipboard_clock, .clock_user = &now};
+    assert_int_equal(sulfur_event_loop_create(events, &config, &loop), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_input_context_create(&input), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_input_attach_event_loop(input, loop), SULFUR_STATUS_SUCCESS);
+    clipboard_log log = {0};
+    sulfur_event_subscription subscription;
+    assert_int_equal(sulfur_event_on(events, &sulfur_input_clipboard_event_type, 0, log_clipboard,
+        &log, &subscription), SULFUR_STATUS_SUCCESS);
+    clipboard_double clipboard = {0};
+    assert_int_equal(sulfur_input_clipboard_attach(input, &backend, &clipboard), SULFUR_STATUS_SUCCESS);
+
+    /* A busy system clipboard leaves the previous state alone. */
+    clipboard.offer_status = SULFUR_STATUS_RESOURCE_BUSY;
+    assert_int_equal(sulfur_input_clipboard_offer(input, 1U, NULL, 0U, SULFUR_CLIPBOARD_TEXT, "a", 1U),
+        SULFUR_STATUS_RESOURCE_BUSY);
+    bool available = true;
+    size_t count = 0U;
+    assert_int_equal(sulfur_input_clipboard_query(input, 1U, &available, NULL, 0U, &count), SULFUR_STATUS_SUCCESS);
+    assert_false(available);
+    clipboard.offer_status = SULFUR_STATUS_SUCCESS;
+    assert_int_equal(sulfur_input_clipboard_offer(input, 1U, NULL, 0U, SULFUR_CLIPBOARD_TEXT, "a", 1U),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(clipboard.offers, 2U);
+
+    /* Another application takes over. */
+    const sulfur_input_clipboard_data format = {.mime_type = SULFUR_CLIPBOARD_TEXT};
+    sulfur_input_clipboard_selection *selection = sulfur_input_clipboard_selection_create(&format, 1U);
+    assert_non_null(selection);
+    sulfur_input_clipboard_select(input, selection, false);
+    sulfur_input_clipboard_selection_release(selection);
+    assert_int_equal(sulfur_event_loop_dispatch(loop, 0U, NULL), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(log.counts[SULFUR_INPUT_CLIPBOARD_OWNERSHIP_LOST], 1U);
+    assert_int_equal(log.counts[SULFUR_INPUT_CLIPBOARD_AVAILABILITY_CHANGED], 1U);
+    assert_int_equal(log.counts[SULFUR_INPUT_CLIPBOARD_SELECTION_CHANGED], 2U);
+    assert_int_equal(sulfur_input_clipboard_clear(input, 1U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(clipboard.clears, 0U);
+
+    /* A transfer completes in parts. */
+    assert_int_equal(sulfur_input_clipboard_set_limits(input, 8U, 1U, 12U, 500U), SULFUR_STATUS_SUCCESS);
+    sulfur_input_clipboard_request_id request = 0U, second = 0U;
+    assert_int_equal(sulfur_input_clipboard_request(input, 1U, SULFUR_CLIPBOARD_PLAIN_TEXT, &request),
+        SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_input_clipboard_request(input, 1U, SULFUR_CLIPBOARD_TEXT, &request),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_input_clipboard_request(input, 1U, SULFUR_CLIPBOARD_TEXT, &second),
+        SULFUR_STATUS_RESOURCE_BUSY);
+    sulfur_input_clipboard_status status = SULFUR_INPUT_CLIPBOARD_IDLE;
+    assert_int_equal(sulfur_input_clipboard_get_status(input, request, &status), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(status, SULFUR_INPUT_CLIPBOARD_PENDING);
+    assert_int_equal(sulfur_input_clipboard_receive(input, request, "h\xC3", 2U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_input_clipboard_receive(input, request, "\xA9\n!", 3U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_input_clipboard_receive(input, request, "long", 4U), SULFUR_STATUS_INVALID_RANGE);
+    sulfur_input_clipboard_finish(input, request, SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_event_loop_dispatch(loop, 0U, NULL), SULFUR_STATUS_SUCCESS);
+    assert_string_equal(log.text, "h\xC3\xA9\n!");
+
+    /* Invalid UTF-8 fails instead of reaching the application. */
+    assert_int_equal(sulfur_input_clipboard_request(input, 1U, SULFUR_CLIPBOARD_TEXT, &request),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_input_clipboard_receive(input, request, "\xFF", 1U), SULFUR_STATUS_SUCCESS);
+    sulfur_input_clipboard_finish(input, request, SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_input_clipboard_get_status(input, request, &status), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(status, SULFUR_INPUT_CLIPBOARD_FAILED);
+
+    /* An application that never answers times out. */
+    assert_int_equal(sulfur_input_clipboard_request(input, 1U, SULFUR_CLIPBOARD_TEXT, &request),
+        SULFUR_STATUS_SUCCESS);
+    now += 499U;
+    assert_int_equal(sulfur_event_loop_poll(loop), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(clipboard.cancels, 0U);
+    now += 1U;
+    assert_int_equal(sulfur_event_loop_poll(loop), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(clipboard.cancels, 1U);
+    assert_int_equal(sulfur_event_loop_dispatch(loop, 0U, NULL), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(log.counts[SULFUR_INPUT_CLIPBOARD_TRANSFER_FAILED], 2U);
+    assert_int_equal(log.status, SULFUR_STATUS_TRANSFER_FAILED);
+
+    /* Detaching the system clipboard cancels what is pending. */
+    assert_int_equal(sulfur_input_clipboard_request(input, 1U, SULFUR_CLIPBOARD_TEXT, &request),
+        SULFUR_STATUS_SUCCESS);
+    sulfur_input_clipboard_detach(input);
+    assert_int_equal(clipboard.cancels, 2U);
+    assert_int_equal(sulfur_event_loop_dispatch(loop, 0U, NULL), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(log.counts[SULFUR_INPUT_CLIPBOARD_TRANSFER_CANCELLED], 1U);
+    assert_int_equal(log.counts[SULFUR_INPUT_CLIPBOARD_AVAILABILITY_CHANGED], 2U);
+    sulfur_input_context_destroy(input);
+    sulfur_event_loop_destroy(loop);
+    sulfur_event_context_destroy(events);
+}
+
 static void test_bounded_text_edit(void **state)
 {
     (void)state;
@@ -512,6 +671,7 @@ int main(void)
         cmocka_unit_test(test_disconnection_after_loss),
         cmocka_unit_test(test_wayland_events),
         cmocka_unit_test(test_text_and_clipboard_application_backend),
+        cmocka_unit_test(test_system_clipboard),
         cmocka_unit_test(test_bounded_text_edit), cmocka_unit_test(test_key_text_capture),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);

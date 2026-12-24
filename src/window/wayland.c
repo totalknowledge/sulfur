@@ -6,6 +6,7 @@
 #include <sulfur/input.h>
 #include "graphics/graphics_internal.h"
 #include "window/window_internal.h"
+#include "window/wayland_clipboard.h"
 #include "window/cursor-shape-client-protocol.h"
 #include "window/xdg-decoration-client-protocol.h"
 #include "window/xdg-shell-client-protocol.h"
@@ -116,6 +117,8 @@ struct sulfur_wayland_context {
     struct wl_subcompositor *subcompositor;
     sulfur_graphics_context *graphics;
     struct wl_seat *seat;
+    struct wl_data_device_manager *data_device_manager;
+    sulfur_wayland_clipboard *clipboard;
     struct wl_pointer *pointer;
     struct wl_keyboard *keyboard;
     struct wl_touch *touch;
@@ -414,6 +417,10 @@ static void registry_global(void *data, struct wl_registry *registry,
     } else if (strcmp(interface, wl_seat_interface.name) == 0 && native->seat == NULL) {
         native->seat = wl_registry_bind(registry, name, &wl_seat_interface,
                                         version < 5U ? version : 5U);
+    } else if (strcmp(interface, wl_data_device_manager_interface.name) == 0 &&
+               native->data_device_manager == NULL) {
+        native->data_device_manager = wl_registry_bind(registry, name,
+            &wl_data_device_manager_interface, version < 3U ? version : 3U);
     } else if (strcmp(interface, wp_cursor_shape_manager_v1_interface.name) == 0 &&
                native->cursor_manager == NULL) {
         native->cursor_manager = wl_registry_bind(
@@ -530,6 +537,13 @@ sulfur_status sulfur_window_wayland_attach_input(sulfur_window_context *context)
     if (native == NULL || native->seat == NULL) {
         return SULFUR_STATUS_UNSUPPORTED;
     }
+    if (native->clipboard != NULL) {
+        const sulfur_status status = sulfur_wayland_clipboard_attach(native->clipboard,
+            context->input, context->event_loop);
+        if (status != SULFUR_STATUS_SUCCESS && status != SULFUR_STATUS_RESOURCE_BUSY) {
+            return status;
+        }
+    }
     const struct {
         sulfur_input_device_id *id;
         bool present;
@@ -581,6 +595,9 @@ sulfur_status sulfur_window_wayland_attach_input(sulfur_window_context *context)
 void sulfur_window_wayland_detach_input(sulfur_window_context *context)
 {
     struct sulfur_wayland_context *native = context->native;
+    if (native->clipboard != NULL) {
+        sulfur_wayland_clipboard_detach(native->clipboard);
+    }
     cancel_repeat(native);
     cancel_contacts(native, NULL);
     remove_device(native, &native->touch_id);
@@ -639,6 +656,7 @@ static void seat_capabilities(void *data, struct wl_seat *seat, uint32_t capabil
         publish_input(native, native->keyboard_window, native->keyboard_id,
                       (sulfur_input_event){.kind = SULFUR_INPUT_FOCUS_CHANGED});
         native->keyboard_window = NULL;
+        sulfur_wayland_clipboard_set_focus(native->clipboard, false);
         remove_device(native, &native->keyboard_id);
         if (wl_keyboard_get_version(native->keyboard) >= 3U) {
             wl_keyboard_release(native->keyboard);
@@ -880,6 +898,12 @@ sulfur_status sulfur_window_wayland_context_init(sulfur_window_context *context)
         return SULFUR_STATUS_INITIALIZATION_FAILED;
     }
     sulfur_status status = native->output_status;
+    if (status == SULFUR_STATUS_SUCCESS && native->seat != NULL && native->data_device_manager != NULL) {
+        status = sulfur_wayland_clipboard_create(native->data_device_manager, native->seat, &native->clipboard);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            native->data_device_manager = NULL;
+        }
+    }
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_graphics_context_create(&native->graphics);
     }
@@ -905,6 +929,10 @@ sulfur_status sulfur_window_wayland_context_destroy(sulfur_window_context *conte
     }
     if (native->libdecor.context != NULL && !native->libdecor.failed) {
         native->libdecor.unref(native->libdecor.context);
+    }
+    sulfur_wayland_clipboard_destroy(native->clipboard);
+    if (native->data_device_manager != NULL) {
+        wl_data_device_manager_destroy(native->data_device_manager);
     }
     if (native->cursor_device != NULL) {
         wp_cursor_shape_device_v1_destroy(native->cursor_device);
@@ -1439,8 +1467,9 @@ static void keyboard_enter(void *data, struct wl_keyboard *keyboard, uint32_t se
                            struct wl_surface *surface, struct wl_array *keys)
 {
     (void)keyboard;
-    (void)serial;
     struct sulfur_wayland_context *native = data;
+    sulfur_wayland_clipboard_note_serial(native->clipboard, serial);
+    sulfur_wayland_clipboard_set_focus(native->clipboard, true);
     sulfur_window *window = window_for_surface(native, surface, false);
     native->keyboard_window = window;
     keyboard_focus(native, window, true);
@@ -1461,6 +1490,7 @@ static void keyboard_leave(void *data, struct wl_keyboard *keyboard, uint32_t se
     (void)serial;
     (void)surface;
     struct sulfur_wayland_context *native = data;
+    sulfur_wayland_clipboard_set_focus(native->clipboard, false);
     cancel_repeat(native);
     keyboard_focus(native, native->keyboard_window, false);
     native->keyboard_window = NULL;
@@ -1499,8 +1529,10 @@ static void keyboard_key(void *data, struct wl_keyboard *keyboard, uint32_t seri
                          uint32_t time, uint32_t key, uint32_t state)
 {
     (void)keyboard;
-    (void)serial;
     struct sulfur_wayland_context *native = data;
+    if (state == WL_KEYBOARD_KEY_STATE_PRESSED) {
+        sulfur_wayland_clipboard_note_serial(native->clipboard, serial);
+    }
     if (key > KEY_MAX || native->keyboard_window == NULL || native->keyboard_id == 0U) {
         return;
     }
@@ -1770,6 +1802,9 @@ static void pointer_button(void *data, struct wl_pointer *pointer, uint32_t seri
 {
     (void)pointer;
     struct sulfur_wayland_context *context = data;
+    if (state == WL_POINTER_BUTTON_STATE_PRESSED) {
+        sulfur_wayland_clipboard_note_serial(context->clipboard, serial);
+    }
     if (context->pointer_content_window != NULL) {
         if (button >= BTN_MOUSE && button < BTN_JOYSTICK) {
             bool pressed = state == WL_POINTER_BUTTON_STATE_PRESSED;
@@ -1910,8 +1945,8 @@ static void touch_down(void *data, struct wl_touch *touch, uint32_t serial,
                        wl_fixed_t x, wl_fixed_t y)
 {
     (void)touch;
-    (void)serial;
     struct sulfur_wayland_context *native = data;
+    sulfur_wayland_clipboard_note_serial(native->clipboard, serial);
     sulfur_window *window = window_for_surface(native, surface, true);
     if (window == NULL || native->touch_id == 0U) {
         return;
