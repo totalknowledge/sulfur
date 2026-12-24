@@ -109,6 +109,56 @@ static bool geometry_has_buffers(FILE *trace)
     return true;
 }
 
+/* Mutter 50 can crash when both surfaces of a decorated window queue FIFO barriers. */
+static bool one_fifo_surface(FILE *trace)
+{
+    enum { OBJECT_LIMIT = 1024 };
+    unsigned fifo_surface[OBJECT_LIMIT] = {0};
+    unsigned parent[OBJECT_LIMIT] = {0};
+    bool barrier[OBJECT_LIMIT] = {false};
+    rewind(trace);
+    char line[4096];
+    while (fgets(line, sizeof(line), trace) != NULL) {
+        const char *request = strstr(line, " -> ");
+        if (request == NULL) {
+            continue;
+        }
+        request += 4;
+        unsigned id, surface, owner;
+        const char *fifo = strstr(request, ".get_fifo(");
+        const char *subsurface = strstr(request, ".get_subsurface(");
+        if (fifo != NULL) {
+            if (sscanf(fifo, ".get_fifo(new id wp_fifo_v1#%u, wl_surface#%u)", &id, &surface) != 2 ||
+                id >= OBJECT_LIMIT || surface >= OBJECT_LIMIT) {
+                return false;
+            }
+            fifo_surface[id] = surface;
+        } else if (subsurface != NULL) {
+            if (sscanf(subsurface, ".get_subsurface(new id wl_subsurface#%u, wl_surface#%u, wl_surface#%u)",
+                       &id, &surface, &owner) != 3 || surface >= OBJECT_LIMIT || owner >= OBJECT_LIMIT) {
+                return false;
+            }
+            parent[surface] = owner;
+        } else if (sscanf(request, "wp_fifo_v1#%u.", &id) == 1 && id < OBJECT_LIMIT) {
+            if (strstr(request, ".set_barrier()") != NULL) {
+                barrier[fifo_surface[id]] = true;
+            }
+        } else if (sscanf(request, "wl_surface#%u.", &surface) == 1 && surface < OBJECT_LIMIT &&
+                   strstr(request, ".destroy()") != NULL) {
+            barrier[surface] = false;
+            parent[surface] = 0U;
+        }
+        for (surface = 1U; surface < OBJECT_LIMIT; ++surface) {
+            if (barrier[surface] && parent[surface] != 0U && barrier[parent[surface]]) {
+                fprintf(stderr, "wl_surface#%u and its parent wl_surface#%u both queue FIFO barriers.\n",
+                        surface, parent[surface]);
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 static bool submitted_buffers(FILE *trace)
 {
     rewind(trace);
@@ -121,7 +171,7 @@ static bool submitted_buffers(FILE *trace)
             ++buffers;
         }
     }
-    return native && buffers >= 3U && geometry_has_buffers(trace);
+    return native && buffers >= 3U && geometry_has_buffers(trace) && one_fifo_surface(trace);
 }
 
 static bool binds_advertised_pointer(FILE *trace)

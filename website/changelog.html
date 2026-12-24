@@ -21,7 +21,7 @@
 </ul>
 <h3 id="window-1224">Windowing</h3>
 <ul>
-<li>Closing a Wayland window waits up to 250 milliseconds for its last frame before destroying its surfaces. GNOME Shell 50 could crash when a window with Sulfur decorations closed right after presenting.</li>
+<li>Wayland windows with Sulfur decorations present their decorations without a second VSync queue; the content still follows the window's presentation preference. GNOME Shell 50 could crash when such a window closed right after presenting.</li>
 <li>Windows no longer commit a window geometry before their first content, which Mutter logged as invalid.</li>
 </ul>
 <h3 id="embed-1224">Embedded scripting</h3>
