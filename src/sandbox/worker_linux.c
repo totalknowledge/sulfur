@@ -483,7 +483,7 @@ static int run_worker(int argc, char **argv, sulfur_sandbox_setup_function setup
     while (persistent || reply.sequence < UINT32_MAX) {
         void *payload;
         error = sandbox_request_receive(SANDBOX_WORKER_FD, &request, request_limit, payload_fd, &payload);
-        if (error == EPIPE || error == ECONNRESET) {
+        if (error == EPIPE) {
             return EXIT_SUCCESS;
         }
         if (error != 0 || request.type != SANDBOX_PACKET_REQUEST || request.status != 0 ||
