@@ -73,10 +73,11 @@ static int receive_packet(int fd, sandbox_packet *packet, int flags, int *payloa
         message.msg_control = control.data;
         message.msg_controllen = sizeof(control.data);
     }
+    /* A peer that exits with unread packets resets the socket once, ahead of the packets it already sent. */
     ssize_t received;
     do {
         received = recvmsg(fd, &message, flags | MSG_CMSG_CLOEXEC | MSG_TRUNC);
-    } while (received < 0 && errno == EINTR);
+    } while (received < 0 && (errno == EINTR || errno == ECONNRESET));
     if (received <= 0) {
         return received < 0 ? errno : EPIPE;
     }

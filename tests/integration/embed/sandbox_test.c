@@ -27,6 +27,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <threads.h>
 #include <unistd.h>
 
@@ -333,6 +334,24 @@ static void test_enforcement(void **unused)
     const sulfur_sandbox_usage usage = sulfur_sandbox_get_usage(sandbox);
     assert_int_equal(usage.reply_bytes, 4);
     sulfur_sandbox_destroy(sandbox);
+}
+
+static void test_final_packet_survives_exit(void **unused)
+{
+    (void)unused;
+    int pair[2];
+    assert_int_equal(socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair), 0);
+    const sandbox_packet unread = {.type = SANDBOX_PACKET_REQUEST};
+    const sandbox_packet failure = {.type = SANDBOX_PACKET_FAILURE, .status = SULFUR_SANDBOX_LANDLOCK};
+    assert_int_equal(sandbox_packet_send(pair[0], &unread, 0), 0);
+    assert_int_equal(sandbox_packet_send(pair[1], &failure, 0), 0);
+    close(pair[1]);
+    sandbox_packet received;
+    assert_int_equal(sandbox_packet_receive(pair[0], &received, MSG_DONTWAIT), 0);
+    assert_int_equal(received.type, SANDBOX_PACKET_FAILURE);
+    assert_int_equal(received.status, SULFUR_SANDBOX_LANDLOCK);
+    assert_int_equal(sandbox_packet_receive(pair[0], &received, MSG_DONTWAIT), EPIPE);
+    close(pair[0]);
 }
 
 static void test_worker_failures(void **unused)
@@ -1732,15 +1751,17 @@ int main(void)
         return 77;
     }
     const struct CMUnitTest tests[] = {cmocka_unit_test(test_enforcement),
+        cmocka_unit_test(test_final_packet_survives_exit),
         cmocka_unit_test(test_worker_failures), cmocka_unit_test(test_cancel_timeout_and_policy),
         cmocka_unit_test(test_bucket), cmocka_unit_test(test_persistent_requests),
         cmocka_unit_test(test_persistent_rate_and_output), cmocka_unit_test(test_persistent_timeouts),
-        cmocka_unit_test(test_application_output_limit),
         cmocka_unit_test(test_typed_broker), cmocka_unit_test(test_script_workers), cmocka_unit_test(test_portable_worker_values),
         cmocka_unit_test(test_webassembly), cmocka_unit_test(test_webassembly_default_instruction_limit),
         cmocka_unit_test(test_typed_wasm_contexts), cmocka_unit_test(test_typed_dynamic_contexts),
         cmocka_unit_test(test_java_contexts), cmocka_unit_test(test_java),
         cmocka_unit_test(test_structured_interoperability), cmocka_unit_test(test_value_budgets),
-        cmocka_unit_test(test_large_sandbox_values)};
+        cmocka_unit_test(test_large_sandbox_values),
+        /* Drains the output allowance shared by every worker in the process, so it runs last. */
+        cmocka_unit_test(test_application_output_limit)};
     return cmocka_run_group_tests(tests, NULL, NULL);
 }
