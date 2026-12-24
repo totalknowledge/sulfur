@@ -36,6 +36,7 @@ enum {
     DECORATION_BORDER = 5,
     DECORATION_TITLE = 40,
     DECORATION_BUTTON = 36,
+    PRESENTATION_DRAIN_MS = 250,
 };
 
 enum decoration_target {
@@ -206,7 +207,91 @@ struct sulfur_wayland_window {
     uint32_t green;
     uint32_t blue;
     sulfur_status presentation_status;
+    struct timespec last_presented;
 };
+
+static int64_t elapsed_milliseconds(const struct timespec *start)
+{
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) {
+        return INT64_MAX;
+    }
+    return (int64_t)(now.tv_sec - start->tv_sec) * 1000 + (now.tv_nsec - start->tv_nsec) / 1000000;
+}
+
+static void presentation_frame_done(void *data, struct wl_callback *callback, uint32_t time)
+{
+    (void)callback;
+    (void)time;
+    --*(unsigned *)data;
+}
+
+static const struct wl_callback_listener presentation_frame_listener = {
+    .done = presentation_frame_done,
+};
+
+/* Mutter 50 crashes when a surface is destroyed while one of its commits still waits for a
+ * presentation barrier. Wait for the frame that follows the last commits. A hidden window may
+ * never get one, so the wait is bounded, and older commits need none. */
+static void drain_presentations(struct sulfur_wayland_context *context, const struct sulfur_wayland_window *native)
+{
+    if (!native->content_rendered || (native->content_surface != NULL && !native->decoration_rendered) ||
+        elapsed_milliseconds(&native->last_presented) >= PRESENTATION_DRAIN_MS) {
+        return;
+    }
+    struct wl_event_queue *queue = wl_display_create_queue(context->display);
+    if (queue == NULL) {
+        return;
+    }
+    if (context->read_prepared) {
+        /* Reading here would wait for this thread's own prepared read. */
+        wl_display_cancel_read(context->display);
+        context->read_prepared = false;
+    }
+    /* A synchronized content surface applies its state with the parent, so the parent commits last. */
+    struct wl_surface *const surfaces[] = {native->content_surface, native->surface};
+    struct wl_callback *callbacks[2] = {NULL, NULL};
+    unsigned pending = 0U;
+    for (size_t i = 0U; i < 2U; ++i) {
+        struct wl_surface *wrapper = surfaces[i] != NULL ? wl_proxy_create_wrapper(surfaces[i]) : NULL;
+        if (wrapper == NULL) {
+            continue;
+        }
+        wl_proxy_set_queue((struct wl_proxy *)wrapper, queue);
+        callbacks[i] = wl_surface_frame(wrapper);
+        wl_proxy_wrapper_destroy(wrapper);
+        if (callbacks[i] != NULL) {
+            (void)wl_callback_add_listener(callbacks[i], &presentation_frame_listener, &pending);
+            ++pending;
+        }
+        wl_surface_commit(surfaces[i]);
+    }
+    struct timespec start;
+    bool waiting = clock_gettime(CLOCK_MONOTONIC, &start) == 0;
+    while (waiting && pending != 0U) {
+        if (wl_display_prepare_read_queue(context->display, queue) != 0) {
+            waiting = wl_display_dispatch_queue_pending(context->display, queue) >= 0;
+            continue;
+        }
+        (void)wl_display_flush(context->display);
+        const int64_t remaining = PRESENTATION_DRAIN_MS - elapsed_milliseconds(&start);
+        struct pollfd descriptor = {.fd = wl_display_get_fd(context->display), .events = POLLIN};
+        const int ready = remaining > 0 ? poll(&descriptor, 1U, (int)remaining) : 0;
+        if (ready <= 0) {
+            wl_display_cancel_read(context->display);
+            waiting = ready < 0 && errno == EINTR;
+        } else {
+            waiting = wl_display_read_events(context->display) == 0 &&
+                wl_display_dispatch_queue_pending(context->display, queue) >= 0;
+        }
+    }
+    for (size_t i = 0U; i < 2U; ++i) {
+        if (callbacks[i] != NULL) {
+            wl_callback_destroy(callbacks[i]);
+        }
+    }
+    wl_event_queue_destroy(queue);
+}
 
 static sulfur_status create_graphics_surface(struct sulfur_wayland_context *context,
                                              struct wl_surface *surface,
@@ -1200,6 +1285,7 @@ static void xdg_surface_configure_event(void *data, struct xdg_surface *xdg_surf
             native->configured = true;
             return;
         }
+        drain_presentations(context, native);
         if (native->content_subsurface != NULL) {
             wl_subsurface_destroy(native->content_subsurface);
             native->content_subsurface = NULL;
@@ -2446,6 +2532,7 @@ sulfur_status sulfur_window_wayland_destroy(sulfur_window *window)
     if (native->title_icon != NULL) {
         sulfur_graphics_texture_release_idle(native->title_icon);
     }
+    drain_presentations(context, native);
     if (native->content_subsurface != NULL) {
         wl_subsurface_destroy(native->content_subsurface);
     }
@@ -2923,7 +3010,9 @@ static sulfur_status redraw_decoration(sulfur_window *window)
     if (wl_surface_get_version(native->surface) >= 3U) {
         wl_surface_set_buffer_scale(native->surface, (int32_t)scale);
     }
-    return sulfur_graphics_present_result(target, &native->decoration_rendered);
+    status = sulfur_graphics_present_result(target, &native->decoration_rendered);
+    (void)clock_gettime(CLOCK_MONOTONIC, &native->last_presented);
+    return status;
 }
 
 sulfur_status sulfur_window_set_title_icon(sulfur_window *window, const sulfur_image *image)
@@ -3243,6 +3332,7 @@ sulfur_status sulfur_window_frame_present(sulfur_window *window, bool *presented
         return flush_window(window);
     }
     native->content_rendered = true;
+    (void)clock_gettime(CLOCK_MONOTONIC, &native->last_presented);
     native->libdecor_waiting_for_content = false;
     status = flush_window(window);
     if (status == SULFUR_STATUS_SUCCESS) {
