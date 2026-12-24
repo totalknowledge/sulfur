@@ -13,12 +13,13 @@
 </div></header>
 <main id="content" class="layout"><article class="prose"><h1 id="changelog">Changelog</h1>
 <p>Each release lists its changes by capability. Download releases from <a href="https://github.com/totalknowledge/sulfur/releases">GitHub Releases</a>.</p>
-<h2 id="unreleased">Unreleased</h2>
-<h3 id="input-unreleased">Input</h3>
+<h2 id="0261224">0.26.1224</h2>
+<p>Released <time datetime="2026-12-24">December 24, 2026</time>. <a href="https://github.com/totalknowledge/sulfur/issues/94">Release issue</a></p>
+<h3 id="input-1224">Input</h3>
 <ul>
 <li id="system-clipboard">The <code>sulfur_input_clipboard_*</code> functions exchange data with the system clipboard on Wayland and Windows once <code>sulfur_window_attach_input</code> has run, so text fields copy to and paste from other applications. Reads are asynchronous and follow the configured limits and timeout. <code>sulfur_input_clipboard_clear</code> now leaves another application's selection alone and reports no event when there is nothing to clear. <a href="https://github.com/totalknowledge/sulfur/issues/90">Issue 90</a></li>
 </ul>
-<h3 id="embedding-unreleased">Embedding</h3>
+<h3 id="embed-1224">Embedded scripting</h3>
 <ul>
 <li>Loading a WebAssembly script whose memory cannot grow, or whose own maximum is below the configured limit, no longer prints a <code>Cannot override max memory</code> warning. The configured limit still applies to scripts that grow their memory. <a href="https://github.com/totalknowledge/sulfur/issues/91">Issue 91</a></li>
 </ul>
