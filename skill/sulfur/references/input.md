@@ -57,13 +57,17 @@ State updates **immediately** on event publication (before queued subscribers ru
 - `sulfur_input_text_configuration` specifies `purpose` (`GENERAL`, `MULTILINE`, `NUMBER`, `DECIMAL`, `TELEPHONE`, `EMAIL`, `URL`, `PASSWORD`, `PIN`, `SEARCH`), `hints` (`AUTOCORRECT`, `SPELLCHECK`, `CAPITALIZATION`, `COMPLETION`, `SENSITIVE`, `HIDDEN_TEXT`), opt-in `surrounding_text` (rejected for `PASSWORD`/`PIN`), UTF-8 byte offsets (`caret_offset`, `selection_anchor_offset`), and `caret_rect`.
 - Handle `SULFUR_INPUT_TEXT_PREEDIT` and `SULFUR_INPUT_TEXT_COMMITTED` on `sulfur_input_event_type`. Wayland keyboard input currently emits committed UTF-8 from `libxkbcommon` keysyms; full compositor IME protocol integration is not yet implemented.
 
-### Input-Context Clipboard (`<sulfur/clipboard.h>`)
+### Clipboard (`<sulfur/clipboard.h>`)
 - `sulfur_input_clipboard_set_limits(input, payload_limit, simultaneous_limit, retained_memory_limit, timeout_nanoseconds)`
 - `sulfur_input_clipboard_offer(input, window_id, formats, count, mime_type, data, size)` / `clear`
 - `sulfur_input_clipboard_query(input, window_id, &available, mime_types, cap, &count)`
 - `sulfur_input_clipboard_request(input, window_id, mime_type, &request_id)` / `cancel` / `get_status`
 - Subscribe to `&sulfur_input_clipboard_event_type` (`AVAILABILITY_CHANGED`, `SELECTION_CHANGED`, `OWNERSHIP_LOST`, `DATA_COMPLETE`, `TRANSFER_FAILED`, `TRANSFER_CANCELLED`) and match by `request_id`. Copy event payload bytes you need to retain.
-- *Current Limit*: Offers are stored in Input and served through the Event Loop; cross-application desktop Wayland clipboard exchange is not yet implemented.
+- After `sulfur_window_attach_input`, these calls use the system clipboard on Wayland and Windows. Without a window, offers stay inside the application.
+- `request` is asynchronous for other applications' data: wait for `DATA_COMPLETE` / `TRANSFER_FAILED`. The limits and timeout apply, and text must be valid UTF-8.
+- `offer` returns `RESOURCE_BUSY` before the first input event on Wayland, or while another application holds the Windows clipboard. Wayland reads need keyboard focus.
+- Windows exchanges only `text/plain;charset=utf-8` and `text/plain` (CRLF outside, LF inside). Wayland exchanges any MIME type.
+- `clear` removes only the application's own content. System-originated events carry `window_id` 0.
 
 ## 3. Low-Level Escape Hatch: Application Virtual Devices & Diagnostics
 

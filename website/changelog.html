@@ -13,6 +13,11 @@
 </div></header>
 <main id="content" class="layout"><article class="prose"><h1 id="changelog">Changelog</h1>
 <p>Each release lists its changes by capability. Download releases from <a href="https://github.com/totalknowledge/sulfur/releases">GitHub Releases</a>.</p>
+<h2 id="unreleased">Unreleased</h2>
+<h3 id="input-unreleased">Input</h3>
+<ul>
+<li id="system-clipboard">The <code>sulfur_input_clipboard_*</code> functions exchange data with the system clipboard on Wayland and Windows once <code>sulfur_window_attach_input</code> has run, so text fields copy to and paste from other applications. Reads are asynchronous and follow the configured limits and timeout. <code>sulfur_input_clipboard_clear</code> now leaves another application's selection alone and reports no event when there is nothing to clear. <a href="https://github.com/totalknowledge/sulfur/issues/90">Issue 90</a></li>
+</ul>
 <h2 id="02612231">0.26.1223.1</h2>
 <p>Released <time datetime="2026-12-23">December 23, 2026</time>. <a href="https://github.com/totalknowledge/sulfur/issues/88">Release issue</a></p>
 <h3 id="graphics-12231">Graphics and compute</h3>

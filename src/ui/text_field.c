@@ -505,7 +505,8 @@ static sulfur_status field_clipboard(sulfur_ui_text_field *field, uint32_t code,
     if (status == SULFUR_STATUS_SUCCESS && code == KEY_X) {
         status = replace_range(field, begin, end, NULL);
     }
-    return status;
+    /* Another application can hold the system clipboard. The text then stays uncut. */
+    return status == SULFUR_STATUS_RESOURCE_BUSY ? SULFUR_STATUS_SUCCESS : status;
 }
 
 

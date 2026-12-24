@@ -52,12 +52,18 @@ extern const sulfur_event_type sulfur_input_clipboard_event_type;
 sulfur_status sulfur_input_clipboard_set_limits(sulfur_input_context *context,
     size_t payload_limit, size_t simultaneous_limit,
     size_t retained_memory_limit, uint64_t timeout_nanoseconds);
+/* With a window attached to Input, these functions use the system clipboard. An offer returns
+ * SULFUR_STATUS_RESOURCE_BUSY, and changes nothing, before the first input event on Wayland or
+ * while another application holds the Windows clipboard. Windows exchanges only text types. */
 sulfur_status sulfur_input_clipboard_offer(sulfur_input_context *context,
     uint64_t window_id, const sulfur_input_clipboard_data *formats,
     size_t format_count, const char *mime_type,
     const void *data, size_t size);
+/* Removes this application's offer. Another application's selection is left alone. */
 sulfur_status sulfur_input_clipboard_clear(sulfur_input_context *context,
                                                  uint64_t window_id);
+/* Does not wait for data from another application. A DATA_COMPLETE, TRANSFER_FAILED or
+ * TRANSFER_CANCELLED event with the request ID reports the result. */
 sulfur_status sulfur_input_clipboard_request(sulfur_input_context *context,
     uint64_t window_id, const char *mime_type,
     sulfur_input_clipboard_request_id *request_id);

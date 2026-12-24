@@ -257,7 +257,7 @@ cc_library(
 cc_library(
     name = "sulfur_input",
     srcs = ["src/input/input.c"],
-    hdrs = ["src/input/input_codes.h", "include/sulfur/input.h", "include/sulfur/clipboard.h"],
+    hdrs = ["src/input/input_codes.h", "src/input/input_internal.h", "include/sulfur/input.h", "include/sulfur/clipboard.h"],
     copts = ["-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include", "src"],
     deps = [":sulfur_platform", ":sulfur_event"],
@@ -1634,10 +1634,12 @@ cc_library(
     srcs = select({
         "@platforms//os:windows": [
             "src/window/win32.c",
+            "src/window/win32_clipboard.c",
             "src/window/window_context.c",
         ],
         "//conditions:default": [
             "src/window/wayland.c",
+            "src/window/wayland_clipboard.c",
             ":xdg_shell_protocol_source",
             ":xdg_toplevel_icon_protocol_source",
             ":xdg_decoration_protocol_source",
@@ -1646,8 +1648,9 @@ cc_library(
         ],
     }),
     hdrs = select({
-        "@platforms//os:windows": [],
+        "@platforms//os:windows": ["src/window/win32_clipboard.h"],
         "//conditions:default": [
+            "src/window/wayland_clipboard.h",
             ":xdg_shell_protocol_header",
             ":xdg_toplevel_icon_protocol_header",
             ":xdg_decoration_protocol_header",

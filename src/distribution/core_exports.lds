@@ -203,6 +203,15 @@
     sulfur_x3d_scene_document_adapter;
     sulfur_pane_allocate_id;
     sulfur_input_edit_text_mode;
+    sulfur_input_clipboard_attach;
+    sulfur_input_clipboard_detach;
+    sulfur_input_clipboard_finish;
+    sulfur_input_clipboard_get_limits;
+    sulfur_input_clipboard_receive;
+    sulfur_input_clipboard_select;
+    sulfur_input_clipboard_selection_create;
+    sulfur_input_clipboard_selection_release;
+    sulfur_input_clipboard_selection_retain;
     sulfur_math_fft_kernel_f32;
     sulfur_math_fft_kernel_f64;
     sulfur_math_fft_log2;
