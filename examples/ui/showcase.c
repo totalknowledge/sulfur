@@ -585,7 +585,7 @@ static void edit_controls(gallery *demo)
     (void)input(demo, fields, "Digits only · at most 6",
         (sulfur_ui_text_field_configuration){.max_characters = 6, .validate = digits_only, .placeholder = "123456"}, "2026");
     (void)input(demo, fields, "Read-only · select and copy",
-        (sulfur_ui_text_field_configuration){.read_only = true}, "build 0.26.1223.1");
+        (sulfur_ui_text_field_configuration){.read_only = true}, "build 0.26.1224");
     sulfur_ui_text_field *off = input(demo, fields, "Disabled",
         (sulfur_ui_text_field_configuration){.placeholder = "Unavailable"}, NULL);
     keep(demo, sulfur_ui_control_set_enabled(sulfur_ui_text_field_control(off), false));
