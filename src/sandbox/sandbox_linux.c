@@ -10,6 +10,7 @@
 #include <linux/landlock.h>
 #include <limits.h>
 #include <linux/seccomp.h>
+#include <poll.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdio.h>
@@ -523,6 +524,12 @@ static void broker_call(sulfur_sandbox *sandbox)
     }
 }
 
+static bool worker_exited(const sulfur_sandbox *sandbox)
+{
+    struct pollfd pid = {.fd = sandbox->pidfd, .events = POLLIN};
+    return poll(&pid, 1, 0) > 0;
+}
+
 sulfur_sandbox_state sulfur_sandbox_poll(sulfur_sandbox *sandbox)
 {
     if (sandbox == NULL) {
@@ -540,8 +547,12 @@ sulfur_sandbox_state sulfur_sandbox_poll(sulfur_sandbox *sandbox)
         return sandbox->state;
     }
     sandbox_packet *packet = &sandbox->packet;
-    const int error = sandbox_budget_receive(&sandbox->budget, sandbox->socket, packet);
-    if (error == EAGAIN || error == EPIPE || error == ECONNRESET) {
+    int error = sandbox_budget_receive(&sandbox->budget, sandbox->socket, packet);
+    if (error == EAGAIN && worker_exited(sandbox)) {
+        /* The worker may have sent its last packet between the receive and its exit. */
+        error = sandbox_budget_receive(&sandbox->budget, sandbox->socket, packet);
+    }
+    if (error == EAGAIN || error == EPIPE) {
         reap(sandbox, WNOHANG);
         if (sandbox->usage.reaped) {
             sandbox_budget_stop(&sandbox->budget);
