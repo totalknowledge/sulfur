@@ -19,9 +19,15 @@
 <ul>
 <li id="system-clipboard">The <code>sulfur_input_clipboard_*</code> functions exchange data with the system clipboard on Wayland and Windows once <code>sulfur_window_attach_input</code> has run, so text fields copy to and paste from other applications. Reads are asynchronous and follow the configured limits and timeout. <code>sulfur_input_clipboard_clear</code> now leaves another application's selection alone and reports no event when there is nothing to clear. <a href="https://github.com/totalknowledge/sulfur/issues/90">Issue 90</a></li>
 </ul>
+<h3 id="window-1224">Windowing</h3>
+<ul>
+<li>Wayland windows with Sulfur decorations present their decorations without a second VSync queue; the content still follows the window's presentation preference. GNOME Shell 50 could crash when such a window closed right after presenting.</li>
+<li>Windows no longer commit a window geometry before their first content, which Mutter logged as invalid.</li>
+</ul>
 <h3 id="embed-1224">Embedded scripting</h3>
 <ul>
 <li>Loading a WebAssembly script whose memory cannot grow, or whose own maximum is below the configured limit, no longer prints a <code>Cannot override max memory</code> warning. The configured limit still applies to scripts that grow their memory. <a href="https://github.com/totalknowledge/sulfur/issues/91">Issue 91</a></li>
+<li>A sandbox worker that fails during startup now always reports its reason. Previously the host could record a plain worker exit instead. <a href="https://github.com/totalknowledge/sulfur/pull/96">Pull request 96</a></li>
 </ul>
 <h2 id="02612231">0.26.1223.1</h2>
 <p>Released <time datetime="2026-12-23">December 23, 2026</time>. <a href="https://github.com/totalknowledge/sulfur/issues/88">Release issue</a></p>

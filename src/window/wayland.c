@@ -176,6 +176,7 @@ struct sulfur_wayland_window {
     sulfur_graphics_target *graphics_target;
     sulfur_graphics_texture *title_icon;
     sulfur_graphics_target *graphics_content_target;
+    sulfur_graphics_presentation_preference presentation_preference;
     bool content_rendered;
     bool custom_content;
     bool decoration_rendered;
@@ -1230,19 +1231,22 @@ static void xdg_surface_configure_event(void *data, struct xdg_surface *xdg_surf
             native->presentation_status = create_graphics_surface(
                 context, native->content_surface, &native->vulkan_content_surface,
                 &native->graphics_content_target);
-            sulfur_graphics_presentation_information presentation;
-            if (native->presentation_status == SULFUR_STATUS_SUCCESS) {
-                native->presentation_status = sulfur_graphics_target_get_presentation_information(
-                    native->graphics_target, &presentation);
-            }
             if (native->presentation_status == SULFUR_STATUS_SUCCESS) {
                 native->presentation_status = sulfur_graphics_target_set_presentation_preference(
-                    native->graphics_content_target, presentation.requested);
+                    native->graphics_content_target, native->presentation_preference);
             }
             if (native->presentation_status != SULFUR_STATUS_SUCCESS) {
                 native->configured = true;
                 return;
             }
+        }
+        /* The content surface paces the window. A second FIFO queue on its parent can leave commits
+         * waiting in Mutter 50, which then crashes when the window is destroyed. */
+        native->presentation_status = sulfur_graphics_target_set_presentation_preference(native->graphics_target,
+            use_content_surface ? SULFUR_PRESENTATION_LOW_LATENCY : native->presentation_preference);
+        if (native->presentation_status != SULFUR_STATUS_SUCCESS) {
+            native->configured = true;
+            return;
         }
     }
     native->client_decoration = client_decoration;
@@ -2222,6 +2226,9 @@ static sulfur_status create_libdecor_window(sulfur_window *window, const sulfur_
     decor->frame_set_title(native->libdecor_frame, config->title);
     decor->frame_set_app_id(native->libdecor_frame, config->app_id);
     set_size_limits(window);
+    // libdecor sets a window geometry before each commit. Mutter rejects a geometry committed
+    // without a buffer, so the first content presentation makes the first commit.
+    native->libdecor_waiting_for_content = true;
     decor->frame_map(native->libdecor_frame);
     status = wait_for_configure(window);
     if (status != SULFUR_STATUS_SUCCESS) {
@@ -2295,6 +2302,7 @@ sulfur_status sulfur_window_wayland_create(sulfur_window *window,
                 return status;
             }
             native->libdecor_frame = NULL;
+            native->libdecor_waiting_for_content = false;
         }
         if (native->surface != NULL) {
             wl_surface_destroy(native->surface);
@@ -3284,31 +3292,14 @@ sulfur_status sulfur_window_set_presentation_preference(sulfur_window *window,
         return SULFUR_STATUS_RESOURCE_BUSY;
     }
     struct sulfur_wayland_window *native = window->native;
-    sulfur_graphics_presentation_information frame_info;
-    sulfur_status status = sulfur_graphics_target_get_presentation_information(native->graphics_target, &frame_info);
+    sulfur_graphics_target *target = native->graphics_content_target != NULL
+        ? native->graphics_content_target : native->graphics_target;
+    sulfur_status status = sulfur_graphics_target_set_presentation_preference(target, preference);
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
-    status = sulfur_graphics_target_set_presentation_preference(native->graphics_target, preference);
-    if (status != SULFUR_STATUS_SUCCESS) {
-        return status;
-    }
-    bool changed = frame_info.requested != preference;
-    if (native->graphics_content_target != NULL) {
-        sulfur_graphics_presentation_information content_info;
-        status = sulfur_graphics_target_get_presentation_information(native->graphics_content_target, &content_info);
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_graphics_target_set_presentation_preference(native->graphics_content_target, preference);
-        }
-        if (status != SULFUR_STATUS_SUCCESS) {
-            (void)sulfur_graphics_target_set_presentation_preference(native->graphics_target, frame_info.requested);
-            return status;
-        }
-        if (changed) {
-            native->decoration_rendered = false;
-        }
-        changed |= content_info.requested != preference;
-    }
+    bool changed = native->presentation_preference != preference;
+    native->presentation_preference = preference;
     return changed ? publish_window_event(window, SULFUR_WINDOW_CONFIGURED) : SULFUR_STATUS_SUCCESS;
 }
 
@@ -3632,7 +3623,7 @@ sulfur_status sulfur_window_request_size(sulfur_window *window, uint32_t width, 
             if (state == NULL) {
                 return SULFUR_STATUS_ALLOCATION_FAILED;
             }
-            native->libdecor_waiting_for_content = native->content_rendered;
+            native->libdecor_waiting_for_content = true;
             sulfur_window_configure(window, width, height, false, false);
             set_size_limits(window);
             decor->frame_commit(native->libdecor_frame, state, NULL);
