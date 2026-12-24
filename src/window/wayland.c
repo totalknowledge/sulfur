@@ -2222,6 +2222,9 @@ static sulfur_status create_libdecor_window(sulfur_window *window, const sulfur_
     decor->frame_set_title(native->libdecor_frame, config->title);
     decor->frame_set_app_id(native->libdecor_frame, config->app_id);
     set_size_limits(window);
+    // libdecor sets a window geometry before each commit. Mutter rejects a geometry committed
+    // without a buffer, so the first content presentation makes the first commit.
+    native->libdecor_waiting_for_content = true;
     decor->frame_map(native->libdecor_frame);
     status = wait_for_configure(window);
     if (status != SULFUR_STATUS_SUCCESS) {
@@ -2295,6 +2298,7 @@ sulfur_status sulfur_window_wayland_create(sulfur_window *window,
                 return status;
             }
             native->libdecor_frame = NULL;
+            native->libdecor_waiting_for_content = false;
         }
         if (native->surface != NULL) {
             wl_surface_destroy(native->surface);
@@ -3632,7 +3636,7 @@ sulfur_status sulfur_window_request_size(sulfur_window *window, uint32_t width, 
             if (state == NULL) {
                 return SULFUR_STATUS_ALLOCATION_FAILED;
             }
-            native->libdecor_waiting_for_content = native->content_rendered;
+            native->libdecor_waiting_for_content = true;
             sulfur_window_configure(window, width, height, false, false);
             set_size_limits(window);
             decor->frame_commit(native->libdecor_frame, state, NULL);

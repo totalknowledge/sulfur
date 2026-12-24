@@ -67,6 +67,48 @@ static bool showcase_page_cases(char *demo)
     return true;
 }
 
+/* Mutter rejects a window geometry committed on a surface that has no buffer. */
+static bool geometry_has_buffers(FILE *trace)
+{
+    enum { OBJECT_LIMIT = 1024 };
+    unsigned xdg_owner[OBJECT_LIMIT] = {0};
+    bool geometry[OBJECT_LIMIT] = {false};
+    bool buffer[OBJECT_LIMIT] = {false};
+    rewind(trace);
+    char line[4096];
+    while (fgets(line, sizeof(line), trace) != NULL) {
+        const char *request = strstr(line, " -> ");
+        if (request == NULL) {
+            continue;
+        }
+        request += 4;
+        unsigned id, surface;
+        const char *role = strstr(request, ".get_xdg_surface(new id xdg_surface#");
+        if (role != NULL) {
+            if (sscanf(role, ".get_xdg_surface(new id xdg_surface#%u, wl_surface#%u)", &id, &surface) != 2 ||
+                id >= OBJECT_LIMIT || surface >= OBJECT_LIMIT) {
+                return false;
+            }
+            xdg_owner[id] = surface;
+            geometry[surface] = false;
+        } else if (sscanf(request, "xdg_surface#%u.", &id) == 1 && id < OBJECT_LIMIT) {
+            if (strstr(request, ".set_window_geometry(") != NULL) {
+                geometry[xdg_owner[id]] = true;
+            }
+        } else if (sscanf(request, "wl_surface#%u.", &surface) == 1 && surface < OBJECT_LIMIT) {
+            if (strstr(request, ".attach(wl_buffer#") != NULL) {
+                buffer[surface] = true;
+            } else if (strstr(request, ".destroy()") != NULL || strstr(request, ".attach(nil") != NULL) {
+                buffer[surface] = false;
+            } else if (strstr(request, ".commit()") != NULL && geometry[surface] && !buffer[surface]) {
+                fprintf(stderr, "wl_surface#%u committed a window geometry without a buffer.\n", surface);
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 static bool submitted_buffers(FILE *trace)
 {
     rewind(trace);
@@ -79,7 +121,7 @@ static bool submitted_buffers(FILE *trace)
             ++buffers;
         }
     }
-    return native && buffers >= 3U;
+    return native && buffers >= 3U && geometry_has_buffers(trace);
 }
 
 static bool binds_advertised_pointer(FILE *trace)
@@ -208,8 +250,10 @@ static bool x3d_diagnostics(char *demo)
         {"", "Parsed only · 0 warnings · 0 unsupported · 0 retrieval failures", false},
         {BOX, "Supported · 0 warnings · 0 unsupported · 0 retrieval failures", false},
         {MISSING, "Retrieval incomplete · 0 warnings · 0 unsupported · 1 retrieval failure", false},
-        {FALLBACK, "Supported · 1 warning · 0 unsupported · 0 retrieval failures", false},
-        {MISSING MISSING FALLBACK "<FutureNode/>", "Partially supported · 1 warning · 1 unsupported · 2 retrieval failures", false},
+        /* The gallery leaves out alternatives that a later one recovered, and loads the fallback document. */
+        {FALLBACK, "2 documents, Supported · 0 warnings · 0 unsupported · 0 retrieval failures", false},
+        {MISSING MISSING FALLBACK "<FutureNode/>",
+            "2 documents, Partially supported · 0 warnings · 1 unsupported · 2 retrieval failures", false},
         {BOX "<Script><![CDATA[ecmascript:function initialize() { throw new Error('fixture'); }]]></Script>",
             "Supported · 1 warning · 0 unsupported · 0 retrieval failures", true},
         {INLINE_SCRIPT("missing.x3d"), "Retrieval incomplete · 0 warnings · 0 unsupported · 1 retrieval failure", true},
