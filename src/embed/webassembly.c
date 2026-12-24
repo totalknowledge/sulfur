@@ -298,6 +298,21 @@ static sulfur_status safe_imports_and_exports(wasm_state *state, wasm_module_t m
     return SULFUR_STATUS_SUCCESS;
 }
 
+static wasm_module_inst_t instantiate(const wasm_state *state, wasm_module_t module, char *error, uint32_t capacity)
+{
+    InstantiationArgs options = {.default_stack_size = state->config.stack_bytes};
+    wasm_module_inst_t instance = wasm_runtime_instantiate_ex(module, &options, error, capacity);
+    if (instance == NULL) return NULL;
+    // WAMR warns when max_memory_pages exceeds the module's own maximum, which it lowers to one
+    // large page when memory cannot grow. Override only a maximum above the limit. No guest code
+    // has run yet, so the first instance can be replaced.
+    const wasm_memory_inst_t memory = wasm_runtime_get_default_memory(instance);
+    if (memory == NULL || wasm_memory_get_max_page_count(memory) <= state->config.memory_pages) return instance;
+    wasm_runtime_deinstantiate(instance);
+    options.max_memory_pages = state->config.memory_pages;
+    return wasm_runtime_instantiate_ex(module, &options, error, capacity);
+}
+
 static sulfur_status load(wasm_state *state, const void *data, size_t size, sulfur_embed_diagnostic *diagnostic)
 {
     if (state->context->references != 0) return SULFUR_STATUS_RESOURCE_BUSY;
@@ -324,9 +339,7 @@ static sulfur_status load(wasm_state *state, const void *data, size_t size, sulf
     wasm_exec_env_t environment = NULL;
     const sulfur_status checked = module != NULL ? safe_imports_and_exports(state, module, diagnostic) : SULFUR_STATUS_INVALID_PROGRAM;
     if (checked == SULFUR_STATUS_SUCCESS) {
-        const InstantiationArgs options = {.default_stack_size = state->config.stack_bytes,
-            .max_memory_pages = state->config.memory_pages};
-        instance = wasm_runtime_instantiate_ex(module, &options, error, sizeof(error));
+        instance = instantiate(state, module, error, sizeof(error));
         if (instance != NULL) {
             environment = wasm_runtime_create_exec_env(instance, state->config.stack_bytes);
         }
