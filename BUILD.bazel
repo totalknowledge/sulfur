@@ -316,7 +316,10 @@ cc_library(
         "src/audio/sound.c",
         "src/audio/source.c",
         "src/audio/synth.c",
-    ],
+    ] + select({
+        "@platforms//os:windows": ["src/audio/wasapi.c"],
+        "//conditions:default": [],
+    }),
     hdrs = [
         "include/sulfur/audio/acoustics.h",
         "include/sulfur/audio/ambisonics.h",
@@ -332,6 +335,7 @@ cc_library(
     includes = ["include"],
     linkopts = _MATH_LINKOPTS + select({
         "@platforms//os:linux": ["-ldl"],
+        "@platforms//os:windows": ["ole32.lib"],
         "//conditions:default": [],
     }),
     local_defines = ["SULFUR_AUDIO_BACKEND_ABI=%s" % SULFUR_RELEASE_MAJOR],
@@ -1661,7 +1665,7 @@ cc_library(
     copts = ["-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include", "src"],
     linkopts = select({
-        "@platforms//os:windows": ["user32.lib", "gdi32.lib"],
+        "@platforms//os:windows": ["user32.lib", "gdi32.lib", "shcore.lib"],
         "//conditions:default": ["-lwayland-client", "-lxkbcommon", "-ldl"],
     }),
     deps = [":sulfur", ":sulfur_event", ":sulfur_image", ":sulfur_graphics", ":sulfur_input", ":sulfur_pane"],

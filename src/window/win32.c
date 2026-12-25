@@ -4,6 +4,7 @@
 #endif
 #include <windows.h>
 #include <windowsx.h>
+#include <shellscalingapi.h>
 #include <vulkan/vulkan.h>
 #include <vulkan/vulkan_win32.h>
 
@@ -14,6 +15,7 @@
 
 #include <limits.h>
 #include <stdlib.h>
+#include <string.h>
 
 static const wchar_t window_class[] = L"SulfurVulkanWindow";
 
@@ -27,6 +29,7 @@ typedef struct win32_context {
 
 typedef struct win32_window {
     HWND hwnd;
+    uint64_t selected_display;
     VkInstance instance;
     VkSurfaceKHR surface;
     sulfur_graphics_target *target;
@@ -38,6 +41,8 @@ typedef struct win32_window {
     unsigned buttons;
     bool tracking, fullscreen, minimized, configured;
 } win32_window;
+
+static HMONITOR selected_monitor(const win32_window *native);
 
 const sulfur_input_backend sulfur_window_input_backend = SULFUR_INPUT_BACKEND_WIN32;
 
@@ -699,8 +704,9 @@ sulfur_status sulfur_window_backend_set_fullscreen(sulfur_window *window)
     if (fullscreen) {
         MONITORINFO monitor = {.cbSize = sizeof(monitor)};
         native->placement.length = sizeof(native->placement);
+        HMONITOR monitor_handle = selected_monitor(native);
         if (!GetWindowPlacement(native->hwnd, &native->placement) ||
-            !GetMonitorInfoW(MonitorFromWindow(native->hwnd, MONITOR_DEFAULTTONEAREST), &monitor)) {
+            !GetMonitorInfoW(monitor_handle, &monitor)) {
             return SULFUR_STATUS_TRANSFER_FAILED;
         }
         if (!window->confirmed.visible && window->requested.maximized) {
@@ -727,6 +733,26 @@ sulfur_status sulfur_window_backend_set_fullscreen(sulfur_window *window)
             native->fullscreen = true;
             (void)apply_style(window);
             return SULFUR_STATUS_TRANSFER_FAILED;
+        }
+        uint32_t width = window->requested.width;
+        uint32_t height = window->requested.height;
+        if (window->requested.min_width != 0U && width < window->requested.min_width) {
+            width = window->requested.min_width;
+        }
+        if (window->requested.min_height != 0U && height < window->requested.min_height) {
+            height = window->requested.min_height;
+        }
+        if (window->requested.max_width != 0U && width > window->requested.max_width) {
+            width = window->requested.max_width;
+        }
+        if (window->requested.max_height != 0U && height > window->requested.max_height) {
+            height = window->requested.max_height;
+        }
+        RECT size;
+        if (width != 0U && height != 0U &&
+            frame_rect(window_style(window), window_dpi(native->hwnd), width, height, &size)) {
+            (void)SetWindowPos(native->hwnd, NULL, 0, 0, size.right, size.bottom,
+                               SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOZORDER);
         }
     }
     update_size(window);
@@ -883,4 +909,215 @@ sulfur_status sulfur_window_frame_present(sulfur_window *window, bool *presented
         sulfur_window_reap_panes(window);
     }
     return status;
+}
+
+enum { WIN32_MAX_MONITORS = 64 };
+
+typedef struct monitor_list {
+    HMONITOR handles[WIN32_MAX_MONITORS];
+    size_t count;
+} monitor_list;
+
+static uint64_t monitor_id(HMONITOR handle)
+{
+    MONITORINFOEXW info = {.cbSize = sizeof(info)};
+    if (handle == NULL || !GetMonitorInfoW(handle, (MONITORINFO *)&info)) {
+        return 0U;
+    }
+    uint64_t hash = 14695981039346656037ULL;
+    for (const WCHAR *cursor = info.szDevice; *cursor != 0; ++cursor) {
+        hash ^= (uint64_t)*cursor;
+        hash *= 1099511628211ULL;
+    }
+    return hash == 0U ? 1U : hash;
+}
+
+static BOOL CALLBACK collect_monitor(HMONITOR handle, HDC dc, LPRECT rect, LPARAM data)
+{
+    (void)dc;
+    (void)rect;
+    monitor_list *list = (monitor_list *)data;
+    if (list->count < WIN32_MAX_MONITORS) {
+        list->handles[list->count++] = handle;
+    }
+    return TRUE;
+}
+
+static bool list_monitors(monitor_list *list)
+{
+    list->count = 0U;
+    return EnumDisplayMonitors(NULL, NULL, collect_monitor, (LPARAM)list) != 0;
+}
+
+static HMONITOR find_monitor(uint64_t id)
+{
+    monitor_list list = {0};
+    if (id == 0U || !list_monitors(&list)) {
+        return NULL;
+    }
+    for (size_t index = 0U; index < list.count; ++index) {
+        if (monitor_id(list.handles[index]) == id) {
+            return list.handles[index];
+        }
+    }
+    return NULL;
+}
+
+static HMONITOR selected_monitor(const win32_window *native)
+{
+    HMONITOR selected = find_monitor(native->selected_display);
+    if (selected != NULL) {
+        return selected;
+    }
+    return MonitorFromWindow(native->hwnd, MONITOR_DEFAULTTONEAREST);
+}
+
+static uint32_t monitor_scale(HMONITOR handle)
+{
+    UINT dpi_x = 0U;
+    UINT dpi_y = 0U;
+    if (SUCCEEDED(GetDpiForMonitor(handle, MDT_EFFECTIVE_DPI, &dpi_x, &dpi_y)) && dpi_x != 0U) {
+        uint32_t scale = (dpi_x + 48U) / 96U;
+        return scale == 0U ? 1U : scale;
+    }
+    return 1U;
+}
+
+size_t sulfur_window_display_count(const sulfur_window_context *context)
+{
+    monitor_list list = {0};
+    if (context == NULL || context->native == NULL || !list_monitors(&list)) {
+        return 0U;
+    }
+    return list.count;
+}
+
+sulfur_status sulfur_window_get_display(const sulfur_window_context *context, size_t index,
+                                        sulfur_window_display_information *info)
+{
+    if (context == NULL || context->native == NULL || info == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    monitor_list list = {0};
+    if (!list_monitors(&list)) {
+        return SULFUR_STATUS_TRANSFER_FAILED;
+    }
+    if (index >= list.count) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    MONITORINFOEXW monitor = {.cbSize = sizeof(monitor)};
+    if (!GetMonitorInfoW(list.handles[index], (MONITORINFO *)&monitor)) {
+        return SULFUR_STATUS_TRANSFER_FAILED;
+    }
+    *info = (sulfur_window_display_information){
+        .id = monitor_id(list.handles[index]),
+        .mode_width = (uint32_t)(monitor.rcMonitor.right - monitor.rcMonitor.left),
+        .mode_height = (uint32_t)(monitor.rcMonitor.bottom - monitor.rcMonitor.top),
+        .scale = monitor_scale(list.handles[index]),
+    };
+    WideCharToMultiByte(CP_UTF8, 0, monitor.szDevice, -1, info->name, (int)sizeof(info->name), NULL, NULL);
+    DISPLAY_DEVICEW device = {.cb = sizeof(device)};
+    if (EnumDisplayDevicesW(monitor.szDevice, 0, &device, 0)) {
+        WideCharToMultiByte(CP_UTF8, 0, device.DeviceString, -1, info->description,
+                            (int)sizeof(info->description), NULL, NULL);
+    }
+    if (info->description[0] == '\0') {
+        memcpy(info->description, info->name, sizeof(info->name));
+    }
+    DEVMODEW mode = {.dmSize = sizeof(mode)};
+    if (EnumDisplaySettingsW(monitor.szDevice, ENUM_CURRENT_SETTINGS, &mode) && mode.dmDisplayFrequency > 1U) {
+        info->refresh_millihz = mode.dmDisplayFrequency * 1000U;
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_window_set_fullscreen_display(sulfur_window *window, uint64_t display_id)
+{
+    if (window == NULL || window->native == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (window->confirmed.close_requested) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    if (display_id != 0U && find_monitor(display_id) == NULL) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    win32_window *native = window->native;
+    native->selected_display = display_id;
+    if (!native->fullscreen) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    MONITORINFO monitor = {.cbSize = sizeof(monitor)};
+    HMONITOR target = selected_monitor(native);
+    if (!GetMonitorInfoW(target, &monitor)) {
+        return SULFUR_STATUS_TRANSFER_FAILED;
+    }
+    RECT rect = monitor.rcMonitor;
+    return SetWindowPos(native->hwnd, HWND_TOP, rect.left, rect.top, rect.right - rect.left,
+                        rect.bottom - rect.top, SWP_NOACTIVATE)
+        ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_TRANSFER_FAILED;
+}
+
+sulfur_status sulfur_window_request_size(sulfur_window *window, uint32_t width, uint32_t height)
+{
+    if (window == NULL || window->native == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (window->confirmed.close_requested) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    win32_window *native = window->native;
+    const sulfur_window_information *info = &window->requested;
+    if (width == 0U || height == 0U || width < info->min_width || height < info->min_height ||
+        (info->max_width != 0U && width > info->max_width) ||
+        (info->max_height != 0U && height > info->max_height)) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    if (sulfur_graphics_target_has_active_frame(native->target)) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    window->requested.width = window->requested.logical_width = width;
+    window->requested.height = window->requested.logical_height = height;
+    window->requested.framebuffer_width = width;
+    window->requested.framebuffer_height = height;
+    if (native->fullscreen || IsZoomed(native->hwnd)) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    RECT size;
+    if (!frame_rect(window_style(window), window_dpi(native->hwnd), width, height, &size)) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    if (!SetWindowPos(native->hwnd, NULL, 0, 0, size.right, size.bottom,
+                      SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOZORDER)) {
+        return SULFUR_STATUS_TRANSFER_FAILED;
+    }
+    update_size(window);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_window_set_presentation_preference(sulfur_window *window,
+    sulfur_graphics_presentation_preference preference)
+{
+    if (window == NULL || window->native == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (window->confirmed.close_requested) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    win32_window *native = window->native;
+    sulfur_status status = sulfur_graphics_target_set_presentation_preference(native->target, preference);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        report_status(window->context, sulfur_window_publish_event(window, SULFUR_WINDOW_CONFIGURED));
+    }
+    return status;
+}
+
+sulfur_status sulfur_window_get_presentation_information(const sulfur_window *window,
+    sulfur_graphics_presentation_information *info)
+{
+    if (window == NULL || window->native == NULL || info == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const win32_window *native = window->native;
+    return sulfur_graphics_target_get_presentation_information(native->target, info);
 }

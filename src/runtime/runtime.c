@@ -3,6 +3,7 @@
 #include <sulfur/runtime.h>
 
 #include "platform/platform_internal.h"
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <time.h>
 

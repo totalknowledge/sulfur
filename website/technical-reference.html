@@ -209,6 +209,7 @@
 <li><a href="#procedural-physical-sound">Procedural physical sound</a></li>
 <li><a href="#format-independent-audio-loading">Format-independent audio loading</a></li>
 <li><a href="#pipewire-backend">PipeWire backend</a></li>
+<li><a href="#wasapi-backend">WASAPI backend</a></li>
 <li><a href="#audio-files">Audio files</a></li>
 <li><a href="#planned-platform-support">Planned platform support</a></li>
 <li><a href="#architectural-boundaries">Architectural boundaries</a></li>
@@ -439,8 +440,8 @@ the C++ workload and Windows SDK, then open a new terminal. Run
 Vulkan window demo. Pass <code>-- --smoke</code> to present one frame and close. The Windows
 language example runs Python and JavaScript in process. WebAssembly scripting builds
 in process on Windows. Isolated language workers,
-X3D script execution and PipeWire audio output require Linux. Windows audio
-(WASAPI) is tracked separately. Each release also publishes a Windows x64 SDK, <code>sulfur-windows-x86_64.zip</code>, built and checked by <code>tools/distribution/stage_windows.py</code> and <code>test_windows_distribution.py</code>.</p>
+X3D script execution requires Linux. Windows audio playback uses WASAPI.
+PipeWire remains the Linux backend. Each release also publishes a Windows x64 SDK, <code>sulfur-windows-x86_64.zip</code>, built and checked by <code>tools/distribution/stage_windows.py</code> and <code>test_windows_distribution.py</code>.</p>
 <h2 id="linux-sdk-distribution">Linux SDK distribution</h2>
 <div class="codehilite"><pre><span></span><code>./scripts/distribute
 ./scripts/distribute<span class="w"> </span>--monolithic
@@ -5487,7 +5488,7 @@ takes the oldest released voice, then the oldest voice. Noise comes from a
 per-synth generator, so output is deterministic. Only create and destroy
 allocate. Sample-based instruments such as SoundFont banks are planned.</p>
 <p>Platform backends translate these descriptions at their boundaries. The
-PipeWire column is implemented; the WASAPI and AAudio columns are planned:</p>
+PipeWire and WASAPI columns are implemented; the AAudio column is planned:</p>
 <table>
 <thead>
 <tr>
@@ -6517,6 +6518,15 @@ development package, such as <code>libpipewire-0.3-dev</code>. At run time the b
 loads the system <code>libpipewire-0.3.so.0</code>.</p>
 <div class="codehilite"><pre><span></span><code>bazel<span class="w"> </span><span class="nb">test</span><span class="w"> </span>//tests/integration/audio:pipewire_test<span class="w"> </span>--test_env<span class="o">=</span>XDG_RUNTIME_DIR<span class="w"> </span>--test_output<span class="o">=</span>all
 </code></pre></div>
+<h3 id="wasapi-backend">WASAPI backend</h3>
+<p>On Windows, <code>sulfur_audio_playback_create</code> and <code>sulfur_audio_capture_create</code> initialize
+the WASAPI backend on first use. The backend is part of <code>//:sulfur_audio</code> and the
+Windows SDK <code>sulfur-audio</code> library. It enumerates active MMDevice render and capture
+endpoints, reports the default console devices, and opens shared-mode streams on a
+dedicated thread. Playback and capture request the stream format and let WASAPI
+convert when the device mix format differs. <code>audio-pipewire</code> remains Linux-only.</p>
+<div class="codehilite"><pre><span></span><code>bazelisk<span class="w"> </span>test<span class="w"> </span>//tests/integration/audio:wasapi_test<span class="w"> </span>--test_output<span class="o">=</span>all
+</code></pre></div>
 
 <p>The integration test prints the discovered devices and plays two quiet
 quarter-second 440 Hz tones, one through the default device and one through
@@ -6741,12 +6751,12 @@ configuration edits with rendering.</p>
 </code></pre></div>
 
 <h3 id="planned-platform-support">Planned platform support</h3>
-<p>Linux uses libpipewire directly. Sulfur builds natively on Windows, and its audio output will use WASAPI and MMDevice.
-Sulfur will not implement macOS, PulseAudio, JACK or direct ALSA backends.
-Each platform backend is a separate Bazel target that provides a backend
-descriptor and keeps its system dependencies to itself. The private
-abstraction will gain device capabilities and latency reports. Playback,
-capture, device events and stream reconnection are implemented.</p>
+<p>Linux uses libpipewire directly. Windows audio uses WASAPI and MMDevice in
+<code>sulfur-audio</code>. Sulfur will not implement macOS, PulseAudio, JACK or direct ALSA backends.
+Each platform backend provides a backend descriptor and keeps its system
+dependencies to itself. Playback, capture, device events and stream
+reconnection are implemented on Linux. Windows currently reports device
+changes on the next refresh.</p>
 <h3 id="architectural-boundaries">Architectural boundaries</h3>
 <p>Audio separates these responsibilities:</p>
 <ul>
