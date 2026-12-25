@@ -357,6 +357,51 @@ static void destroy_environments(gallery *state)
     }
 }
 
+static bool photometric_light_unit(sulfur_light_intensity_unit unit)
+{
+    return unit == SULFUR_LIGHT_INTENSITY_RADIANCE || unit == SULFUR_LIGHT_INTENSITY_RADIANT ||
+        unit == SULFUR_LIGHT_INTENSITY_IRRADIANCE || unit == SULFUR_LIGHT_INTENSITY_CANDELA ||
+        unit == SULFUR_LIGHT_INTENSITY_LUX || unit == SULFUR_LIGHT_INTENSITY_WATT ||
+        unit == SULFUR_LIGHT_INTENSITY_LUMEN;
+}
+
+static void apply_scene_view_defaults(gallery *state)
+{
+    state->env_preset = ENV_STUDIO;
+    state->env_background = true;
+    state->exposure_ev = 0.0f;
+    const sulfur_scene_asset *asset = state->instance != NULL ?
+        sulfur_scene_instance_get_asset(state->instance) : NULL;
+    if (asset == NULL) {
+        return;
+    }
+    float directional = 0.f;
+    float punctual = 0.f;
+    bool photometric = false;
+    for (uint32_t i = 0; i < asset->light_count; ++i) {
+        const sulfur_scene_light *light = &asset->lights[i];
+        if (!light->enabled || !photometric_light_unit(light->profile.intensity_unit) ||
+            !isfinite(light->intensity) || light->intensity <= 0.f) {
+            continue;
+        }
+        photometric = true;
+        if (light->type == SULFUR_LIGHT_DIRECTIONAL) {
+            directional = fmaxf(directional, light->intensity);
+        } else if (light->type == SULFUR_LIGHT_POINT || light->type == SULFUR_LIGHT_SPOT) {
+            punctual = fmaxf(punctual, light->intensity);
+        }
+    }
+    if (!photometric) {
+        return;
+    }
+    state->env_preset = ENV_OFF;
+    state->env_background = false;
+    const float key = directional > 0.f ? directional : punctual;
+    if (key > 0.f) {
+        state->exposure_ev = fminf(8.0f, fmaxf(-16.0f, log2f(3.14159265f / key)));
+    }
+}
+
 static sulfur_status apply_environment(gallery *state)
 {
     if (state->instance == NULL) {
@@ -656,6 +701,7 @@ static bool activate_scene_document(gallery *state, gltf_remote_scene *remote, b
         (void)sulfur_graphics_scene_renderer_get_stats(renderer, &state->gfx_stats);
         (void)sulfur_graphics_scene_renderer_get_mesh_draw_calls(renderer, &state->mesh_draw_calls);
     }
+    apply_scene_view_defaults(state);
     (void)apply_environment(state);
     state->scene_current = true;
     state->scene_dirty = true;
@@ -1335,12 +1381,12 @@ static sulfur_event_flow on_input_event(const void *payload, void *user)
             }
             return SULFUR_EVENT_STOP;
         case KEY_MINUS:
-            state->exposure_ev = fmaxf(-4.0f, state->exposure_ev - 0.25f);
+            state->exposure_ev = fmaxf(-16.0f, state->exposure_ev - 0.25f);
             (void)apply_environment(state);
             note(state, false, "Exposure · %+.2f EV", state->exposure_ev);
             return SULFUR_EVENT_STOP;
         case KEY_EQUAL:
-            state->exposure_ev = fminf(4.0f, state->exposure_ev + 0.25f);
+            state->exposure_ev = fminf(8.0f, state->exposure_ev + 0.25f);
             (void)apply_environment(state);
             note(state, false, "Exposure · %+.2f EV", state->exposure_ev);
             return SULFUR_EVENT_STOP;
@@ -2423,8 +2469,8 @@ int main(int argc, char **argv)
             ++i;
         } else if (strcmp(argv[i], "--model") == 0 && i + 1 < argc) {
             const char *arg = argv[++i];
+            snprintf(state.initial_model_query, sizeof(state.initial_model_query), "%s", arg);
             if (!sulfur_example_parse_frames(arg, &model_index)) {
-                snprintf(state.initial_model_query, sizeof(state.initial_model_query), "%s", arg);
                 const size_t found = gltf_catalog_find_model(&state.catalog, arg);
                 if (found != SIZE_MAX) {
                     model_index = (uint32_t)(found + 1U);

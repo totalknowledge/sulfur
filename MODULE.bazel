@@ -99,13 +99,13 @@ cc_library(
             "src/utils/bit_writer_utils.c", "src/utils/huffman_encode_utils.c", "src/utils/quant_levels_utils.c",
         ],
     ),
-    hdrs = glob(["src/**/*.h"]),
+    hdrs = glob(["src/**/*.h"]) + ["@sulfur//:src/format/image/webp_memory.h"],
     includes = [".", "src"],
     copts = ["-Wno-error"] + select({
-        "@platforms//os:windows": ["/clang:-std=c17"],
-        "//conditions:default": ["-std=c17"],
+        "@platforms//os:windows": ["/clang:-std=c17", "/clang:-include", "/clang:src/format/image/webp_memory.h"],
+        "//conditions:default": ["-std=c17", "-include", "src/format/image/webp_memory.h"],
     }),
-    local_defines = ["WEBP_USE_THREAD", "malloc=sulfur_webp_malloc", "calloc=sulfur_webp_calloc", "free=sulfur_webp_free"],
+    local_defines = ["WEBP_USE_THREAD"],
     linkopts = select({"@platforms//os:windows": [], "//conditions:default": ["-pthread"]}),
     visibility = ["//visibility:public"],
 )

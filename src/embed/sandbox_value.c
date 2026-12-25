@@ -1,9 +1,7 @@
 #include <sulfur/embed/sandbox.h>
 
 #include "embed_internal.h"
-#ifndef _WIN32
 #include "src/sandbox/transport.h"
-#endif
 
 #include <stdlib.h>
 #include <string.h>
@@ -37,7 +35,6 @@ sulfur_status sulfur_embed_sandbox_decode(const void *data, size_t size, sulfur_
     return embed_sandbox_decode_packet(data, size, NULL, value);
 }
 
-#ifndef _WIN32
 sulfur_status embed_sandbox_submit_packet(sulfur_sandbox *sandbox, const sulfur_embed_value *request,
     embed_encode_callable callable, void *user)
 {
@@ -81,6 +78,7 @@ sulfur_status sulfur_embed_sandbox_take_reply(sulfur_sandbox *sandbox, sulfur_st
     return embed_sandbox_decode_packet(reply.data, reply.size, &limits, value);
 }
 
+#ifndef _WIN32
 sulfur_status sulfur_embed_sandbox_worker_call(sulfur_sandbox_worker *worker, const char *name,
     const sulfur_embed_value *arguments, size_t count, sulfur_embed_value *result)
 {

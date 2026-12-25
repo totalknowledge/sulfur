@@ -11979,58 +11979,13 @@ static sulfur_status graphics_prepare_transmission(sulfur_graphics_target *targe
     return SULFUR_STATUS_SUCCESS;
 }
 
-static float graphics_projected_capture_extent(const sulfur_graphics_target *target,
-    const sulfur_graphics_target *capture)
-{
-    const float ratio_x = (float)target->extent.width / capture->extent.width;
-    const float ratio_y = (float)target->extent.height / capture->extent.height;
-    float extent = 1.f;
-    for (size_t i = 0U; i < target->draw_count; ++i) {
-        const struct sulfur_graphics_draw *draw = &target->draws[i];
-        if (draw->geometry == NULL) {
-            continue;
-        }
-        const sulfur_graphics_geometry *geometry = draw->geometry;
-        const uint32_t instances = draw->instance_count != 0U ? draw->instance_count : 1U;
-        for (uint32_t instance = 0U; instance < instances; ++instance) {
-            sulfur_mat4f transform = draw->transform;
-            if (draw->instance_data_offset != 0U) {
-                sulfur_mat4f model = sulfur_mat4f_identity();
-                const size_t offset = (size_t)draw->aux_offset + draw->instance_data_offset +
-                    (uint64_t)draw->instance_data_stride * instance;
-                for (unsigned row = 0U; row < 3U; ++row) {
-                    memcpy(model.m + 4U * row, target->aux[offset + row].v, 4U * sizeof(float));
-                }
-                transform = sulfur_transform_compose_f32(transform, model);
-            }
-            for (unsigned corner = 0U; corner < 8U; ++corner) {
-                const sulfur_vec4f point = {
-                    (corner & 1U) != 0U ? geometry->bounds_max[0] : geometry->bounds_min[0],
-                    (corner & 2U) != 0U ? geometry->bounds_max[1] : geometry->bounds_min[1],
-                    (corner & 4U) != 0U ? geometry->bounds_max[2] : geometry->bounds_min[2],
-                    1.f,
-                };
-                const sulfur_vec4f clip = sulfur_mat4f_mul_vec(transform, point);
-                if (clip.w > 0.f && clip.z >= 0.f && clip.z <= clip.w) {
-                    const float reach = fmaxf(ratio_x * fabsf(clip.x / clip.w), ratio_y * fabsf(clip.y / clip.w));
-                    if (isfinite(reach)) {
-                        extent = fmaxf(extent, reach);
-                    }
-                }
-            }
-        }
-    }
-    return extent;
-}
-
 static sulfur_status graphics_prepare_optical_target(sulfur_graphics_target *target)
 {
     target->linear_optical_frame = false;
-    bool transmission = false, native_work = false;
+    bool transmission = false;
     for (size_t i = 0U; i < target->draw_count; ++i) {
         const struct sulfur_graphics_draw *draw = &target->draws[i];
         transmission |= draw->transmission;
-        native_work |= draw->native_record != NULL || draw->shader != NULL;
     }
     target->post_frame = !target->shadow_atlas && sulfur_post_process_active(&target->post_settings);
     if (!transmission && !target->post_frame) {
@@ -12071,9 +12026,7 @@ static sulfur_status graphics_prepare_optical_target(sulfur_graphics_target *tar
         target->transmission_target->transmission_padding[1] = pad_y;
     }
     sulfur_graphics_target *capture = target->transmission_target;
-    const float projected_extent = transmission && target->pane_segment_count == 0U && !native_work ?
-        graphics_projected_capture_extent(target, capture) : 1.f;
-    capture->transmission_projection_scale = projected_extent > 1.f ? .98f / projected_extent : 1.f;
+    capture->transmission_projection_scale = 1.f;
     sulfur_status status = graphics_prepare_transmission(capture);
     if (status == SULFUR_STATUS_SUCCESS) {
         status = graphics_make_composite_pipelines(target);
