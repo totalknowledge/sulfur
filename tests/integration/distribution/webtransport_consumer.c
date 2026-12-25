@@ -4,9 +4,55 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 #ifdef SULFUR_WEBTRANSPORT_TEST_AUDIO
 #include <sulfur/format/audio/opus_webtransport.h>
 #endif
+
+#ifdef SULFUR_WEBTRANSPORT_TEST_AUDIO
+static void pause_milliseconds(unsigned milliseconds)
+{
+#ifdef _WIN32
+    Sleep(milliseconds);
+#else
+    const struct timespec pause = {.tv_nsec = (long)milliseconds * 1000000L};
+    (void)nanosleep(&pause, NULL);
+#endif
+}
+
+static int read_monotonic_clock(struct timespec *now)
+{
+#ifdef _WIN32
+    LARGE_INTEGER counter;
+    LARGE_INTEGER frequency;
+    if (!QueryPerformanceCounter(&counter) || !QueryPerformanceFrequency(&frequency) || frequency.QuadPart == 0) {
+        return -1;
+    }
+    now->tv_sec = (time_t)(counter.QuadPart / frequency.QuadPart);
+    now->tv_nsec = (long)((counter.QuadPart % frequency.QuadPart) * 1000000000LL / frequency.QuadPart);
+    return 0;
+#else
+    return clock_gettime(CLOCK_MONOTONIC, now);
+#endif
+}
+#endif
+
+static int set_environment(const char *name, const char *value)
+{
+#ifdef _WIN32
+    return _putenv_s(name, value);
+#else
+    return setenv(name, value, 1);
+#endif
+}
 
 static void check(bool condition, const char *what, const sulfur_webtransport_diagnostic *diagnostic)
 {
@@ -425,8 +471,7 @@ static void opus_round_trip(sulfur_webtransport_endpoint *client, sulfur_webtran
     check(total == 2, "receive both simultaneous audio tracks", NULL);
     check(sulfur_audio_opus_webtransport_send(sender, sources[0], 480, &input, &position, 1, NULL) == SULFUR_STATUS_SUCCESS,
         "queue expiring audio packet", NULL);
-    const struct timespec pause = {.tv_nsec = 5000000};
-    nanosleep(&pause, NULL);
+    pause_milliseconds(5);
     pump(client, server);
     sulfur_webtransport_datagram_stats stats;
     check(sulfur_webtransport_datagram_get_stats(left, &stats) == SULFUR_STATUS_SUCCESS && stats.outgoing_dropped == 1,
@@ -442,7 +487,7 @@ static void opus_round_trip(sulfur_webtransport_endpoint *client, sulfur_webtran
     sulfur_audio_context_destroy(context);
 
     struct timespec now;
-    check(clock_gettime(CLOCK_MONOTONIC, &now) == 0, "read playout clock", NULL);
+    check(read_monotonic_clock(&now) == 0, "read playout clock", NULL);
     const uint64_t presentation = (uint64_t)now.tv_sec * 1000000000U + (uint64_t)now.tv_nsec;
     for (unsigned i = 0; i < 2; ++i) {
         sulfur_audio_opus_playout result;
@@ -591,7 +636,7 @@ static void managed_round_trip(sulfur_webtransport_endpoint *client, sulfur_webt
     sulfur_audio_opus_sender_destroy(excess);
 
     struct timespec now;
-    check(clock_gettime(CLOCK_MONOTONIC, &now) == 0, "read local clock", NULL);
+    check(read_monotonic_clock(&now) == 0, "read local clock", NULL);
     const sulfur_audio_clock playback = {.timed = true, .sample_rate = 48000, .frame = 48000,
         .monotonic_ns = (uint64_t)now.tv_sec * 1000000000 + (uint64_t)now.tv_nsec};
     sulfur_audio_layout layout;
@@ -949,7 +994,7 @@ int main(int argc, char **argv)
     handshake(server, "127.0.0.1", "/session", argv[1], false);
     handshake(server, "localhost", "/session", argv[4], false);
     handshake(server, "localhost", "/missing", argv[1], false);
-    check(setenv("SSL_CERT_FILE", argv[1], 1) == 0, "set default CA fixture", NULL);
+    check(set_environment("SSL_CERT_FILE", argv[1]) == 0, "set default CA fixture", NULL);
     handshake(server, "localhost", "/session", NULL, true);
     sulfur_webtransport_endpoint_destroy(server);
     constrained_transport(&config, argv[1]);
