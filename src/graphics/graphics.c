@@ -12087,8 +12087,10 @@ static sulfur_status graphics_prepare_optical_target(sulfur_graphics_target *tar
     float ndc_x = 1.f, ndc_y = 1.f;
     if (transmission && target->pane_segment_count == 0U && !native_work) {
         graphics_projected_capture_ndc(target, &ndc_x, &ndc_y);
-        float cover_x = ndc_x > 1.f ? ndc_x / .98f : 1.f;
-        float cover_y = ndc_y > 1.f ? ndc_y / .98f : 1.f;
+        const float default_cover_x = width != 0U ? (float)(width + 2U * pad_x) / (float)width : 1.f;
+        const float default_cover_y = height != 0U ? (float)(height + 2U * pad_y) / (float)height : 1.f;
+        float cover_x = ndc_x > default_cover_x ? ndc_x / .98f : default_cover_x;
+        float cover_y = ndc_y > default_cover_y ? ndc_y / .98f : default_cover_y;
         const float max_cover_x = width != 0U ? (float)max_width / (float)width : 1.f;
         const float max_cover_y = height != 0U ? (float)max_height / (float)height : 1.f;
         if (cover_x > max_cover_x) {
@@ -12144,10 +12146,10 @@ static sulfur_status graphics_prepare_optical_target(sulfur_graphics_target *tar
     const float capture_cover_x = width != 0U ? (float)capture->extent.width / (float)width : 1.f;
     const float capture_cover_y = height != 0U ? (float)capture->extent.height / (float)height : 1.f;
     float scale = 1.f;
-    if (ndc_x > capture_cover_x * .98f) {
+    if (ndc_x > capture_cover_x) {
         scale = fminf(scale, .98f * capture_cover_x / ndc_x);
     }
-    if (ndc_y > capture_cover_y * .98f) {
+    if (ndc_y > capture_cover_y) {
         scale = fminf(scale, .98f * capture_cover_y / ndc_y);
     }
     capture->transmission_projection_scale = scale;
