@@ -11979,38 +11979,153 @@ static sulfur_status graphics_prepare_transmission(sulfur_graphics_target *targe
     return SULFUR_STATUS_SUCCESS;
 }
 
+static void graphics_projected_capture_ndc(const sulfur_graphics_target *target, float *ndc_x, float *ndc_y)
+{
+    *ndc_x = 1.f;
+    *ndc_y = 1.f;
+    for (size_t i = 0U; i < target->draw_count; ++i) {
+        const struct sulfur_graphics_draw *draw = &target->draws[i];
+        if (draw->geometry == NULL) {
+            continue;
+        }
+        const sulfur_graphics_geometry *geometry = draw->geometry;
+        const uint32_t instances = draw->instance_count != 0U ? draw->instance_count : 1U;
+        const size_t stride = geometry->has_normals ? SULFUR_GRAPHICS_VERTEX_STRIDE :
+            SULFUR_GRAPHICS_VERTEX_STRIDE_WITHOUT_NORMALS;
+        const bool sized = geometry->vertex_count != 0U && stride != 0U &&
+            (size_t)geometry->vertex_count <= SIZE_MAX / stride;
+        const size_t bytes = sized ? (size_t)geometry->vertex_count * stride : 0U;
+        void *mapped = NULL;
+        const bool vertices = geometry->vertices != NULL && bytes != 0U &&
+            sulfur_buffer_map(geometry->vertices, geometry->vertex_offset, bytes, SULFUR_MAP_READ, &mapped) ==
+                SULFUR_STATUS_SUCCESS;
+        for (uint32_t instance = 0U; instance < instances; ++instance) {
+            sulfur_mat4f transform = draw->transform;
+            if (draw->instance_data_offset != 0U) {
+                sulfur_mat4f model = sulfur_mat4f_identity();
+                const size_t offset = (size_t)draw->aux_offset + draw->instance_data_offset +
+                    (uint64_t)draw->instance_data_stride * instance;
+                for (unsigned row = 0U; row < 3U; ++row) {
+                    memcpy(model.m + 4U * row, target->aux[offset + row].v, 4U * sizeof(float));
+                }
+                transform = sulfur_transform_compose_f32(transform, model);
+            }
+            if (vertices) {
+                const float *positions = mapped;
+                const size_t floats = stride / sizeof(float);
+                for (uint32_t vertex = 0U; vertex < geometry->vertex_count; ++vertex) {
+                    const float *position = positions + (size_t)vertex * floats;
+                    const sulfur_vec4f clip = sulfur_mat4f_mul_vec(transform,
+                        (sulfur_vec4f){position[0], position[1], position[2], 1.f});
+                    if (clip.w > 0.f && clip.z >= 0.f && clip.z <= clip.w) {
+                        const float reach_x = fabsf(clip.x / clip.w);
+                        const float reach_y = fabsf(clip.y / clip.w);
+                        if (isfinite(reach_x)) {
+                            *ndc_x = fmaxf(*ndc_x, reach_x);
+                        }
+                        if (isfinite(reach_y)) {
+                            *ndc_y = fmaxf(*ndc_y, reach_y);
+                        }
+                    }
+                }
+            } else {
+                for (unsigned corner = 0U; corner < 8U; ++corner) {
+                    const sulfur_vec4f point = {
+                        (corner & 1U) != 0U ? geometry->bounds_max[0] : geometry->bounds_min[0],
+                        (corner & 2U) != 0U ? geometry->bounds_max[1] : geometry->bounds_min[1],
+                        (corner & 4U) != 0U ? geometry->bounds_max[2] : geometry->bounds_min[2],
+                        1.f,
+                    };
+                    const sulfur_vec4f clip = sulfur_mat4f_mul_vec(transform, point);
+                    if (clip.w > 0.f && clip.z >= 0.f && clip.z <= clip.w) {
+                        const float reach_x = fabsf(clip.x / clip.w);
+                        const float reach_y = fabsf(clip.y / clip.w);
+                        if (isfinite(reach_x)) {
+                            *ndc_x = fmaxf(*ndc_x, reach_x);
+                        }
+                        if (isfinite(reach_y)) {
+                            *ndc_y = fmaxf(*ndc_y, reach_y);
+                        }
+                    }
+                }
+            }
+        }
+        if (vertices) {
+            (void)sulfur_buffer_unmap(geometry->vertices);
+        }
+    }
+}
+
 static sulfur_status graphics_prepare_optical_target(sulfur_graphics_target *target)
 {
     target->linear_optical_frame = false;
-    bool transmission = false;
+    bool transmission = false, native_work = false;
     for (size_t i = 0U; i < target->draw_count; ++i) {
         const struct sulfur_graphics_draw *draw = &target->draws[i];
         transmission |= draw->transmission;
+        native_work |= draw->native_record != NULL || draw->shader != NULL;
     }
     target->post_frame = !target->shadow_atlas && sulfur_post_process_active(&target->post_settings);
     if (!transmission && !target->post_frame) {
         return SULFUR_STATUS_SUCCESS;
     }
+    VkPhysicalDeviceProperties properties;
+    vkGetPhysicalDeviceProperties(target->context->device->physical, &properties);
+    const VkPhysicalDeviceLimits *limits = &properties.limits;
+    const uint32_t max_width = limits->maxFramebufferWidth < limits->maxViewportDimensions[0] ?
+        limits->maxFramebufferWidth : limits->maxViewportDimensions[0];
+    const uint32_t max_height = limits->maxFramebufferHeight < limits->maxViewportDimensions[1] ?
+        limits->maxFramebufferHeight : limits->maxViewportDimensions[1];
+    const uint32_t width = target->extent.width, height = target->extent.height;
+    uint32_t pad_x = width / 2U, pad_y = height / 2U;
+    if (pad_x > 256U) {
+        pad_x = 256U;
+    }
+    if (pad_y > 256U) {
+        pad_y = 256U;
+    }
+    float ndc_x = 1.f, ndc_y = 1.f;
+    if (transmission && target->pane_segment_count == 0U && !native_work) {
+        graphics_projected_capture_ndc(target, &ndc_x, &ndc_y);
+        float cover_x = ndc_x > 1.f ? ndc_x / .98f : 1.f;
+        float cover_y = ndc_y > 1.f ? ndc_y / .98f : 1.f;
+        const float max_cover_x = width != 0U ? (float)max_width / (float)width : 1.f;
+        const float max_cover_y = height != 0U ? (float)max_height / (float)height : 1.f;
+        if (cover_x > max_cover_x) {
+            cover_x = max_cover_x;
+        }
+        if (cover_y > max_cover_y) {
+            cover_y = max_cover_y;
+        }
+        const uint32_t need_width = (uint32_t)ceilf((float)width * cover_x);
+        const uint32_t need_height = (uint32_t)ceilf((float)height * cover_y);
+        const uint32_t need_pad_x = need_width > width ? (need_width - width + 1U) / 2U : 0U;
+        const uint32_t need_pad_y = need_height > height ? (need_height - height + 1U) / 2U : 0U;
+        if (need_pad_x > pad_x) {
+            pad_x = need_pad_x;
+        }
+        if (need_pad_y > pad_y) {
+            pad_y = need_pad_y;
+        }
+    }
+    const uint32_t spare_x = max_width > width ? (max_width - width) / 2U : 0U;
+    const uint32_t spare_y = max_height > height ? (max_height - height) / 2U : 0U;
+    pad_x = pad_x < spare_x ? pad_x : spare_x;
+    pad_y = pad_y < spare_y ? pad_y : spare_y;
+    if (target->transmission_target != NULL) {
+        const sulfur_graphics_target *existing = target->transmission_target;
+        if (existing->transmission_padding[0] < pad_x || existing->transmission_padding[1] < pad_y ||
+            existing->extent.width != width + 2U * existing->transmission_padding[0] ||
+            existing->extent.height != height + 2U * existing->transmission_padding[1]) {
+            if (target->optical_visibility != NULL) {
+                sulfur_graphics_target_destroy(target->optical_visibility);
+                target->optical_visibility = NULL;
+            }
+            sulfur_graphics_target_destroy(target->transmission_target);
+            target->transmission_target = NULL;
+        }
+    }
     if (target->transmission_target == NULL) {
-        VkPhysicalDeviceProperties properties;
-        vkGetPhysicalDeviceProperties(target->context->device->physical, &properties);
-        const VkPhysicalDeviceLimits *limits = &properties.limits;
-        const uint32_t max_width = limits->maxFramebufferWidth < limits->maxViewportDimensions[0] ?
-            limits->maxFramebufferWidth : limits->maxViewportDimensions[0];
-        const uint32_t max_height = limits->maxFramebufferHeight < limits->maxViewportDimensions[1] ?
-            limits->maxFramebufferHeight : limits->maxViewportDimensions[1];
-        const uint32_t width = target->extent.width, height = target->extent.height;
-        uint32_t pad_x = width / 2U, pad_y = height / 2U;
-        if (pad_x > 256U) {
-            pad_x = 256U;
-        }
-        if (pad_y > 256U) {
-            pad_y = 256U;
-        }
-        const uint32_t spare_x = max_width > width ? (max_width - width) / 2U : 0U;
-        const uint32_t spare_y = max_height > height ? (max_height - height) / 2U : 0U;
-        pad_x = pad_x < spare_x ? pad_x : spare_x;
-        pad_y = pad_y < spare_y ? pad_y : spare_y;
         const bool hdr = target->format == VK_FORMAT_R32G32B32A32_SFLOAT;
         const VkFormat formats[] = {hdr ? target->format : VK_FORMAT_R16G16B16A16_SFLOAT,
             VK_FORMAT_R32G32B32A32_SFLOAT};
@@ -12026,7 +12141,16 @@ static sulfur_status graphics_prepare_optical_target(sulfur_graphics_target *tar
         target->transmission_target->transmission_padding[1] = pad_y;
     }
     sulfur_graphics_target *capture = target->transmission_target;
-    capture->transmission_projection_scale = 1.f;
+    const float capture_cover_x = width != 0U ? (float)capture->extent.width / (float)width : 1.f;
+    const float capture_cover_y = height != 0U ? (float)capture->extent.height / (float)height : 1.f;
+    float scale = 1.f;
+    if (ndc_x > capture_cover_x * .98f) {
+        scale = fminf(scale, .98f * capture_cover_x / ndc_x);
+    }
+    if (ndc_y > capture_cover_y * .98f) {
+        scale = fminf(scale, .98f * capture_cover_y / ndc_y);
+    }
+    capture->transmission_projection_scale = scale;
     sulfur_status status = graphics_prepare_transmission(capture);
     if (status == SULFUR_STATUS_SUCCESS) {
         status = graphics_make_composite_pipelines(target);
