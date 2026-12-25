@@ -27,6 +27,8 @@ _PTHREAD_LINKOPTS = select({
     "//conditions:default": ["-lpthread"],
 })
 
+exports_files(["src/format/image/webp_memory.h"])
+
 cc_library(
     name = "sulfur_platform",
     hdrs = ["src/platform/platform_internal.h"],
@@ -81,14 +83,11 @@ cc_library(
 
 cc_library(
     name = "sulfur_embed_sandbox",
-    srcs = ["src/embed/sandbox_value.c", "src/embed/sandbox_broker.c"] + select({
-        "@platforms//os:windows": [],
-        "//conditions:default": ["src/embed/sandbox_execution.c"],
-    }),
-    hdrs = ["include/sulfur/embed/sandbox.h"] + select({"@platforms//os:windows": ["include/sulfur/sandbox.h"], "//conditions:default": []}),
+    srcs = ["src/embed/sandbox_value.c", "src/embed/sandbox_broker.c", "src/embed/sandbox_execution.c"],
+    hdrs = ["include/sulfur/embed/sandbox.h", "src/sandbox/transport.h"] + select({"@platforms//os:windows": ["include/sulfur/sandbox.h"], "//conditions:default": []}),
     copts = ["-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
-    deps = [":sulfur_embed", ":sulfur_math_core"] + select({"@platforms//os:windows": [":sulfur_event"], "//conditions:default": [":sulfur_sandbox"]}),
+    deps = [":sulfur_embed", ":sulfur_math_core"] + select({"@platforms//os:windows": [":sulfur_event", ":sulfur_embed_javascript"], "//conditions:default": [":sulfur_sandbox"]}),
     linkopts = select({"@platforms//os:windows": ["bcrypt.lib"], "//conditions:default": []}),
     visibility = ["//visibility:public"],
 )

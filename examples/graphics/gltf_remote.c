@@ -993,6 +993,13 @@ size_t gltf_catalog_find_model(const gltf_catalog *catalog, const char *query)
             return i;
         }
     }
+    if (query[0] >= '1' && query[0] <= '9') {
+        char *end = NULL;
+        const unsigned long index = strtoul(query, &end, 10);
+        if (end != query && *end == '\0' && index >= 1UL && index <= catalog->count) {
+            return (size_t)(index - 1UL);
+        }
+    }
     return SIZE_MAX;
 }
 

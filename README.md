@@ -4,7 +4,7 @@
 
 [Release](https://github.com/totalknowledge/sulfur/releases) · [Linux SDK](https://totalknowledge.github.io/sulfur/downloads.html) · [MIT license](https://github.com/totalknowledge/sulfur/blob/main/LICENSE) · [Documentation](https://totalknowledge.github.io/sulfur/index.html)
 
-**[Download Sulfur SDK 0.26.1224](https://totalknowledge.github.io/sulfur/downloads.html)** · [Windows SDK (.zip)](https://totalknowledge.github.io/sulfur/downloads.html#verify-windows) · [Changelog](https://totalknowledge.github.io/sulfur/changelog.html)
+**[Download Sulfur SDK 0.26.1225](https://totalknowledge.github.io/sulfur/downloads.html)** · [Windows SDK (.zip)](https://totalknowledge.github.io/sulfur/downloads.html#verify-windows) · [Changelog](https://totalknowledge.github.io/sulfur/changelog.html)
 
 Sulfur is a C23 foundation for cross-device compute, high-level scientific math, and cross-platform 2D and 3D graphics and visualization. It pairs native FP32/FP64 mathematics and adaptive CPU/GPU execution with Vulkan rendering, mixed-format scene management, multimedia, UI and embedded scripting.
 
@@ -90,7 +90,7 @@ Install Git for Windows, LLVM with `clang-cl`, and Visual Studio Build Tools wit
     bazelisk build --config=release //...
     bazelisk run --config=release //examples/window:native
 
-The wildcard build includes every example. The native demo uses the Vulkan runtime supplied by the graphics driver. Pass `-- --smoke` to present one frame and close. The Windows language example runs Python, JavaScript and WebAssembly in process. Isolated language workers and X3D script execution require Linux. Windows audio playback uses WASAPI; PipeWire remains the Linux backend.
+The wildcard build includes every example. The native demo uses the Vulkan runtime supplied by the graphics driver. Pass `-- --smoke` to present one frame and close. The Windows language example runs Python, JavaScript and WebAssembly in process. Isolated language workers require Linux. X3D script execution on Windows runs in process. Windows audio playback uses WASAPI; PipeWire remains the Linux backend.
 
 ## Explore the examples
 

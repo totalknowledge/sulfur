@@ -16,18 +16,24 @@ struct text_glyph {
 static sulfur_graphics_font *graphics_symbol_font(sulfur_graphics_context *context)
 {
     if (!context->symbol_font_ready) {
+        context->symbol_font_ready = true;
+#ifdef _WIN32
+        if (sulfur_font_load_default(&context->symbol_font.native) == SULFUR_STATUS_SUCCESS) {
+            context->symbol_font.context = context;
+        }
+#else
         static const char *const paths[] = {
             "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
             "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
             "/usr/share/fonts/TTF/DejaVuSans.ttf",
         };
-        context->symbol_font_ready = true;
         for (size_t i = 0U; i < sizeof(paths) / sizeof(paths[0]); ++i) {
             if (sulfur_font_load(paths[i], &context->symbol_font.native) == SULFUR_STATUS_SUCCESS) {
                 context->symbol_font.context = context;
                 break;
             }
         }
+#endif
     }
     return context->symbol_font.native != NULL ? &context->symbol_font : NULL;
 }

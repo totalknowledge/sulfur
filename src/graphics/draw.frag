@@ -806,11 +806,9 @@ void main()
 #ifdef SULFUR_OPTICAL_COMPACT
         if (slot >= 9u) slot += 8u;
 #endif
-        if ((flags.x & (1u << slot)) != 0u) {
-            vec2 uv = map_uv(base, extra, slot, flags.w);
-            map_dx[index] = dFdx(uv);
-            map_dy[index] = dFdy(uv);
-        }
+        vec2 uv = map_uv(base, extra, slot, flags.w);
+        map_dx[index] = dFdx(uv);
+        map_dy[index] = dFdy(uv);
     }
 #ifdef SULFUR_MATERIAL_TRADITIONAL
     vec3 normal = material_unit(world_normal);

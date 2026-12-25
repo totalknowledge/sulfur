@@ -3,6 +3,12 @@
 #ifndef _WIN32
 #include <pthread.h>
 #include <sys/wait.h>
+#include <unistd.h>
+#else
+#include <io.h>
+#ifndef R_OK
+#define R_OK 4
+#endif
 #endif
 #include "tests/integration/visual_example.h"
 #include "examples/graphics/x3d_remote.h"
@@ -23,6 +29,7 @@
 #include <stdarg.h>
 #include <stdatomic.h>
 #ifdef _WIN32
+#include <windows.h>
 #include <shellapi.h>
 #define PATH_MAX MAX_PATH
 #else
@@ -30,6 +37,7 @@
 #endif
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 
 #define ARCHIVE X3D_EXAMPLES_HTTP2 "X3dForWebAuthors/"
@@ -1028,6 +1036,55 @@ static bool gallery_cancelled(void *user)
     return atomic_load_explicit(&job->cancelled, memory_order_relaxed);
 }
 
+static bool authored_candidate(const char *prefix, const char *middle, const char *relative,
+    char *out, size_t capacity)
+{
+    if (prefix == NULL || prefix[0] == '\0') {
+        return false;
+    }
+    const int n = middle != NULL ?
+        snprintf(out, capacity, "%s/%s/%s", prefix, middle, relative) :
+        snprintf(out, capacity, "%s/%s", prefix, relative);
+    return n > 0 && (size_t)n < capacity && access(out, R_OK) == 0;
+}
+
+static void resolve_authored_path(const char *relative, char *out, size_t capacity)
+{
+    if (access(relative, R_OK) == 0) {
+        snprintf(out, capacity, "%s", relative);
+        return;
+    }
+    const char *workspace = getenv("BUILD_WORKSPACE_DIRECTORY");
+    if (authored_candidate(workspace, NULL, relative, out, capacity)) {
+        return;
+    }
+    const char *working = getenv("BUILD_WORKING_DIRECTORY");
+    if (authored_candidate(working, NULL, relative, out, capacity)) {
+        return;
+    }
+    const char *runfiles = getenv("RUNFILES_DIR");
+    if (authored_candidate(runfiles, "_main", relative, out, capacity) ||
+        authored_candidate(runfiles, NULL, relative, out, capacity)) {
+        return;
+    }
+    char exe_path[4096];
+#ifdef _WIN32
+    const DWORD exe_len = GetModuleFileNameA(NULL, exe_path, (DWORD)sizeof(exe_path) - 1U);
+#else
+    const ssize_t exe_len = readlink("/proc/self/exe", exe_path, sizeof(exe_path) - 1U);
+#endif
+    if (exe_len > 0) {
+        exe_path[exe_len] = '\0';
+        char exe_runfiles[4200];
+        const int rn = snprintf(exe_runfiles, sizeof(exe_runfiles), "%s.runfiles", exe_path);
+        if (rn > 0 && (size_t)rn < sizeof(exe_runfiles) &&
+            authored_candidate(exe_runfiles, "_main", relative, out, capacity)) {
+            return;
+        }
+    }
+    snprintf(out, capacity, "%s", relative);
+}
+
 static void *load_scene_worker(void *user)
 {
     struct gallery_load *job = user;
@@ -1038,8 +1095,12 @@ static void *load_scene_worker(void *user)
         const sulfur_scene_document_configuration config = {
             .retain_scripts = !job->remote.disable_scripts, .cancelled = gallery_cancelled, .cancel_user = job,
         };
+        char authored[4096];
+        if (entry->authored_path != NULL) {
+            resolve_authored_path(entry->authored_path, authored, sizeof(authored));
+        }
         job->status = entry->authored_path != NULL ?
-            sulfur_scene_document_load_location(entry->authored_path, &config,
+            sulfur_scene_document_load_location(authored, &config,
                 &job->remote.diagnostic, &job->remote.document) :
             sulfur_scene_document_load_memory(mixed_inline_xml, sizeof(mixed_inline_xml) - 1, "Inline glTF and GLB",
                 &config, &job->remote.diagnostic, &job->remote.document);
@@ -2333,7 +2394,11 @@ static sulfur_status exercise_readback(gallery *state, const sulfur_window_infor
 int main(int argc, char **argv)
 {
     gallery state = {.redraw = true};
-#ifndef _WIN32
+#ifdef _WIN32
+    if (GetModuleFileNameA(NULL, state.script_worker, (DWORD)sizeof(state.script_worker)) == 0) {
+        state.script_worker[0] = '\0';
+    }
+#else
     char executable[PATH_MAX];
     if (argc > 0 && realpath(argv[0],executable) != NULL &&
         snprintf(state.script_worker,sizeof(state.script_worker),"%s.runfiles/_main/sulfur_embed_javascript_worker",

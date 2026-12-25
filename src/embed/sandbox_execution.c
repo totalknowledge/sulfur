@@ -385,3 +385,521 @@ sulfur_status sulfur_embed_sandbox_take_execution(sulfur_sandbox *sandbox, sulfu
     sulfur_embed_value_release(&packet);
     return status;
 }
+
+#ifdef _WIN32
+#include <sulfur/embed/binding.h>
+#include <sulfur/embed/javascript.h>
+
+#include <inttypes.h>
+
+typedef struct windows_binding {
+    struct windows_binding *next;
+    sulfur_sandbox *sandbox;
+    char name[256];
+} windows_binding;
+
+struct sulfur_sandbox {
+    sulfur_embed_context *context;
+    sulfur_execution_policy *policy;
+    sulfur_sandbox_state state;
+    sulfur_sandbox_diagnostic diagnostic;
+    sulfur_sandbox_usage usage;
+    sulfur_sandbox_handler_function broker;
+    void *broker_user;
+    void *reply_data;
+    size_t reply_size;
+    sulfur_status reply_status;
+    void *request_state;
+    void (*release_request_state)(void *);
+    windows_binding *bindings;
+    sulfur_event_loop *loop;
+    uint32_t sequence;
+};
+
+static bool packet_name(const sulfur_embed_value *value)
+{
+    return value->kind == SULFUR_EMBED_STRING &&
+        memchr(value->as.string.data, '\0', value->as.string.size) == NULL;
+}
+
+static bool windows_allow_module(const char *name, void *user)
+{
+    const sulfur_sandbox *sandbox = user;
+    return name != NULL && sulfur_sandbox_allows(sandbox, SULFUR_EXECUTION_MODULE, name, 0);
+}
+
+static sulfur_status windows_broker_call(sulfur_embed_context *context, void *object,
+    const sulfur_embed_value *args, size_t count, sulfur_embed_value *result,
+    sulfur_embed_diagnostic *diagnostic, void *user)
+{
+    (void)context;
+    (void)object;
+    windows_binding *endpoint = user;
+    sulfur_sandbox *sandbox = endpoint->sandbox;
+    if (sandbox->broker == NULL) {
+        diagnostic->kind = SULFUR_EMBED_ERROR_POLICY;
+        snprintf(diagnostic->message, sizeof(diagnostic->message), "Broker call failed for %s (%s)",
+            endpoint->name, sulfur_status_string(SULFUR_STATUS_UNSUPPORTED));
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    const sulfur_embed_value fields[] = {
+        {.kind = SULFUR_EMBED_STRING, .as.string = {endpoint->name, strlen(endpoint->name)}},
+        {.kind = SULFUR_EMBED_ARRAY, .as.array = {args, count}},
+    };
+    const sulfur_embed_value request = {.kind = SULFUR_EMBED_ARRAY, .as.array = {fields, 2}};
+    sulfur_embed_value_limits limits;
+    sandbox_value_limits(sandbox, &limits);
+    unsigned char bytes[SULFUR_SANDBOX_PACKET_BYTES];
+    void *encoded = bytes;
+    size_t size = 0;
+    sulfur_status status = embed_sandbox_encode_packet(&request, &limits, bytes, sizeof(bytes), &size);
+    if (status == SULFUR_STATUS_INVALID_RANGE && size > sizeof(bytes)) {
+        encoded = malloc(size);
+        status = encoded == NULL ? SULFUR_STATUS_ALLOCATION_FAILED :
+            embed_sandbox_encode_packet(&request, &limits, encoded, size, &size);
+    }
+    void *reply = NULL;
+    size_t reply_size = 0;
+    if (status == SULFUR_STATUS_SUCCESS) {
+        reply = malloc(limits.max_encoded_bytes != 0 ? limits.max_encoded_bytes : SULFUR_SANDBOX_PACKET_BYTES);
+        if (reply == NULL) {
+            status = SULFUR_STATUS_ALLOCATION_FAILED;
+        } else {
+            status = sandbox->broker(encoded, size, reply,
+                limits.max_encoded_bytes != 0 ? limits.max_encoded_bytes : SULFUR_SANDBOX_PACKET_BYTES,
+                &reply_size, sandbox->broker_user);
+        }
+    }
+    if (encoded != bytes) {
+        free(encoded);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = embed_sandbox_decode_packet(reply, reply_size, &limits, result);
+    }
+    free(reply);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        diagnostic->kind = status == SULFUR_STATUS_UNSUPPORTED ? SULFUR_EMBED_ERROR_POLICY : SULFUR_EMBED_ERROR_RUNTIME;
+        snprintf(diagnostic->message, sizeof(diagnostic->message), "Broker call failed for %s (%s)",
+            endpoint->name, sulfur_status_string(status));
+    }
+    return status;
+}
+
+static sulfur_status windows_export_binding(sulfur_sandbox *sandbox, const sulfur_embed_value *fields)
+{
+    if (!packet_name(&fields[1]) || !packet_name(&fields[2]) || fields[2].as.string.size == 0) {
+        return SULFUR_STATUS_INVALID_PROGRAM;
+    }
+    const size_t space_size = fields[1].as.string.size;
+    const size_t name_size = fields[2].as.string.size;
+    const size_t length = space_size + (space_size != 0) + name_size;
+    if (length >= 256) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    windows_binding *endpoint = calloc(1, sizeof(*endpoint));
+    if (endpoint == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    endpoint->sandbox = sandbox;
+    snprintf(endpoint->name, sizeof(endpoint->name), "%s%s%s", fields[1].as.string.data,
+        space_size != 0 ? "." : "", fields[2].as.string.data);
+    if (!sulfur_sandbox_allows(sandbox, SULFUR_EXECUTION_BINDING, endpoint->name, 0)) {
+        free(endpoint);
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    const sulfur_embed_binding binding = {.space = space_size != 0 ? fields[1].as.string.data : NULL,
+        .name = fields[2].as.string.data, .kind = SULFUR_EMBED_BIND_FUNCTION,
+        .as.function = {.call = windows_broker_call, .user = endpoint}};
+    const sulfur_status status = sulfur_embed_register_bindings(sandbox->context, &binding, 1);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        endpoint->next = sandbox->bindings;
+        sandbox->bindings = endpoint;
+    } else {
+        free(endpoint);
+    }
+    return status;
+}
+
+static sulfur_status windows_execute(sulfur_sandbox *sandbox, const sulfur_embed_value *input,
+    sulfur_embed_value *value, sulfur_embed_diagnostic *diagnostic)
+{
+    if (input->kind != SULFUR_EMBED_ARRAY || (input->as.array.count != 4 && input->as.array.count != 6)) {
+        return SULFUR_STATUS_INVALID_PROGRAM;
+    }
+    const sulfur_embed_value *fields = input->as.array.items;
+    if (fields[0].kind != SULFUR_EMBED_U64 || fields[0].as.u64 >= SULFUR_EMBED_OPERATION_COUNT) {
+        return SULFUR_STATUS_INVALID_PROGRAM;
+    }
+    sulfur_embed_request request = {.operation = (sulfur_embed_operation)fields[0].as.u64};
+    const char *name = packet_name(&fields[1]) ? fields[1].as.string.data : NULL;
+    switch (request.operation) {
+    case SULFUR_EMBED_EVALUATE:
+        if ((name == NULL && fields[1].kind != SULFUR_EMBED_NULL) ||
+            fields[2].kind != SULFUR_EMBED_STRING || fields[3].kind != SULFUR_EMBED_BOOL) {
+            return SULFUR_STATUS_INVALID_PROGRAM;
+        }
+        request.as.evaluate.source = fields[2].as.string.data;
+        request.as.evaluate.size = fields[2].as.string.size;
+        request.as.evaluate.filename = name;
+        request.as.evaluate.expression = fields[3].as.boolean;
+        break;
+    case SULFUR_EMBED_CALL:
+        if ((name == NULL && fields[1].kind != SULFUR_EMBED_CALLABLE) || fields[2].kind != SULFUR_EMBED_ARRAY) {
+            return SULFUR_STATUS_INVALID_PROGRAM;
+        }
+        request.as.call.name = name;
+        if (name == NULL) {
+            request.as.call.callable = &fields[1];
+        }
+        request.as.call.arguments = fields[2].as.array.items;
+        request.as.call.count = fields[2].as.array.count;
+        break;
+    case SULFUR_EMBED_REGISTER_BINDINGS:
+        return windows_export_binding(sandbox, fields);
+    case SULFUR_EMBED_READ:
+    case SULFUR_EMBED_WRITE:
+        if (name == NULL) {
+            return SULFUR_STATUS_INVALID_PROGRAM;
+        }
+        request.as.variable.name = name;
+        request.as.variable.value = &fields[2];
+        break;
+    case SULFUR_EMBED_PROCESS_TASKS: {
+        if (fields[2].kind != SULFUR_EMBED_U64 || fields[2].as.u64 > SIZE_MAX) {
+            return SULFUR_STATUS_INVALID_PROGRAM;
+        }
+        size_t processed = 0;
+        request.as.tasks.limit = (size_t)fields[2].as.u64;
+        request.as.tasks.processed = &processed;
+        const sulfur_status status = sulfur_embed_execute(sandbox->context, &request, NULL);
+        *value = (sulfur_embed_value){.kind = SULFUR_EMBED_U64, .as.u64 = processed};
+        return status;
+    }
+    case SULFUR_EMBED_COLLECT:
+    case SULFUR_EMBED_LIST_VARIABLES:
+        break;
+    default:
+        diagnostic->kind = SULFUR_EMBED_ERROR_POLICY;
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    return sulfur_embed_execute(sandbox->context, &request, value);
+}
+
+static sulfur_status windows_handle(sulfur_sandbox *sandbox, const void *request, size_t request_size)
+{
+    free(sandbox->reply_data);
+    sandbox->reply_data = NULL;
+    sandbox->reply_size = 0;
+    sandbox->reply_status = SULFUR_STATUS_SUCCESS;
+    if (request_size == 0) {
+        sandbox->state = SULFUR_SANDBOX_REPLY;
+        return SULFUR_STATUS_SUCCESS;
+    }
+    sulfur_embed_value input = {0}, result = {0};
+    sulfur_embed_value_limits limits;
+    sandbox_value_limits(sandbox, &limits);
+    sulfur_status status = embed_value_decode(request, request_size, &limits, &input, decode_callback, sandbox);
+    sulfur_embed_diagnostic diagnostic = {0};
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = windows_execute(sandbox, &input, &result, &diagnostic);
+        if (status != SULFUR_STATUS_SUCCESS && diagnostic.kind == SULFUR_EMBED_ERROR_NONE) {
+            diagnostic = *sulfur_embed_last_diagnostic(sandbox->context);
+        }
+    }
+    sulfur_embed_value fields[] = {
+        result,
+        {.kind = SULFUR_EMBED_U64, .as.u64 = diagnostic.kind},
+        {.kind = SULFUR_EMBED_I64, .as.i64 = diagnostic.native_code},
+        {.kind = SULFUR_EMBED_STRING, .as.string = {diagnostic.message, strlen(diagnostic.message)}},
+        {.kind = SULFUR_EMBED_STRING, .as.string = {diagnostic.detail, strlen(diagnostic.detail)}},
+    };
+    const sulfur_embed_value encoded = {.kind = SULFUR_EMBED_ARRAY, .as.array = {fields, 5}};
+    size_t size = 0;
+    size_t capacity = limits.max_encoded_bytes != 0 ? limits.max_encoded_bytes : SULFUR_SANDBOX_REQUEST_BYTES;
+    sandbox->reply_data = malloc(capacity);
+    sulfur_status written = sandbox->reply_data == NULL ? SULFUR_STATUS_ALLOCATION_FAILED :
+        embed_value_encode(&encoded, &limits, sandbox->reply_data, capacity, &size, encode_callback, sandbox);
+    if (written == SULFUR_STATUS_SUCCESS) {
+        sandbox->reply_size = size;
+        sandbox->reply_status = status;
+        sandbox->state = SULFUR_SANDBOX_REPLY;
+    }
+    sulfur_embed_value_release(&result);
+    sulfur_embed_value_release(&input);
+    return written == SULFUR_STATUS_SUCCESS ? SULFUR_STATUS_SUCCESS : written;
+}
+
+void sandbox_value_limits(const sulfur_sandbox *sandbox, sulfur_embed_value_limits *limits)
+{
+    sulfur_execution_policy_value_limits(sandbox->policy, limits);
+}
+
+size_t sandbox_resource_limit(const sulfur_sandbox *sandbox)
+{
+    return sandbox->policy->limits.resources;
+}
+
+void *sandbox_request_state(const sulfur_sandbox *sandbox)
+{
+    return sandbox->request_state;
+}
+
+void sandbox_set_request_state(sulfur_sandbox *sandbox, void *state, void (*release)(void *))
+{
+    sandbox->request_state = state;
+    sandbox->release_request_state = release;
+}
+
+bool sulfur_sandbox_allows(const sulfur_sandbox *sandbox, sulfur_execution_access access,
+    const char *name, uint64_t identity)
+{
+    return sandbox != NULL && sulfur_execution_policy_allows(sandbox->policy, access, name, identity);
+}
+
+sulfur_sandbox_capabilities sulfur_sandbox_discover(void)
+{
+    return (sulfur_sandbox_capabilities){0};
+}
+
+sulfur_status sulfur_sandbox_create_with_runtime(const char *worker_path, const char *library_directory,
+    const sulfur_execution_policy *policy, sulfur_sandbox **out, sulfur_sandbox_diagnostic *diagnostic)
+{
+    sulfur_sandbox_diagnostic local = {0};
+    if (diagnostic == NULL) {
+        diagnostic = &local;
+    }
+    *diagnostic = (sulfur_sandbox_diagnostic){0};
+    if (out == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *out = NULL;
+    (void)library_directory;
+    if (worker_path == NULL || worker_path[0] == '\0' || policy == NULL) {
+        diagnostic->failure = SULFUR_SANDBOX_POLICY;
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const sulfur_status validated = sulfur_execution_policy_validate(policy);
+    if (validated != SULFUR_STATUS_SUCCESS || policy->mode != SULFUR_EXECUTION_SANDBOXED) {
+        diagnostic->failure = SULFUR_SANDBOX_POLICY;
+        return validated != SULFUR_STATUS_SUCCESS ? validated : SULFUR_STATUS_UNSUPPORTED;
+    }
+    sulfur_sandbox *sandbox = calloc(1, sizeof(*sandbox));
+    if (sandbox == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    sulfur_status status = sulfur_execution_policy_copy(policy, &sandbox->policy);
+    static const sulfur_embed_javascript_configuration runtime_config = {.stack_limit_bytes = 256U << 10};
+    sulfur_embed_value_limits values;
+    sulfur_execution_policy_value_limits(policy, &values);
+    sulfur_embed_configuration config = {.adapter_config = &runtime_config, .value_limits = &values,
+        .allow_module = windows_allow_module, .policy_user = sandbox};
+    config.memory_limit_bytes = policy->limits.memory_bytes / 2;
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_embed_context_create(sulfur_embed_javascript_adapter(), &config, &sandbox->context, NULL);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_embed_context_initialize(sandbox->context);
+    }
+    if (status != SULFUR_STATUS_SUCCESS) {
+        diagnostic->failure = SULFUR_SANDBOX_LAUNCH;
+        sulfur_sandbox_destroy(sandbox);
+        return status;
+    }
+    sandbox->state = SULFUR_SANDBOX_IDLE;
+    sandbox->diagnostic.profile = policy->profile;
+    *out = sandbox;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_sandbox_create(const char *worker_path, const sulfur_execution_policy *policy,
+    sulfur_sandbox **out, sulfur_sandbox_diagnostic *diagnostic)
+{
+    return sulfur_sandbox_create_with_runtime(worker_path, NULL, policy, out, diagnostic);
+}
+
+int sulfur_sandbox_fd(const sulfur_sandbox *sandbox)
+{
+    (void)sandbox;
+    return -1;
+}
+
+sulfur_sandbox_state sulfur_sandbox_poll(sulfur_sandbox *sandbox)
+{
+    return sandbox == NULL ? SULFUR_SANDBOX_STOPPED : sandbox->state;
+}
+
+sulfur_status sulfur_sandbox_submit(sulfur_sandbox *sandbox, const void *request, size_t size)
+{
+    if (sandbox == NULL || (request == NULL && size != 0)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (sandbox->state != SULFUR_SANDBOX_IDLE) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    sandbox->sequence += 1;
+    sandbox->usage.requests += 1;
+    sandbox->state = SULFUR_SANDBOX_PENDING;
+    const sulfur_status status = windows_handle(sandbox, request, size);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        sandbox->diagnostic.failure = SULFUR_SANDBOX_PROTOCOL;
+        sandbox->state = SULFUR_SANDBOX_STOPPED;
+    }
+    return status;
+}
+
+sulfur_status sulfur_sandbox_take_reply(sulfur_sandbox *sandbox, sulfur_sandbox_reply *reply)
+{
+    if (sandbox == NULL || reply == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (sandbox->state != SULFUR_SANDBOX_REPLY) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    *reply = (sulfur_sandbox_reply){.status = sandbox->reply_status, .data = sandbox->reply_data,
+        .size = sandbox->reply_size};
+    sandbox->state = SULFUR_SANDBOX_IDLE;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_sandbox_set_broker(sulfur_sandbox *sandbox, sulfur_sandbox_handler_function broker, void *user)
+{
+    if (sandbox == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sandbox->broker = broker;
+    sandbox->broker_user = user;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_sandbox_attach(sulfur_sandbox *sandbox, sulfur_event_loop *loop,
+    sulfur_sandbox_ready_function ready, void *user)
+{
+    if (sandbox == NULL || ready == NULL || !sulfur_event_loop_is_owner_thread(loop)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sandbox->loop = loop;
+    ready(sandbox, sandbox->state, user);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_sandbox_detach(sulfur_sandbox *sandbox)
+{
+    if (sandbox == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sandbox->loop = NULL;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+void sulfur_sandbox_cancel(sulfur_sandbox *sandbox)
+{
+    if (sandbox != NULL && sandbox->state != SULFUR_SANDBOX_STOPPED) {
+        sandbox->diagnostic.failure = SULFUR_SANDBOX_CANCELLED;
+        sandbox->state = SULFUR_SANDBOX_STOPPED;
+    }
+}
+
+sulfur_status sulfur_sandbox_close(sulfur_sandbox *sandbox)
+{
+    if (sandbox == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (sandbox->state != SULFUR_SANDBOX_IDLE && sandbox->state != SULFUR_SANDBOX_REPLY) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    sandbox->state = SULFUR_SANDBOX_STOPPED;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_sandbox_diagnostic sulfur_sandbox_last_diagnostic(const sulfur_sandbox *sandbox)
+{
+    return sandbox == NULL ? (sulfur_sandbox_diagnostic){0} : sandbox->diagnostic;
+}
+
+size_t sulfur_sandbox_format_diagnostic(const sulfur_sandbox_diagnostic *diagnostic, char *text, size_t capacity)
+{
+    static const char *const failures[] = {"ok", "execution policy", "worker launch", "worker descriptors",
+        "worker privileges", "resource limits", "Landlock", "seccomp", "worker protocol", "output bytes",
+        "broker calls", "cancelled", "wall time", "process CPU time", "worker exit", "live workers"};
+    if (diagnostic == NULL || (text == NULL && capacity != 0)) {
+        return 0;
+    }
+    const unsigned failure = diagnostic->failure;
+    const char *resource = failure < sizeof(failures) / sizeof(*failures) ? failures[failure] : "unknown failure";
+    const int length = snprintf(text, capacity, "%s (errno %d)", resource, diagnostic->system_error);
+    return length > 0 ? (size_t)length : 0;
+}
+
+sulfur_sandbox_usage sulfur_sandbox_get_usage(const sulfur_sandbox *sandbox)
+{
+    return sandbox == NULL ? (sulfur_sandbox_usage){0} : sandbox->usage;
+}
+
+void sulfur_sandbox_destroy(sulfur_sandbox *sandbox)
+{
+    if (sandbox == NULL) {
+        return;
+    }
+    while (sandbox->bindings != NULL) {
+        windows_binding *next = sandbox->bindings->next;
+        free(sandbox->bindings);
+        sandbox->bindings = next;
+    }
+    if (sandbox->context != NULL) {
+        (void)sulfur_embed_context_destroy(sandbox->context);
+    }
+    sulfur_execution_policy_destroy(sandbox->policy);
+    if (sandbox->release_request_state != NULL) {
+        sandbox->release_request_state(sandbox->request_state);
+    }
+    free(sandbox->reply_data);
+    free(sandbox);
+}
+
+int sulfur_sandbox_worker_run(int argc, char **argv, sulfur_sandbox_worker_function handle, void *user)
+{
+    (void)argc;
+    (void)argv;
+    (void)handle;
+    (void)user;
+    return 1;
+}
+
+int sulfur_sandbox_worker_run_with_setup(int argc, char **argv, sulfur_sandbox_setup_function setup,
+    sulfur_sandbox_worker_function handle, void *user)
+{
+    (void)setup;
+    return sulfur_sandbox_worker_run(argc, argv, handle, user);
+}
+
+int sulfur_sandbox_worker_run_with_runtime_threads(int argc, char **argv, sulfur_sandbox_setup_function setup,
+    sulfur_sandbox_runtime_fd_function runtime_fd, sulfur_sandbox_worker_function handle, void *user)
+{
+    (void)runtime_fd;
+    return sulfur_sandbox_worker_run_with_setup(argc, argv, setup, handle, user);
+}
+
+sulfur_status sulfur_sandbox_worker_call(sulfur_sandbox_worker *worker, const void *request, size_t request_size,
+    void *reply, size_t reply_capacity, size_t *reply_size)
+{
+    (void)worker;
+    (void)request;
+    (void)request_size;
+    (void)reply;
+    (void)reply_capacity;
+    (void)reply_size;
+    return SULFUR_STATUS_UNSUPPORTED;
+}
+
+sulfur_status sulfur_embed_sandbox_worker_call(sulfur_sandbox_worker *worker, const char *name,
+    const sulfur_embed_value *arguments, size_t count, sulfur_embed_value *result)
+{
+    (void)worker;
+    (void)name;
+    (void)arguments;
+    (void)count;
+    (void)result;
+    return SULFUR_STATUS_UNSUPPORTED;
+}
+#endif
+

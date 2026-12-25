@@ -13,6 +13,20 @@
 </div></header>
 <main id="content" class="layout"><article class="prose"><h1 id="changelog">Changelog</h1>
 <p>Each release lists its changes by capability. Download releases from <a href="https://github.com/totalknowledge/sulfur/releases">GitHub Releases</a>.</p>
+<h2 id="0261225">0.26.1225</h2>
+<p>Released <time datetime="2026-12-25">December 25, 2026</time>. <a href="https://github.com/totalknowledge/sulfur/issues/100">Release issue</a></p>
+<h3 id="window-1225">Windowing</h3>
+<ul>
+<li>Win32 implements the public display, size, fullscreen-display and presentation APIs: <code>sulfur_window_display_count</code>, <code>sulfur_window_get_display</code>, <code>sulfur_window_request_size</code>, <code>sulfur_window_set_fullscreen_display</code>, <code>sulfur_window_set_presentation_preference</code> and <code>sulfur_window_get_presentation_information</code>. Fullscreen honors a selected display. <a href="https://github.com/totalknowledge/sulfur/issues/98">Issue 98</a></li>
+</ul>
+<h3 id="audio-1225">Audio</h3>
+<ul>
+<li>Windows audio uses WASAPI as the default backend. Playback and capture enumerate real MMDevice endpoints, open the default console device without an application-selected adapter, and ship with the Windows SDK. PipeWire remains the Linux backend. <a href="https://github.com/totalknowledge/sulfur/issues/98">Issue 98</a></li>
+</ul>
+<h3 id="windows-1225">Windows</h3>
+<ul>
+<li>Public headers no longer include <code>&lt;stdatomic.h&gt;</code>. Windows Vulkan headers work through <code>#include &lt;vulkan/...&gt;</code>. The in-process WebAssembly adapter loads bulk-memory and reference-type modules. A Windows consumer can build against Sulfur without a downstream patch. <a href="https://github.com/totalknowledge/sulfur/issues/98">Issue 98</a></li>
+</ul>
 <h2 id="0261224">0.26.1224</h2>
 <p>Released <time datetime="2026-12-24">December 24, 2026</time>. <a href="https://github.com/totalknowledge/sulfur/issues/94">Release issue</a></p>
 <h3 id="input-1224">Input</h3>
