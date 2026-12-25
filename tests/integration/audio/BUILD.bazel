@@ -11,3 +11,12 @@ cc_test(
     }),
     target_compatible_with = ["@platforms//os:linux"],
 )
+
+cc_test(
+    name = "wasapi_test",
+    srcs = ["wasapi_test.c"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_audio"],
+    tags = ["exclusive"],
+    target_compatible_with = ["@platforms//os:windows"],
+)

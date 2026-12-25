@@ -3,8 +3,6 @@
 
 #include <sulfur/event.h>
 
-#include <stdatomic.h>
-
 #ifdef __cplusplus
 extern "C" {
 #endif

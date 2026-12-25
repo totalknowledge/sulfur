@@ -24,3 +24,12 @@ cc_test(
     deps = ["//:sulfur_input", "//:sulfur_window"],
     target_compatible_with = ["@platforms//os:windows"],
 )
+
+cc_test(
+    name = "win32_window_test",
+    srcs = ["win32_window_test.c"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_window"],
+    tags = ["exclusive"],
+    target_compatible_with = ["@platforms//os:windows"],
+)

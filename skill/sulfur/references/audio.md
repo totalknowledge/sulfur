@@ -1,4 +1,4 @@
-# Audio, Spatial Rendering, Node Graphs, Acoustics, and PipeWire
+# Audio, Spatial Rendering, Node Graphs, Acoustics, PipeWire, and WASAPI
 
 Sulfur Audio is an independent, platform-neutral subsystem depending only on `//:sulfur_status` and `//:sulfur_math_core` (zero Vulkan, Graphics, Window, UI, Input, or PipeWire build dependency in the base target). Prefer high-level loaders (`sulfur_audio_load`), `sulfur_audio_sound`, `sulfur_audio_renderer` / `sulfur_scene_audio`, and `sulfur_audio_graph` before managing raw streams or sample buffers manually.
 
@@ -39,6 +39,7 @@ sulfur_audio_sound_start(sound, 0);
 ### Device Output & PipeWire (`<sulfur/audio.h>`, `<sulfur/audio/pipewire.h>`)
 - Create an isolated context (`sulfur_audio_context_create(&ctx)`) — no global singleton.
 - On Linux, `sulfur_audio_playback_create` / `sulfur_audio_capture_create` with `SULFUR_AUDIO_DEFAULT_DEVICE` auto-initialize the PipeWire backend when `//:sulfur_audio_pipewire` (or `libsulfur-audio-pipewire`) is available.
+- On Windows, the same calls auto-initialize the WASAPI backend in `//:sulfur_audio`. PipeWire remains Linux-only.
 - For deterministic headless/offline tests or recording, initialize `sulfur_audio_backend_initialize(ctx, sulfur_audio_offline_backend())` and pump via `sulfur_audio_offline_{render,capture}` (or render directly from a mixer/renderer/graph without opening a stream).
 - **Hot-Plug & Reconnect**: `sulfur_audio_device_poll_event` automatically refreshes snapshots on PipeWire registry changes (`ADDED`, `REMOVED`, `DEFAULT_CHANGED`). Named-device streams report `DISCONNECTED` on unplug; move/reopen via `sulfur_audio_stream_reconnect`.
 - **Driving Output**: Wrap a playback stream with `sulfur_audio_destination_create_stream(stream, block_frames, &dest)` and service it via `sulfur_audio_renderer_service_stream` or `sulfur_audio_mixer_service_stream` from a producer thread or timer.

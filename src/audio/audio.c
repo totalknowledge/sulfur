@@ -12,6 +12,9 @@
 #define SULFUR_AUDIO_STRINGIFY(n) SULFUR_AUDIO_STRINGIFY_VALUE(n)
 extern const sulfur_audio_backend *sulfur_audio_pipewire_backend(void) __attribute__((weak));
 #endif
+#ifdef _WIN32
+extern const sulfur_audio_backend *sulfur_audio_wasapi_backend(void);
+#endif
 
 #define AUDIO_DIRECTIONS (SULFUR_AUDIO_DEVICE_PLAYBACK | SULFUR_AUDIO_DEVICE_CAPTURE)
 
@@ -231,6 +234,8 @@ static sulfur_status initialize_default_backend(sulfur_audio_context *context)
         }
         return status;
     }
+#elif defined(_WIN32)
+    return sulfur_audio_backend_initialize(context, sulfur_audio_wasapi_backend());
 #else
     (void)context;
 #endif

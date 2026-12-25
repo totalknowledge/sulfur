@@ -90,7 +90,7 @@ Install Git for Windows, LLVM with `clang-cl`, and Visual Studio Build Tools wit
     bazelisk build --config=release //...
     bazelisk run --config=release //examples/window:native
 
-The wildcard build includes every example. The native demo uses the Vulkan runtime supplied by the graphics driver. Pass `-- --smoke` to present one frame and close. The Windows language example runs Python, JavaScript and WebAssembly in process. Isolated language workers, X3D script execution and PipeWire audio output require Linux.
+The wildcard build includes every example. The native demo uses the Vulkan runtime supplied by the graphics driver. Pass `-- --smoke` to present one frame and close. The Windows language example runs Python, JavaScript and WebAssembly in process. Isolated language workers and X3D script execution require Linux. Windows audio playback uses WASAPI; PipeWire remains the Linux backend.
 
 ## Explore the examples
 
