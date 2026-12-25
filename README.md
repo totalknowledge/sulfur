@@ -4,7 +4,7 @@
 
 [Release](https://github.com/totalknowledge/sulfur/releases) · [Linux SDK](https://totalknowledge.github.io/sulfur/downloads.html) · [MIT license](https://github.com/totalknowledge/sulfur/blob/main/LICENSE) · [Documentation](https://totalknowledge.github.io/sulfur/index.html)
 
-**[Download Sulfur SDK 0.26.1224](https://totalknowledge.github.io/sulfur/downloads.html)** · [Windows SDK (.zip)](https://totalknowledge.github.io/sulfur/downloads.html#verify-windows) · [Changelog](https://totalknowledge.github.io/sulfur/changelog.html)
+**[Download Sulfur SDK 0.26.1225](https://totalknowledge.github.io/sulfur/downloads.html)** · [Windows SDK (.zip)](https://totalknowledge.github.io/sulfur/downloads.html#verify-windows) · [Changelog](https://totalknowledge.github.io/sulfur/changelog.html)
 
 Sulfur is a C23 foundation for cross-device compute, high-level scientific math, and cross-platform 2D and 3D graphics and visualization. It pairs native FP32/FP64 mathematics and adaptive CPU/GPU execution with Vulkan rendering, mixed-format scene management, multimedia, UI and embedded scripting.
 
