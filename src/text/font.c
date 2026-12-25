@@ -1149,11 +1149,24 @@ static sulfur_status resolve_font_family(sulfur_font_cache *cache, const char *f
 sulfur_status sulfur_font_cache_resolve(sulfur_font_cache *cache, const char *const *families,
     size_t family_count, sulfur_font_style style, sulfur_font **font)
 {
+#ifdef _WIN32
+    static const char *const choices[3][8] = {
+        {"Times New Roman", "Georgia", "Cambria", "Palatino Linotype",
+            "DejaVu Serif", "Liberation Serif", "Noto Serif", "FreeSerif"},
+        {"Segoe UI", "Arial", "Calibri", "Tahoma",
+            "DejaVu Sans", "Liberation Sans", "Noto Sans", "FreeSans"},
+        {"Consolas", "Courier New", "Lucida Console", "Cascadia Mono",
+            "DejaVu Sans Mono", "Liberation Mono", "Noto Sans Mono", "FreeMono"},
+    };
+    const size_t choice_count = 8;
+#else
     static const char *const choices[3][4] = {
         {"DejaVu Serif", "Liberation Serif", "Noto Serif", "FreeSerif"},
         {"DejaVu Sans", "Liberation Sans", "Noto Sans", "FreeSans"},
         {"DejaVu Sans Mono", "Liberation Mono", "Noto Sans Mono", "FreeMono"},
     };
+    const size_t choice_count = 4;
+#endif
     if (font == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
     *font = NULL;
     if (cache == NULL || (unsigned)style > SULFUR_FONT_BOLD_ITALIC ||
@@ -1165,13 +1178,26 @@ sulfur_status sulfur_font_cache_resolve(sulfur_font_cache *cache, const char *co
         const bool serif = strcmp(family, "SERIF") == 0;
         const bool sans = strcmp(family, "SANS") == 0;
         const bool mono = strcmp(family, "TYPEWRITER") == 0;
-        const size_t count = serif || sans || mono ? 4 : 1;
+        const size_t count = serif || sans || mono ? choice_count : 1;
         for (size_t j = 0; j < count; ++j) {
             const char *name = count == 1 ? family : choices[sans ? 1 : mono ? 2 : 0][j];
             const sulfur_status status = resolve_font_family(cache, name, style, font);
             if (status != SULFUR_STATUS_UNSUPPORTED) return status;
         }
     }
+#ifdef _WIN32
+    char directory[4096], path[4096];
+    if (system_fonts_directory(directory, sizeof(directory))) {
+        static const char *const names[] = {"segoeui.ttf", "arial.ttf", "times.ttf"};
+        for (size_t i = 0; i < sizeof(names) / sizeof(*names); ++i) {
+            const int written = snprintf(path, sizeof(path), "%s/%s", directory, names[i]);
+            if (written > 0 && (size_t)written < sizeof(path)) {
+                const sulfur_status status = cached_font_open(cache, path, font);
+                if (status != SULFUR_STATUS_UNSUPPORTED) return status;
+            }
+        }
+    }
+#endif
     return SULFUR_STATUS_UNSUPPORTED;
 }
 

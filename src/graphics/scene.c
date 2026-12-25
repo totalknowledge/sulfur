@@ -1031,6 +1031,12 @@ static sulfur_status append_particle_items(sulfur_graphics_scene_renderer *rende
     return SULFUR_STATUS_SUCCESS;
 }
 
+static bool occurrence_singular(sulfur_mat4f model)
+{
+    sulfur_mat3f normals;
+    return sulfur_transform_normal_matrix_f32(model, &normals) == SULFUR_STATUS_INVALID_RANGE;
+}
+
 static sulfur_status build_items(sulfur_graphics_scene_renderer *renderer, const sulfur_graphics_scene_camera *camera,
     uint32_t filter, bool unlit)
 {
@@ -1064,6 +1070,7 @@ static sulfur_status build_items(sulfur_graphics_scene_renderer *renderer, const
         struct occurrence_resource *resource = occurrence_resource(renderer,id);
         status = sulfur_scene_instance_get_render_transform(renderer->instance,id,camera->origin,&resource->model);
         if (status != SULFUR_STATUS_SUCCESS) return status;
+        if (occurrence_singular(resource->model)) continue;
         const sulfur_mat4f model_clip = sulfur_transform_compose_f32(camera->projection,
             sulfur_transform_compose_f32(camera->view, resource->model));
         size_t binding = shader_lower_bound(renderer, id, 0);
@@ -1185,6 +1192,7 @@ static sulfur_status append_casters(sulfur_graphics_scene_renderer *renderer, co
         if (!cast_shadow) continue;
         const sulfur_graphics_mesh *mesh = draw_mesh(renderer,id);
         const sulfur_mat4f model = occurrence_resource(renderer,id)->model;
+        if (occurrence_singular(model)) continue;
         const sulfur_graphics_depth_state depth = sulfur_graphics_mesh_transform_depth(model,draw->depth);
         size_t count;
         sulfur_status status = sulfur_graphics_mesh_shadow_casters(mesh,model,depth,NULL,0U,&count);

@@ -1912,13 +1912,18 @@ sulfur_status sulfur_x3d_runtime_enable_scripts_with_permission(sulfur_x3d_runti
     const sulfur_x3d_script_configuration *config, sulfur_x3d_script_permission_function allow_script, void *permission_user)
 {
     if (runtime == NULL || runtime->root != runtime || config == NULL ||
-        config->worker_path == NULL || config->worker_path[0] != '/' || config->request_timeout_ns > UINT64_C(60000000000) ||
+        config->worker_path == NULL || config->worker_path[0] == '\0' ||
+#ifdef _WIN32
+        !((config->worker_path[0] >= 'A' && config->worker_path[0] <= 'Z') ||
+          (config->worker_path[0] >= 'a' && config->worker_path[0] <= 'z') ||
+          config->worker_path[0] == '/' || config->worker_path[0] == '\\') ||
+#else
+        config->worker_path[0] != '/' ||
+#endif
+        config->request_timeout_ns > UINT64_C(60000000000) ||
         (config->event_loop != NULL && !sulfur_event_loop_is_owner_thread(config->event_loop)) ||
         (config->resource_count != 0 && config->resources == NULL) || config->resource_count > 64)
         return SULFUR_STATUS_INVALID_ARGUMENT;
-#ifdef _WIN32
-    return SULFUR_STATUS_UNSUPPORTED;
-#endif
     if (runtime->initialized || runtime->script_config.worker_path != NULL) return SULFUR_STATUS_RESOURCE_BUSY;
     sulfur_execution_policy *policy = NULL;
     if (config->policy != NULL) {
