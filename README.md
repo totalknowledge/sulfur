@@ -4,7 +4,7 @@
 
 [Release](https://github.com/totalknowledge/sulfur/releases) · [Linux SDK](https://totalknowledge.github.io/sulfur/downloads.html) · [MIT license](https://github.com/totalknowledge/sulfur/blob/main/LICENSE) · [Documentation](https://totalknowledge.github.io/sulfur/index.html)
 
-**[Download Sulfur SDK 0.26.1226](https://totalknowledge.github.io/sulfur/downloads.html)** · [Windows SDK (.zip)](https://totalknowledge.github.io/sulfur/downloads.html#verify-windows) · [Changelog](https://totalknowledge.github.io/sulfur/changelog.html)
+**[Download Sulfur SDK 0.26.1227](https://totalknowledge.github.io/sulfur/downloads.html)** · [Windows SDK (.zip)](https://totalknowledge.github.io/sulfur/downloads.html#verify-windows) · [Changelog](https://totalknowledge.github.io/sulfur/changelog.html)
 
 Sulfur is a C23 foundation for cross-device compute, high-level scientific math, and cross-platform 2D and 3D graphics and visualization. It pairs native FP32/FP64 mathematics and adaptive CPU/GPU execution with Vulkan rendering, mixed-format scene management, multimedia, UI and embedded scripting.
 
@@ -14,6 +14,12 @@ Sulfur is a C23 foundation for cross-device compute, high-level scientific math,
 * **Modular or bundled SDK:** Load mixed-format scenes (glTF, GLB, OBJ, FBX, X3D), audio, video and scripts through capability-based APIs, and link only the libraries you use or the monolithic bundle.
 
 [Website](https://totalknowledge.github.io/sulfur/index.html) · [API reference](https://totalknowledge.github.io/sulfur/api/index.html) · [Examples](https://totalknowledge.github.io/sulfur/examples.html) · [Benchmarks](https://totalknowledge.github.io/sulfur/benchmarks.html) · [Changelog](https://totalknowledge.github.io/sulfur/changelog.html)
+
+## What’s new in 0.26.1227
+
+WebAssembly uses WAMR’s fast interpreter. Linux Python workers can import more standard library modules, and sandboxed scripts receive error messages from failed host calls. This release also speeds up image decoding, pools small mesh allocations and reduces queue waits during scene teardown.
+
+If you set custom WebAssembly budgets, [review the metering changes](https://totalknowledge.github.io/sulfur/changelog.html#0261227) and retest representative calls.
 
 ## Install the SDK
 

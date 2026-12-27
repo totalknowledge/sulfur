@@ -13,6 +13,19 @@
 </div></header>
 <main id="content" class="layout"><article class="prose"><h1 id="changelog">Changelog</h1>
 <p>Each release lists its changes by capability. Download releases from <a href="https://github.com/totalknowledge/sulfur/releases">GitHub Releases</a>.</p>
+<h2 id="0261227">0.26.1227</h2>
+<p><time datetime="2026-12-27">December 27, 2026</time> · <a href="https://github.com/totalknowledge/sulfur/issues/126">Release issue</a></p>
+<h3 id="embed-1227">Embedded scripts</h3>
+<ul>
+<li>WebAssembly now runs in WAMR’s fast interpreter. If you set tight limits, retest your modules. The interpreter counts its translated instructions and charges translated code against the memory budget. The default remains 10 million instructions per exported call.</li>
+<li>Linux Python workers preload standard library modules including <code>json</code>, <code>dataclasses</code>, <code>datetime</code> and <code>statistics</code>. Scripts can import them without filesystem access.</li>
+<li>Sandboxed scripts now receive diagnostic messages from failed host bindings. Keep secrets and private host details out of those messages.</li>
+</ul>
+<h3 id="graphics-1227">Image decoding and scene rendering</h3>
+<ul>
+<li>Image decoding is faster. The <a href="technical-reference.html#image-decoding-benchmark">image benchmark</a> reports median decode times and pixel hashes for seven formats.</li>
+<li>Small meshes share buffer allocations. Destroying a scene renderer now waits for the graphics queue once instead of waiting separately for each mesh.</li>
+</ul>
 <h2 id="0261226">0.26.1226</h2>
 <p>Released <time datetime="2026-12-27">December 27, 2026</time>. <a href="https://github.com/totalknowledge/sulfur/issues/113">Release issue</a></p>
 <h3 id="upgrade-1226">Before you upgrade</h3>
