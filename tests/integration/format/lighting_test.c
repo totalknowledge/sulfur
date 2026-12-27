@@ -807,6 +807,68 @@ static void test_pregenerated_environment(void **state)
     assert_int_equal(sulfur_graphics_context_destroy(context), SULFUR_STATUS_SUCCESS);
 }
 
+#ifdef __linux__
+static thread_local unsigned queue_waits;
+VkResult __real_vkQueueWaitIdle(VkQueue queue);
+
+VkResult __wrap_vkQueueWaitIdle(VkQueue queue)
+{
+    ++queue_waits;
+    return __real_vkQueueWaitIdle(queue);
+}
+#endif
+
+static void test_scene_mesh_teardown(void **state)
+{
+    (void)state;
+    sulfur_graphics_context *context;
+    sulfur_graphics_target *target;
+    assert_int_equal(sulfur_graphics_context_create(&context), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_offscreen_target_create(context, SIDE, SIDE, &target), SULFUR_STATUS_SUCCESS);
+    enum { mesh_count = 50 };
+    const sulfur_vec3f positions[] = {{-1, -1, 0}, {1, -1, 0}, {0, 1, 0}};
+    const uint32_t indices[] = {0, 1, 2};
+    const sulfur_mesh_section section = {.index_count = 3, .material = UINT32_MAX};
+    sulfur_scene_mesh meshes[mesh_count];
+    sulfur_scene_node nodes[mesh_count];
+    for (uint32_t i = 0; i < mesh_count; ++i) {
+        meshes[i] = (sulfur_scene_mesh){.geometry = {.positions = positions, .vertex_count = 3,
+            .indices = indices, .index_count = 3, .sections = &section, .section_count = 1,
+            .bounds.box = {{-1, -1, 0}, {1, 1, 0}}}};
+        nodes[i] = sulfur_scene_node_default();
+        nodes[i].mesh = i;
+    }
+    const sulfur_scene_asset asset = {.meshes = meshes, .mesh_count = mesh_count,
+        .nodes = nodes, .node_count = mesh_count};
+    sulfur_scene_instance *instance;
+    assert_int_equal(sulfur_scene_instance_create(&asset, &instance), SULFUR_STATUS_SUCCESS);
+    sulfur_device *device = context->device;
+    sulfur_memory_stats before, loaded, after;
+    assert_int_equal(sulfur_device_memory_stats(device, &before), SULFUR_STATUS_SUCCESS);
+    sulfur_graphics_scene_renderer *renderer;
+    assert_int_equal(sulfur_graphics_scene_renderer_create(context, instance, &renderer), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_scene_renderer_prepare(renderer, SULFUR_DEFORMATION_AUTO), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_device_memory_stats(device, &loaded), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(loaded.active_buffers - before.active_buffers, 2 * mesh_count);
+#ifdef __linux__
+    queue_waits = 0;
+#endif
+    assert_int_equal(sulfur_graphics_scene_renderer_destroy(renderer), SULFUR_STATUS_SUCCESS);
+    sulfur_scene_instance_destroy(instance);
+    assert_int_equal(sulfur_device_memory_stats(device, &after), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(after.active_buffers, before.active_buffers);
+    assert_int_equal(after.active_allocations, before.active_allocations);
+    assert_int_equal(after.allocated_bytes, before.allocated_bytes);
+#ifdef __linux__
+    print_message("Mesh teardown: queue waits = %u, allocations = %u\n", queue_waits,
+        loaded.active_allocations - before.active_allocations);
+    assert_int_equal(queue_waits, 1);
+#endif
+    assert_true(loaded.active_allocations - before.active_allocations < mesh_count);
+    sulfur_graphics_target_destroy(target);
+    assert_int_equal(sulfur_graphics_context_destroy(context), SULFUR_STATUS_SUCCESS);
+}
+
 static void test_scene_resident_resources(void **state)
 {
     const struct fixture *fixture = *state;
@@ -3968,6 +4030,7 @@ int main(int argc, char **argv)
     }
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_asymmetric_camera),
+        cmocka_unit_test(test_scene_mesh_teardown),
         cmocka_unit_test_setup_teardown(test_scene_resident_resources,setup,teardown),
         cmocka_unit_test_setup_teardown(test_optical_material_pixels,setup,teardown),
         cmocka_unit_test_setup_teardown(test_optical_scene_order,setup,teardown),

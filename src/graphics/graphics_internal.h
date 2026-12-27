@@ -88,7 +88,19 @@ struct sulfur_graphics_context {
     uint32_t mesh_image_requirement_image_count;
     uint32_t mesh_image_requirement_material_count;
     uint8_t *mesh_image_requirements;
+    VkResult *release_wait;
 };
+
+static inline VkResult graphics_wait_for_release(sulfur_graphics_context *context)
+{
+    if (context->release_wait == NULL) {
+        return sulfur_device_queue_wait_idle(context->device);
+    }
+    if (*context->release_wait == VK_NOT_READY) {
+        *context->release_wait = sulfur_device_queue_wait_idle(context->device);
+    }
+    return *context->release_wait;
+}
 
 sulfur_status graphics_resource_acquire(sulfur_graphics_context *context, const char *key,
     const struct graphics_resource_request *request, sulfur_cache_entry **entry);

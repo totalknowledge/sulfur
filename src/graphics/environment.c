@@ -933,7 +933,7 @@ struct environment_resource {
 static sulfur_status destroy_cached_environment(void *object)
 {
     struct environment_resource *resource = object;
-    const VkResult idle = sulfur_device_queue_wait_idle(resource->environment.lifetime.context->device);
+    const VkResult idle = graphics_wait_for_release(resource->environment.lifetime.context);
     if (idle != VK_SUCCESS && idle != VK_ERROR_DEVICE_LOST) {
         return sulfur_vk_status(idle);
     }
@@ -1101,7 +1101,7 @@ sulfur_status sulfur_graphics_environment_destroy(sulfur_graphics_environment *e
 {
     if (environment == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
     if (environment->lifetime.frame_references != 0U) return SULFUR_STATUS_RESOURCE_BUSY;
-    const VkResult result = sulfur_device_queue_wait_idle(environment->lifetime.context->device);
+    const VkResult result = graphics_wait_for_release(environment->lifetime.context);
     if (result != VK_SUCCESS && result != VK_ERROR_DEVICE_LOST) return sulfur_vk_status(result);
     graphics_texture_invalidate(&environment->lifetime);
     release_environment(environment);

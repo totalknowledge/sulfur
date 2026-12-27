@@ -650,7 +650,7 @@ sulfur_status sulfur_graphics_geometry_destroy(sulfur_graphics_geometry *geometr
         return SULFUR_STATUS_RESOURCE_BUSY;
     }
     sulfur_graphics_context *context = geometry->context;
-    VkResult result = sulfur_device_queue_wait_idle(context->device);
+    VkResult result = graphics_wait_for_release(context);
     if (result != VK_SUCCESS) {
         return sulfur_vk_status(result);
     }
@@ -2574,7 +2574,7 @@ sulfur_status sulfur_graphics_texture_destroy(sulfur_graphics_texture *texture)
     if (texture->frame_references != 0U) {
         return SULFUR_STATUS_RESOURCE_BUSY;
     }
-    VkResult result = sulfur_device_queue_wait_idle(texture->context->device);
+    VkResult result = graphics_wait_for_release(texture->context);
     if (result != VK_SUCCESS) {
         return sulfur_vk_status(result);
     }
@@ -4313,7 +4313,7 @@ sulfur_status sulfur_graphics_shader_destroy(sulfur_graphics_shader *shader)
         graphics_shader_free(shader);
         return status;
     }
-    VkResult result = shader->pipelines == NULL ? VK_SUCCESS : sulfur_device_queue_wait_idle(shader->context->device);
+    VkResult result = shader->pipelines == NULL ? VK_SUCCESS : graphics_wait_for_release(shader->context);
     if (result != VK_SUCCESS && result != VK_ERROR_DEVICE_LOST) {
         return sulfur_vk_status(result);
     }
@@ -6224,7 +6224,7 @@ sulfur_status sulfur_graphics_target_destroy_checked(sulfur_graphics_target **ow
     }
     if (result == VK_SUCCESS &&
         (target->offscreen_texture != NULL || (!target->offscreen && !context->device->present_fences))) {
-        result = sulfur_device_queue_wait_idle(context->device);
+        result = graphics_wait_for_release(context);
     } else if (result == VK_SUCCESS && target->fence_submitted) {
         result = sulfur_device_wait_fences(target->context->device, 1U, &target->fence, VK_TRUE, UINT64_MAX);
     }

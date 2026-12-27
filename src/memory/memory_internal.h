@@ -32,6 +32,9 @@ struct sulfur_buffer {
     uint32_t compute_references;
     uint32_t graphics_references;
     bool destroy_pending, owns_device;
+    struct sulfur_buffer_block *block;
+    struct sulfur_buffer *next_in_block;
+    VkDeviceSize block_offset;
 };
 
 sulfur_status sulfur_buffer_create_on_device(sulfur_device *device, const sulfur_buffer_description *desc,

@@ -6,6 +6,43 @@
 
 enum { DATA_SIZE = 257 };
 
+static bool geometry_buffer_reuse(sulfur_device *device)
+{
+    const sulfur_buffer_description desc = {
+        .size = 64U * 1024U, .usage = SULFUR_BUFFER_VERTEX, .preference = SULFUR_MEMORY_HOST,
+    };
+    sulfur_buffer *buffers[4] = {0};
+    uint32_t values[] = {11, 22, 33, 44};
+    bool passed = false;
+    for (size_t i = 0; i < 4; ++i) {
+        if (sulfur_buffer_create_budgeted(device, &desc, NULL, &buffers[i]) != SULFUR_STATUS_SUCCESS ||
+            sulfur_buffer_write(buffers[i], 12, &values[i], sizeof(values[i])) != SULFUR_STATUS_SUCCESS) {
+            goto cleanup;
+        }
+    }
+    const bool shared = buffers[0]->block != NULL && buffers[0]->block == buffers[3]->block;
+    const VkDeviceSize offset = buffers[1]->block_offset;
+    sulfur_buffer_destroy(buffers[1]);
+    values[1] = 55;
+    if (sulfur_buffer_create_budgeted(device, &desc, NULL, &buffers[1]) != SULFUR_STATUS_SUCCESS ||
+        (shared && (buffers[1]->block != buffers[0]->block || buffers[1]->block_offset != offset)) ||
+        sulfur_buffer_write(buffers[1], 12, &values[1], sizeof(values[1])) != SULFUR_STATUS_SUCCESS) {
+        goto cleanup;
+    }
+    for (size_t i = 0; i < 4; ++i) {
+        uint32_t value = 0;
+        if (sulfur_buffer_read(buffers[i], 12, &value, sizeof(value)) != SULFUR_STATUS_SUCCESS || value != values[i]) {
+            goto cleanup;
+        }
+    }
+    passed = true;
+cleanup:
+    for (size_t i = 0; i < 4; ++i) {
+        sulfur_buffer_destroy(buffers[i]);
+    }
+    return passed && device->geometry_blocks == NULL;
+}
+
 int main(void)
 {
     sulfur_device_context *context = NULL;
@@ -70,6 +107,10 @@ int main(void)
             break;
         }
         ++tested;
+        if (!geometry_buffer_reuse(device)) {
+            fprintf(stderr, "Geometry buffer reuse failed on device %zu\n", i);
+            passed = false;
+        }
         sulfur_buffer *source = NULL;
         sulfur_buffer *destination = NULL;
         sulfur_buffer *host = NULL;
