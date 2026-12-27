@@ -134,7 +134,6 @@ static int setup(const sulfur_execution_limits *limits, void *user)
     script_worker *state = user;
     sulfur_embed_configuration config = {.value_limits = &limits->values};
 #ifdef SULFUR_SANDBOX_PYTHON
-    (void)limits;
     static const sulfur_embed_python_configuration runtime_config = {.skip_site = true};
     const sulfur_embed_adapter *adapter = sulfur_embed_python_adapter();
 #elif defined(SULFUR_SANDBOX_WEBASSEMBLY)
@@ -164,6 +163,27 @@ static int setup(const sulfur_execution_limits *limits, void *user)
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_embed_context_initialize(state->context);
     }
+#ifdef SULFUR_SANDBOX_PYTHON
+    if (status == SULFUR_STATUS_SUCCESS) {
+        static const char setup_imports[] =
+            "def _prepare_imports():\n"
+            "    import sys, __future__, base64, bisect, collections.abc, contextlib, copy\n"
+            "    import dataclasses, datetime, decimal, enum, fractions, functools, heapq\n"
+            "    import inspect, json, operator, random, re, statistics, string, struct\n"
+            "    import textwrap, types, typing, warnings, weakref\n"
+            "    class SandboxImports:\n"
+            "        def find_spec(self, fullname, path=None, target=None):\n"
+            "            if fullname in sys.stdlib_module_names:\n"
+            "                raise ModuleNotFoundError(\n"
+            "                    f'Standard library module {fullname!r} is unavailable in the Python sandbox',\n"
+            "                    name=fullname)\n"
+            "    sys.meta_path.append(SandboxImports())\n"
+            "_prepare_imports()\n"
+            "del _prepare_imports\n";
+        status = sulfur_embed_execute(state->context, &(sulfur_embed_request){.operation = SULFUR_EMBED_EVALUATE,
+            .as.evaluate = {.source = setup_imports, .size = sizeof(setup_imports) - 1}}, NULL);
+    }
+#endif
     return status == SULFUR_STATUS_SUCCESS ? 0 :
         status == SULFUR_STATUS_ALLOCATION_FAILED ? ENOMEM : EPROTO;
 }

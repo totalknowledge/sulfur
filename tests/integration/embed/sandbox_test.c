@@ -609,6 +609,61 @@ static void test_script_workers(void **unused)
     }
 }
 
+static void test_python_worker_imports(void **unused)
+{
+    (void)unused;
+    sulfur_execution_policy policy;
+    assert_int_equal(sulfur_execution_policy_default_with_lifetime(SULFUR_EXECUTION_GAME_MOD,
+        SULFUR_EXECUTION_PERSISTENT, &policy), SULFUR_STATUS_SUCCESS);
+    sulfur_sandbox *sandbox = start_worker(python_path, &policy);
+    const char source[] =
+        "assert 'json' not in globals()\n"
+        "import json, random, collections, heapq, re, functools, enum, dataclasses\n"
+        "import math, time, itertools\n"
+        "@dataclasses.dataclass\n"
+        "class Item:\n"
+        "    value: int\n"
+        "class Kind(enum.IntEnum):\n"
+        "    FIRST = 1\n"
+        "def compute():\n"
+        "    values = json.loads('[3, 1, 2, 1]')\n"
+        "    random.Random(42).shuffle(values)\n"
+        "    counts = collections.Counter(values)\n"
+        "    top = heapq.nlargest(2, counts)\n"
+        "    total = functools.reduce(int.__add__, top, counts[Kind.FIRST])\n"
+        "    text = json.dumps(dataclasses.asdict(Item(total)))\n"
+        "    return int(re.search(r'\\d+', text).group())\n";
+    sulfur_embed_diagnostic diagnostic;
+    const sulfur_status status = script_request(sandbox, &(sulfur_embed_request){.operation = SULFUR_EMBED_EVALUATE,
+        .as.evaluate = {.source = source, .size = sizeof(source) - 1}}, NULL, &diagnostic);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        print_error("Python worker import failed: %s\n", diagnostic.message);
+    }
+    assert_int_equal(status, SULFUR_STATUS_SUCCESS);
+    sulfur_embed_value result = {0};
+    assert_int_equal(script_request(sandbox, &(sulfur_embed_request){.operation = SULFUR_EMBED_CALL,
+        .as.call = {.name = "compute"}}, &result, &diagnostic), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(result.kind, SULFUR_EMBED_I64);
+    assert_int_equal(result.as.i64, 7);
+    sulfur_embed_value_release(&result);
+
+    const char read_source[] = "open(json.__file__).read()";
+    assert_int_not_equal(script_request(sandbox, &(sulfur_embed_request){.operation = SULFUR_EMBED_EVALUATE,
+        .as.evaluate = {.source = read_source, .size = sizeof(read_source) - 1}}, NULL, &diagnostic),
+        SULFUR_STATUS_SUCCESS);
+    assert_non_null(strstr(diagnostic.message, "Operation not permitted"));
+    const char blocked[] = "import subprocess";
+    assert_int_not_equal(script_request(sandbox, &(sulfur_embed_request){.operation = SULFUR_EMBED_EVALUATE,
+        .as.evaluate = {.source = blocked, .size = sizeof(blocked) - 1}}, NULL, &diagnostic), SULFUR_STATUS_SUCCESS);
+    assert_non_null(strstr(diagnostic.message, "subprocess"));
+    assert_non_null(strstr(diagnostic.message, "sandbox"));
+    const char missing[] = "import nonexistent_sulfur_module";
+    assert_int_not_equal(script_request(sandbox, &(sulfur_embed_request){.operation = SULFUR_EMBED_EVALUATE,
+        .as.evaluate = {.source = missing, .size = sizeof(missing) - 1}}, NULL, &diagnostic), SULFUR_STATUS_SUCCESS);
+    assert_non_null(strstr(diagnostic.message, "No module named 'nonexistent_sulfur_module'"));
+    sulfur_sandbox_destroy(sandbox);
+}
+
 static sulfur_status portable_binding(sulfur_embed_context *context, void *object, const sulfur_embed_value *args,
     size_t count, sulfur_embed_value *result, sulfur_embed_diagnostic *diagnostic, void *user)
 {
@@ -2007,7 +2062,7 @@ int main(void)
         cmocka_unit_test(test_bucket), cmocka_unit_test(test_persistent_requests),
         cmocka_unit_test(test_persistent_rate_and_output), cmocka_unit_test(test_persistent_timeouts),
         cmocka_unit_test(test_typed_broker), cmocka_unit_test(test_script_workers),
-        cmocka_unit_test(test_broker_diagnostic),
+        cmocka_unit_test(test_python_worker_imports), cmocka_unit_test(test_broker_diagnostic),
         cmocka_unit_test(test_host_failure_messages), cmocka_unit_test(test_portable_worker_values),
         cmocka_unit_test(test_webassembly), cmocka_unit_test(test_webassembly_default_instruction_limit),
         cmocka_unit_test(test_typed_wasm_contexts), cmocka_unit_test(test_typed_dynamic_contexts),
