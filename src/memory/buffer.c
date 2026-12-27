@@ -3,6 +3,139 @@
 #include <stdlib.h>
 #include <string.h>
 
+enum { GEOMETRY_BLOCK_BYTES = 256U * 1024U };
+
+struct sulfur_buffer_block {
+    struct sulfur_buffer_block *next;
+    sulfur_buffer *buffers;
+    VkDeviceMemory memory;
+    void *mapping;
+    VkDeviceSize free_bytes;
+    uint32_t memory_type;
+};
+
+static bool reserve_buffer(struct sulfur_buffer_block *block, sulfur_buffer *buffer, VkDeviceSize alignment)
+{
+    if (block->memory_type != buffer->memory_type || block->free_bytes < buffer->allocated_size) {
+        return false;
+    }
+    VkDeviceSize end = GEOMETRY_BLOCK_BYTES;
+    sulfur_buffer **link = &block->buffers;
+    for (;;) {
+        const sulfur_buffer *lower = *link;
+        const VkDeviceSize start = lower == NULL ? 0 : lower->block_offset + lower->allocated_size;
+        const VkDeviceSize offset = (start + alignment - 1) & ~(alignment - 1);
+        if (offset <= end && buffer->allocated_size <= end - offset) {
+            buffer->block = block;
+            buffer->block_offset = offset;
+            buffer->allocation = block->memory;
+            buffer->next_in_block = *link;
+            *link = buffer;
+            block->free_bytes -= buffer->allocated_size;
+            return true;
+        }
+        if (lower == NULL) {
+            return false;
+        }
+        end = lower->block_offset;
+        link = &(*link)->next_in_block;
+    }
+}
+
+static VkResult allocate_geometry_buffer(sulfur_buffer *buffer, VkDeviceSize alignment)
+{
+    sulfur_device *device = buffer->device;
+    for (struct sulfur_buffer_block *block = device->geometry_blocks; block != NULL; block = block->next) {
+        if (reserve_buffer(block, buffer, alignment)) {
+            return VK_SUCCESS;
+        }
+    }
+    struct sulfur_buffer_block *block = calloc(1, sizeof(*block));
+    if (block == NULL) {
+        return VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
+    block->memory_type = buffer->memory_type;
+    block->free_bytes = GEOMETRY_BLOCK_BYTES;
+    const VkMemoryAllocateInfo allocation = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+        .allocationSize = GEOMETRY_BLOCK_BYTES, .memoryTypeIndex = block->memory_type};
+    VkResult result = sulfur_device_allocate_memory(device, &allocation, &block->memory);
+    if (result == VK_SUCCESS) {
+        result = vkMapMemory(device->logical, block->memory, 0, VK_WHOLE_SIZE, 0, &block->mapping);
+    }
+    if (result == VK_SUCCESS && !reserve_buffer(block, buffer, alignment)) {
+        vkUnmapMemory(device->logical, block->memory);
+        result = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    }
+    if (result != VK_SUCCESS) {
+        sulfur_device_free_memory(device, block->memory);
+        free(block);
+        return result;
+    }
+    block->next = device->geometry_blocks;
+    device->geometry_blocks = block;
+    ++device->active_allocations;
+    device->allocated_bytes += GEOMETRY_BLOCK_BYTES;
+    return VK_SUCCESS;
+}
+
+static VkResult allocate_buffer_memory(sulfur_buffer *buffer, const sulfur_memory_type *type,
+    const VkMemoryRequirements *requirements, bool pool_geometry, bool dedicated)
+{
+    sulfur_device *device = buffer->device;
+    if (pool_geometry && !dedicated && type->host_visible && type->host_coherent &&
+        requirements->size <= GEOMETRY_BLOCK_BYTES / 4 &&
+        device->allocated_bytes <= UINT64_MAX - GEOMETRY_BLOCK_BYTES &&
+        device->info->memory_heaps[type->heap_index].size >= GEOMETRY_BLOCK_BYTES) {
+        const VkResult result = allocate_geometry_buffer(buffer, requirements->alignment);
+        if (result != VK_ERROR_OUT_OF_DEVICE_MEMORY && result != VK_ERROR_MEMORY_MAP_FAILED) {
+            return result;
+        }
+    }
+    const VkMemoryDedicatedAllocateInfo binding = {.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,
+        .buffer = buffer->handle};
+    const VkMemoryAllocateInfo allocation = {
+        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+        .pNext = dedicated ? &binding : NULL,
+        .allocationSize = requirements->size,
+        .memoryTypeIndex = buffer->memory_type,
+    };
+    const VkResult result = sulfur_device_allocate_memory(device, &allocation, &buffer->allocation);
+    if (result == VK_SUCCESS) {
+        ++device->active_allocations;
+        device->allocated_bytes += requirements->size;
+    }
+    return result;
+}
+
+static void release_allocation(sulfur_buffer *buffer)
+{
+    sulfur_device *device = buffer->device;
+    struct sulfur_buffer_block *block = buffer->block;
+    if (block != NULL) {
+        sulfur_buffer **link = &block->buffers;
+        while (*link != buffer) {
+            link = &(*link)->next_in_block;
+        }
+        *link = buffer->next_in_block;
+        block->free_bytes += buffer->allocated_size;
+        if (block->buffers != NULL) {
+            return;
+        }
+        struct sulfur_buffer_block **owner = &device->geometry_blocks;
+        while (*owner != block) {
+            owner = &(*owner)->next;
+        }
+        *owner = block->next;
+        vkUnmapMemory(device->logical, block->memory);
+        free(block);
+        device->allocated_bytes -= GEOMETRY_BLOCK_BYTES;
+    } else {
+        device->allocated_bytes -= buffer->allocated_size;
+    }
+    sulfur_device_free_memory(device, buffer->allocation);
+    --device->active_allocations;
+}
+
 static bool valid_buffer_desc(const sulfur_buffer_description *desc)
 {
     return desc != NULL && desc->size != 0U && desc->usage != 0U &&
@@ -10,7 +143,7 @@ static bool valid_buffer_desc(const sulfur_buffer_description *desc)
         (unsigned)desc->preference <= SULFUR_MEMORY_READBACK;
 }
 
-static sulfur_status create_buffer(sulfur_device *device, uint32_t sharing_family,
+static sulfur_status create_buffer(sulfur_device *device, uint32_t sharing_family, bool pool_geometry,
     const sulfur_buffer_description *desc, struct sulfur_memory_budget *budget,
     sulfur_buffer **buffer)
 {
@@ -60,7 +193,19 @@ static sulfur_status create_buffer(sulfur_device *device, uint32_t sharing_famil
         return sulfur_vk_status(result);
     }
     VkMemoryRequirements requirements;
-    vkGetBufferMemoryRequirements(device->logical, created->handle, &requirements);
+    VkMemoryDedicatedRequirements dedicated = {.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS};
+    pool_geometry = pool_geometry && budget == NULL && desc->preference == SULFUR_MEMORY_HOST &&
+        (desc->usage & (SULFUR_BUFFER_VERTEX | SULFUR_BUFFER_INDEX)) != 0 &&
+        device->info->vulkan_api_version >= VK_API_VERSION_1_1;
+    if (pool_geometry) {
+        const VkBufferMemoryRequirementsInfo2 query = {.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_REQUIREMENTS_INFO_2,
+            .buffer = created->handle};
+        VkMemoryRequirements2 response = {.sType = VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2, .pNext = &dedicated};
+        vkGetBufferMemoryRequirements2(device->logical, &query, &response);
+        requirements = response.memoryRequirements;
+    } else {
+        vkGetBufferMemoryRequirements(device->logical, created->handle, &requirements);
+    }
     created->memory_type = sulfur_select_memory_type(device->info, requirements.memoryTypeBits,
                                                       requirements.size, desc->preference,
                                                       desc->required, desc->preferred);
@@ -79,36 +224,30 @@ static sulfur_status create_buffer(sulfur_device *device, uint32_t sharing_famil
         free(created);
         return SULFUR_STATUS_INVALID_RANGE;
     }
-    const VkMemoryAllocateInfo allocation_info = {
-        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-        .allocationSize = requirements.size,
-        .memoryTypeIndex = created->memory_type,
-    };
-    result = sulfur_device_allocate_memory(device, &allocation_info, &created->allocation);
+    const sulfur_memory_type *type = &device->info->memory_types[created->memory_type];
+    created->allocated_size = requirements.size;
+    result = allocate_buffer_memory(created, type, &requirements, pool_geometry,
+        dedicated.requiresDedicatedAllocation || dedicated.prefersDedicatedAllocation);
     if (result == VK_SUCCESS) {
-        result = vkBindBufferMemory(device->logical, created->handle, created->allocation, 0U);
+        result = vkBindBufferMemory(device->logical, created->handle, created->allocation, created->block_offset);
     }
     if (result != VK_SUCCESS) {
         if (created->allocation != VK_NULL_HANDLE) {
-            sulfur_device_free_memory(device, created->allocation);
+            release_allocation(created);
         }
         vkDestroyBuffer(device->logical, created->handle, NULL);
         sulfur_memory_budget_release(budget, requirements.size);
         free(created);
         return sulfur_vk_status(result);
     }
-    const sulfur_memory_type *type = &device->info->memory_types[created->memory_type];
     created->properties = (sulfur_memory_properties){
         .device_local = type->device_local,
         .host_visible = type->host_visible,
         .host_coherent = type->host_coherent,
         .host_cached = type->host_cached,
     };
-    created->allocated_size = requirements.size;
     created->budget = budget;
     ++device->active_buffers;
-    ++device->active_allocations;
-    device->allocated_bytes += requirements.size;
     if (device->allocated_bytes > device->peak_allocated_bytes) {
         device->peak_allocated_bytes = device->allocated_bytes;
     }
@@ -119,19 +258,19 @@ static sulfur_status create_buffer(sulfur_device *device, uint32_t sharing_famil
 sulfur_status sulfur_buffer_create_on_device(sulfur_device *device, const sulfur_buffer_description *desc,
                                    sulfur_buffer **buffer)
 {
-    return sulfur_buffer_create_budgeted(device, desc, NULL, buffer);
+    return create_buffer(device, VK_QUEUE_FAMILY_IGNORED, false, desc, NULL, buffer);
 }
 
 sulfur_status sulfur_buffer_create_budgeted(sulfur_device *device,
     const sulfur_buffer_description *desc, struct sulfur_memory_budget *budget, sulfur_buffer **buffer)
 {
-    return create_buffer(device, VK_QUEUE_FAMILY_IGNORED, desc, budget, buffer);
+    return create_buffer(device, VK_QUEUE_FAMILY_IGNORED, true, desc, budget, buffer);
 }
 
 sulfur_status sulfur_buffer_create_shared_queue(sulfur_device *device, uint32_t family,
     const sulfur_buffer_description *desc, sulfur_buffer **buffer)
 {
-    return create_buffer(device, family, desc, NULL, buffer);
+    return create_buffer(device, family, false, desc, NULL, buffer);
 }
 
 struct buffer_placement {
@@ -178,10 +317,8 @@ void sulfur_buffer_destroy(sulfur_buffer *buffer)
         (void)sulfur_buffer_unmap(buffer);
     }
     vkDestroyBuffer(device->logical, buffer->handle, NULL);
-    sulfur_device_free_memory(device, buffer->allocation);
+    release_allocation(buffer);
     --device->active_buffers;
-    --device->active_allocations;
-    device->allocated_bytes -= buffer->allocated_size;
     sulfur_memory_budget_release(buffer->budget, buffer->allocated_size);
     if (buffer->owns_device) {
         (void)sulfur_device_close(device);
@@ -263,10 +400,14 @@ sulfur_status sulfur_buffer_map(sulfur_buffer *buffer, uint64_t offset, uint64_t
     if (buffer->allocated_size > SIZE_MAX || offset > SIZE_MAX || size > SIZE_MAX) {
         return SULFUR_STATUS_INVALID_RANGE;
     }
-    VkResult result = vkMapMemory(buffer->device->logical, buffer->allocation,
-                                  0U, VK_WHOLE_SIZE, 0U, &buffer->mapping);
-    if (result != VK_SUCCESS) {
-        return sulfur_vk_status(result);
+    if (buffer->block != NULL) {
+        buffer->mapping = (char *)buffer->block->mapping + buffer->block_offset;
+    } else {
+        const VkResult result = vkMapMemory(buffer->device->logical, buffer->allocation,
+                                            0U, VK_WHOLE_SIZE, 0U, &buffer->mapping);
+        if (result != VK_SUCCESS) {
+            return sulfur_vk_status(result);
+        }
     }
     buffer->mapping_offset = offset;
     buffer->mapping_size = size;
@@ -275,7 +416,7 @@ sulfur_status sulfur_buffer_map(sulfur_buffer *buffer, uint64_t offset, uint64_t
         const VkMappedMemoryRange range = sulfur_noncoherent_range(
             buffer->allocation, offset, size, buffer->allocated_size,
             buffer->device->non_coherent_atom_size);
-        result = vkInvalidateMappedMemoryRanges(buffer->device->logical, 1U, &range);
+        const VkResult result = vkInvalidateMappedMemoryRanges(buffer->device->logical, 1U, &range);
         if (result != VK_SUCCESS) {
             vkUnmapMemory(buffer->device->logical, buffer->allocation);
             buffer->mapping = NULL;
@@ -299,7 +440,9 @@ sulfur_status sulfur_buffer_unmap(sulfur_buffer *buffer)
             buffer->allocated_size, buffer->device->non_coherent_atom_size);
         status = sulfur_vk_status(vkFlushMappedMemoryRanges(buffer->device->logical, 1U, &range));
     }
-    vkUnmapMemory(buffer->device->logical, buffer->allocation);
+    if (buffer->block == NULL) {
+        vkUnmapMemory(buffer->device->logical, buffer->allocation);
+    }
     if (status == SULFUR_STATUS_SUCCESS && (buffer->mapping_access & SULFUR_MAP_WRITE) != 0U) {
         ++buffer->content_revision;
     }

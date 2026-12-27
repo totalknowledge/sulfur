@@ -499,7 +499,7 @@ sulfur_status sulfur_graphics_mesh_deformer_destroy(sulfur_graphics_mesh_deforme
 {
     if (deformer == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
     if (deformer->geometry.frame_references != 0U) return SULFUR_STATUS_RESOURCE_BUSY;
-    const VkResult result = sulfur_device_queue_wait_idle(deformer->mesh->context->device);
+    const VkResult result = graphics_wait_for_release(deformer->mesh->context);
     if (result != VK_SUCCESS && result != VK_ERROR_DEVICE_LOST) {
         return sulfur_vk_status(result);
     }

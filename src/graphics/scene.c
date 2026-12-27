@@ -1736,9 +1736,8 @@ sulfur_status sulfur_graphics_scene_renderer_invalidate_shadows(sulfur_graphics_
     return renderer->atlas != NULL ? sulfur_graphics_shadow_invalidate(renderer->atlas,NULL) : SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_graphics_scene_renderer_destroy(sulfur_graphics_scene_renderer *renderer)
+static sulfur_status release_renderer_resources(sulfur_graphics_scene_renderer *renderer)
 {
-    if (renderer == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
     if ((renderer->environment != NULL && renderer->environment->lifetime.frame_references != 0U) ||
         (renderer->atlas != NULL && renderer->atlas->offscreen_texture->frame_references != 0U)) return SULFUR_STATUS_RESOURCE_BUSY;
     for (uint32_t i = 0U; i < renderer->occurrence_count; ++i) {
@@ -1809,4 +1808,16 @@ sulfur_status sulfur_graphics_scene_renderer_destroy(sulfur_graphics_scene_rende
     --renderer->context->scene_renderer_count;
     release_storage(renderer);
     return result;
+}
+
+sulfur_status sulfur_graphics_scene_renderer_destroy(sulfur_graphics_scene_renderer *renderer)
+{
+    if (renderer == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    sulfur_graphics_context *context = renderer->context;
+    VkResult wait = VK_NOT_READY;
+    VkResult *previous = context->release_wait;
+    context->release_wait = &wait;
+    const sulfur_status status = release_renderer_resources(renderer);
+    context->release_wait = previous;
+    return status;
 }

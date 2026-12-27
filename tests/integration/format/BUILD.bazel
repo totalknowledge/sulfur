@@ -53,6 +53,11 @@ cc_test(
     name = "lighting_test",
     timeout = "long",
     srcs = ["lighting_test.c"],
+    linkstatic = True,
+    linkopts = select({
+        "@platforms//os:linux": ["-Wl,--wrap=vkQueueWaitIdle"],
+        "//conditions:default": [],
+    }),
     data = select({
         "@platforms//os:linux": ["//:sulfur_embed_javascript_worker"],
         "//conditions:default": [],

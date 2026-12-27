@@ -961,7 +961,7 @@ static sulfur_status destroy_material_image(void *object)
         return SULFUR_STATUS_RESOURCE_BUSY;
     }
     sulfur_graphics_context *context = texture->context;
-    const VkResult result = sulfur_device_queue_wait_idle(context->device);
+    const VkResult result = graphics_wait_for_release(context);
     if (result != VK_SUCCESS && result != VK_ERROR_DEVICE_LOST) {
         return sulfur_vk_status(result);
     }
@@ -1140,7 +1140,7 @@ static sulfur_status destroy_mesh_geometry(void *object)
 {
     struct mesh_geometry_resource *resource = object;
     sulfur_graphics_context *context = resource->geometry->context;
-    const VkResult idle = sulfur_device_queue_wait_idle(context->device);
+    const VkResult idle = graphics_wait_for_release(context);
     if (idle != VK_SUCCESS && idle != VK_ERROR_DEVICE_LOST) {
         return sulfur_vk_status(idle);
     }
@@ -2050,7 +2050,7 @@ sulfur_status sulfur_graphics_mesh_destroy(sulfur_graphics_mesh *mesh)
             return SULFUR_STATUS_RESOURCE_BUSY;
         }
     }
-    VkResult result = sulfur_device_queue_wait_idle(mesh->context->device);
+    VkResult result = graphics_wait_for_release(mesh->context);
     if (result != VK_SUCCESS && result != VK_ERROR_DEVICE_LOST) {
         return sulfur_vk_status(result);
     }

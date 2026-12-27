@@ -70,6 +70,7 @@ struct sulfur_device {
     uint64_t cross_device_copied_bytes;
     uint32_t active_pipelines;
     struct sulfur_compute_execution *active_compute;
+    struct sulfur_buffer_block *geometry_blocks;
 };
 
 sulfur_status sulfur_vk_status(VkResult result);
