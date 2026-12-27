@@ -17,6 +17,7 @@
 #include <quickjs.h>
 #pragma GCC diagnostic pop
 
+#include "src/embed/embed_internal.h"
 #include "src/sandbox/budget.h"
 
 #include <errno.h>
@@ -898,8 +899,7 @@ static void compile_artifact(bool python, sulfur_embed_value *artifact)
 
 typedef struct failing_host {
     sulfur_status status;
-    size_t size;
-    char message[sizeof(((sulfur_embed_diagnostic *)0)->message)];
+    sulfur_embed_diagnostic diagnostic;
 } failing_host;
 
 static sulfur_status fail_value(sulfur_embed_context *context, void *object, const sulfur_embed_value *args,
@@ -911,8 +911,52 @@ static sulfur_status fail_value(sulfur_embed_context *context, void *object, con
     (void)count;
     (void)result;
     const failing_host *host = user;
-    memcpy(diagnostic->message, host->message, host->size);
+    *diagnostic = host->diagnostic;
     return host->status;
+}
+
+static void test_broker_diagnostic(void **unused)
+{
+    (void)unused;
+    sulfur_execution_policy policy;
+    assert_int_equal(sulfur_execution_policy_default_with_lifetime(SULFUR_EXECUTION_GAME_MOD,
+        SULFUR_EXECUTION_PERSISTENT, &policy), SULFUR_STATUS_SUCCESS);
+    const sulfur_execution_grant grant = {.access = SULFUR_EXECUTION_BINDING, .name = "fail"};
+    policy.grants = &grant;
+    policy.grant_count = 1;
+    sulfur_embed_sandbox_broker *broker = NULL;
+    assert_int_equal(sulfur_embed_sandbox_broker_create(&policy, &broker), SULFUR_STATUS_SUCCESS);
+    failing_host host = {.status = SULFUR_STATUS_INVALID_ARGUMENT, .diagnostic = {
+        .kind = SULFUR_EMBED_ERROR_CONVERSION, .native_code = -42, .message = "bad input", .detail = "expected number"}};
+    const sulfur_embed_binding binding = {.kind = SULFUR_EMBED_BIND_FUNCTION, .name = "fail",
+        .as.function = {.call = fail_value, .user = &host}};
+    assert_int_equal(sulfur_embed_sandbox_broker_add(broker, &binding, NULL, 0, SULFUR_EMBED_NULL),
+        SULFUR_STATUS_SUCCESS);
+    const sulfur_embed_value fields[] = {
+        {.kind = SULFUR_EMBED_STRING, .as.string = {"fail", 4}}, {.kind = SULFUR_EMBED_ARRAY}};
+    const sulfur_embed_value call = {.kind = SULFUR_EMBED_ARRAY, .as.array = {fields, 2}};
+    unsigned char request[256], reply[256];
+    size_t size, written;
+    assert_int_equal(sulfur_embed_sandbox_encode(&call, request, sizeof(request), &size), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_embed_sandbox_broker_handle(request, size, reply, sizeof(reply), &written, broker),
+        host.status);
+    sulfur_embed_diagnostic diagnostic;
+    embed_sandbox_call_failed("fail", host.status, reply, written, NULL, &diagnostic);
+    assert_int_equal(diagnostic.kind, host.diagnostic.kind);
+    assert_int_equal(diagnostic.native_code, host.diagnostic.native_code);
+    assert_string_equal(diagnostic.message, host.diagnostic.message);
+    assert_string_equal(diagnostic.detail, host.diagnostic.detail);
+
+    assert_int_equal(sulfur_embed_sandbox_broker_handle(request, size, reply, written - 1, &written, broker),
+        host.status);
+    embed_sandbox_call_failed("fail", host.status, reply, written, NULL, &diagnostic);
+    assert_int_equal(diagnostic.kind, SULFUR_EMBED_ERROR_RUNTIME);
+    assert_int_equal(diagnostic.native_code, 0);
+    assert_string_equal(diagnostic.message, host.diagnostic.message);
+    assert_string_equal(diagnostic.detail, "");
+    assert_int_equal(sulfur_embed_sandbox_broker_handle(request, size, reply, 1, &written, broker), host.status);
+    assert_int_equal(written, 0);
+    sulfur_embed_sandbox_broker_destroy(broker);
 }
 
 /* A broker whose failures carry a reply that is not a message. */
@@ -1039,22 +1083,21 @@ static void test_host_failure_messages(void **unused)
         assert_int_equal(script_request(sandbox, &load, NULL, &diagnostic), SULFUR_STATUS_SUCCESS);
 
         const char unknown[] = "entity_name: unknown domain 999";
-        host.size = sizeof(unknown);
-        memcpy(host.message, unknown, sizeof(unknown));
+        memcpy(host.diagnostic.message, unknown, sizeof(unknown));
         expect_call_error(sandbox, functions[i], unknown);
         /* The status does not change how the message travels, including the one that announces a larger result. */
         host.status = SULFUR_STATUS_INVALID_RANGE;
+        host.diagnostic.kind = SULFUR_EMBED_ERROR_CONVERSION;
         expect_call_error(sandbox, functions[i], unknown);
         host.status = SULFUR_STATUS_INVALID_ARGUMENT;
+        host.diagnostic.kind = SULFUR_EMBED_ERROR_NONE;
         const char invalid[] = "caf\xc3\xa9 \xff end \xe2\x82";
-        host.size = sizeof(invalid);
-        memcpy(host.message, invalid, sizeof(invalid));
+        memcpy(host.diagnostic.message, invalid, sizeof(invalid));
         expect_call_error(sandbox, functions[i], "caf\xc3\xa9 ? end ??");
-        host.size = 0;
+        host.diagnostic.message[0] = '\0';
         expect_call_error(sandbox, functions[i], "Broker call failed for test.double (Invalid argument)");
         /* A host can fill the whole message without a terminator. */
-        host.size = sizeof(host.message);
-        memset(host.message, 'x', sizeof(host.message));
+        memset(host.diagnostic.message, 'x', sizeof(host.diagnostic.message));
         expect_call_error(sandbox, functions[i], "xxxxxxxxxxxxxxxx");
 
         if (i == 0) {
@@ -1809,8 +1852,7 @@ static void test_java_host_failure(void **unused)
     assert_int_equal(sulfur_embed_load(java_class_path, NULL, &context, NULL), SULFUR_STATUS_SUCCESS);
     failing_host host = {.status = SULFUR_STATUS_INVALID_ARGUMENT};
     const char message[] = "entity_name: unknown domain 999 caf\xc3\xa9 \xf0\x9f\x8c\x8b";
-    host.size = sizeof(message);
-    memcpy(host.message, message, sizeof(message));
+    memcpy(host.diagnostic.message, message, sizeof(message));
     const sulfur_embed_binding binding = {.kind = SULFUR_EMBED_BIND_FUNCTION, .name = "double", .space = "test",
         .as.function = {.call = fail_value, .user = &host}};
     assert_int_equal(sulfur_embed_register_bindings(context, &binding, 1), SULFUR_STATUS_SUCCESS);
@@ -1819,7 +1861,7 @@ static void test_java_host_failure(void **unused)
     assert_int_equal(sulfur_embed_execute(context, &call, NULL), SULFUR_STATUS_INVALID_PROGRAM);
     assert_string_equal(sulfur_embed_last_diagnostic(context)->message,
         "java.lang.SecurityException: entity_name: unknown domain 999 caf\xc3\xa9 \xf0\x9f\x8c\x8b");
-    host.size = 0;
+    host.diagnostic.message[0] = '\0';
     assert_int_equal(sulfur_embed_execute(context, &call, NULL), SULFUR_STATUS_INVALID_PROGRAM);
     assert_string_equal(sulfur_embed_last_diagnostic(context)->message,
         "java.lang.SecurityException: Sulfur binding denied or invalid");
@@ -1965,6 +2007,7 @@ int main(void)
         cmocka_unit_test(test_bucket), cmocka_unit_test(test_persistent_requests),
         cmocka_unit_test(test_persistent_rate_and_output), cmocka_unit_test(test_persistent_timeouts),
         cmocka_unit_test(test_typed_broker), cmocka_unit_test(test_script_workers),
+        cmocka_unit_test(test_broker_diagnostic),
         cmocka_unit_test(test_host_failure_messages), cmocka_unit_test(test_portable_worker_values),
         cmocka_unit_test(test_webassembly), cmocka_unit_test(test_webassembly_default_instruction_limit),
         cmocka_unit_test(test_typed_wasm_contexts), cmocka_unit_test(test_typed_dynamic_contexts),

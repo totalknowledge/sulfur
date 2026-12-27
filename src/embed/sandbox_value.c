@@ -94,33 +94,57 @@ static size_t utf8_length(const unsigned char *text, size_t size)
         (lead == 0xf0 && text[1] < 0x90) || (lead == 0xf4 && text[1] > 0x8f) ? 0 : length;
 }
 
+static bool diagnostic_text(const sulfur_embed_value *value, size_t capacity)
+{
+    return value->kind == SULFUR_EMBED_STRING && value->as.string.size < capacity &&
+        (value->as.string.size == 0 || memchr(value->as.string.data, '\0', value->as.string.size) == NULL);
+}
+
+static void copy_diagnostic_text(char *destination, const sulfur_embed_value *value)
+{
+    /* A message cut at the diagnostic's size can end inside a character, which Python refuses to raise. */
+    const unsigned char *text = (const unsigned char *)value->as.string.data;
+    for (size_t i = 0; i < value->as.string.size;) {
+        const size_t length = utf8_length(text + i, value->as.string.size - i);
+        if (length == 0) {
+            destination[i++] = '?';
+        } else {
+            memcpy(destination + i, text + i, length);
+            i += length;
+        }
+    }
+    destination[value->as.string.size] = '\0';
+}
+
 void embed_sandbox_call_failed(const char *name, sulfur_status status, const void *reply, size_t size,
     const sulfur_embed_value_limits *limits, sulfur_embed_diagnostic *diagnostic)
 {
-    diagnostic->kind = status == SULFUR_STATUS_UNSUPPORTED ? SULFUR_EMBED_ERROR_POLICY : SULFUR_EMBED_ERROR_RUNTIME;
+    *diagnostic = (sulfur_embed_diagnostic){0};
     sulfur_embed_value value = {0};
     if (reply != NULL && size != 0 &&
-        embed_sandbox_decode_packet(reply, size, limits, &value) == SULFUR_STATUS_SUCCESS &&
-        value.kind == SULFUR_EMBED_STRING && value.as.string.size != 0 &&
-        value.as.string.size < sizeof(diagnostic->message) &&
-        memchr(value.as.string.data, '\0', value.as.string.size) == NULL) {
-        /* A message cut at the diagnostic's size can end inside a character, which Python refuses to raise. */
-        const unsigned char *text = (const unsigned char *)value.as.string.data;
-        for (size_t i = 0; i < value.as.string.size;) {
-            const size_t length = utf8_length(text + i, value.as.string.size - i);
-            if (length == 0) {
-                diagnostic->message[i++] = '?';
-            } else {
-                memcpy(diagnostic->message + i, text + i, length);
-                i += length;
+        embed_sandbox_decode_packet(reply, size, limits, &value) == SULFUR_STATUS_SUCCESS) {
+        if (diagnostic_text(&value, sizeof(diagnostic->message))) {
+            copy_diagnostic_text(diagnostic->message, &value);
+        } else if (value.kind == SULFUR_EMBED_ARRAY && value.as.array.count == 4) {
+            const sulfur_embed_value *fields = value.as.array.items;
+            if (fields[0].kind == SULFUR_EMBED_U64 && fields[0].as.u64 <= SULFUR_EMBED_ERROR_POLICY &&
+                fields[1].kind == SULFUR_EMBED_I64 && diagnostic_text(&fields[2], sizeof(diagnostic->message)) &&
+                diagnostic_text(&fields[3], sizeof(diagnostic->detail))) {
+                diagnostic->kind = (sulfur_embed_error_kind)fields[0].as.u64;
+                diagnostic->native_code = fields[1].as.i64;
+                copy_diagnostic_text(diagnostic->message, &fields[2]);
+                copy_diagnostic_text(diagnostic->detail, &fields[3]);
             }
         }
-        diagnostic->message[value.as.string.size] = '\0';
-    } else {
+    }
+    sulfur_embed_value_release(&value);
+    if (diagnostic->kind == SULFUR_EMBED_ERROR_NONE) {
+        diagnostic->kind = status == SULFUR_STATUS_UNSUPPORTED ? SULFUR_EMBED_ERROR_POLICY : SULFUR_EMBED_ERROR_RUNTIME;
+    }
+    if (diagnostic->message[0] == '\0') {
         snprintf(diagnostic->message, sizeof(diagnostic->message), "Broker call failed for %s (%s)",
             name, sulfur_status_string(status));
     }
-    sulfur_embed_value_release(&value);
 }
 
 #ifndef _WIN32
