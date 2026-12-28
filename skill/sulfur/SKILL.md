@@ -1,6 +1,6 @@
 ---
 name: sulfur
-description: Build native C23 applications, engines, and extensions with the modular Sulfur SDK. Use for Sulfur C23, Vulkan 2D/3D rendering, scenes, animation, compute, scientific math, physics simulation, Wayland and Win32 windowing, desktop UI, input, event loops, audio, video, or media tasks.
+description: Build native C23 applications, engines, and extensions with the modular Sulfur SDK. Use for Sulfur C23, Vulkan 2D/3D rendering, scenes, animation, compute, scientific math, physics simulation, Wayland and Win32 windowing, desktop UI, input, event loops, audio, video, embedded scripting, sandbox workers, or media tasks.
 ---
 
 # Sulfur C23 SDK
@@ -59,6 +59,12 @@ Read **only** the reference file(s) required for the current task before writing
 | `<sulfur/video.h>`, `<sulfur/video_playback.h>`, `<sulfur/format/video/recording.h>`, `<sulfur/graphics_video.h>`, Vulkan Video AV1 discovery (`<sulfur/video_vulkan.h>`), automatic `libaom` fallback, WebM mux/demux, and `sulfur_audio_video_sync` A/V timing | [references/video.md](references/video.md) |
 
 ## Cross-Cutting Verification Sources
+
+### Embedded scripts in SDK 0.26.1227
+
+- Configure in-process WebAssembly with `sulfur_embed_webassembly_configuration.instruction_limit` from `<sulfur/embed/webassembly.h>`. Zero selects 10,000,000 instructions per exported call. Isolated workers use the default. WAMR meters translated instructions, so retest tight budgets with representative calls and allow room for translated code in `memory_limit_bytes`.
+- Linux Python workers preload modules such as `json`, `dataclasses`, `datetime` and `statistics`. Use normal imports. Test in the worker because lazy imports and operations that open data files can fail after sandbox restrictions take effect.
+- Treat host binding diagnostics as script-visible. Return a useful error message without credentials, private paths or internal host data. Test both a failed call and the fallback when the message is empty.
 
 Embed script state: `sulfur_embed_state_capture(ctx, NULL, 0, &state, &report)` captures the script's own plain-data globals automatically (JavaScript global properties, Python module-level names; bindings, modules, functions and classes excluded); scripts define `sulfur_capture_state()` / `sulfur_restore_state(value)` for class instances, closures or JS `let`/`const`. Restore with `sulfur_embed_state_restore`; persist with `sulfur_embed_state_{encode,decode}`; release with `sulfur_embed_value_release`; check `report.unsupported`. Never register ordinary variables by hand.
 
