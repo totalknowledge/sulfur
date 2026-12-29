@@ -1526,7 +1526,15 @@ static sulfur_status substep(sulfur_physics_world *world, double dt)
             remaining = 0;
         }
     }
-    return remaining > 0 ? SULFUR_STATUS_INVALID_RANGE : finish_substep(world, dt);
+    if (remaining > 0) {
+        work.dt = remaining;
+        (void)sulfur_scheduler_run_native(world->body_count, 200.0 * world->body_count, advance_pose, &work);
+        const sulfur_status status = solve(world, dt, false);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+    }
+    return finish_substep(world, dt);
 }
 
 static sulfur_status send_transitions(sulfur_physics_world *world)
