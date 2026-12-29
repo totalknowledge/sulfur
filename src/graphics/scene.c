@@ -27,10 +27,10 @@ struct occurrence_shader {
 
 struct scene_draw_item {
     const sulfur_graphics_shader_material *shader;
-    uint32_t occurrence, section;
+    uint32_t occurrence, section, mesh;
     sulfur_coverage coverage;
     float depth;
-    bool back, transmission;
+    bool back, transmission, variant;
     size_t particle;
 };
 
@@ -869,7 +869,21 @@ static int draw_order(const void *left, const void *right)
     const bool ordered_b = b->coverage == SULFUR_COVERAGE_BLENDED || b->transmission;
     if (ordered_a != ordered_b) return (int)ordered_a - (int)ordered_b;
     if (ordered_a && a->depth != b->depth) return (a->depth > b->depth) - (a->depth < b->depth);
-    if (!ordered_a && a->coverage != b->coverage) return (a->coverage > b->coverage) - (a->coverage < b->coverage);
+    if (!ordered_a) {
+        if (a->coverage != b->coverage) return (a->coverage > b->coverage) - (a->coverage < b->coverage);
+        const bool particle_a = a->particle != 0U;
+        const bool particle_b = b->particle != 0U;
+        if (particle_a != particle_b) return (int)particle_a - (int)particle_b;
+        if (!particle_a) {
+            if (a->mesh != b->mesh) return (a->mesh > b->mesh) - (a->mesh < b->mesh);
+            if (a->variant != b->variant) return (int)a->variant - (int)b->variant;
+            if (a->section != b->section) return (a->section > b->section) - (a->section < b->section);
+            if (a->back != b->back) return (int)b->back - (int)a->back;
+            const bool shader_a = a->shader != NULL;
+            const bool shader_b = b->shader != NULL;
+            if (shader_a != shader_b) return (int)shader_a - (int)shader_b;
+        }
+    }
     if (a->occurrence != b->occurrence) return (a->occurrence > b->occurrence) - (a->occurrence < b->occurrence);
     if (a->section != b->section) return (a->section > b->section) - (a->section < b->section);
     if (a->back != b->back) return (int)b->back - (int)a->back;
@@ -1088,8 +1102,9 @@ static sulfur_status build_items(sulfur_graphics_scene_renderer *renderer, const
                 const float depth = coverage == SULFUR_COVERAGE_BLENDED || transmission ?
                     graphics_mesh_projected_depth(model_clip, sides[side]->center) : 0.f;
                 renderer->items[renderer->stats.draw_sections++] = (struct scene_draw_item){
-                    .shader = shader, .occurrence = id, .section = j, .coverage = coverage, .depth = depth,
-                    .back = side != 0, .transmission = transmission,
+                    .shader = shader, .occurrence = id, .section = j, .mesh = resource->mesh,
+                    .coverage = coverage, .depth = depth,
+                    .back = side != 0, .transmission = transmission, .variant = resource->variant != NULL,
                 };
             }
         }

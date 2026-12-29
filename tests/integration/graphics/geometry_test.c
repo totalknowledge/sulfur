@@ -1469,6 +1469,91 @@ static void test_batched_commands_and_command_lists(void **state)
     assert_int_equal(sulfur_graphics_context_destroy(context), SULFUR_STATUS_SUCCESS);
 }
 
+static void test_repeated_scene_instances_batching(void **state)
+{
+    (void)state;
+    enum { SIZE = 64, MESHES = 167, MATERIALS = 32, INSTANCES = 30 };
+    sulfur_graphics_context *context = NULL;
+    sulfur_graphics_target *target = NULL;
+    assert_int_equal(sulfur_graphics_context_create(&context), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_offscreen_target_create(context, SIZE, SIZE, &target), SULFUR_STATUS_SUCCESS);
+
+    const sulfur_vec3f positions[] = {{-0.1f, -0.1f, 0.0f}, {0.1f, -0.1f, 0.0f}, {0.0f, 0.1f, 0.0f}};
+    const sulfur_vec3f normals[] = {{0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 1.0f}};
+    const uint32_t indices[] = {0U, 1U, 2U};
+    sulfur_mesh_material materials[MATERIALS];
+    for (uint32_t i = 0U; i < MATERIALS; ++i) {
+        materials[i] = sulfur_mesh_material_default(SULFUR_SHADING_PBR);
+        materials[i].diffuse = (sulfur_vec3f){(float)i / (float)MATERIALS, 0.5f, 0.25f};
+    }
+    sulfur_mesh_section sections[MESHES];
+    sulfur_scene_mesh meshes[MESHES];
+    sulfur_scene *scene = NULL;
+    assert_int_equal(sulfur_scene_create(NULL, &scene), SULFUR_STATUS_SUCCESS);
+    uint32_t mesh_ids[MESHES];
+    uint32_t child_defs[MESHES];
+    uint32_t root_def = UINT32_MAX;
+    sulfur_scene_node group = sulfur_scene_node_default();
+    assert_int_equal(sulfur_scene_add_definition(scene, &group, &root_def), SULFUR_STATUS_SUCCESS);
+    for (uint32_t i = 0U; i < MESHES; ++i) {
+        sections[i] = (sulfur_mesh_section){
+            .topology = SULFUR_MESH_TRIANGLES, .index_count = 3U, .material = i % MATERIALS};
+        meshes[i] = (sulfur_scene_mesh){
+            .geometry = {
+                .positions = positions, .normals = normals, .vertex_count = 3U,
+                .indices = indices, .index_count = 3U,
+                .sections = &sections[i], .section_count = 1U,
+                .materials = materials, .material_count = MATERIALS,
+            },
+        };
+        assert_int_equal(sulfur_scene_add_mesh(scene, &meshes[i], &mesh_ids[i]), SULFUR_STATUS_SUCCESS);
+        sulfur_scene_node node = sulfur_scene_node_default();
+        node.mesh = mesh_ids[i];
+        assert_int_equal(sulfur_scene_add_definition(scene, &node, &child_defs[i]), SULFUR_STATUS_SUCCESS);
+        uint32_t edge = 0U;
+        assert_int_equal(sulfur_scene_add_definition_child(scene, root_def, child_defs[i], &edge),
+                         SULFUR_STATUS_SUCCESS);
+    }
+    uint32_t instances_occ[INSTANCES];
+    for (uint32_t i = 0U; i < INSTANCES; ++i) {
+        assert_int_equal(sulfur_scene_instantiate(scene, root_def, UINT32_MAX, &instances_occ[i]),
+                         SULFUR_STATUS_SUCCESS);
+    }
+    sulfur_scene_instance *instance = NULL;
+    assert_int_equal(sulfur_scene_instance_create(sulfur_scene_get_asset(scene), &instance), SULFUR_STATUS_SUCCESS);
+    for (uint32_t i = 0U; i < INSTANCES; ++i) {
+        const sulfur_mat4f placement = sulfur_transform_translation_f32((sulfur_vec3f){0.02f * (float)i, 0.0f, 0.0f});
+        assert_int_equal(sulfur_scene_instance_set_local(instance, instances_occ[i], placement), SULFUR_STATUS_SUCCESS);
+    }
+    assert_int_equal(sulfur_scene_instance_update(instance), SULFUR_STATUS_SUCCESS);
+
+    sulfur_graphics_scene_renderer *renderer = NULL;
+    assert_int_equal(sulfur_graphics_scene_renderer_create(context, instance, &renderer), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_scene_renderer_prepare(renderer, SULFUR_DEFORMATION_CPU), SULFUR_STATUS_SUCCESS);
+
+    sulfur_mat4f projection;
+    assert_int_equal(sulfur_transform_orthographic_f32(-1.0f, 1.0f, -1.0f, 1.0f, 0.1f, 10.0f, &projection),
+                     SULFUR_STATUS_SUCCESS);
+    const sulfur_graphics_scene_draw draw = {
+        .camera.view = sulfur_transform_translation_f32((sulfur_vec3f){0.0f, 0.0f, -4.0f}),
+        .camera.projection = projection,
+        .depth = {.test = true, .write = true},
+    };
+    assert_int_equal(sulfur_graphics_begin(target, SIZE, SIZE, 1.0f), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_clear(target, (sulfur_graphics_color){0, 0, 0, 1}), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_scene_renderer_draw(renderer, target, &draw), SULFUR_STATUS_SUCCESS);
+    size_t draw_calls = 0U;
+    assert_int_equal(sulfur_graphics_scene_renderer_get_mesh_draw_calls(renderer, &draw_calls), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(draw_calls, MESHES);
+    assert_int_equal(sulfur_graphics_end(target), SULFUR_STATUS_SUCCESS);
+
+    assert_int_equal(sulfur_graphics_scene_renderer_destroy(renderer), SULFUR_STATUS_SUCCESS);
+    sulfur_graphics_target_destroy(target);
+    assert_int_equal(sulfur_graphics_context_destroy(context), SULFUR_STATUS_SUCCESS);
+    sulfur_scene_instance_destroy(instance);
+    sulfur_scene_destroy(scene);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -1487,6 +1572,7 @@ int main(void)
         cmocka_unit_test(test_soft_particles),
         cmocka_unit_test(test_post_process),
         cmocka_unit_test(test_batched_commands_and_command_lists),
+        cmocka_unit_test(test_repeated_scene_instances_batching),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }
