@@ -68,6 +68,7 @@ static void test_defaults_and_invalid_arguments(void **state)
     assert_int_equal(config.decoration_mode, SULFUR_WINDOW_DECORATION_AUTO);
     assert_string_equal(config.app_id, "sulfur");
     assert_false(config.fullscreen);
+    assert_int_equal(config.fullscreen_mode, SULFUR_WINDOW_FULLSCREEN_WINDOWED);
     assert_false(config.maximized);
     sulfur_window_configuration resolved = {0};
     assert_int_equal(sulfur_window_config_resolve(NULL, &resolved), SULFUR_STATUS_SUCCESS);
@@ -96,12 +97,36 @@ static void test_defaults_and_invalid_arguments(void **state)
     config.decoration_mode = (sulfur_window_decoration_mode)99;
     assert_int_equal(sulfur_window_config_resolve(&config, &resolved), SULFUR_STATUS_INVALID_ARGUMENT);
     config.decoration_mode = SULFUR_WINDOW_DECORATION_AUTO;
+    config.fullscreen = true;
+    config.fullscreen_mode = SULFUR_WINDOW_FULLSCREEN_WINDOWED;
+    assert_int_equal(sulfur_window_config_resolve(&config, &resolved), SULFUR_STATUS_SUCCESS);
+    assert_true(resolved.fullscreen);
+    assert_int_equal(resolved.fullscreen_mode, SULFUR_WINDOW_FULLSCREEN_BORDERLESS);
+    config.fullscreen = false;
+    config.fullscreen_mode = SULFUR_WINDOW_FULLSCREEN_BORDERLESS;
+    assert_int_equal(sulfur_window_config_resolve(&config, &resolved), SULFUR_STATUS_SUCCESS);
+    assert_true(resolved.fullscreen);
+    assert_int_equal(resolved.fullscreen_mode, SULFUR_WINDOW_FULLSCREEN_BORDERLESS);
+    config.fullscreen = false;
+    config.fullscreen_mode = SULFUR_WINDOW_FULLSCREEN_EXCLUSIVE;
+    assert_int_equal(sulfur_window_config_resolve(&config, &resolved), SULFUR_STATUS_SUCCESS);
+    assert_true(resolved.fullscreen);
+    assert_int_equal(resolved.fullscreen_mode, SULFUR_WINDOW_FULLSCREEN_EXCLUSIVE);
+    config.fullscreen_mode = (sulfur_window_fullscreen_mode)99;
+    assert_int_equal(sulfur_window_config_resolve(&config, &resolved), SULFUR_STATUS_INVALID_ARGUMENT);
+    config.fullscreen_mode = SULFUR_WINDOW_FULLSCREEN_WINDOWED;
     config.max_width = 800U;
     assert_int_equal(sulfur_window_config_resolve(&config, &resolved), SULFUR_STATUS_INVALID_RANGE);
     assert_int_equal(sulfur_window_config_resolve(NULL, NULL), SULFUR_STATUS_INVALID_ARGUMENT);
     assert_int_equal(sulfur_window_context_create(NULL), SULFUR_STATUS_INVALID_ARGUMENT);
     assert_int_equal(sulfur_window_create(NULL, NULL, NULL), SULFUR_STATUS_INVALID_ARGUMENT);
     assert_int_equal(sulfur_window_get_information(NULL, NULL), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_window_get_fullscreen_capabilities(NULL, NULL),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_window_set_fullscreen_mode(NULL, SULFUR_WINDOW_FULLSCREEN_BORDERLESS),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_window_set_fullscreen_mode((sulfur_window *)1, (sulfur_window_fullscreen_mode)99),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
     assert_int_equal(sulfur_window_poll_events(NULL), SULFUR_STATUS_INVALID_ARGUMENT);
     assert_int_equal(sulfur_window_wait_events(NULL), SULFUR_STATUS_INVALID_ARGUMENT);
     assert_int_equal(sulfur_window_set_size_limits(NULL, 0U, 0U, 0U, 0U),
@@ -215,6 +240,22 @@ static void test_pane_geometry_and_lifecycle(void **state)
     assert_int_equal(window.confirmed.logical_width, 640U);
     assert_int_equal(first->bounds.width, 900U);
     assert_true(window.confirmed.maximized);
+    assert_int_equal(window.confirmed.fullscreen_mode, SULFUR_WINDOW_FULLSCREEN_WINDOWED);
+    assert_false(window.confirmed.exclusive_fullscreen_fallback);
+    window.requested.fullscreen_mode = SULFUR_WINDOW_FULLSCREEN_BORDERLESS;
+    sulfur_window_configure(&window, 640U, 480U, true, false);
+    assert_true(window.confirmed.fullscreen);
+    assert_int_equal(window.confirmed.fullscreen_mode, SULFUR_WINDOW_FULLSCREEN_BORDERLESS);
+    assert_false(window.confirmed.exclusive_fullscreen_fallback);
+    window.requested.fullscreen_mode = SULFUR_WINDOW_FULLSCREEN_EXCLUSIVE;
+    sulfur_window_configure(&window, 640U, 480U, true, false);
+    assert_true(window.confirmed.fullscreen);
+    assert_int_equal(window.confirmed.fullscreen_mode, SULFUR_WINDOW_FULLSCREEN_BORDERLESS);
+    assert_true(window.confirmed.exclusive_fullscreen_fallback);
+    sulfur_window_configure(&window, 640U, 480U, false, false);
+    assert_false(window.confirmed.fullscreen);
+    assert_int_equal(window.confirmed.fullscreen_mode, SULFUR_WINDOW_FULLSCREEN_WINDOWED);
+    assert_false(window.confirmed.exclusive_fullscreen_fallback);
     sulfur_pane_destroy(&default_pane);
     assert_int_equal(window.pane_count, 4U);
     sulfur_pane_destroy(first);

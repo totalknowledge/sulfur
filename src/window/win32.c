@@ -230,8 +230,14 @@ static void update_size(sulfur_window *window)
     }
     const sulfur_window_information *info = &window->confirmed;
     bool maximized = !native->fullscreen && IsZoomed(native->hwnd);
+    bool fallback = native->fullscreen &&
+        window->requested.fullscreen_mode == SULFUR_WINDOW_FULLSCREEN_EXCLUSIVE;
+    sulfur_window_fullscreen_mode mode = native->fullscreen
+        ? SULFUR_WINDOW_FULLSCREEN_BORDERLESS
+        : SULFUR_WINDOW_FULLSCREEN_WINDOWED;
     bool changed = info->width != (uint32_t)client.right || info->height != (uint32_t)client.bottom ||
-        info->fullscreen != native->fullscreen || info->maximized != maximized;
+        info->fullscreen != native->fullscreen || info->maximized != maximized ||
+        info->fullscreen_mode != mode || info->exclusive_fullscreen_fallback != fallback;
     window->confirmed.outer_width = (uint32_t)(outer.right - outer.left);
     window->confirmed.outer_height = (uint32_t)(outer.bottom - outer.top);
     sulfur_window_configure(window, (uint32_t)client.right, (uint32_t)client.bottom,
@@ -696,11 +702,28 @@ sulfur_status sulfur_window_backend_set_visible(sulfur_window *window, bool visi
     return window->confirmed.visible == visible ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_TRANSFER_FAILED;
 }
 
+sulfur_status sulfur_window_get_fullscreen_capabilities(
+    const sulfur_window_context *context,
+    sulfur_window_fullscreen_capabilities *capabilities)
+{
+    if (context == NULL || context->native == NULL || capabilities == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *capabilities = (sulfur_window_fullscreen_capabilities){
+        .borderless_supported = true,
+        .exclusive_supported = false,
+    };
+    return SULFUR_STATUS_SUCCESS;
+}
+
 sulfur_status sulfur_window_backend_set_fullscreen(sulfur_window *window)
 {
     win32_window *native = window->native;
     bool fullscreen = window->requested.fullscreen;
     if (native->fullscreen == fullscreen) {
+        if (fullscreen) {
+            update_size(window);
+        }
         return SULFUR_STATUS_SUCCESS;
     }
     if (fullscreen) {

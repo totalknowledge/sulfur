@@ -184,6 +184,12 @@ sulfur_status sulfur_window_create(sulfur_window_context *context,
     created->confirmed.resizable = effective.resizable;
     created->confirmed.visible = false;
     created->confirmed.fullscreen = effective.fullscreen;
+    created->confirmed.fullscreen_mode = effective.fullscreen
+        ? SULFUR_WINDOW_FULLSCREEN_BORDERLESS
+        : SULFUR_WINDOW_FULLSCREEN_WINDOWED;
+    created->confirmed.exclusive_fullscreen_supported = false;
+    created->confirmed.exclusive_fullscreen_fallback =
+        effective.fullscreen_mode == SULFUR_WINDOW_FULLSCREEN_EXCLUSIVE;
     created->confirmed.maximized = effective.maximized;
     created->confirmed.decorated = false;
     created->confirmed.logical_width = effective.width;
@@ -195,6 +201,7 @@ sulfur_status sulfur_window_create(sulfur_window_context *context,
     created->requested.visible = effective.visible;
     created->requested.decorated = effective.decorated;
     created->requested.decoration_mode = effective.decoration_mode;
+    created->requested.fullscreen_mode = effective.fullscreen_mode;
 
     sulfur_pane *default_pane = calloc(1U, sizeof(*default_pane));
     if (default_pane == NULL) {
@@ -348,13 +355,28 @@ sulfur_status sulfur_window_set_visible(sulfur_window *window, bool visible)
     return status;
 }
 
-sulfur_status sulfur_window_set_fullscreen(sulfur_window *window, bool fullscreen)
+sulfur_status sulfur_window_set_fullscreen_mode(sulfur_window *window,
+                                                sulfur_window_fullscreen_mode mode)
 {
-    if (window == NULL) {
+    if (window == NULL ||
+        mode < SULFUR_WINDOW_FULLSCREEN_WINDOWED ||
+        mode > SULFUR_WINDOW_FULLSCREEN_EXCLUSIVE) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
+    const bool fullscreen = mode != SULFUR_WINDOW_FULLSCREEN_WINDOWED;
     window->requested.fullscreen = fullscreen;
+    window->requested.fullscreen_mode = mode;
+    window->requested.exclusive_fullscreen_fallback =
+        mode == SULFUR_WINDOW_FULLSCREEN_EXCLUSIVE &&
+        !window->requested.exclusive_fullscreen_supported;
     return sulfur_window_backend_set_fullscreen(window);
+}
+
+sulfur_status sulfur_window_set_fullscreen(sulfur_window *window, bool fullscreen)
+{
+    return sulfur_window_set_fullscreen_mode(
+        window,
+        fullscreen ? SULFUR_WINDOW_FULLSCREEN_BORDERLESS : SULFUR_WINDOW_FULLSCREEN_WINDOWED);
 }
 
 sulfur_status sulfur_window_set_maximized(sulfur_window *window, bool maximized)

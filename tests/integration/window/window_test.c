@@ -463,6 +463,81 @@ static sulfur_status test_decoration_modes(sulfur_window_context *context)
             }
         }
         if (status == SULFUR_STATUS_SUCCESS) {
+            sulfur_window_fullscreen_capabilities capabilities = {0};
+            status = sulfur_window_get_fullscreen_capabilities(context, &capabilities);
+            if (status == SULFUR_STATUS_SUCCESS &&
+                (!capabilities.borderless_supported || capabilities.exclusive_supported)) {
+                fprintf(stderr, "Unexpected fullscreen capabilities: borderless=%d exclusive=%d\n",
+                        capabilities.borderless_supported, capabilities.exclusive_supported);
+                status = SULFUR_STATUS_INITIALIZATION_FAILED;
+            }
+        }
+        const sulfur_window_fullscreen_mode fullscreen_modes[] = {
+            SULFUR_WINDOW_FULLSCREEN_EXCLUSIVE,
+            SULFUR_WINDOW_FULLSCREEN_BORDERLESS,
+            SULFUR_WINDOW_FULLSCREEN_WINDOWED,
+        };
+        for (size_t i = 0; status == SULFUR_STATUS_SUCCESS && i < sizeof fullscreen_modes / sizeof fullscreen_modes[0]; ++i) {
+            const sulfur_window_fullscreen_mode mode = fullscreen_modes[i];
+            const bool expect_fullscreen = mode != SULFUR_WINDOW_FULLSCREEN_WINDOWED;
+            const bool expect_fallback = mode == SULFUR_WINDOW_FULLSCREEN_EXCLUSIVE;
+            status = sulfur_window_set_fullscreen_mode(native, mode);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                status = wait_for_decoration_state(loop, native, false, expect_fullscreen);
+                if (status != SULFUR_STATUS_SUCCESS) {
+                    fprintf(stderr, "Timed out waiting for fullscreen mode %d: %s\n",
+                            (int)mode, sulfur_status_string(status));
+                }
+            }
+            if (status == SULFUR_STATUS_SUCCESS) {
+                sulfur_window_information requested = {0};
+                sulfur_window_information actual = {0};
+                status = sulfur_window_get_requested_information(native, &requested);
+                if (status == SULFUR_STATUS_SUCCESS) {
+                    status = sulfur_window_get_information(native, &actual);
+                }
+                const sulfur_window_fullscreen_mode expect_actual = expect_fullscreen
+                    ? SULFUR_WINDOW_FULLSCREEN_BORDERLESS
+                    : SULFUR_WINDOW_FULLSCREEN_WINDOWED;
+                if (status == SULFUR_STATUS_SUCCESS &&
+                    (requested.fullscreen_mode != mode ||
+                     actual.fullscreen_mode != expect_actual ||
+                     actual.exclusive_fullscreen_supported ||
+                     actual.exclusive_fullscreen_fallback != expect_fallback)) {
+                    fprintf(stderr,
+                            "Unexpected fullscreen state for mode %d: req=%d actual=%d supported=%d fallback=%d\n",
+                            (int)mode, (int)requested.fullscreen_mode, (int)actual.fullscreen_mode,
+                            actual.exclusive_fullscreen_supported, actual.exclusive_fullscreen_fallback);
+                    status = SULFUR_STATUS_INITIALIZATION_FAILED;
+                }
+            }
+            if (status == SULFUR_STATUS_SUCCESS && mode != SULFUR_WINDOW_FULLSCREEN_BORDERLESS) {
+                bool presented = false;
+                for (uint32_t attempt = 0; status == SULFUR_STATUS_SUCCESS && !presented && attempt < 20U; ++attempt) {
+                    if (attempt != 0U) {
+                        status = sulfur_event_loop_wait_timeout(loop, 16000000U);
+                        if (status == SULFUR_STATUS_SUCCESS) {
+                            status = sulfur_event_loop_dispatch(loop, 0U, NULL);
+                        }
+                    }
+                    sulfur_graphics_target *target = NULL;
+                    if (status == SULFUR_STATUS_SUCCESS) {
+                        status = sulfur_window_frame_begin(native, &target);
+                    }
+                    if (status == SULFUR_STATUS_SUCCESS) {
+                        status = sulfur_graphics_fill_rect(target, 0, 0, 100, 100, (sulfur_graphics_color){0, 1, 0, 1});
+                    }
+                    if (status == SULFUR_STATUS_SUCCESS) {
+                        status = sulfur_window_frame_present(native, &presented);
+                    }
+                }
+                if (status == SULFUR_STATUS_SUCCESS && !presented) {
+                    fprintf(stderr, "Failed to present frame for fullscreen mode %d\n", (int)mode);
+                    status = SULFUR_STATUS_INITIALIZATION_FAILED;
+                }
+            }
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
             status = sulfur_window_set_size_limits(native, 370, 270, 1000, 800);
         }
         if (status == SULFUR_STATUS_SUCCESS) {

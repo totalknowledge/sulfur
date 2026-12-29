@@ -46,6 +46,17 @@ typedef enum sulfur_window_decoration_provider {
     SULFUR_WINDOW_DECORATION_PROVIDER_SULFUR,
 } sulfur_window_decoration_provider;
 
+typedef enum sulfur_window_fullscreen_mode {
+    SULFUR_WINDOW_FULLSCREEN_WINDOWED,
+    SULFUR_WINDOW_FULLSCREEN_BORDERLESS,
+    SULFUR_WINDOW_FULLSCREEN_EXCLUSIVE,
+} sulfur_window_fullscreen_mode;
+
+typedef struct sulfur_window_fullscreen_capabilities {
+    bool borderless_supported;
+    bool exclusive_supported;
+} sulfur_window_fullscreen_capabilities;
+
 typedef struct sulfur_window_configuration {
     const char *title;
     uint32_t width;
@@ -61,6 +72,7 @@ typedef struct sulfur_window_configuration {
     bool decorated;
     sulfur_window_decoration_mode decoration_mode;
     const char *app_id;
+    sulfur_window_fullscreen_mode fullscreen_mode;
 } sulfur_window_configuration;
 
 typedef struct sulfur_window_information {
@@ -88,6 +100,9 @@ typedef struct sulfur_window_information {
     uint64_t id;
     sulfur_window_decoration_mode decoration_mode;
     sulfur_window_decoration_provider decoration_provider;
+    sulfur_window_fullscreen_mode fullscreen_mode;
+    bool exclusive_fullscreen_supported;
+    bool exclusive_fullscreen_fallback;
 } sulfur_window_information;
 
 typedef struct sulfur_window_display_information {
@@ -283,7 +298,12 @@ sulfur_status sulfur_window_set_size_limits(sulfur_window *window,
                                              uint32_t min_width, uint32_t min_height,
                                              uint32_t max_width, uint32_t max_height);
 sulfur_status sulfur_window_set_visible(sulfur_window *window, bool visible);
+sulfur_status sulfur_window_get_fullscreen_capabilities(
+    const sulfur_window_context *context,
+    sulfur_window_fullscreen_capabilities *capabilities);
 sulfur_status sulfur_window_set_fullscreen(sulfur_window *window, bool fullscreen);
+sulfur_status sulfur_window_set_fullscreen_mode(sulfur_window *window,
+                                                sulfur_window_fullscreen_mode mode);
 sulfur_status sulfur_window_set_fullscreen_display(sulfur_window *window, uint64_t display_id);
 sulfur_status sulfur_window_set_presentation_preference(sulfur_window *window,
     sulfur_graphics_presentation_preference preference);
