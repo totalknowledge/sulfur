@@ -326,7 +326,7 @@ void sulfur_font_destroy(sulfur_font *font);</code></pre>
       <section aria-labelledby="desktop">
         <h2 id="desktop">Windows, panes and UI</h2>
         <h3>Open a window and present a frame</h3>
-        <p>Include <code>&lt;sulfur/window.h&gt;</code> and link <code>sulfur-window</code> for a native Wayland window. Use <code>sulfur-pane</code> for virtual panes without a window.</p>
+        <p>Include <code>&lt;sulfur/window.h&gt;</code> and link <code>sulfur-window</code> for a native Wayland or Win32 window. Use <code>sulfur-pane</code> for virtual panes without a window.</p>
         <pre class="codehilite"><code>void sulfur_window_configuration_default(sulfur_window_configuration *config);
 sulfur_status sulfur_window_context_create(sulfur_window_context **context);
 sulfur_status <span id="sulfur_window_create">sulfur_window_create</span>(sulfur_window_context *context,
@@ -340,6 +340,12 @@ void sulfur_window_context_destroy(sulfur_window_context *context);
 sulfur_status <span id="sulfur_pane_create_virtual">sulfur_pane_create_virtual</span>(sulfur_graphics_context *graphics,
     uint32_t width, uint32_t height, sulfur_pane **pane);
 void sulfur_pane_destroy(sulfur_pane *pane);</code></pre>
+        <h3>Request fullscreen and check the confirmed mode</h3>
+        <pre class="codehilite"><code>sulfur_status sulfur_window_get_fullscreen_capabilities(
+    const sulfur_window_context *context, sulfur_window_fullscreen_capabilities *capabilities);
+sulfur_status sulfur_window_set_fullscreen_mode(sulfur_window *window,
+    sulfur_window_fullscreen_mode mode);</code></pre>
+        <p>Request <code>SULFUR_WINDOW_FULLSCREEN_WINDOWED</code>, <code>SULFUR_WINDOW_FULLSCREEN_BORDERLESS</code> or <code>SULFUR_WINDOW_FULLSCREEN_EXCLUSIVE</code>. After processing events, check <code>fullscreen_mode</code> and <code>exclusive_fullscreen_fallback</code> with <code>sulfur_window_get_information</code>.</p>
         <p>Use logical dimensions for pane layout and input. The default pane and the Graphics context returned by Window are borrowed. Destroy application-owned Graphics resources and additional panes before their owners.</p>
 
         <h3>Create and draw controls</h3>
@@ -508,6 +514,23 @@ sulfur_status <span id="sulfur_embed_context_open">sulfur_embed_context_open</sp
     sulfur_embed_context **context, sulfur_embed_diagnostic *diagnostic);
 sulfur_status sulfur_embed_context_destroy(sulfur_embed_context *context);</code></pre>
         <p>Use <code>sulfur_embed_context_open</code> to resolve a language by name and open a context for registering host bindings before execution. Use <code>sulfur_embed_context_create</code> when supplying a specific <code>sulfur_embed_adapter</code> directly. Ordinary context operations run on its owner thread. An execution error can return a context for diagnostics. Release runtime-owned values and destroy any returned context. Use host execution policies and workers for restricted execution.</p>
+        <h3 id="sxi">Batch script notifications and async requests</h3>
+        <p>Include <code>&lt;sulfur/embed/runtime.h&gt;</code> and link <code>sulfur-embed</code> and <code>sulfur-core</code>. Create the scope on the Runtime owner thread before evaluating the script. Each authorized signal uses its endpoint table index for publishing and a separate token per subscription.</p>
+        <pre class="codehilite"><code>sulfur_status sulfur_sxi_scope_create(sulfur_runtime *runtime,
+    const sulfur_sxi_configuration *configuration, sulfur_sxi_scope **scope);
+sulfur_status sulfur_sxi_scope_destroy(sulfur_sxi_scope *scope);
+sulfur_status sulfur_sxi_sandbox_binding(sulfur_sxi_scope *scope, sulfur_embed_binding *binding);
+sulfur_status sulfur_sxi_subscribe(sulfur_sxi_scope *scope, const char *name, sulfur_sxi_handle *token);
+sulfur_status sulfur_sxi_publish(sulfur_sxi_scope *scope, size_t index, const sulfur_embed_value *value);
+sulfur_status sulfur_sxi_request(sulfur_sxi_scope *scope, const char *name,
+    const sulfur_embed_value *argument, sulfur_sxi_handle *request);
+sulfur_status sulfur_sxi_complete(sulfur_sxi_scope *scope, sulfur_sxi_handle request,
+    sulfur_sxi_state state, const sulfur_embed_value *value);
+sulfur_status sulfur_sxi_cancel(sulfur_sxi_scope *scope, sulfur_sxi_handle request);
+sulfur_status sulfur_sxi_poll(sulfur_sxi_scope *scope, sulfur_sxi_handle request,
+    sulfur_sxi_state *state, sulfur_embed_value *value);
+sulfur_status sulfur_sxi_release(sulfur_sxi_scope *scope, sulfur_sxi_handle token);</code></pre>
+        <p>The script submits commands with <code>sxi(commands)</code> and receives changes and terminal results through <code>sxi_receive(batch)</code> at <code>END_TICK</code>. Release the owned value returned by polling with <code>sulfur_embed_value_release</code>. Use <code>sulfur_sxi_release</code> to unsubscribe or retire a completed request. See the <a href="../technical-reference.html#sxi">Promise example and sandbox setup</a>.</p>
         <h3>Capture and restore script state</h3>
         <p>Capture a script's variables as portable data without registering them. Pass <code>NULL</code> names to capture automatically, or list the variables to capture.</p>
         <pre class="codehilite"><code>sulfur_status <span id="sulfur_embed_state_capture">sulfur_embed_state_capture</span>(sulfur_embed_context *context,

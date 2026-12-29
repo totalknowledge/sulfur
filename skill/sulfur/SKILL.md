@@ -1,6 +1,6 @@
 ---
 name: sulfur
-description: Build native C23 applications, engines, and extensions with the modular Sulfur SDK. Use for Sulfur C23, Vulkan 2D/3D rendering, scenes, animation, compute, scientific math, physics simulation, Wayland and Win32 windowing, desktop UI, input, event loops, audio, video, embedded scripting, sandbox workers, or media tasks.
+description: Build native C23 applications, engines, and extensions with the modular Sulfur SDK. Use for Sulfur C23, Vulkan 2D/3D rendering, scenes, animation, compute, scientific math, physics simulation, Wayland and Win32 windowing, desktop UI, input, event loops, SXI signals, async script requests, audio, video, embedded scripting, sandbox workers, or media tasks.
 ---
 
 # Sulfur C23 SDK
@@ -33,6 +33,7 @@ Always use `<sulfur/math.h>` first for scalar, vector, matrix, quaternion, trans
 - **`*_destroy` Return Types**: Return `void` when teardown is infallible; return `sulfur_status` only when teardown can genuinely fail with an actionable status. Always check the declaration in the relevant header and capture/propagate `sulfur_status` when present. Never introduce a separate `*_close` before `*_destroy` solely to make `_destroy` return `void`.
 - **`*_configuration` vs. `*_description`**: `*_configuration` configures behavioral settings or policies (often paired with `*_configuration_default`); `*_description` describes the shape/layout of a resource being allocated (e.g., buffers, compute programs, audio playback/capture streams). Public identifiers spell out `_configuration`, `_description`, `_information`, `_function`, trailing `_multiply`, and `_nanoseconds` / `_milliseconds` (function names and parameter names).
 - **Render Scale & Embed Constructors**: `sulfur_graphics_begin` and `sulfur_ui_render` both accept `float scale` (supporting fractional HiDPI scales and matching `sulfur_graphics_draw_visual` coordinates). In `<sulfur/embed.h>`, `sulfur_embed_context_create` takes a `const sulfur_embed_adapter *`, while `sulfur_embed_context_open` resolves a language by name (matching `sulfur_embed_load` / `sulfur_embed_load_memory`).
+- **Growable capacity** — Design collections, queues and buffers to grow with the workload. Treat initial capacities as starting sizes. Avoid arbitrary fixed maximums. Check size arithmetic and allocation failures, and preserve existing data when growth fails. Make resource budgets configurable where practical. Document hard limits imposed by an ABI, protocol, hardware or security policy and enforce them explicitly. Test growth past the initial capacity and failure at a real limit.
 
 ### 4. Build, Verification, and Standards
 - Use Bazel (Bzlmod) and C23 (`TMPDIR=/media/windows/tmp` on machines with small `/tmp`):
@@ -52,15 +53,20 @@ Read **only** the reference file(s) required for the current task before writing
 | --- | --- |
 | Native & scheduled `<sulfur/math.h>`, geometry/primitives/NURBS, coordinate frames, rigid-body & field physics, and fallback `<sulfur/compute.h>` / `<sulfur/scheduler.h>` / `<sulfur/memory.h>` / `<sulfur/device.h>` | [references/math-compute.md](references/math-compute.md) |
 | Unified 2D/3D `<sulfur/graphics.h>` (including `sulfur_graphics_draw_chart` line/step/scatter/bar charts), surfaces/materials/PBR/IBL/shadows/HDR, `<sulfur/scene.h>`, `<sulfur/format/scene_document.h>`, `<sulfur/graphics_scene.h>`, `<sulfur/animation.h>`, SVG/image visuals, and Wayland window/pane presentation (`<sulfur/window.h>`) | [references/graphics.md](references/graphics.md) |
+| Batched field subscriptions, promises, futures, async providers and sandbox broker integration via `<sulfur/embed/runtime.h>` | [SXI guide](references/events-loop-time.md#sxi) |
 | `<sulfur/event.h>` typed pub/sub & endpoint graphs, Linux `epoll`/`timerfd` `sulfur_event_loop` (in `<sulfur/event.h>`), shared `CLOCK_MONOTONIC`/stream clocks, and the 13-phase `<sulfur/runtime.h>` | [references/events-loop-time.md](references/events-loop-time.md) |
 | `<sulfur/ui.h>` controls (buttons, checkboxes, radio/selection groups, switches, single and range sliders, text fields with numeric steppers/passwords/digit formats, dropdowns, collections, progress, modals/cards, file, color, and date/time selectors) and `sulfur_pane` row/column layout, decorations, and scrolling (`<sulfur/window.h>`, `<sulfur/ui/pane_decorations.h>`) | [references/ui.md](references/ui.md) |
 | `<sulfur/input.h>` device discovery, keyboard/pointer/touch/controller events, per-window text sessions, `<sulfur/clipboard.h>`, and `SULFUR_INPUT_BACKEND_APPLICATION` virtual devices | [references/input.md](references/input.md) |
 | `<sulfur/audio.h>`, `<sulfur/format/audio.h>`, resources/sources/sounds, real-time lock-free node graphs, channel/object/Ambisonics/HRTF/binaural rendering, acoustics/reverb/physical synthesis, `<sulfur/scene_audio.h>`, and PipeWire (`//:sulfur_audio_pipewire`) | [references/audio.md](references/audio.md) |
 | `<sulfur/video.h>`, `<sulfur/video_playback.h>`, `<sulfur/format/video/recording.h>`, `<sulfur/graphics_video.h>`, Vulkan Video AV1 discovery (`<sulfur/video_vulkan.h>`), automatic `libaom` fallback, WebM mux/demux, and `sulfur_audio_video_sync` A/V timing | [references/video.md](references/video.md) |
 
+## SXI in 0.26.1229
+
+Read the [SXI guide](references/events-loop-time.md#sxi) before wiring a script to host state or async work. Create a `sulfur_sxi_scope` before script evaluation. Expose only authorized named endpoints. Publish portable values from the owner thread and receive one `sxi_receive(batch)` at `END_TICK` when updates are ready. Release subscription and completion tokens, and retire the scope on unload.
+
 ## Cross-Cutting Verification Sources
 
-### Embedded scripts in SDK 0.26.1227
+### Embedded scripts in SDK 0.26.1229
 
 - Configure in-process WebAssembly with `sulfur_embed_webassembly_configuration.instruction_limit` from `<sulfur/embed/webassembly.h>`. Zero selects 10,000,000 instructions per exported call. Isolated workers use the default. WAMR meters translated instructions, so retest tight budgets with representative calls and allow room for translated code in `memory_limit_bytes`.
 - Linux Python workers preload modules such as `json`, `dataclasses`, `datetime` and `statistics`. Use normal imports. Test in the worker because lazy imports and operations that open data files can fail after sandbox restrictions take effect.

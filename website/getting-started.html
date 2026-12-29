@@ -29,7 +29,7 @@
 <div class="codehilite"><pre><span></span><code><span class="nv">archive</span><span class="o">=</span>sulfur-linux-x86_64.tar.gz
 sha256sum<span class="w"> </span>-c<span class="w"> </span><span class="s2">&quot;</span><span class="nv">$archive</span><span class="s2">.sha256&quot;</span>
 tar<span class="w"> </span>-xzf<span class="w"> </span><span class="s2">&quot;</span><span class="nv">$archive</span><span class="s2">&quot;</span>
-<span class="nv">sdk</span><span class="o">=</span><span class="s2">&quot;</span><span class="nv">$PWD</span><span class="s2">/sulfur-0.26.1227-linux-x86_64&quot;</span>
+<span class="nv">sdk</span><span class="o">=</span><span class="s2">&quot;</span><span class="nv">$PWD</span><span class="s2">/sulfur-0.26.1229-linux-x86_64&quot;</span>
 <span class="nb">export</span><span class="w"> </span><span class="nv">PKG_CONFIG_PATH</span><span class="o">=</span><span class="s2">&quot;</span><span class="nv">$sdk</span><span class="s2">/lib/pkgconfig&quot;</span>
 <span class="nb">export</span><span class="w"> </span><span class="nv">LD_LIBRARY_PATH</span><span class="o">=</span><span class="s2">&quot;</span><span class="nv">$sdk</span><span class="s2">/lib</span><span class="si">${</span><span class="nv">LD_LIBRARY_PATH</span><span class="p">:+:</span><span class="nv">$LD_LIBRARY_PATH</span><span class="si">}</span><span class="s2">&quot;</span>
 </code></pre></div>
@@ -190,6 +190,7 @@ tar<span class="w"> </span>-xzf<span class="w"> </span><span class="s2">&quot;</
 </code></pre></div>
 
 <p>For native bindings, open an empty context with <code>sulfur_embed_context_open</code> and register the bindings before execution. For untrusted code, use the <a href="technical-reference.html#execution-policy-and-linux-workers">policy-controlled worker API</a>.</p>
+<p>For field subscriptions or asynchronous requests, create an <a href="technical-reference.html#sxi">SXI scope</a> before evaluating the script. The host publishes values during the tick and the script receives a single batch at <code>END_TICK</code>.</p>
 <h2 id="choose-a-linkage-model">Choose a linkage model</h2>
 <p>The SDK publishes one pkg-config package per module. <code>sulfur</code> is an aggregate of the primary modular libraries. For the bundled library, point <code>PKG_CONFIG_PATH</code> at <code>$sdk/monolithic/lib/pkgconfig</code>, use <code>sulfur-monolithic</code> and configure the loader for <code>$sdk/monolithic/lib</code>. Choose the corresponding monolithic companion packages for scripting or PipeWire.</p>
 <p>Use <code>pkg-config --static</code> for the full static link flags. Explicitly select archives when shared libraries are also installed, or stage a static-only SDK when building from source. <a href="architecture.html#select-packages-for-your-application">Package and linkage details</a></p></article></main>

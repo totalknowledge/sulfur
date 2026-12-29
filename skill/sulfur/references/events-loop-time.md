@@ -106,3 +106,89 @@ static const sulfur_event_type my_event_type = {
   1. Remove all endpoint registrations (`sulfur_event_endpoint_remove`) and detach attached subsystems (`sulfur_window_detach_event_loop`, `sulfur_input_detach_event_loop`, UI contexts) before destroying the loop or runtime.
   2. If created standalone: `sulfur_event_loop_destroy(loop)` **before** `sulfur_event_context_destroy(events)` (the loop borrows `events`).
   3. If owned by Runtime: `sulfur_runtime_destroy(rt)` destroys both its loop and event context; never destroy borrowed pointers returned by `sulfur_runtime_get_{events,event_loop}`.
+
+## SXI
+
+Use the Sulfur Extensible Interface (SXI) when a script needs the latest field value each tick or needs to await host work. Link `//:sulfur_embed_runtime` and the chosen language adapter. SDK consumers use `sulfur-embed`, `sulfur-core` and the adapter companion. Include `<sulfur/embed/runtime.h>`. A manual Runtime is enough for headless tests.
+
+### Connect the host
+
+Open and initialize the Embed context **before** evaluating the script. On its Runtime owner thread, create one scope per origin and context. The host chooses the origin and resolves each DEF, UI control or other source once. Keep the immutable endpoint table, names, user data and Runtime alive through scope destruction.
+
+This helper accepts a host async provider named `load` with both `start` and `cancel` set. Keep the two-entry array in host-owned storage. For signals alone omit the second endpoint and use a count of one.
+
+```c
+#include <string.h>
+#include <sulfur/embed/runtime.h>
+
+static bool allow_scene(const char *origin, const char *name, void *user)
+{
+    (void)user;
+    return strcmp(origin, "local-scene") == 0 &&
+        (strcmp(name, "slider") == 0 || strcmp(name, "load") == 0);
+}
+
+static sulfur_status connect_scene(sulfur_runtime *runtime, sulfur_embed_context *context,
+    sulfur_sxi_endpoint endpoints[2], sulfur_sxi_endpoint load, size_t capacity,
+    uint64_t timeout_nanoseconds, sulfur_sxi_scope **scope)
+{
+    endpoints[0] = (sulfur_sxi_endpoint){.name = "slider"};
+    endpoints[1] = load;
+    const sulfur_sxi_configuration config = {
+        .context = context, .origin = "local-scene", .authorize = allow_scene,
+        .endpoints = endpoints, .endpoint_count = 2, .capacity = capacity,
+        .timeout_nanoseconds = timeout_nanoseconds,
+    };
+    return sulfur_sxi_scope_create(runtime, &config, scope);
+}
+
+static sulfur_status slider_changed(sulfur_sxi_scope *scope, double position)
+{
+    const sulfur_embed_value value = {.kind = SULFUR_EMBED_F64, .as.f64 = position};
+    return sulfur_sxi_publish(scope, 0, &value);
+}
+```
+
+- Call `slider_changed` from the existing event or field handler. The index is the host table position. The subscription token belongs to the observer. Successful publishes snapshot portable data and advance the generation. Each observer receives the last write after subscribing, at most once per tick.
+- For QuickJS, register `sulfur_embed_jobs_add(context, runtime, SULFUR_RUNTIME_END_TICK, -1, job_budget, &jobs)` with a positive job budget and check the returned status. Priority −1 runs after SXI at priority 0. Keep the registration for removal. In Python, resolve an `asyncio.Future` on its owning loop and schedule the loop separately.
+- A provider's `start(scope, token, argument, user)` runs at `END_TICK`. Validate resource permissions and copy any borrowed input needed later. Start nonblocking work and return success. A failing start rejects with its status. Complete exactly once with `sulfur_sxi_complete(scope, token, SULFUR_SXI_FULFILLED, &value)` or `SULFUR_SXI_REJECTED`. Marshal background results through `sulfur_event_enqueue` to an owner-thread handler. The provider's `cancel(token, user)` must prevent later callbacks before returning.
+- The C operations are `sulfur_sxi_subscribe`, `sulfur_sxi_request`, `sulfur_sxi_cancel`, `sulfur_sxi_poll` and `sulfur_sxi_release`. Start poll output with a zeroed value and call `sulfur_embed_value_release` on the owned result. A zero timeout disables deadlines.
+
+### Map commands to a Promise
+
+Evaluate the following in QuickJS after creating the scope. Each accepted command returns a positive token. A negative result identifies a failed command. Check each result because earlier commands in the same batch can succeed.
+
+```js
+let position, resolveLoad, rejectLoad
+const [watch, task] = sxi([["subscribe", "slider"], ["request", "load", 40]])
+const ready = new Promise((resolve, reject) => {
+    resolveLoad = resolve
+    rejectLoad = reject
+})
+if (task < 0) rejectLoad(Error("load request failed " + task))
+
+function release(token) {
+    const [result] = sxi([["release", token]])
+    if (result < 0) throw Error("release failed " + result)
+}
+
+function sxi_receive(batch) {
+    for (const {token, state, value} of batch) {
+        if (token === watch && state === 5) position = value
+        if (token === task) {
+            if (state === 1) resolveLoad(value)
+            else rejectLoad(Error("load state " + state + " " + (value ?? "")))
+            release(token)
+        }
+    }
+}
+```
+
+Handle a negative `watch` before using the subscription. Await `ready` inside an async function with error handling. Call `release(watch)` to unsubscribe. To cancel a pending request, submit `sxi([["cancel", task]])`, check the result and release on terminal delivery. States are pending (0), fulfilled (1), rejected (2), cancelled (3), timed out (4) and changed (5). Each record also has a `generation`. A callback can enqueue work for the next batch. Never suspend or recursively enter host, render or audio stacks to await a result.
+
+### Size, secure and retire a scope
+
+- Choose a positive `capacity` from peak live subscriptions plus outstanding requests and peak script commands per tick, including releases. It limits both counts independently. A full scope or over-budget batch can return `SULFUR_STATUS_RESOURCE_BUSY`. Defer work, release unused tokens or recreate the scope at a larger capacity at a safe boundary. Rebind using fresh tokens. SXI has no in-place resize. A policy memory budget also caps each payload at `memory_bytes / capacity` so check both dimensions.
+- For untrusted Linux scripts, supply the worker's `sandbox_policy` and a nonblocking `submit` callback instead of a local context. Use the same policy for worker, scope and broker. Grant `sxi` and each allowed endpoint as `SULFUR_EXECUTION_BINDING`. Register the result of `sulfur_sxi_sandbox_binding` with the broker (one array in, one array out), then export it through `SULFUR_EMBED_REGISTER_BINDINGS`. Submit batches via `sulfur_embed_sandbox_submit_request` and consume replies from the attached worker's ready handler. A busy worker defers delivery.
+- Configure `diagnose` for per-tick and teardown counts, including dropped and coalesced updates, denials, timeouts, unacknowledged rejections and leaked listeners. On unload stop producers, remove host event handlers and the worker broker binding, then destroy the scope before its Runtime. A local context also detaches its scope on destruction. Recreate the scope to change grants and use a fresh context for a new origin.
+- Verify with `bazel test //tests/integration/embed:runtime_test //tests/integration/embed:adapters_test` and the Linux `//tests/integration/embed:sandbox_test`. Check that burst writes coalesce, callback writes arrive next tick, stale tokens fail and teardown prevents late callbacks.
