@@ -13,6 +13,17 @@
 </div></header>
 <main id="content" class="layout"><article class="prose"><h1 id="changelog">Changelog</h1>
 <p>Each release lists its changes by capability. Download releases from <a href="https://github.com/totalknowledge/sulfur/releases">GitHub Releases</a>.</p>
+<h2 id="0261229">0.26.1229</h2>
+<p><time datetime="2026-12-29">December 29, 2026</time> · <a href="https://github.com/totalknowledge/sulfur/issues/136">Release issue</a></p>
+<h3 id="embed-1229">SXI for embedded scripts</h3>
+<p>The <a href="technical-reference.html#sxi">Sulfur Extensible Interface</a> batches signal updates and async completions at <code>END_TICK</code>. Subscribers receive the latest value and generation. Hosts can authorize endpoints by origin, cancel requests, set deadlines and collect diagnostics. The <a href="https://github.com/totalknowledge/sulfur/blob/v0.26.1229/skill/sulfur/references/events-loop-time.md#sxi">SXI guide</a> covers local contexts and Linux sandbox workers.</p>
+<h3 id="window-1229">Fullscreen modes</h3>
+<p>Query <code>sulfur_window_get_fullscreen_capabilities</code> and request a mode with <code>sulfur_window_set_fullscreen_mode</code>. Wayland and Win32 currently fall back to borderless for exclusive requests. Check <code>exclusive_fullscreen_fallback</code> in the confirmed window information. Rebuild consumers that use the expanded window configuration and information structures.</p>
+<h3 id="scene-1229">Rendering and physics</h3>
+<ul>
+<li>The renderer groups repeated opaque mesh sections across mounted scene instances so compatible draws can share an instanced batch. Blended and transmissive draws retain depth ordering.</li>
+<li>When continuous collision detection reaches its iteration budget, physics advances the remaining substep and solves contacts. This fixes an invalid range error with colliding dynamic spheres.</li>
+</ul>
 <h2 id="0261227">0.26.1227</h2>
 <p><time datetime="2026-12-27">December 27, 2026</time> · <a href="https://github.com/totalknowledge/sulfur/issues/126">Release issue</a></p>
 <h3 id="embed-1227">Embedded scripts</h3>
