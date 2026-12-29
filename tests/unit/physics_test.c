@@ -198,6 +198,68 @@ static void joints(void)
     }
 }
 
+static void continuous_colliding_spheres(void)
+{
+    const struct {
+        sulfur_physics_dimension dimension;
+        uint32_t ccd_iterations;
+        unsigned steps;
+    } cases[] = {
+        {SULFUR_PHYSICS_2D, 24, 150},
+        {SULFUR_PHYSICS_3D, 24, 150},
+        {SULFUR_PHYSICS_3D, 4, 100},
+        {SULFUR_PHYSICS_3D, 2, 100},
+    };
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); ++c) {
+        sulfur_physics_context *context;
+        sulfur_physics_world *world;
+        sulfur_physics_world_configuration config = sulfur_physics_world_defaults(cases[c].dimension);
+        config.gravity = (sulfur_vec3d){0, -18, 0};
+        config.ccd_iterations = cases[c].ccd_iterations;
+        assert(sulfur_physics_context_create(&context) == SULFUR_STATUS_SUCCESS);
+        assert(sulfur_physics_world_create(context, &config, &world) == SULFUR_STATUS_SUCCESS);
+        sulfur_physics_context_destroy(context);
+
+        const sulfur_physics_shape wall = {.kind = SULFUR_PHYSICS_BOX, .half_extents = {0.25, 16, 2}};
+        (void)add(world, SULFUR_PHYSICS_STATIC, &wall, (sulfur_vec3d){-8.25, 0, 0});
+        (void)add(world, SULFUR_PHYSICS_STATIC, &wall, (sulfur_vec3d){8.25, 0, 0});
+
+        const sulfur_physics_shape peg = {.kind = SULFUR_PHYSICS_SPHERE, .radius = 0.15};
+        for (int row = 0; row < 12; ++row) {
+            const int count = row % 2 == 0 ? 14 : 13;
+            const double offset = (count - 1) * 0.5;
+            for (int col = 0; col < count; ++col) {
+                (void)add(world, SULFUR_PHYSICS_STATIC, &peg,
+                    (sulfur_vec3d){(col - offset) * 1.1, 4.0 - row * 0.9, 0});
+            }
+        }
+
+        const sulfur_physics_shape ball_shape = {.kind = SULFUR_PHYSICS_SPHERE, .radius = 0.24};
+        sulfur_physics_body balls[192];
+        for (int i = 0; i < 192; ++i) {
+            sulfur_physics_body_description desc = sulfur_physics_body_defaults(SULFUR_PHYSICS_DYNAMIC);
+            desc.pose.position = (sulfur_vec3d){((i % 16) - 7.5) * 0.85, 6.0 + (i / 16) * 0.7, 0};
+            desc.shapes = &ball_shape;
+            desc.shape_count = 1;
+            desc.continuous = true;
+            assert(sulfur_physics_body_add(world, &desc, &balls[i]) == SULFUR_STATUS_SUCCESS);
+        }
+
+        for (unsigned step = 0; step < cases[c].steps; ++step) {
+            assert(sulfur_physics_world_step_seconds(world, 1.0 / 120.0, NULL) == SULFUR_STATUS_SUCCESS);
+        }
+        for (int i = 0; i < 192; ++i) {
+            const sulfur_physics_body_state state = read_body(world, balls[i]);
+            assert(isfinite(state.pose.position.x) && isfinite(state.pose.position.y) &&
+                isfinite(state.pose.position.z));
+            assert(isfinite(state.linear_velocity.x) && isfinite(state.linear_velocity.y) &&
+                isfinite(state.linear_velocity.z));
+            assert(fabs(state.pose.position.x) <= 8.0);
+        }
+        sulfur_physics_world_destroy(world);
+    }
+}
+
 int main(void)
 {
     forces_and_worlds();
@@ -205,5 +267,6 @@ int main(void)
     convex_contacts();
     queries_and_compound();
     joints();
+    continuous_colliding_spheres();
     return 0;
 }
