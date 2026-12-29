@@ -53,6 +53,7 @@ struct sulfur_embed_context {
     uint64_t next_attachment;
     sulfur_embed_attachment *attachments;
     sulfur_embed_typed_binding *typed_bindings;
+    char *sxi_origin;
     sulfur_embed_diagnostic diagnostic;
 };
 

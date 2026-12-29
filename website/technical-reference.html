@@ -68,6 +68,7 @@
 </li>
 <li><a href="#current-status">Current Status</a></li>
 <li><a href="#embedded-languages">Embedded languages</a><ul>
+<li><a href="#sxi">SXI batched signals and async requests</a></li>
 <li><a href="#script-state">Script state</a></li>
 <li><a href="#execution-policy-and-linux-workers">Execution policy and Linux workers</a></li>
 </ul>
@@ -1372,6 +1373,32 @@ bazel<span class="w"> </span><span class="nb">test</span><span class="w"> </span
 bazel<span class="w"> </span><span class="nb">test</span><span class="w"> </span>--define<span class="w"> </span><span class="nv">sulfur_python</span><span class="o">=</span>free_threaded<span class="w"> </span>//tests/integration/embed:adapters_test
 </code></pre></div>
 
+<h3 id="sxi">SXI batched signals and async requests</h3>
+<p>Use <code>&lt;sulfur/embed/runtime.h&gt;</code> and <code>sulfur_sxi_scope_create</code> to connect a script to a Runtime. Supply a host-selected origin, an authorization function and a table of named endpoints. SXI checks the origin and binding grants when the scope opens. Keep one origin per context or worker. Recreate the scope when grants change.</p>
+<p>A signal endpoint has a name and no provider functions. Resolve a scene DEF or UI control once in the host. Its existing field or Event handler calls <code>sulfur_sxi_publish</code> with the table index and a portable value. Every successful write advances the generation. Only the last value per subscribed token crosses the language boundary at <code>END_TICK</code>. Multiple tokens can observe one field.</p>
+<p>For an asynchronous endpoint, supply <code>start</code> and <code>cancel</code>. Validate resource names and destinations against the origin's permissions in the provider. Start a nonblocking transfer or deferred load and return immediately. From its Event Loop completion handler, call <code>sulfur_sxi_complete</code> with the request token, <code>SULFUR_SXI_FULFILLED</code> or <code>SULFUR_SXI_REJECTED</code> and a portable result. Use <code>sulfur_event_enqueue</code> to transfer work from another thread. The provider must stop further callbacks on cancellation.</p>
+<p>For example, this QuickJS script subscribes to a field and awaits a host load. The host registers <code>sulfur_embed_jobs_add</code> at <code>END_TICK</code> with a negative priority and a bounded job count to run continuations after SXI.</p>
+<pre><code>const [watch, load] = sxi([["subscribe", "Ball.translation"], ["request", "load", "texture"]])
+if (watch &lt; 0 || load &lt; 0) throw Error("SXI command failed")
+let position, resolveLoad, rejectLoad
+const ready = new Promise((resolve, reject) =&gt; {
+    resolveLoad = resolve
+    rejectLoad = reject
+})
+function sxi_receive(batch) {
+    for (const {token, state, value} of batch) {
+        if (token === watch) position = value
+        if (token === load) {
+            if (state === 1) resolveLoad(value)
+            else rejectLoad(value ?? Error("Load cancelled or timed out"))
+            sxi([["release", load]])
+        }
+    }
+}
+async function texture() { return await ready }
+</code></pre>
+<p>Each command returns a token or a negative Sulfur status. Use <code>["cancel", load]</code> to cancel and <code>["release", watch]</code> to unsubscribe. States are pending (0), fulfilled (1), rejected (2), cancelled (3), timed out (4) and changed (5). In Python, use the token to select an <code>asyncio.Future</code> and call <code>set_result</code>, <code>set_exception</code> or <code>cancel</code>. A callback may enqueue commands for a subsequent batch. Resume an awaiting guest only after returning from host, render and audio callbacks. SXI never suspends the native stack.</p>
+<p>For sandboxed scripts, use the worker's execution policy, export the <code>sulfur_sxi_sandbox_binding</code> result through the broker with one array argument and an array result, and submit notifications through <code>sulfur_embed_sandbox_submit_request</code>. Attach the worker to the Runtime Event Loop and consume replies in its ready handler. A busy worker keeps the latest updates for the next tick. Remove the broker binding and destroy the scope before replacing the worker. Local contexts automatically detach SXI on destruction. See the headless examples in <code>tests/integration/embed/adapters_test.c</code> and <code>tests/integration/embed/sandbox_test.c</code>.</p>
 <h3 id="script-state">Script state</h3>
 <p>Embed captures script state as a <code>SULFUR_EMBED_MAP</code> from variable name to portable data: null, booleans, integers, floating-point numbers, strings, bytes, arrays, maps and buffers. Lists, dictionaries, tuples and plain JavaScript objects become arrays and maps, so ordinary data structures are captured whole. Call <code>sulfur_embed_state_capture</code> with <code>NULL</code> names to capture automatically. The language adapter lists the script's own variables through <code>SULFUR_EMBED_LIST_VARIABLES</code>: module-level names in Python and global object properties in JavaScript. It leaves out dunder names, host bindings, modules, functions and classes. Pass a names array to capture only those variables. <code>sulfur_embed_state_restore</code> writes every variable back through <code>SULFUR_EMBED_WRITE</code>.</p>
 <p>For state that the runtime cannot represent as data, such as class instances, closures and JavaScript top-level <code>let</code> and <code>const</code> bindings, define <code>sulfur_capture_state()</code> in the script to return portable data. Restore writes the variables first, then calls the script's <code>sulfur_restore_state(value)</code> with that data. Variables holding other values, and hooks that fail, are counted in <code>sulfur_embed_state_report</code> with the first such name. Interpreter environments, execution stacks, callables, native and runtime objects and operating-system resources are never captured. An adapter without READ and WRITE returns <code>SULFUR_STATUS_UNSUPPORTED</code>. The caller owns a captured state and releases it with <code>sulfur_embed_value_release</code>. <code>sulfur_embed_state_encode</code> and <code>sulfur_embed_state_decode</code> store it with a magic number and <code>SULFUR_EMBED_STATE_VERSION</code>, and decoding rejects other versions and non-portable content.</p>

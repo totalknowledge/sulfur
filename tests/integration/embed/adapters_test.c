@@ -732,11 +732,181 @@ static void test_thread_handoff(void **unused)
     }
 }
 
+typedef struct deferred_load {
+    sulfur_event_loop *loop;
+    sulfur_event_timer timer;
+    sulfur_sxi_scope *scope;
+    sulfur_sxi_handle request;
+    int64_t value;
+} deferred_load;
+
+static void finish_load(void *user)
+{
+    deferred_load *load = user;
+    const sulfur_embed_value result = {.kind = SULFUR_EMBED_I64, .as.i64 = load->value};
+    assert_int_equal(sulfur_sxi_complete(load->scope, load->request, SULFUR_SXI_FULFILLED, &result),
+        SULFUR_STATUS_SUCCESS);
+    load->timer = 0;
+}
+
+static sulfur_status begin_load(sulfur_sxi_scope *scope, sulfur_sxi_handle request,
+    const sulfur_embed_value *argument, void *user)
+{
+    deferred_load *load = user;
+    load->scope = scope;
+    load->request = request;
+    assert_int_equal(sulfur_embed_value_to_i64(argument, &load->value), SULFUR_STATUS_SUCCESS);
+    return sulfur_event_loop_after(load->loop, 0, finish_load, load, &load->timer);
+}
+
+static void abort_load(sulfur_sxi_handle request, void *user)
+{
+    deferred_load *load = user;
+    assert_int_equal(request, load->request);
+    assert_int_equal(sulfur_event_loop_cancel_timer(load->loop, load->timer), SULFUR_STATUS_SUCCESS);
+    load->timer = 0;
+}
+
+static bool allow_endpoint(const char *origin, const char *name, void *user)
+{
+    (void)user;
+    return strcmp(origin, "local") == 0 && (strcmp(name, "slider") == 0 || strcmp(name, "load") == 0);
+}
+
+static void test_sxi_adapters(void **unused)
+{
+    (void)unused;
+    const sulfur_embed_adapter *adapters[] = {sulfur_embed_javascript_adapter(), sulfur_embed_python_adapter()};
+    const char *programs[] = {
+        "let total = 0, resolve; const ready = new Promise(r => resolve = r);"
+        "const [watch, task] = sxi([['subscribe','slider'], ['request','load',40]]);"
+        "(async () => { const loaded = await ready; total += loaded; })();"
+        "function sxi_receive(batch) {"
+        " for (const {token,state,value} of batch) {"
+        "   if (token === watch && state === 5) total += value;"
+        "   if (token === task && state === 1) resolve(value);"
+        "   sxi([['release',token]]);"
+        " }}",
+        "import asyncio\n"
+        "loop = asyncio.new_event_loop()\n"
+        "ready = loop.create_future()\n"
+        "total = 0\n"
+        "watch, task = sxi([['subscribe','slider'], ['request','load',40]])\n"
+        "def sxi_receive(batch):\n"
+        "    global total\n"
+        "    for item in batch:\n"
+        "        token = item['token']\n"
+        "        if token == watch and item['state'] == 5: total += item['value']\n"
+        "        if token == task and item['state'] == 1:\n"
+        "            ready.set_result(item['value'])\n"
+        "            total += ready.result()\n"
+        "            loop.close()\n"
+        "        sxi([['release',token]])\n",
+    };
+    for (size_t i = 0; i < 2; ++i) {
+        sulfur_embed_context *context = open_context(adapters[i], NULL);
+        sulfur_runtime *runtime = NULL;
+        deferred_load load = {0};
+        const sulfur_runtime_configuration clock = {.mode = SULFUR_RUNTIME_MANUAL};
+        expect(context, sulfur_runtime_create(&clock, &runtime));
+        expect(context, sulfur_runtime_get_event_loop(runtime, &load.loop));
+        const sulfur_sxi_endpoint endpoints[] = {{.name = "slider"}, {"load", begin_load, abort_load, &load}};
+        const sulfur_sxi_configuration config = {.context = context, .origin = "local",
+            .endpoints = endpoints, .endpoint_count = 2, .capacity = 4, .authorize = allow_endpoint};
+        sulfur_sxi_scope *scope = NULL;
+        expect(context, sulfur_sxi_scope_create(runtime, &config, &scope));
+        if (i == 0) {
+            sulfur_embed_registration jobs;
+            expect(context, sulfur_embed_jobs_add(context, runtime, SULFUR_RUNTIME_END_TICK, -1, 4, &jobs));
+        }
+        expect(context, evaluate(context, programs[i], false, NULL));
+        const sulfur_embed_value value = {.kind = SULFUR_EMBED_I64, .as.i64 = 2};
+        expect(context, sulfur_sxi_publish(scope, 0, &value));
+        expect(context, sulfur_runtime_initialize(runtime));
+        expect(context, sulfur_runtime_tick(runtime));
+        assert_true(load.timer != 0);
+        sulfur_embed_value result = {0};
+        expect(context, evaluate(context, "total", true, &result));
+        assert_int_equal(result.as.i64, 2);
+        sulfur_embed_value_release(&result);
+        expect(context, sulfur_sxi_publish(scope, 0, &value));
+        expect(context, sulfur_runtime_tick(runtime));
+        assert_int_equal(load.timer, 0);
+        expect(context, evaluate(context, "total", true, &result));
+        assert_int_equal(result.as.i64, 42);
+        sulfur_embed_value_release(&result);
+        expect(context, evaluate(context, "sxi([['request','load',7]])", true, NULL));
+        expect(context, sulfur_runtime_tick(runtime));
+        assert_true(load.timer != 0);
+        assert_int_equal(sulfur_embed_context_destroy(context), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(load.timer, 0);
+        assert_int_equal(sulfur_runtime_tick(runtime), SULFUR_STATUS_SUCCESS);
+        sulfur_runtime_destroy(runtime);
+    }
+}
+
+static sulfur_event_flow publish_slider(const void *payload, void *user)
+{
+    const sulfur_embed_value *value = payload;
+    const sulfur_embed_value vector = {.kind = SULFUR_EMBED_ARRAY, .as.array = {value, 1}};
+    assert_int_equal(sulfur_sxi_publish(user, 0, &vector), SULFUR_STATUS_SUCCESS);
+    return SULFUR_EVENT_CONTINUE;
+}
+
+static void test_sxi_lifetime(void **unused)
+{
+    (void)unused;
+    sulfur_embed_context *context = open_context(sulfur_embed_javascript_adapter(), NULL);
+    sulfur_runtime *runtime = NULL;
+    const sulfur_runtime_configuration clock = {.mode = SULFUR_RUNTIME_MANUAL};
+    expect(context, sulfur_runtime_create(&clock, &runtime));
+    sulfur_event_context *events = NULL;
+    expect(context, sulfur_runtime_get_events(runtime, &events));
+    sulfur_embed_registration jobs;
+    expect(context, sulfur_embed_jobs_add(context, runtime, SULFUR_RUNTIME_END_TICK, -1, 4, &jobs));
+    const sulfur_sxi_endpoint endpoint = {.name = "slider"};
+    sulfur_sxi_configuration config = {.context = context, .origin = "local", .endpoints = &endpoint,
+        .endpoint_count = 1, .capacity = 3, .authorize = allow_endpoint};
+    sulfur_sxi_scope *scope = NULL;
+    expect(context, sulfur_sxi_scope_create(runtime, &config, &scope));
+    expect(context, sulfur_embed_registration_remove(context, jobs));
+    expect(context, evaluate(context, "const send = sxi; const [old] = send([['subscribe','slider']]);", false, NULL));
+    expect(context, sulfur_sxi_scope_destroy(scope));
+    assert_int_not_equal(evaluate(context, "send([['subscribe','slider']])", true, NULL), SULFUR_STATUS_SUCCESS);
+    config.origin = "different";
+    assert_int_equal(sulfur_sxi_scope_create(runtime, &config, &scope), SULFUR_STATUS_UNSUPPORTED);
+    config.origin = "local";
+    expect(context, sulfur_sxi_scope_create(runtime, &config, &scope));
+    const char *program =
+        "const [stale, invalid, current] = send([['release',old],['subscribe','slider\\0suffix'],['subscribe','slider']]);"
+        "if (stale >= 0 || invalid >= 0 || current <= 0) throw Error('scope');"
+        "let observed = 0; function sxi_receive(batch) {"
+        " if (batch.length !== 1 || batch[0].token !== current) throw Error('subscription');"
+        " observed = batch[0].value[0]; }";
+    expect(context, evaluate(context, program, false, NULL));
+    assert_int_not_equal(evaluate(context, "send([['subscribe','slider']])", true, NULL), SULFUR_STATUS_SUCCESS);
+    const sulfur_event_type type = {.size = sizeof(sulfur_embed_value)};
+    sulfur_event_subscription subscription;
+    expect(context, sulfur_runtime_on(runtime, &type, 0, publish_slider, scope, &subscription));
+    const sulfur_embed_value value = {.kind = SULFUR_EMBED_I64, .as.i64 = 71};
+    expect(context, sulfur_event_enqueue(events, &type, &value));
+    expect(context, sulfur_runtime_initialize(runtime));
+    expect(context, sulfur_runtime_tick(runtime));
+    sulfur_embed_value result = {0};
+    expect(context, evaluate(context, "observed", true, &result));
+    assert_int_equal(result.as.i64, 71);
+    sulfur_embed_value_release(&result);
+    expect(context, sulfur_event_off(events, subscription));
+    expect(context, sulfur_sxi_scope_destroy(scope));
+    assert_int_equal(sulfur_embed_context_destroy(context), SULFUR_STATUS_SUCCESS);
+    sulfur_runtime_destroy(runtime);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_python), cmocka_unit_test(test_javascript), cmocka_unit_test(test_coexistence),
-        cmocka_unit_test(test_value_budgets),
+        cmocka_unit_test(test_value_budgets), cmocka_unit_test(test_sxi_adapters), cmocka_unit_test(test_sxi_lifetime),
         cmocka_unit_test(test_concurrency), cmocka_unit_test(test_execution_controls),
         cmocka_unit_test(test_artifacts_and_files), cmocka_unit_test(test_generic_load), cmocka_unit_test(test_thread_handoff),
     };
