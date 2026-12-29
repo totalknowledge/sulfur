@@ -32,6 +32,7 @@ cc_test(
         "//:sulfur_embed_javascript",
         "//:sulfur_embed_python",
         "//:sulfur_embed_sandbox",
+        "//:sulfur_embed_runtime",
         "//:sulfur_embed_webassembly",
         "//:sulfur_sandbox",
         "//:sulfur_scheduler_native",

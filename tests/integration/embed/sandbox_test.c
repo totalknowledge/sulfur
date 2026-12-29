@@ -6,6 +6,7 @@
 #include <cmocka.h>
 
 #include <sulfur/embed/sandbox.h>
+#include <sulfur/embed/runtime.h>
 #include <sulfur/embed/webassembly.h>
 #include <sulfur/embed/java.h>
 #include <sulfur/embed/javascript.h>
@@ -607,6 +608,77 @@ static void test_script_workers(void **unused)
         sulfur_sandbox_destroy(sandbox);
         sulfur_embed_sandbox_broker_destroy(broker);
     }
+}
+
+static bool allow_worker_signal(const char *origin, const char *name, void *user)
+{
+    (void)user;
+    return strcmp(origin, "worker") == 0 && strcmp(name, "sensor") == 0;
+}
+
+static sulfur_status submit_worker_batch(const sulfur_embed_request *request, void *user)
+{
+    return sulfur_embed_sandbox_submit_request(user, request);
+}
+
+static void test_sxi_worker(void **unused)
+{
+    (void)unused;
+    sulfur_execution_policy policy;
+    assert_int_equal(sulfur_execution_policy_default(SULFUR_EXECUTION_X3D, &policy), SULFUR_STATUS_SUCCESS);
+    const sulfur_execution_grant grants[] = {
+        {.access = SULFUR_EXECUTION_BINDING, .name = "sxi"},
+        {.access = SULFUR_EXECUTION_BINDING, .name = "sensor"},
+    };
+    policy.grants = grants;
+    policy.grant_count = 2;
+    sulfur_embed_sandbox_broker *broker = NULL;
+    assert_int_equal(sulfur_embed_sandbox_broker_create(&policy, &broker), SULFUR_STATUS_SUCCESS);
+    sulfur_sandbox *sandbox = start_worker(javascript_path, &policy);
+    assert_int_equal(sulfur_sandbox_set_broker(sandbox, sulfur_embed_sandbox_broker_handle, broker),
+        SULFUR_STATUS_SUCCESS);
+    sulfur_runtime *runtime = NULL;
+    const sulfur_runtime_configuration clock = {.mode = SULFUR_RUNTIME_MANUAL};
+    assert_int_equal(sulfur_runtime_create(&clock, &runtime), SULFUR_STATUS_SUCCESS);
+    const sulfur_sxi_endpoint endpoint = {.name = "sensor"};
+    const sulfur_sxi_configuration config = {.origin = "worker", .endpoints = &endpoint,
+        .endpoint_count = 1, .capacity = 4, .authorize = allow_worker_signal, .sandbox_policy = &policy,
+        .submit = submit_worker_batch, .user = sandbox};
+    sulfur_sxi_scope *scope = NULL;
+    assert_int_equal(sulfur_sxi_scope_create(runtime, &config, &scope), SULFUR_STATUS_SUCCESS);
+    sulfur_embed_binding binding;
+    assert_int_equal(sulfur_sxi_sandbox_binding(scope, &binding), SULFUR_STATUS_SUCCESS);
+    const sulfur_embed_value_kind type = SULFUR_EMBED_ARRAY;
+    assert_int_equal(sulfur_embed_sandbox_broker_add(broker, &binding, &type, 1, type), SULFUR_STATUS_SUCCESS);
+    sulfur_embed_diagnostic diagnostic;
+    const sulfur_embed_request install = {.operation = SULFUR_EMBED_REGISTER_BINDINGS,
+        .as.bind = {&binding, 1}};
+    assert_int_equal(script_request(sandbox, &install, NULL, &diagnostic), SULFUR_STATUS_SUCCESS);
+    const char source[] =
+        "const [token, denied] = sxi([['subscribe', 'sensor'], ['subscribe', 'other']]);"
+        "function sxi_receive(batch) {"
+        " if (batch.length !== 1 || batch[0].token !== token || denied >= 0) throw Error('tokens');"
+        " sxi([['release', token]]); return batch[0].value; }";
+    const sulfur_embed_request load = {.operation = SULFUR_EMBED_EVALUATE,
+        .as.evaluate = {.source = source, .size = sizeof(source) - 1}};
+    assert_int_equal(script_request(sandbox, &load, NULL, &diagnostic), SULFUR_STATUS_SUCCESS);
+    const sulfur_embed_value value = {.kind = SULFUR_EMBED_I64, .as.i64 = 73};
+    assert_int_equal(sulfur_sxi_publish(scope, 0, &value), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_runtime_initialize(runtime), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_runtime_tick(runtime), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(await(sandbox, SULFUR_SANDBOX_PENDING), SULFUR_SANDBOX_REPLY);
+    sulfur_status operation;
+    sulfur_embed_value result = {0};
+    assert_int_equal(sulfur_embed_sandbox_take_execution(sandbox, &operation, &result, &diagnostic),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(operation, SULFUR_STATUS_SUCCESS);
+    assert_int_equal(result.as.i64, 73);
+    sulfur_embed_value_release(&result);
+    assert_int_equal(sulfur_embed_sandbox_broker_remove(broker, binding.name), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_sxi_scope_destroy(scope), SULFUR_STATUS_SUCCESS);
+    sulfur_runtime_destroy(runtime);
+    sulfur_sandbox_destroy(sandbox);
+    sulfur_embed_sandbox_broker_destroy(broker);
 }
 
 static void test_python_worker_imports(void **unused)
@@ -2061,7 +2133,7 @@ int main(void)
         cmocka_unit_test(test_worker_failures), cmocka_unit_test(test_cancel_timeout_and_policy),
         cmocka_unit_test(test_bucket), cmocka_unit_test(test_persistent_requests),
         cmocka_unit_test(test_persistent_rate_and_output), cmocka_unit_test(test_persistent_timeouts),
-        cmocka_unit_test(test_typed_broker), cmocka_unit_test(test_script_workers),
+        cmocka_unit_test(test_typed_broker), cmocka_unit_test(test_script_workers), cmocka_unit_test(test_sxi_worker),
         cmocka_unit_test(test_python_worker_imports), cmocka_unit_test(test_broker_diagnostic),
         cmocka_unit_test(test_host_failure_messages), cmocka_unit_test(test_portable_worker_values),
         cmocka_unit_test(test_webassembly), cmocka_unit_test(test_webassembly_default_instruction_limit),

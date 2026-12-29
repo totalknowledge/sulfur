@@ -286,6 +286,7 @@ sulfur_status sulfur_embed_context_destroy(sulfur_embed_context *context)
     }
     context->adapter->destroy(context->state);
     sulfur_embed_typed_bindings_destroy(context);
+    free(context->sxi_origin);
     sulfur_execution_policy_destroy(context->execution_policy);
     mtx_destroy(&context->ownership);
     free(context);
