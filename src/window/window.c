@@ -131,6 +131,7 @@ void sulfur_window_configuration_default(sulfur_window_configuration *config)
         .maximized = false,
         .decorated = true,
         .app_id = "sulfur",
+        .fullscreen_mode = SULFUR_WINDOW_FULLSCREEN_WINDOWED,
     };
 }
 
@@ -155,6 +156,14 @@ sulfur_status sulfur_window_config_resolve(const sulfur_window_configuration *co
         effective->decoration_mode = SULFUR_WINDOW_DECORATION_NONE;
     }
     effective->decorated = effective->decoration_mode != SULFUR_WINDOW_DECORATION_NONE;
+    if (effective->fullscreen_mode < SULFUR_WINDOW_FULLSCREEN_WINDOWED ||
+        effective->fullscreen_mode > SULFUR_WINDOW_FULLSCREEN_EXCLUSIVE) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (effective->fullscreen_mode == SULFUR_WINDOW_FULLSCREEN_WINDOWED && effective->fullscreen) {
+        effective->fullscreen_mode = SULFUR_WINDOW_FULLSCREEN_BORDERLESS;
+    }
+    effective->fullscreen = effective->fullscreen_mode != SULFUR_WINDOW_FULLSCREEN_WINDOWED;
     if (effective->app_id == NULL) {
         effective->app_id = "sulfur";
     }
@@ -185,6 +194,14 @@ void sulfur_window_configure(sulfur_window *window, uint32_t width,
         window->confirmed.logical_height = height;
     }
     window->confirmed.fullscreen = fullscreen;
+    if (!fullscreen) {
+        window->confirmed.fullscreen_mode = SULFUR_WINDOW_FULLSCREEN_WINDOWED;
+        window->confirmed.exclusive_fullscreen_fallback = false;
+    } else {
+        window->confirmed.fullscreen_mode = SULFUR_WINDOW_FULLSCREEN_BORDERLESS;
+        window->confirmed.exclusive_fullscreen_fallback =
+            window->requested.fullscreen_mode == SULFUR_WINDOW_FULLSCREEN_EXCLUSIVE;
+    }
     window->confirmed.maximized = maximized;
     uint32_t scale = (uint32_t)window->confirmed.display_scale;
     uint64_t framebuffer_width = (uint64_t)window->confirmed.width * scale;

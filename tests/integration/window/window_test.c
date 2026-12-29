@@ -463,6 +463,53 @@ static sulfur_status test_decoration_modes(sulfur_window_context *context)
             }
         }
         if (status == SULFUR_STATUS_SUCCESS) {
+            sulfur_window_fullscreen_capabilities capabilities = {0};
+            status = sulfur_window_get_fullscreen_capabilities(context, &capabilities);
+            if (status == SULFUR_STATUS_SUCCESS &&
+                (!capabilities.borderless_supported || capabilities.exclusive_supported)) {
+                status = SULFUR_STATUS_INITIALIZATION_FAILED;
+            }
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_window_set_fullscreen_mode(native, SULFUR_WINDOW_FULLSCREEN_EXCLUSIVE);
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = wait_for_decoration_state(loop, native, false, true);
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            sulfur_window_information requested = {0};
+            sulfur_window_information actual = {0};
+            status = sulfur_window_get_requested_information(native, &requested);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                status = sulfur_window_get_information(native, &actual);
+            }
+            if (status == SULFUR_STATUS_SUCCESS &&
+                (requested.fullscreen_mode != SULFUR_WINDOW_FULLSCREEN_EXCLUSIVE ||
+                 actual.fullscreen_mode != SULFUR_WINDOW_FULLSCREEN_BORDERLESS ||
+                 actual.exclusive_fullscreen_supported ||
+                 !actual.exclusive_fullscreen_fallback)) {
+                status = SULFUR_STATUS_INITIALIZATION_FAILED;
+            }
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_window_set_fullscreen_mode(native, SULFUR_WINDOW_FULLSCREEN_BORDERLESS);
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            sulfur_window_information actual = {0};
+            status = sulfur_window_get_information(native, &actual);
+            if (status == SULFUR_STATUS_SUCCESS &&
+                (actual.fullscreen_mode != SULFUR_WINDOW_FULLSCREEN_BORDERLESS ||
+                 actual.exclusive_fullscreen_fallback)) {
+                status = SULFUR_STATUS_INITIALIZATION_FAILED;
+            }
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_window_set_fullscreen_mode(native, SULFUR_WINDOW_FULLSCREEN_WINDOWED);
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = wait_for_decoration_state(loop, native, false, false);
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
             status = sulfur_window_set_size_limits(native, 370, 270, 1000, 800);
         }
         if (status == SULFUR_STATUS_SUCCESS) {
