@@ -200,7 +200,7 @@ static int syscall_filter(bool runtime_threads, int read_fd, int payload_fd, int
     }
     if (runtime_threads) {
         const int runtime_syscalls[] = {SCMP_SYS(rt_sigreturn), SCMP_SYS(rt_sigprocmask), SCMP_SYS(clock_nanosleep),
-            SCMP_SYS(nanosleep), SCMP_SYS(getcpu), SCMP_SYS(restart_syscall)};
+            SCMP_SYS(nanosleep), SCMP_SYS(getcpu), SCMP_SYS(restart_syscall), SCMP_SYS(rseq)};
         for (size_t i = 0; error == 0 && i < sizeof(runtime_syscalls) / sizeof(runtime_syscalls[0]); ++i) {
             error = seccomp_rule_add(filter, SCMP_ACT_ALLOW, runtime_syscalls[i], 0);
         }

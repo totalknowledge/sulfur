@@ -67,6 +67,10 @@ static sulfur_status handle(sulfur_sandbox_worker *worker, const void *request, 
         return SULFUR_STATUS_SUCCESS;
 #ifdef SULFUR_TEST_THREADS
     case 'a': {
+        /* Guard against seccomp TSYNC blocking glibc's rseq registration in newly spawned runtime threads. */
+        if (syscall(SYS_rseq, NULL, 0, 0, 0) == -1 && errno == EPERM) {
+            return SULFUR_STATUS_INVALID_PROGRAM;
+        }
         atomic_store_explicit(&run_thread, true, memory_order_relaxed);
         const struct timespec interval = {.tv_sec = 1};
         for (;;) {
