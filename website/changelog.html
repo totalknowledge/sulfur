@@ -13,6 +13,14 @@
 </div></header>
 <main id="content" class="layout"><article class="prose"><h1 id="changelog">Changelog</h1>
 <p>Each release lists its changes by capability. Download releases from <a href="https://github.com/totalknowledge/sulfur/releases">GitHub Releases</a>.</p>
+<h2 id="0261230">0.26.1230</h2>
+<p><time datetime="2026-12-30">December 30, 2026</time> · <a href="https://github.com/totalknowledge/sulfur/issues/141">Release issue</a></p>
+<h3 id="window-1230">Win32 window sizing on scaled displays</h3>
+<ul>
+<li>Win32 calls that read or set window and monitor sizes, including swapchain creation and presentation, now run under per-monitor DPI awareness and restore the host thread's awareness on return.</li>
+<li>Leaving fullscreen preserves a dragged window size or maximized state instead of overwriting it with the last requested size.</li>
+<li>Size requests made while a window is maximized, minimized or fullscreen apply when it returns to normal, matching Wayland.</li>
+</ul>
 <h2 id="0261229">0.26.1229</h2>
 <p><time datetime="2026-12-29">December 29, 2026</time> · <a href="https://github.com/totalknowledge/sulfur/issues/136">Release issue</a></p>
 <h3 id="embed-1229">SXI for embedded scripts</h3>
