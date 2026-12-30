@@ -57,6 +57,7 @@ static void check_sizes(sulfur_window *window, HWND hwnd)
     bool presented = false;
     for (uint32_t attempt = 0U; attempt < 100U && !presented; ++attempt) {
         CHECK(sulfur_window_frame_begin(window, &target) == SULFUR_STATUS_SUCCESS);
+        CHECK(sulfur_graphics_clear(target, (sulfur_graphics_color){.alpha = 1.0F}) == SULFUR_STATUS_SUCCESS);
         CHECK(sulfur_window_frame_present(window, &presented) == SULFUR_STATUS_SUCCESS);
     }
     CHECK(presented);
