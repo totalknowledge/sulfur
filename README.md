@@ -4,7 +4,7 @@
 
 [Release](https://github.com/totalknowledge/sulfur/releases) · [Linux SDK](https://totalknowledge.github.io/sulfur/downloads.html) · [MIT license](https://github.com/totalknowledge/sulfur/blob/main/LICENSE) · [Documentation](https://totalknowledge.github.io/sulfur/index.html)
 
-**[Download Sulfur SDK 0.26.1229](https://totalknowledge.github.io/sulfur/downloads.html)** · [Windows SDK (.zip)](https://totalknowledge.github.io/sulfur/downloads.html#verify-windows) · [Changelog](https://totalknowledge.github.io/sulfur/changelog.html)
+**[Download Sulfur SDK 0.26.1230](https://totalknowledge.github.io/sulfur/downloads.html)** · [Windows SDK (.zip)](https://totalknowledge.github.io/sulfur/downloads.html#verify-windows) · [Changelog](https://totalknowledge.github.io/sulfur/changelog.html)
 
 Sulfur is a C23 foundation for cross-device compute, high-level scientific math, and cross-platform 2D and 3D graphics and visualization. It pairs native FP32/FP64 mathematics and adaptive CPU/GPU execution with Vulkan rendering, mixed-format scene management, multimedia, UI and embedded scripting.
 
@@ -15,11 +15,9 @@ Sulfur is a C23 foundation for cross-device compute, high-level scientific math,
 
 [Website](https://totalknowledge.github.io/sulfur/index.html) · [API reference](https://totalknowledge.github.io/sulfur/api/index.html) · [Examples](https://totalknowledge.github.io/sulfur/examples.html) · [Benchmarks](https://totalknowledge.github.io/sulfur/benchmarks.html) · [Changelog](https://totalknowledge.github.io/sulfur/changelog.html)
 
-## What’s new in 0.26.1229
+## What’s new in 0.26.1230
 
-[SXI](https://totalknowledge.github.io/sulfur/technical-reference.html#sxi) batches signal changes and async completions at the end of each runtime tick. Scripts can subscribe to a field or await a host request. The [Sulfur skill](skill/sulfur/references/events-loop-time.md#sxi) shows how to connect providers, handle cancellation and release tokens.
-
-Applications can request borderless or exclusive fullscreen and detect when the backend falls back to borderless. The scene renderer groups repeated opaque meshes for instancing, and physics now completes the substep when continuous collision detection runs out of iterations.
+Win32 window sizing now stays consistent with the client area and Vulkan swapchain on scaled displays, regardless of the host process's DPI awareness. Resized and maximized states survive fullscreen, and size requests made while maximized, minimized or fullscreen apply when the window returns to normal.
 
 ## Install the SDK
 
