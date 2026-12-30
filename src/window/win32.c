@@ -40,11 +40,26 @@ typedef struct win32_window {
     POINT pointer;
     unsigned buttons;
     bool tracking, fullscreen, minimized, configured;
+    bool placing; /* Sulfur is setting an exact size, so WM_DPICHANGED must not rescale it. */
 } win32_window;
 
 static HMONITOR selected_monitor(const win32_window *native);
 
 const sulfur_input_backend sulfur_window_input_backend = SULFUR_INPUT_BACKEND_WIN32;
+
+/* Sulfur windows are per-monitor aware whatever the host process declares. Windows converts sizes
+ * to the calling thread's awareness, so every call that reads or sets a window or monitor size,
+ * including the ones a Vulkan driver makes, must run under the awareness of the window. */
+static void restore_dpi_awareness(const DPI_AWARENESS_CONTEXT *previous)
+{
+    if (*previous != NULL) {
+        SetThreadDpiAwarenessContext(*previous);
+    }
+}
+
+#define SULFUR_DPI_AWARE_SCOPE \
+    __attribute__((cleanup(restore_dpi_awareness), unused)) const DPI_AWARENESS_CONTEXT dpi_scope = \
+        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
 
 static void report_status(sulfur_window_context *context, sulfur_status status)
 {
@@ -189,14 +204,19 @@ static void pointer_button(sulfur_window *window, unsigned button, bool pressed,
     }
 }
 
-static DWORD window_style(const sulfur_window *window)
+static DWORD windowed_style(const sulfur_window *window)
 {
-    win32_window *native = window->native;
-    if (native->fullscreen || !window->requested.decorated) {
-        return WS_POPUP | (native->fullscreen || !window->requested.resizable ? 0U : WS_THICKFRAME);
+    if (!window->requested.decorated) {
+        return WS_POPUP | (window->requested.resizable ? WS_THICKFRAME : 0U);
     }
     return WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX |
         (window->requested.resizable ? WS_THICKFRAME | WS_MAXIMIZEBOX : 0U);
+}
+
+static DWORD window_style(const sulfur_window *window)
+{
+    const win32_window *native = window->native;
+    return native->fullscreen ? WS_POPUP : windowed_style(window);
 }
 
 static UINT window_dpi(HWND hwnd)
@@ -218,6 +238,56 @@ static bool frame_rect(DWORD style, UINT dpi, uint32_t width, uint32_t height, R
     }
     *rect = (RECT){0, 0, (LONG)outer_width, (LONG)outer_height};
     return true;
+}
+
+/* Gives a normal (not maximized, minimized or fullscreen) window an exact client size. */
+static bool resize_client(sulfur_window *window, uint32_t width, uint32_t height)
+{
+    win32_window *native = window->native;
+    const bool placing = native->placing;
+    bool resized = true;
+    native->placing = true;
+    /* The new size can move the window to a monitor whose DPI gives it a different frame. */
+    for (unsigned attempt = 0U; attempt < 2U && resized; ++attempt) {
+        const UINT dpi = window_dpi(native->hwnd);
+        RECT size;
+        resized = frame_rect(windowed_style(window), dpi, width, height, &size) &&
+            SetWindowPos(native->hwnd, NULL, 0, 0, size.right, size.bottom,
+                         SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOZORDER);
+        if (window_dpi(native->hwnd) == dpi) {
+            break;
+        }
+    }
+    native->placing = placing;
+    return resized;
+}
+
+/* Changes the client size that a maximized, minimized or fullscreen window returns to. */
+static bool resize_placement(const sulfur_window *window, WINDOWPLACEMENT *placement,
+                             uint32_t width, uint32_t height)
+{
+    RECT *normal = &placement->rcNormalPosition;
+    UINT dpi_x = 0U, dpi_y = 0U;
+    if (FAILED(GetDpiForMonitor(MonitorFromRect(normal, MONITOR_DEFAULTTONEAREST),
+                                MDT_EFFECTIVE_DPI, &dpi_x, &dpi_y)) || dpi_x == 0U) {
+        dpi_x = USER_DEFAULT_SCREEN_DPI;
+    }
+    RECT size;
+    if (!frame_rect(windowed_style(window), dpi_x, width, height, &size) ||
+        (int64_t)normal->left + size.right > INT_MAX || (int64_t)normal->top + size.bottom > INT_MAX) {
+        return false;
+    }
+    normal->right = normal->left + size.right;
+    normal->bottom = normal->top + size.bottom;
+    return true;
+}
+
+static uint32_t limit_size(uint32_t size, uint32_t minimum, uint32_t maximum)
+{
+    if (size < minimum) {
+        return minimum;
+    }
+    return maximum != 0U && size > maximum ? maximum : size;
 }
 
 static void update_size(sulfur_window *window)
@@ -276,7 +346,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
         return 0;
     case WM_DPICHANGED: {
         const RECT *rect = (const RECT *)lparam;
-        if (!native->fullscreen) {
+        if (!native->fullscreen && !native->placing) {
             SetWindowPos(hwnd, NULL, rect->left, rect->top, rect->right - rect->left,
                          rect->bottom - rect->top, SWP_NOZORDER | SWP_NOACTIVATE);
         }
@@ -434,6 +504,7 @@ static void pane_cursor(sulfur_pane *pane, bool horizontal, bool active)
 
 sulfur_status sulfur_window_backend_create(sulfur_window *window, const sulfur_window_configuration *config)
 {
+    SULFUR_DPI_AWARE_SCOPE;
     win32_context *context = window->context->native;
     if (context->thread != GetCurrentThreadId()) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -460,16 +531,16 @@ sulfur_status sulfur_window_backend_create(sulfur_window *window, const sulfur_w
         ? SULFUR_WINDOW_DECORATION_PROVIDER_COMPOSITOR : SULFUR_WINDOW_DECORATION_PROVIDER_NONE;
     DWORD style = window_style(window);
     RECT dimensions;
-    DPI_AWARENESS_CONTEXT previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     bool valid = frame_rect(style, window_dpi(NULL), config->width, config->height, &dimensions);
     HWND hwnd = valid ? CreateWindowExW(0, window_class, title, style,
         CW_USEDEFAULT, CW_USEDEFAULT, dimensions.right, dimensions.bottom, NULL, NULL,
         context->instance, window) : NULL;
-    if (previous != NULL) {
-        SetThreadDpiAwarenessContext(previous);
-    }
     if (hwnd == NULL) {
         return valid ? SULFUR_STATUS_INITIALIZATION_FAILED : SULFUR_STATUS_INVALID_RANGE;
+    }
+    /* Windows picks the monitor, whose DPI can differ from the system DPI used above. */
+    if (window_dpi(hwnd) != window_dpi(NULL) && !resize_client(window, config->width, config->height)) {
+        return SULFUR_STATUS_INITIALIZATION_FAILED;
     }
 
     sulfur_graphics_native graphics;
@@ -681,6 +752,7 @@ static bool apply_style(sulfur_window *window)
 
 sulfur_status sulfur_window_backend_set_resizable(sulfur_window *window)
 {
+    SULFUR_DPI_AWARE_SCOPE;
     win32_window *native = window->native;
     return apply_style(window) &&
         SetWindowPos(native->hwnd, NULL, 0, 0, 0, 0,
@@ -690,6 +762,7 @@ sulfur_status sulfur_window_backend_set_resizable(sulfur_window *window)
 
 sulfur_status sulfur_window_backend_set_visible(sulfur_window *window, bool visible)
 {
+    SULFUR_DPI_AWARE_SCOPE;
     win32_window *native = window->native;
     const bool maximize = visible && window->requested.maximized && !native->fullscreen;
     const int command = visible ? (maximize ? SW_SHOWMAXIMIZED : SW_SHOW) : SW_HIDE;
@@ -718,6 +791,7 @@ sulfur_status sulfur_window_get_fullscreen_capabilities(
 
 sulfur_status sulfur_window_backend_set_fullscreen(sulfur_window *window)
 {
+    SULFUR_DPI_AWARE_SCOPE;
     win32_window *native = window->native;
     bool fullscreen = window->requested.fullscreen;
     if (native->fullscreen == fullscreen) {
@@ -754,30 +828,24 @@ sulfur_status sulfur_window_backend_set_fullscreen(sulfur_window *window)
         } else if (placement.showCmd != SW_SHOWMAXIMIZED) {
             placement.showCmd = SW_SHOWNORMAL;
         }
-        if (!apply_style(window) || !SetWindowPlacement(native->hwnd, &placement)) {
+        native->placing = true;
+        const bool restored = apply_style(window) && SetWindowPlacement(native->hwnd, &placement);
+        native->placing = false;
+        if (!restored) {
             native->fullscreen = true;
             (void)apply_style(window);
             return SULFUR_STATUS_TRANSFER_FAILED;
         }
-        uint32_t width = window->requested.width;
-        uint32_t height = window->requested.height;
-        if (window->requested.min_width != 0U && width < window->requested.min_width) {
-            width = window->requested.min_width;
-        }
-        if (window->requested.min_height != 0U && height < window->requested.min_height) {
-            height = window->requested.min_height;
-        }
-        if (window->requested.max_width != 0U && width > window->requested.max_width) {
-            width = window->requested.max_width;
-        }
-        if (window->requested.max_height != 0U && height > window->requested.max_height) {
-            height = window->requested.max_height;
-        }
-        RECT size;
-        if (width != 0U && height != 0U &&
-            frame_rect(window_style(window), window_dpi(native->hwnd), width, height, &size)) {
-            (void)SetWindowPos(native->hwnd, NULL, 0, 0, size.right, size.bottom,
-                               SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOZORDER);
+        /* The size limits can have changed while the window was fullscreen. */
+        const sulfur_window_information *info = &window->requested;
+        RECT client;
+        if (!IsZoomed(native->hwnd) && GetClientRect(native->hwnd, &client) &&
+            client.right > 0 && client.bottom > 0) {
+            const uint32_t width = limit_size((uint32_t)client.right, info->min_width, info->max_width);
+            const uint32_t height = limit_size((uint32_t)client.bottom, info->min_height, info->max_height);
+            if (width != (uint32_t)client.right || height != (uint32_t)client.bottom) {
+                (void)resize_client(window, width, height);
+            }
         }
     }
     update_size(window);
@@ -786,6 +854,7 @@ sulfur_status sulfur_window_backend_set_fullscreen(sulfur_window *window)
 
 sulfur_status sulfur_window_backend_set_maximized(sulfur_window *window)
 {
+    SULFUR_DPI_AWARE_SCOPE;
     win32_window *native = window->native;
     if (native->fullscreen) {
         native->placement.showCmd = window->requested.maximized ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL;
@@ -797,6 +866,7 @@ sulfur_status sulfur_window_backend_set_maximized(sulfur_window *window)
 
 sulfur_status sulfur_window_backend_minimize(sulfur_window *window)
 {
+    SULFUR_DPI_AWARE_SCOPE;
     win32_window *native = window->native;
     if (window->confirmed.visible) {
         ShowWindow(native->hwnd, SW_MINIMIZE);
@@ -806,6 +876,7 @@ sulfur_status sulfur_window_backend_minimize(sulfur_window *window)
 
 sulfur_status sulfur_window_backend_restore(sulfur_window *window)
 {
+    SULFUR_DPI_AWARE_SCOPE;
     win32_window *native = window->native;
     if (window->confirmed.visible) {
         ShowWindow(native->hwnd, SW_RESTORE);
@@ -897,6 +968,7 @@ sulfur_status sulfur_window_context_get_graphics(sulfur_window_context *context,
 
 sulfur_status sulfur_window_frame_begin(sulfur_window *window, sulfur_graphics_target **target)
 {
+    SULFUR_DPI_AWARE_SCOPE;
     if (window == NULL || window->native == NULL || target == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
@@ -914,6 +986,7 @@ sulfur_status sulfur_window_frame_begin(sulfur_window *window, sulfur_graphics_t
 
 sulfur_status sulfur_window_frame_present(sulfur_window *window, bool *presented)
 {
+    SULFUR_DPI_AWARE_SCOPE;
     if (presented == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
@@ -1020,6 +1093,7 @@ size_t sulfur_window_display_count(const sulfur_window_context *context)
 sulfur_status sulfur_window_get_display(const sulfur_window_context *context, size_t index,
                                         sulfur_window_display_information *info)
 {
+    SULFUR_DPI_AWARE_SCOPE;
     if (context == NULL || context->native == NULL || info == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
@@ -1058,6 +1132,7 @@ sulfur_status sulfur_window_get_display(const sulfur_window_context *context, si
 
 sulfur_status sulfur_window_set_fullscreen_display(sulfur_window *window, uint64_t display_id)
 {
+    SULFUR_DPI_AWARE_SCOPE;
     if (window == NULL || window->native == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
@@ -1085,6 +1160,7 @@ sulfur_status sulfur_window_set_fullscreen_display(sulfur_window *window, uint64
 
 sulfur_status sulfur_window_request_size(sulfur_window *window, uint32_t width, uint32_t height)
 {
+    SULFUR_DPI_AWARE_SCOPE;
     if (window == NULL || window->native == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
@@ -1101,21 +1177,34 @@ sulfur_status sulfur_window_request_size(sulfur_window *window, uint32_t width, 
     if (sulfur_graphics_target_has_active_frame(native->target)) {
         return SULFUR_STATUS_RESOURCE_BUSY;
     }
+    RECT size;
+    if (!frame_rect(windowed_style(window), window_dpi(native->hwnd), width, height, &size)) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    if (native->fullscreen) {
+        if (!resize_placement(window, &native->placement, width, height)) {
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+    } else if (IsZoomed(native->hwnd) || IsIconic(native->hwnd)) {
+        WINDOWPLACEMENT placement = {.length = sizeof(placement)};
+        if (!GetWindowPlacement(native->hwnd, &placement)) {
+            return SULFUR_STATUS_TRANSFER_FAILED;
+        }
+        if (!resize_placement(window, &placement, width, height)) {
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+        placement.showCmd = !IsWindowVisible(native->hwnd) ? SW_HIDE :
+            IsIconic(native->hwnd) ? SW_SHOWMINNOACTIVE : SW_SHOWMAXIMIZED;
+        if (!SetWindowPlacement(native->hwnd, &placement)) {
+            return SULFUR_STATUS_TRANSFER_FAILED;
+        }
+    } else if (!resize_client(window, width, height)) {
+        return SULFUR_STATUS_TRANSFER_FAILED;
+    }
     window->requested.width = window->requested.logical_width = width;
     window->requested.height = window->requested.logical_height = height;
     window->requested.framebuffer_width = width;
     window->requested.framebuffer_height = height;
-    if (native->fullscreen || IsZoomed(native->hwnd)) {
-        return SULFUR_STATUS_SUCCESS;
-    }
-    RECT size;
-    if (!frame_rect(window_style(window), window_dpi(native->hwnd), width, height, &size)) {
-        return SULFUR_STATUS_INVALID_RANGE;
-    }
-    if (!SetWindowPos(native->hwnd, NULL, 0, 0, size.right, size.bottom,
-                      SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOZORDER)) {
-        return SULFUR_STATUS_TRANSFER_FAILED;
-    }
     update_size(window);
     return SULFUR_STATUS_SUCCESS;
 }
