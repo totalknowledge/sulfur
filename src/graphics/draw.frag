@@ -2055,27 +2055,35 @@ float glyph_coverage(vec2 pixel, Primitive primitive, uint clip_head)
     }
     uint start = uint(primitive.detail.x + 0.5);
     uint count = uint(primitive.detail.y + 0.5);
+    vec2 corner = floor(pixel);
+    // Read each edge once and test it against all 16 samples. Most edges cross none of the pixel's rows.
+    vec4 rows = corner.y + vec4(0.125, 0.375, 0.625, 0.875);
+    vec4 columns = corner.x + vec4(0.125, 0.375, 0.625, 0.875);
+    ivec4 winding[4] = ivec4[4](ivec4(0), ivec4(0), ivec4(0), ivec4(0));
+    for (uint i = start; i < start + count; ++i) {
+        vec4 edge = edges[i];
+        if (max(edge.y, edge.w) <= rows.x || min(edge.y, edge.w) > rows.w ||
+            max(edge.x, edge.z) < corner.x) {
+            continue;
+        }
+        int direction = edge.w > edge.y ? 1 : -1;
+        for (int row = 0; row < 4; ++row) {
+            float y = rows[row];
+            if ((edge.y <= y) != (edge.w <= y)) {
+                float crossing = edge.x + (y - edge.y) *
+                    (edge.z - edge.x) / (edge.w - edge.y);
+                winding[row] += direction * ivec4(lessThan(columns, vec4(crossing)));
+            }
+        }
+    }
+    bool even_odd = primitive.extra.y > 0.5;
     uint inside = 0u;
-    for (uint sample_y = 0u; sample_y < 4u; ++sample_y) {
-        for (uint sample_x = 0u; sample_x < 4u; ++sample_x) {
-            vec2 point = floor(pixel) +
-                (vec2(sample_x, sample_y) + vec2(0.5)) * 0.25;
-            if (clip_head != 0u && !sample_in_clip_stack(point, clip_head)) {
-                continue;
-            }
-            int winding = 0;
-            for (uint i = start; i < start + count; ++i) {
-                vec4 edge = edges[i];
-                if ((edge.y <= point.y && edge.w > point.y) ||
-                    (edge.w <= point.y && edge.y > point.y)) {
-                    float crossing = edge.x + (point.y - edge.y) *
-                        (edge.z - edge.x) / (edge.w - edge.y);
-                    if (point.x < crossing) {
-                        winding += edge.w > edge.y ? 1 : -1;
-                    }
-                }
-            }
-            if (primitive.extra.y > 0.5 ? (winding & 1) != 0 : winding != 0) {
+    for (int row = 0; row < 4; ++row) {
+        for (int column = 0; column < 4; ++column) {
+            int samples = winding[row][column];
+            if ((even_odd ? (samples & 1) != 0 : samples != 0) &&
+                (clip_head == 0u ||
+                 sample_in_clip_stack(vec2(columns[column], rows[row]), clip_head))) {
                 ++inside;
             }
         }
