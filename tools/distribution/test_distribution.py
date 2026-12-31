@@ -16,6 +16,7 @@ from distribution import ADAPTERS, COMPANIONS, DIST, MAJOR, NETWORK_COMPANIONS, 
 from validate_distribution import loader_environment, require
 
 MATH_WORK = """#include <sulfur/math.h>
+#include <stdio.h>
 
 static int scheduled_math(void)
 {
@@ -30,7 +31,12 @@ static int scheduled_math(void)
     if (status != SULFUR_STATUS_SUCCESS || inspected != SULFUR_STATUS_SUCCESS) return 2;
     if (diagnostics.path != SULFUR_MATH_EXECUTION_SCHEDULED ||
         !diagnostics.participating_devices || !diagnostics.dispatches ||
-        !diagnostics.queue_submissions) return 3;
+        !diagnostics.queue_submissions) {
+        fprintf(stderr, "Math path %d, discovered %zu, eligible %zu, participating %zu, %s %s\\n",
+            (int)diagnostics.path, diagnostics.discovered_devices, diagnostics.eligible_devices,
+            diagnostics.participating_devices, diagnostics.selection_reason, diagnostics.exclusion_reason);
+        return 3;
+    }
     for (size_t row = 0; row < 1024U; ++row) {
         if (iterations[row * 1024U] != 128U || iterations[row * 1024U + 1023U] != 1U) return 4;
     }
