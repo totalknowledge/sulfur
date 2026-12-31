@@ -4539,7 +4539,7 @@ action. It needs a C toolchain, Perl, and GNU Make. Its shared libraries
 and generated headers stay in Bazel's output tree. The adapter uses the
 OpenSSL provider for QUIC TLS 1.3. <a href="https://github.com/private-octopus/picoquic/blob/master/doc/pico_webtransport.md">Picoquic WebTransport documentation</a>
 · <a href="https://github.com/openssl/openssl/releases/tag/openssl-3.5.9">OpenSSL 3.5.9</a></p>
-<p>Every SDK build includes <code>libsulfur-network-webtransport</code> and
+<p>Every Linux SDK build includes <code>libsulfur-network-webtransport</code> and
 <code>libsulfur-network-webtransport-audio</code>, in the modular layout and as separate
 companions next to <code>libsulfur</code> in the monolithic layout.
 Applications link <code>sulfur-network-webtransport</code> or
@@ -4548,13 +4548,27 @@ monolithic libraries do not link the adapter, so applications that do not use
 WebTransport do not load OpenSSL.
 The existing HTTP client continues to use the system libcurl runtime,
 whose own TLS dependencies are determined by the system.</p>
-<p>Supply the maintained OpenSSL 3.5 LTS runtime through the deployment
+<p>On Linux, supply the maintained OpenSSL 3.5 LTS runtime through the deployment
 environment. The adapter's direct ELF dependency is <code>libcrypto.so.3</code>
 (OpenSSL 3 ABI), including when linking the Sulfur static adapter.
 The dynamic loader reports a missing or incompatible runtime. Sulfur
 redistributes the Picoquic and Picotls objects with their original license
 notices. The SDK includes the OpenSSL license for reference and keeps
 OpenSSL code and binaries external.</p>
+<p>On Windows, use the SDK manifest entries for <code>network-webtransport</code> or
+<code>network-webtransport-audio</code> and their dependencies. Link the packaged
+OpenSSL import library <code>lib/libcrypto.lib</code> and install <code>bin/libcrypto-3-x64.dll</code>
+beside the application. A missing DLL prevents Windows from loading the program.
+Sulfur initializes Winsock and releases it with the endpoint. Allow UDP traffic on the
+server port and supply a trusted CA file to the client. Check the status and
+<code>sulfur_webtransport_diagnostic</code> returned through endpoint creation.
+Socket startup failures include the operation and native error number.</p>
+<p>For a Windows and Linux peer test, build <code>//:webtransport_test</code> on both hosts.
+Run <code>webtransport_test --listen server.pem server.key</code> on an isolated test network.
+It binds all IPv4 interfaces and prints the UDP port. On the other host run
+<code>webtransport_test --connect hostname port ca.pem</code> using a hostname that
+resolves to the server and matches its certificate. The peers exchange binary data over
+both stream types and a datagram, then close. Keep the private key on the server.</p>
 <p><code>bazel test //:webtransport_test //:webtransport_audio_test</code> exercises native
 client and server over loopback, including certificate and Origin policy,
 authorization, flow control, both execution modes, timeouts, and multiplexed

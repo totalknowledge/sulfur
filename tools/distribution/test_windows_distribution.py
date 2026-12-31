@@ -69,7 +69,7 @@ int main(void)
 """
 
 
-def check_workers(sdk, work, manifest, runtime_kind, environment):
+def check_workers(sdk, work, manifest, runtime_kind, environment, fixtures):
     source = r"""
 #define WIN32_LEAN_AND_MEAN
 #include <winsock2.h>
@@ -343,17 +343,28 @@ int main(int argc, char **argv)
     subprocess.run(["icacls", program, "/grant", "*S-1-15-2-1:RX"], check=True)
     subprocess.run([program, work / "workers.c"], check=True, env=environment, timeout=30)
     print("PASS: file and network denial, crash recovery and fail-closed launch")
-    bazel = os.environ.get("BAZEL", "bazel")
-    root = Path(__file__).resolve().parents[2]
-    subprocess.run([bazel, "build", "//examples/embed:java_workload", "//examples/embed:webassembly_workload"],
-                   cwd=root, check=True)
-    fixtures = Path(subprocess.check_output([bazel, "info", "bazel-bin"], cwd=root, text=True).strip()) / "examples/embed"
     programs = {"java": [fixtures / "Workload.class"], "webassembly": [fixtures / "workload.wasm"]}
     for language in ("javascript", "python", "webassembly", "java"):
         folder = sdk / ("bin/server" if language == "java" else "bin")
         worker = folder / f"sulfur_embed_{language}_worker.exe"
         subprocess.run([program, worker, language, *programs.get(language, [])], check=True, env=environment, timeout=30)
         print(f"PASS: {language} sandbox worker")
+
+
+def check_webtransport(sdk, work, manifest, runtime_kind, fixtures):
+    entry = next(item for item in manifest["libraries"] if item["subsystem"] == "network-webtransport")
+    if "bin/libcrypto-3-x64.dll" not in entry["runtime"] or "lib/libcrypto.lib" not in entry["link"]:
+        raise ValueError("WebTransport requires the packaged OpenSSL import library and runtime")
+    source = (Path(__file__).resolve().parents[2] / "tests/integration/distribution/webtransport_consumer.c").read_text()
+    arguments = [fixtures / f"webtransport-{name}" for name in
+                 ("ca.pem", "server.pem", "server.key", "unrelated.pem")]
+    system = Path(os.environ["SystemRoot"]) / "System32"
+    environment = {**os.environ, "PATH": os.pathsep.join([str(sdk / "bin"), str(system)])}
+    for name in ("network-webtransport", "network-webtransport-audio"):
+        prefix = "#define SULFUR_WEBTRANSPORT_TEST_AUDIO 1" + chr(10) if name.endswith("-audio") else ""
+        program = compile_and_link(sdk, work, name, prefix + source, closure(manifest, [name]), runtime_kind)
+        subprocess.run([program, *arguments], cwd=work, env=environment, timeout=120, check=True)
+        print(f"PASS: {name} streams, datagrams, reconnect and TLS rejection")
 
 
 def main():
@@ -384,7 +395,13 @@ int main(void)
 """
             program = compile_and_link(sdk, work, "version", source, closure(manifest, ["core"]), runtime_kind)
             environment = {**os.environ, "PATH": str(sdk / "bin") + os.pathsep + os.environ.get("PATH", "")}
-            check_workers(sdk, work, manifest, runtime_kind, environment)
+            bazel = os.environ.get("BAZEL", "bazel")
+            root = Path(__file__).resolve().parents[2]
+            subprocess.run([bazel, "build", "//:webtransport_test_credentials", "//examples/embed:java_workload", "//examples/embed:webassembly_workload"],
+                           cwd=root, check=True)
+            fixtures = Path(subprocess.check_output([bazel, "info", "bazel-bin"], cwd=root, text=True).strip())
+            check_webtransport(sdk, work, manifest, runtime_kind, fixtures)
+            check_workers(sdk, work, manifest, runtime_kind, environment, fixtures / "examples/embed")
             printed = subprocess.run([program], text=True, capture_output=True, check=True, env=environment).stdout.strip()
             if printed != VERSION:
                 raise ValueError(f"version program printed {printed!r}, not {VERSION}")

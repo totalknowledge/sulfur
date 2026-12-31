@@ -743,21 +743,33 @@ static int incoming_session(picoquic_cnx_t *connection, uint8_t *path, size_t le
     return 0;
 }
 
-static SOCKET_TYPE bind_socket(sulfur_webtransport_endpoint *endpoint, const char *address, uint16_t port)
+static sulfur_status startup_failure(sulfur_webtransport_diagnostic *diagnostic, const char *operation, int error)
+{
+    char message[192];
+    snprintf(message, sizeof(message), "%s (socket error %d)", operation, error);
+    return report(diagnostic, SULFUR_STATUS_INITIALIZATION_FAILED, message);
+}
+
+static SOCKET_TYPE bind_socket(sulfur_webtransport_endpoint *endpoint, const char *address, uint16_t port,
+    sulfur_webtransport_diagnostic *diagnostic)
 {
     char service[6];
     snprintf(service, sizeof(service), "%u", (unsigned)port);
     const struct addrinfo hints = {.ai_flags = AI_NUMERICHOST | AI_NUMERICSERV, .ai_socktype = SOCK_DGRAM};
     struct addrinfo *resolved;
-    if (getaddrinfo(address, service, &hints, &resolved) != 0) {
+    const int resolution = getaddrinfo(address, service, &hints, &resolved);
+    if (resolution != 0) {
+        startup_failure(diagnostic, "Invalid numeric WebTransport bind address", resolution);
         return INVALID_SOCKET;
     }
 #ifdef _WIN32
     SOCKET_TYPE fd = picoquic_socket_open(resolved->ai_family, SOCK_DGRAM, IPPROTO_UDP);
     u_long nonblocking = 1;
     if (fd != INVALID_SOCKET && ioctlsocket(fd, FIONBIO, &nonblocking) != 0) {
+        startup_failure(diagnostic, "Could not enable nonblocking WebTransport I/O", WSAGetLastError());
         SOCKET_CLOSE(fd);
-        fd = INVALID_SOCKET;
+        freeaddrinfo(resolved);
+        return INVALID_SOCKET;
     }
 #else
     const int fd = socket(resolved->ai_family, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, IPPROTO_UDP);
@@ -766,13 +778,20 @@ static SOCKET_TYPE bind_socket(sulfur_webtransport_endpoint *endpoint, const cha
     const bool bound = fd != INVALID_SOCKET && picoquic_socket_set_pkt_info(fd, resolved->ai_family) == 0 &&
         bind(fd, resolved->ai_addr, resolved->ai_addrlen) == 0 &&
         getsockname(fd, (struct sockaddr *)&endpoint->address, &size) == 0;
-    freeaddrinfo(resolved);
     if (!bound) {
+#ifdef _WIN32
+        const int error = WSAGetLastError();
+#else
+        const int error = errno;
+#endif
+        startup_failure(diagnostic, "Could not bind the WebTransport UDP socket", error);
+        freeaddrinfo(resolved);
         if (fd != INVALID_SOCKET) {
             SOCKET_CLOSE(fd);
         }
         return INVALID_SOCKET;
     }
+    freeaddrinfo(resolved);
     endpoint->port = endpoint->address.ss_family == AF_INET6
         ? ntohs(((const struct sockaddr_in6 *)&endpoint->address)->sin6_port)
         : ntohs(((const struct sockaddr_in *)&endpoint->address)->sin_port);
@@ -869,20 +888,21 @@ sulfur_status sulfur_webtransport_endpoint_create_with_options(const sulfur_webt
     }
 #ifdef _WIN32
     WSADATA wsa;
-    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
+    const int startup = WSAStartup(MAKEWORD(2, 2), &wsa);
+    if (startup != 0) {
         free(endpoint);
-        return report(diagnostic, SULFUR_STATUS_INITIALIZATION_FAILED, "Could not initialize Winsock");
+        return startup_failure(diagnostic, "Could not initialize Winsock", startup);
     }
 #endif
     endpoint->socket = bind_socket(endpoint, config->bind_address == NULL ? "127.0.0.1" : config->bind_address,
-        config->port);
+        config->port, diagnostic);
     endpoint->max_sessions = config->max_sessions;
     endpoint->options = settings;
     endpoint->allocated = sizeof(*endpoint);
     endpoint->id = atomic_fetch_add_explicit(&endpoint_ids, 1, memory_order_relaxed);
     if (endpoint->socket == INVALID_SOCKET) {
         sulfur_webtransport_endpoint_destroy(endpoint);
-        return report(diagnostic, SULFUR_STATUS_INITIALIZATION_FAILED, "Could not bind the WebTransport UDP socket");
+        return SULFUR_STATUS_INITIALIZATION_FAILED;
     }
     if (listening) {
         const size_t table_bytes = path_count * sizeof(picohttp_server_path_item_t);
