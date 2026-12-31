@@ -19,6 +19,7 @@ import tempfile
 import zipfile
 
 from distribution import LIBRARIES, VERSION, WINDOWS_NAME, WINDOWS_PRIMARY
+from test_distribution import MATH_CLIENT, MIXED_CLIENT
 
 
 def compile_and_link(sdk, work, name, source, libraries, runtime_kind):
@@ -110,6 +111,13 @@ int main(void)
 
             monolithic = next(entry for entry in manifest["libraries"] if entry["subsystem"] == "monolithic")
             mono_link = ["sulfur.lib", *(Path(item).name if "/" in item else item for item in monolithic["link"])]
+            system = Path(os.environ["SystemRoot"]) / "System32"
+            runtime = {**os.environ, "PATH": os.pathsep.join([str(sdk / "bin"), str(system)])}
+            for model, libraries in (("modular", closure(manifest, WINDOWS_PRIMARY)), ("monolithic", mono_link)):
+                for name, source in (("scheduled-math", MATH_CLIENT), ("mixed-math", MIXED_CLIENT)):
+                    program = compile_and_link(sdk, work, f"{name}-{model}", source, libraries, runtime_kind)
+                    subprocess.run([program], cwd=work, check=True, env=runtime)
+                    print(f"PASS: {model} {name} dispatched scheduled work")
             compile_and_link(sdk, work, "link-monolithic", references(WINDOWS_PRIMARY), mono_link, runtime_kind)
             print(f"PASS: sulfur.lib links all {len(WINDOWS_PRIMARY)} primary subsystems")
             for entry in manifest["libraries"]:
