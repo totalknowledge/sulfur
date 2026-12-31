@@ -1370,7 +1370,8 @@ sulfur_status sulfur_ui_modal_set_anchor_pane(sulfur_ui_modal *modal, sulfur_pan
         unwatch_anchor_pane(v);
         v->anchor_pane = pane;
         v->anchor_required = true;
-        v->anchor_watch = (sulfur_pane_lifetime){pane->lifetime, anchor_pane_destroyed, modal};
+        v->anchor_watch = (sulfur_pane_lifetime){
+            .next = pane->lifetime, .destroyed = anchor_pane_destroyed, .user = modal};
         pane->lifetime = &v->anchor_watch;
     }
     return status;

@@ -195,6 +195,11 @@ static void layout_location_changed(void *object)
     sulfur_ui_control_location_changed(object);
 }
 
+static void layout_changed(void *object, bool notify)
+{
+    sulfur_ui_pane_changed(((sulfur_ui_control *)object)->context, notify);
+}
+
 sulfur_status sulfur_pane_insert_control(sulfur_pane *pane, sulfur_ui_control *control,
     size_t position, const sulfur_layout_item *item)
 {
@@ -218,6 +223,7 @@ sulfur_status sulfur_pane_insert_control(sulfur_pane *pane, sulfur_ui_control *c
         .measure = measure_layout_control, .height_for_width = height_for_width,
         .arrange = place_layout_control, .attach = attach_layout_control,
         .allows_parent = allows_layout_parent, .location_changed = layout_location_changed,
+        .changed = layout_changed,
     };
     ++control->context->operation_depth;
     sulfur_status status = sulfur_pane_insert_control_internal(pane, control->layout_parent,
@@ -1403,6 +1409,9 @@ sulfur_status sulfur_ui_control_set_style(sulfur_ui_control *control, const sulf
 sulfur_status sulfur_ui_content_set_text(sulfur_ui_control *control, sulfur_ui_content *content, const char *text)
 {
     if (content == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    if (text == content->text || (text != NULL && content->text != NULL && strcmp(text, content->text) == 0)) {
+        return SULFUR_STATUS_SUCCESS;
+    }
     char *copy = text == NULL ? NULL : strdup(text);
     if (text != NULL && copy == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
     free(content->text);

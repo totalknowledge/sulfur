@@ -996,6 +996,7 @@ cc_library(
         "src/ui/pane_decorations.c",
         "src/ui/collection.c",
         "src/ui/progress.c",
+        "src/ui/render_pane.c",
         "src/ui/animation.c",
     ],
     hdrs = [

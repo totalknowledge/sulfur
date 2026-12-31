@@ -41,3 +41,10 @@ cc_test(
     deps = ["//:sulfur_ui", "@cmocka//:cmocka"],
     copts = ["-Wextra", "-Wpedantic", "-Werror"],
 )
+
+cc_test(
+    name = "render_pane_test",
+    srcs = ["render_pane_test.c"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_ui", "@cmocka//:cmocka"],
+)

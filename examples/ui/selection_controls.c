@@ -383,13 +383,22 @@ static sulfur_status frame(gallery *demo, sulfur_graphics_target *target, sulfur
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
+    const sulfur_graphics_color backdrop = demo->dark ? (sulfur_graphics_color){0.05f, 0.07f, 0.10f, 1}
+        : (sulfur_graphics_color){0.87f, 0.91f, 0.95f, 1};
+    if (demo->window != NULL) {
+        keep(demo, sulfur_pane_set_appearance(demo->root, &(sulfur_pane_appearance){
+            .background = backdrop, .opacity = 1}));
+        keep(demo, sulfur_ui_render_pane(demo->ui, demo->root, NULL, NULL, NULL));
+        keep(demo, sulfur_window_frame_end(demo->window));
+        return demo->status;
+    }
+    /* An offscreen target has no pane to reuse, so the headless check draws by hand. */
     keep(demo, sulfur_graphics_set_orthographic(target, 0, (float)info.logical_width, 0, (float)info.logical_height));
-    keep(demo, sulfur_graphics_clear(target, demo->dark ? (sulfur_graphics_color){0.05f, 0.07f, 0.10f, 1}
-        : (sulfur_graphics_color){0.87f, 0.91f, 0.95f, 1}));
+    keep(demo, sulfur_graphics_clear(target, backdrop));
     keep(demo, sulfur_pane_draw_background(demo->radio_panel, target));
     keep(demo, sulfur_pane_draw_background(demo->switch_panel, target));
     keep(demo, sulfur_ui_render(demo->ui, target, info.display_scale));
-    keep(demo, demo->window != NULL ? sulfur_window_frame_end(demo->window) : sulfur_graphics_end(target));
+    keep(demo, sulfur_graphics_end(target));
     return demo->status;
 }
 

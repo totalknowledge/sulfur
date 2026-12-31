@@ -24,6 +24,22 @@ void sulfur_ui_mark_dirty(sulfur_ui_context *context)
 {
     context->dirty = true;
     context->notification_pending = true;
+    ++context->revision;
+}
+
+void sulfur_ui_mark_clean(sulfur_ui_context *context)
+{
+    context->dirty = false;
+    sulfur_pane_changes_observed();
+}
+
+void sulfur_ui_pane_changed(sulfur_ui_context *context, bool notify)
+{
+    if (notify) {
+        sulfur_ui_notify_dirty(context);
+    } else {
+        sulfur_ui_mark_dirty(context);
+    }
 }
 
 void sulfur_ui_notify_dirty(sulfur_ui_context *context)
@@ -262,6 +278,11 @@ sulfur_status sulfur_ui_set_scaling(sulfur_ui_context *context, const sulfur_ui_
         scaling->mode > SULFUR_UI_SCALE_HEIGHT))) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
+    if (context->scaling_enabled == (scaling != NULL) && (scaling == NULL ||
+        (context->scaling.reference_width == scaling->reference_width &&
+        context->scaling.reference_height == scaling->reference_height && context->scaling.mode == scaling->mode))) {
+        return SULFUR_STATUS_SUCCESS;
+    }
     context->scaling_enabled = scaling != NULL;
     if (scaling != NULL) {
         context->scaling = *scaling;
@@ -377,6 +398,7 @@ sulfur_status sulfur_ui_context_create(const sulfur_ui_configuration *config,
     created->next_group_id = 1U;
     created->next_modal_id = 1U;
     created->dirty = true;
+    created->revision = 1U;
     created->present_width = config->width;
     created->present_height = config->height;
     update_presentation(created);
@@ -421,6 +443,7 @@ void sulfur_ui_context_destroy(sulfur_ui_context *context)
         (void)sulfur_event_off(context->config.events, context->subscription);
     }
     context->config.invalidate = NULL;
+    sulfur_ui_pane_links_destroy(context);
     while (context->datetime_selectors != NULL) {
         sulfur_ui_datetime_selector_destroy(context->datetime_selectors);
     }
@@ -447,6 +470,10 @@ sulfur_status sulfur_ui_set_region(sulfur_ui_context *context,
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     bool changed_window = context->config.window_id != window_id;
+    if (!changed_window && context->config.origin_x == x && context->config.origin_y == y &&
+        context->present_width == width && context->present_height == height) {
+        return SULFUR_STATUS_SUCCESS;
+    }
     ++context->operation_depth;
     if (changed_window) {
         if (context->capture != NULL) {
@@ -537,7 +564,7 @@ bool sulfur_ui_is_dirty(const sulfur_ui_context *context)
 
 void sulfur_ui_clear_dirty(sulfur_ui_context *context)
 {
-    if (context != NULL) context->dirty = false;
+    if (context != NULL) sulfur_ui_mark_clean(context);
 }
 
 sulfur_status sulfur_ui_last_error(const sulfur_ui_context *context)
@@ -1378,6 +1405,12 @@ sulfur_status sulfur_ui_handle_input(sulfur_ui_context *context,
 sulfur_status sulfur_ui_render(sulfur_ui_context *context,
                                 sulfur_graphics_target *target, float scale)
 {
+    return sulfur_ui_render_link(context, target, scale, NULL);
+}
+
+sulfur_status sulfur_ui_render_link(sulfur_ui_context *context, sulfur_graphics_target *target,
+    float scale, const sulfur_ui_pane_link *link)
+{
     if (context == NULL || target == NULL || context->config.graphics == NULL ||
         !isfinite(scale) || scale <= 0.0f) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -1403,14 +1436,16 @@ sulfur_status sulfur_ui_render(sulfur_ui_context *context,
     if (status != SULFUR_STATUS_SUCCESS) return status;
     ++context->operation_depth;
     sulfur_ui_modal_refresh_variations(context, NULL);
-    context->dirty = false;
+    context->drawn_revision = context->revision;
+    sulfur_ui_mark_clean(context);
     /* Logical coordinates map into the region by the presentation scale and offset. The display scale
        stays separate: it only sets the resolution at which text, SVG and images rasterize. */
     const double raster = (double)scale * fmax(context->logical_scale_x, context->logical_scale_y);
     context->render_scale = raster;
     status = sulfur_graphics_set_mapping(target, sulfur_transform_compose_f32(
-        sulfur_transform_translation_f32((sulfur_vec3f){(float)context->logical_offset_x,
-            (float)context->logical_offset_y, 0.0f}),
+        sulfur_transform_translation_f32((sulfur_vec3f){
+            (float)(context->logical_offset_x + (link == NULL ? 0.0 : link->offset_x)),
+            (float)(context->logical_offset_y + (link == NULL ? 0.0 : link->offset_y)), 0.0f}),
         sulfur_transform_scale_f32((sulfur_vec3f){(float)context->logical_scale_x,
             (float)context->logical_scale_y, 1.0f})));
     if (status == SULFUR_STATUS_SUCCESS && context->scaling_enabled) {
@@ -1423,6 +1458,9 @@ sulfur_status sulfur_ui_render(sulfur_ui_context *context,
             status = sulfur_graphics_set_clip_mapped(target, left, top, fmaxf(0.0f, right - left),
                 fmaxf(0.0f, bottom - top));
         }
+    }
+    if (status == SULFUR_STATUS_SUCCESS && link != NULL) {
+        status = sulfur_ui_pane_link_draw(link, target, scale);
     }
     for (size_t i = 0U; status == SULFUR_STATUS_SUCCESS &&
          i < context->control_count; ++i) {
@@ -1440,6 +1478,7 @@ sulfur_status sulfur_ui_render(sulfur_ui_context *context,
     if (status == SULFUR_STATUS_SUCCESS) status = restore;
     if (status != SULFUR_STATUS_SUCCESS) {
         context->dirty = true;
+        ++context->revision;
     }
     --context->operation_depth;
     sulfur_ui_notify_dirty(context);

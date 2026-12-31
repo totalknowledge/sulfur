@@ -45,15 +45,14 @@ static void remember(gallery *demo, sulfur_status status)
 }
 
 static void create_pane(gallery *demo, sulfur_pane **pane, sulfur_pane *parent,
-    sulfur_pane_layout layout, sulfur_layout_item item, sulfur_graphics_color background,
-    bool buffered)
+    sulfur_pane_layout layout, sulfur_layout_item item, sulfur_graphics_color background)
 {
     if (demo->status != SULFUR_STATUS_SUCCESS) return;
     sulfur_status status = parent == NULL && demo->window != NULL
         ? sulfur_window_get_default_pane(demo->window, pane)
         : demo->window != NULL
             ? sulfur_pane_create(demo->window, &(sulfur_pane_configuration){
-                .visible = true, .buffered = buffered, .stacking_order = 1}, pane)
+                .visible = true, .stacking_order = 1}, pane)
             : sulfur_pane_create_detached(pane);
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_pane_set_layout(*pane, &layout);
     if (status == SULFUR_STATUS_SUCCESS) {
@@ -88,35 +87,35 @@ static void setup(gallery *demo)
     create_pane(demo, &demo->root, NULL, (sulfur_pane_layout){
         .mode = SULFUR_PANE_LAYOUT_COLUMN, .horizontal = SULFUR_LAYOUT_STRETCH_X,
         .padding = {12, 10, 12, 10}, .gap = 10}, (sulfur_layout_item){0},
-        (sulfur_graphics_color){.045f, .08f, .13f, 1}, false);
+        (sulfur_graphics_color){.045f, .08f, .13f, 1});
     demo->header_layout = (sulfur_pane_layout){
         .mode = SULFUR_PANE_LAYOUT_ROW, .horizontal = SULFUR_LAYOUT_LEFT,
         .vertical = SULFUR_LAYOUT_MIDDLE, .padding = {10, 7, 16, 7},
         .border.bottom = 2, .gap = 10, .line_gap = 5, .wrap = true,
     };
     create_pane(demo, &demo->header, demo->root, demo->header_layout,
-        (sulfur_layout_item){.height = fixed(90)}, panel, false);
+        (sulfur_layout_item){.height = fixed(90)}, panel);
     create_pane(demo, &demo->body, demo->root, (sulfur_pane_layout){
         .mode = SULFUR_PANE_LAYOUT_ROW, .vertical = SULFUR_LAYOUT_STRETCH_Y, .gap = 12},
-        (sulfur_layout_item){.height = fill(1)}, empty, false);
+        (sulfur_layout_item){.height = fill(1)}, empty);
     create_pane(demo, &demo->sidebar, demo->body, (sulfur_pane_layout){
         .mode = SULFUR_PANE_LAYOUT_COLUMN, .horizontal = SULFUR_LAYOUT_STRETCH_X,
         .overflow = SULFUR_LAYOUT_SCROLL, .min_width = 130, .max_width = 235,
         .border.right = 2, .padding = {8, 12, 15, 6}, .gap = 8},
-        (sulfur_layout_item){.width = percent(28)}, panel, false);
+        (sulfur_layout_item){.width = percent(28)}, panel);
     create_pane(demo, &demo->canvas, demo->body, (sulfur_pane_layout){
         .min_width = 85, .border = {3, 2, 1, 4}, .margin = {5, 0, 3, 0},
         .padding = {13, 17, 13, 17}},
-        (sulfur_layout_item){.width = fill(2)}, canvas_color, true);
+        (sulfur_layout_item){.width = fill(2)}, canvas_color);
     create_pane(demo, &demo->preview, demo->body, (sulfur_pane_layout){
         .border = {1, 1, 1, 1}, .padding = {6, 10, 6, 10}},
         (sulfur_layout_item){.width = fill(1), .height = percent(75),
             .align_vertical = true, .vertical = SULFUR_LAYOUT_BOTTOM},
-        panel, false);
+        panel);
     create_pane(demo, &demo->footer, demo->root, (sulfur_pane_layout){
         .mode = SULFUR_PANE_LAYOUT_ROW, .horizontal = SULFUR_LAYOUT_RIGHT,
         .vertical = SULFUR_LAYOUT_MIDDLE, .border.top = 2, .padding = {12, 5, 12, 5}},
-        (sulfur_layout_item){.height = fixed(52)}, panel, false);
+        (sulfur_layout_item){.height = fixed(52)}, panel);
     add_button(demo, demo->header, "Layout settings", (sulfur_layout_item){.width = fixed(156), .shrink = 1}, &demo->settings);
     add_button(demo, demo->header, "Reset scroll", (sulfur_layout_item){0}, &demo->reset);
     add_button(demo, demo->footer, "Close", (sulfur_layout_item){0}, &demo->close);
@@ -222,51 +221,34 @@ static sulfur_status diagram(sulfur_graphics_target *target, sulfur_layout_rect 
     return status;
 }
 
-static sulfur_status render(gallery *demo, sulfur_graphics_target *target, const sulfur_window_information *info)
+/* Drawn over the pane backgrounds and under the controls. Changing a pane's layout marks the interface
+   dirty, so the bounds read here are always current. */
+static sulfur_status content(sulfur_ui_context *ui, sulfur_graphics_target *target, float scale, void *user)
 {
-    sulfur_status status = sulfur_graphics_set_orthographic(target, 0, (float)info->logical_width,
-        0, (float)info->logical_height);
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_pane_draw_background(demo->root, target);
-    sulfur_pane *panes[] = {demo->header, demo->sidebar, demo->canvas, demo->preview, demo->footer};
-    for (size_t i = 0; i < sizeof panes / sizeof panes[0] && status == SULFUR_STATUS_SUCCESS; ++i) {
-        if (demo->window != NULL && panes[i] == demo->canvas) continue;
-        status = sulfur_pane_draw_background(panes[i], target);
-    }
-    sulfur_layout_rect content;
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_pane_get_layout_bounds(demo->canvas, NULL, &content);
-    if (status == SULFUR_STATUS_SUCCESS && demo->window == NULL) status = diagram(target, content);
-    if (status == SULFUR_STATUS_SUCCESS && demo->window != NULL && content.width > 0 && content.height > 0) {
-        sulfur_window_information config = *info;
-        sulfur_pane_information pane;
-        status = sulfur_pane_get_information(demo->canvas, &pane);
-        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_pane_frame_begin(demo->canvas, &target);
-        if (status == SULFUR_STATUS_SUCCESS) {
-            config.logical_width = pane.bounds.width;
-            config.logical_height = pane.bounds.height;
-            status = sulfur_graphics_set_orthographic(target, 0, (float)config.logical_width,
-                0, (float)config.logical_height);
-            content.x -= pane.bounds.x;
-            content.y -= pane.bounds.y;
-            if (status == SULFUR_STATUS_SUCCESS) status = diagram(target, content);
-            sulfur_status end = sulfur_pane_frame_end(demo->canvas);
-            if (status == SULFUR_STATUS_SUCCESS) status = end;
-        }
-    }
-    return status;
-}
-
-static sulfur_status overlay(gallery *demo, sulfur_graphics_target *target, const sulfur_window_information *info)
-{
-    sulfur_status status = sulfur_graphics_set_orthographic(target, 0, (float)info->logical_width,
-        0, (float)info->logical_height);
-    sulfur_layout_rect footer;
+    (void)ui;
+    (void)scale;
+    const gallery *demo = user;
+    sulfur_layout_rect canvas, footer;
+    sulfur_status status = sulfur_pane_get_layout_bounds(demo->canvas, NULL, &canvas);
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_pane_get_layout_bounds(demo->footer, NULL, &footer);
+    if (status == SULFUR_STATUS_SUCCESS) status = diagram(target, canvas);
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_graphics_draw_text(target, "Resize the window. Scroll the sidebar. Tab to move focus.",
             (float)footer.x, (float)footer.y + 24, 14, (float)footer.width - 80, ink);
     }
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_render(demo->ui, target, info->display_scale);
     return status;
+}
+
+/* An offscreen target has no pane to reuse, so the headless check draws by hand. */
+static sulfur_status draw_offscreen(gallery *demo, sulfur_graphics_target *target)
+{
+    sulfur_pane *panes[] = {demo->root, demo->header, demo->sidebar, demo->canvas, demo->preview, demo->footer};
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    for (size_t i = 0; i < sizeof panes / sizeof panes[0] && status == SULFUR_STATUS_SUCCESS; ++i) {
+        status = sulfur_pane_draw_background(panes[i], target);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) status = content(demo->ui, target, 1, demo);
+    return status == SULFUR_STATUS_SUCCESS ? sulfur_ui_render(demo->ui, target, 1) : status;
 }
 
 static sulfur_status frame(gallery *demo, sulfur_graphics_target *offscreen, sulfur_window_information info)
@@ -275,8 +257,8 @@ static sulfur_status frame(gallery *demo, sulfur_graphics_target *offscreen, sul
     sulfur_status status = demo->window != NULL ? sulfur_window_frame_begin(demo->window, &target)
         : sulfur_graphics_begin(target, info.logical_width, info.logical_height, 1);
     if (status != SULFUR_STATUS_SUCCESS) return status;
-    status = render(demo, target, &info);
-    if (status == SULFUR_STATUS_SUCCESS) status = overlay(demo, target, &info);
+    status = demo->window != NULL ? sulfur_ui_render_pane(demo->ui, demo->root, content, demo, NULL)
+        : draw_offscreen(demo, target);
     sulfur_status end = demo->window != NULL ? sulfur_window_frame_end(demo->window) : sulfur_graphics_end(target);
     return status == SULFUR_STATUS_SUCCESS ? end : status;
 }

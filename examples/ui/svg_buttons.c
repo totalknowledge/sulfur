@@ -140,6 +140,24 @@ sulfur_status sulfur_ui_example_open(const char *title, uint32_t width, uint32_t
     return status;
 }
 
+typedef struct backdrop {
+    const char *title;
+    const gallery *demo;
+    sulfur_status (*labels)(sulfur_graphics_target *, bool, void *);
+    void *user;
+} backdrop;
+
+/* The labels show the theme and what the controls last reported, which only change along with the
+   controls, so the interface's own redraws keep them current. */
+static sulfur_status draw_backdrop(sulfur_ui_context *ui, sulfur_graphics_target *target, float scale, void *user)
+{
+    (void)ui;
+    (void)scale;
+    const backdrop *behind = user;
+    sulfur_status status = sulfur_ui_example_label(target, behind->title, 24, 43, 24, behind->demo->dark);
+    return status == SULFUR_STATUS_SUCCESS ? behind->labels(target, behind->demo->dark, behind->user) : status;
+}
+
 int sulfur_ui_example_run(int argc, char **argv, const char *title, uint32_t width, uint32_t height,
     sulfur_status (*setup)(sulfur_ui_context *, sulfur_graphics_context *, sulfur_event_context *, void *),
     sulfur_status (*labels)(sulfur_graphics_target *, bool, void *), void *user)
@@ -223,6 +241,7 @@ int sulfur_ui_example_run(int argc, char **argv, const char *title, uint32_t wid
     if (status == SULFUR_STATUS_SUCCESS) {
         status = setup(demo.ui, graphics, events, user);
     }
+    backdrop behind = {.title = title, .demo = &demo, .labels = labels, .user = user};
     size_t rendered = 0U;
     while (status == SULFUR_STATUS_SUCCESS && !sulfur_window_should_close(demo.window)) {
         if (!headless) {
@@ -244,34 +263,24 @@ int sulfur_ui_example_run(int argc, char **argv, const char *title, uint32_t wid
                                   : sulfur_window_frame_begin(demo.window, &target);
             }
             if (status == SULFUR_STATUS_SUCCESS) {
-                stage = "beginning the gallery pane";
-                status = headless ? SULFUR_STATUS_SUCCESS : sulfur_pane_frame_begin(pane, &target);
-                if (status == SULFUR_STATUS_SUCCESS) {
-                    sulfur_graphics_color background = demo.dark
-                        ? (sulfur_graphics_color){.08f, .10f, .15f, 1}
-                        : (sulfur_graphics_color){.94f, .96f, .98f, 1};
-                    stage = "drawing the gallery background and labels";
+                stage = "drawing the gallery";
+                sulfur_graphics_color background = demo.dark
+                    ? (sulfur_graphics_color){.08f, .10f, .15f, 1}
+                    : (sulfur_graphics_color){.94f, .96f, .98f, 1};
+                if (!headless) {
+                    status = sulfur_pane_set_appearance(pane, &(sulfur_pane_appearance){
+                        .background = background, .opacity = 1});
+                    if (status == SULFUR_STATUS_SUCCESS) {
+                        status = sulfur_ui_render_pane(demo.ui, pane, draw_backdrop, &behind, NULL);
+                    }
+                } else {
+                    /* An offscreen target has no pane to reuse, so the headless check draws by hand. */
                     status = sulfur_graphics_clear(target, background);
                     if (status == SULFUR_STATUS_SUCCESS) {
-                        status = sulfur_graphics_set_orthographic(target, 0, (float)region_width,
-                                                                  0, (float)region_height);
+                        status = draw_backdrop(demo.ui, target, 1, &behind);
                     }
                     if (status == SULFUR_STATUS_SUCCESS) {
-                        status = sulfur_ui_example_label(target, title, 24, 43, 24, demo.dark);
-                    }
-                    if (status == SULFUR_STATUS_SUCCESS) {
-                        status = labels(target, demo.dark, user);
-                    }
-                    if (status == SULFUR_STATUS_SUCCESS) {
-                        stage = "drawing the gallery controls";
-                        status = sulfur_ui_render(demo.ui, target, info.display_scale);
-                    }
-                    if (!headless) {
-                        sulfur_status end = sulfur_pane_frame_end(pane);
-                        if (status == SULFUR_STATUS_SUCCESS) {
-                            stage = "ending the gallery pane";
-                            status = end;
-                        }
+                        status = sulfur_ui_render(demo.ui, target, 1);
                     }
                 }
                 sulfur_status end = headless ? sulfur_graphics_end(target) : sulfur_window_frame_end(demo.window);
@@ -394,6 +403,12 @@ int sulfur_ui_example_run_layout(int argc, char **argv, const char *title,
             .gap = 10.0, .padding = {18.0, 14.0, 18.0, 14.0},
         });
     }
+    const sulfur_graphics_color background = {0.065f, 0.095f, 0.12f, 1.0f};
+    sulfur_pane *pane = NULL;
+    if (status == SULFUR_STATUS_SUCCESS && !headless) status = sulfur_window_get_default_pane(window, &pane);
+    if (status == SULFUR_STATUS_SUCCESS && !headless) {
+        status = sulfur_pane_set_appearance(pane, &(sulfur_pane_appearance){.background = background, .opacity = 1});
+    }
     if (status == SULFUR_STATUS_SUCCESS) status = setup(ui, events, root, user);
     uint32_t frames = 0U, arranged_width = 0U, arranged_height = 0U;
     while (status == SULFUR_STATUS_SUCCESS && (headless || !sulfur_window_should_close(window))) {
@@ -412,12 +427,14 @@ int sulfur_ui_example_run_layout(int argc, char **argv, const char *title,
             sulfur_graphics_target *target = offscreen;
             status = headless ? sulfur_graphics_begin(target, width, height, 1) : sulfur_window_frame_begin(window, &target);
             if (status != SULFUR_STATUS_SUCCESS) break;
-            status = sulfur_graphics_set_orthographic(target, 0, info.logical_width, 0, info.logical_height);
-            if (status == SULFUR_STATUS_SUCCESS) {
-                status = sulfur_graphics_clear(target, (sulfur_graphics_color){0.065f, 0.095f, 0.12f, 1.0f});
+            if (!headless) {
+                status = sulfur_ui_render_pane(ui, pane, NULL, NULL, NULL);
+            } else {
+                /* An offscreen target has no pane to reuse, so the headless check draws by hand. */
+                status = sulfur_graphics_clear(target, background);
+                if (status == SULFUR_STATUS_SUCCESS) status = draw_layout(root, target);
+                if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_render(ui, target, 1);
             }
-            if (status == SULFUR_STATUS_SUCCESS) status = draw_layout(root, target);
-            if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_render(ui, target, info.display_scale);
             sulfur_status end = headless ? sulfur_graphics_end(target) : sulfur_window_frame_end(window);
             if (status == SULFUR_STATUS_SUCCESS) status = end;
             if (++frames == limit) break;

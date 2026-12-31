@@ -408,7 +408,7 @@ static sulfur_status save_content(sulfur_ui_collection *collection, const sulfur
     }
     *created = (collection_content){.next = collection->custom, .collection = collection,
         .pane = item->content, .id = item->id,
-        .watch = {item->content->lifetime, content_destroyed, created}};
+        .watch = {.next = item->content->lifetime, .destroyed = content_destroyed, .user = created}};
     item->content->lifetime = &created->watch;
     scope_content(created->pane, &collection->binary.control);
     sulfur_ui_resort(collection->binary.control.context);

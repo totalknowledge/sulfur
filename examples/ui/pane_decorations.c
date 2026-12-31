@@ -30,6 +30,8 @@ static const char artwork_svg[] =
     "<rect width='16' height='16' rx='4' fill='#2a92ab'/>"
     "<path d='M4 6h8M4 10h8' stroke='#d7f4fb' stroke-width='1.5'/></svg>";
 
+static const sulfur_graphics_color backdrop = {0.08f, 0.12f, 0.16f, 1};
+
 static void keep(gallery *demo, sulfur_status status)
 {
     if (demo->status == SULFUR_STATUS_SUCCESS) {
@@ -95,6 +97,8 @@ static void setup(gallery *demo)
     if (demo->window != NULL) {
         keep(demo, sulfur_window_get_default_pane(demo->window, &demo->root));
         keep(demo, sulfur_pane_set_layout(demo->root, &column));
+        keep(demo, sulfur_pane_set_appearance(demo->root, &(sulfur_pane_appearance){
+            .background = backdrop, .opacity = 1}));
     } else {
         demo->root = new_pane(demo, column, clear);
     }
@@ -191,11 +195,21 @@ static void setup(gallery *demo)
     keep(demo, sulfur_ui_scrollbar_create(demo->ui, demo->samples, false, NULL, &secondary));
 }
 
-static sulfur_status draw_signal(sulfur_pane *pane, sulfur_graphics_target *target, bool local, bool waveform)
+static sulfur_status draw_signal(sulfur_pane *pane, sulfur_graphics_target *target, bool waveform)
 {
-    sulfur_layout_rect outer, content;
+    if (sulfur_pane_get_parent(pane) == NULL) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    sulfur_pane_information info;
+    sulfur_layout_rect content;
     sulfur_pane_scroll scroll;
-    sulfur_status status = sulfur_pane_get_layout_bounds(pane, &outer, &content);
+    sulfur_status status = sulfur_pane_get_layout_bounds(pane, NULL, &content);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_pane_get_information(pane, &info);
+    }
+    if (status == SULFUR_STATUS_SUCCESS && !info.visible) {
+        return SULFUR_STATUS_SUCCESS;
+    }
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_pane_get_scroll(pane, &scroll);
     }
@@ -207,8 +221,8 @@ static sulfur_status draw_signal(sulfur_pane *pane, sulfur_graphics_target *targ
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
-    float x = (float)(content.x - (local ? outer.x : 0));
-    float y = (float)(content.y - (local ? outer.y : 0));
+    float x = (float)content.x;
+    float y = (float)content.y;
     status = sulfur_graphics_set_clip(target, x, y, (float)content.width, (float)content.height);
     for (unsigned i = 0; i < 23 && status == SULFUR_STATUS_SUCCESS; ++i) {
         float x1 = x + 12 + (float)i * 30 - (float)scroll.x;
@@ -225,42 +239,19 @@ static sulfur_status draw_signal(sulfur_pane *pane, sulfur_graphics_target *targ
     return status == SULFUR_STATUS_SUCCESS ? restored : status;
 }
 
+/* Drawn over the pane backgrounds and under the controls. Scrolling or resizing a viewport marks the
+   interface dirty, so what this reads from the panes is always current. */
+static sulfur_status draw_signals(sulfur_ui_context *ui, sulfur_graphics_target *target, float scale, void *user)
+{
+    (void)ui;
+    (void)scale;
+    const gallery *demo = user;
+    sulfur_status status = draw_signal(demo->plot, target, true);
+    return status == SULFUR_STATUS_SUCCESS ? draw_signal(demo->samples, target, false) : status;
+}
+
 static sulfur_status frame(gallery *demo, sulfur_graphics_target *target, sulfur_window_information info)
 {
-    sulfur_status status = demo->window == NULL ? sulfur_graphics_begin(target, width, height, 1)
-        : sulfur_window_frame_begin(demo->window, &target);
-    if (status != SULFUR_STATUS_SUCCESS) {
-        return status;
-    }
-    keep(demo, sulfur_graphics_set_orthographic(target, 0, info.logical_width, 0, info.logical_height));
-    keep(demo, sulfur_graphics_clear(target, (sulfur_graphics_color){0.08f, 0.12f, 0.16f, 1}));
-    for (size_t i = 0; i < demo->count && demo->status == SULFUR_STATUS_SUCCESS; ++i) {
-        sulfur_pane *pane = demo->panes[i];
-        sulfur_pane_information pane_info;
-        keep(demo, sulfur_pane_get_information(pane, &pane_info));
-        if (!pane_info.visible) {
-            continue;
-        }
-        bool chart = pane == demo->plot || pane == demo->samples;
-        if (!chart || demo->window == NULL) {
-            keep(demo, sulfur_pane_draw_background(pane, target));
-            if (chart) {
-                keep(demo, draw_signal(pane, target, false, pane == demo->plot));
-            }
-        } else {
-            status = sulfur_pane_frame_reuse(pane);
-            if (status == SULFUR_STATUS_RESOURCE_BUSY) {
-                sulfur_graphics_target *local = NULL;
-                status = sulfur_pane_frame_begin(pane, &local);
-                if (status == SULFUR_STATUS_SUCCESS) {
-                    keep(demo, sulfur_graphics_set_orthographic(local, 0, pane_info.bounds.width, 0, pane_info.bounds.height));
-                    keep(demo, draw_signal(pane, local, true, pane == demo->plot));
-                    status = sulfur_pane_frame_end(pane);
-                }
-            }
-            keep(demo, status);
-        }
-    }
     sulfur_ui_splitter_state split = {0};
     sulfur_ui_tab_information tab = {0};
     keep(demo, sulfur_ui_splitter_get_state(demo->horizontal, &split));
@@ -277,8 +268,24 @@ static sulfur_status frame(gallery *demo, sulfur_graphics_target *target, sulfur
         split.collapsed ? (split.first_collapsed ? " · workspace collapsed" : " · inspector collapsed") : "",
         tab.position + 1U, sulfur_ui_tabs_count(demo->outer_tabs));
     keep(demo, sulfur_ui_control_set_text(demo->footer, state));
+    sulfur_status status = demo->window == NULL ? sulfur_graphics_begin(target, width, height, 1)
+        : sulfur_window_frame_begin(demo->window, &target);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    if (demo->window != NULL) {
+        keep(demo, sulfur_ui_render_pane(demo->ui, demo->root, draw_signals, demo, NULL));
+        keep(demo, sulfur_window_frame_end(demo->window));
+        return demo->status;
+    }
+    /* An offscreen target has no pane to reuse, so the headless check draws by hand. */
+    keep(demo, sulfur_graphics_clear(target, backdrop));
+    for (size_t i = 0; i < demo->count && demo->status == SULFUR_STATUS_SUCCESS; ++i) {
+        keep(demo, sulfur_pane_draw_background(demo->panes[i], target));
+    }
+    keep(demo, draw_signals(demo->ui, target, info.display_scale, demo));
     keep(demo, sulfur_ui_render(demo->ui, target, info.display_scale));
-    keep(demo, demo->window == NULL ? sulfur_graphics_end(target) : sulfur_window_frame_end(demo->window));
+    keep(demo, sulfur_graphics_end(target));
     return demo->status;
 }
 

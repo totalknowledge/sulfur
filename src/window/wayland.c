@@ -3224,8 +3224,11 @@ sulfur_status sulfur_window_frame_present(sulfur_window *window, bool *presented
     if (synchronized) {
         wl_subsurface_set_sync(native->content_subsurface);
     }
-    bool content_presented;
-    sulfur_status status = sulfur_graphics_present_result(target, &content_presented);
+    bool content_presented = false;
+    sulfur_status status = sulfur_window_record_empty_frame(target);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_present_result(target, &content_presented);
+    }
     if (content_presented && synchronized) {
         sulfur_status decoration = redraw_decoration(window);
         if (status == SULFUR_STATUS_SUCCESS) {

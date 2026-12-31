@@ -2051,6 +2051,11 @@ static void decoration_location_changed(void *data)
     sulfur_ui_mark_dirty(owner->context);
 }
 
+static void decoration_changed(void *data, bool notify)
+{
+    sulfur_ui_pane_changed(((decorations *)data)->context, notify);
+}
+
 static void destroy_decorations(void *data)
 {
     decorations *owner = data;
@@ -2116,7 +2121,7 @@ static const sulfur_pane_decoration_ops decoration_ops = {
     .insets = occupied_insets, .arrange = arrange_decorations,
     .child_removed = decoration_child_removed, .child_order_changed = decoration_child_order_changed,
     .allows_parent = decoration_allows_parent,
-    .location_changed = decoration_location_changed, .destroy = destroy_decorations,
+    .location_changed = decoration_location_changed, .changed = decoration_changed, .destroy = destroy_decorations,
     .replaces_appearance = card_skin_replaces_appearance,
     .render_background = render_card_skin, .render = render_decorations,
 };

@@ -239,21 +239,16 @@ static sulfur_status setup(gallery *demo, sulfur_event_context *events)
     return status;
 }
 
-static sulfur_status draw(gallery *demo, sulfur_graphics_target *target, const sulfur_window_information *info)
+/* Everything here follows the theme, the scaling or the visible pane, and each of those redraws the
+   interface. It is drawn in the interface's logical space, so it scales with the controls. */
+static sulfur_status backdrop(sulfur_ui_context *ui, sulfur_graphics_target *target, float scale, void *user)
 {
-    const sulfur_graphics_color background = demo->dark
-        ? (sulfur_graphics_color){.08f, .12f, .16f, 1} : (sulfur_graphics_color){.92f, .95f, .97f, 1};
+    (void)scale;
+    const gallery *demo = user;
     const sulfur_graphics_color card = demo->dark
         ? (sulfur_graphics_color){.13f, .18f, .23f, 1} : (sulfur_graphics_color){.98f, .99f, 1, 1};
-    sulfur_status status = sulfur_graphics_clear(target, background);
-    /* Draw the backdrop in the interface's logical space so it scales with the controls. */
     sulfur_ui_presentation view;
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_get_presentation(demo->ui, &view);
-    if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_graphics_set_orthographic(target, (float)(-view.offset_x / view.scale_x),
-            (float)((info->logical_width - view.offset_x) / view.scale_x), (float)(-view.offset_y / view.scale_y),
-            (float)((info->logical_height - view.offset_y) / view.scale_y));
-    }
+    sulfur_status status = sulfur_ui_get_presentation(ui, &view);
     if (status == SULFUR_STATUS_SUCCESS && demo->scaled) {
         status = sulfur_graphics_fill_rect(target, 0, 0, (float)view.logical_width, (float)view.logical_height,
             demo->dark ? (sulfur_graphics_color){.10f, .15f, .20f, 1} : (sulfur_graphics_color){.86f, .90f, .94f, 1});
@@ -274,7 +269,34 @@ static sulfur_status draw(gallery *demo, sulfur_graphics_target *target, const s
         status = sulfur_ui_example_label(target, "The checkbox is first in Tab order in either stacking position.",
             24, 431, 14, demo->dark);
     }
-    return status == SULFUR_STATUS_SUCCESS ? sulfur_ui_render(demo->ui, target, info->display_scale) : status;
+    return status;
+}
+
+static sulfur_graphics_color background(const gallery *demo)
+{
+    return demo->dark ? (sulfur_graphics_color){.08f, .12f, .16f, 1} : (sulfur_graphics_color){.92f, .95f, .97f, 1};
+}
+
+static sulfur_status draw(gallery *demo, sulfur_pane *pane)
+{
+    sulfur_status status = sulfur_pane_set_appearance(pane, &(sulfur_pane_appearance){
+        .background = background(demo), .opacity = 1});
+    return status == SULFUR_STATUS_SUCCESS ? sulfur_ui_render_pane(demo->ui, pane, backdrop, demo, NULL) : status;
+}
+
+/* The same frame without a pane to keep it in. */
+static sulfur_status draw_by_hand(gallery *demo, sulfur_graphics_target *target)
+{
+    sulfur_ui_presentation view;
+    sulfur_status status = sulfur_graphics_clear(target, background(demo));
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_get_presentation(demo->ui, &view);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_set_orthographic(target, (float)(-view.offset_x / view.scale_x),
+            (float)((width - view.offset_x) / view.scale_x), (float)(-view.offset_y / view.scale_y),
+            (float)((height - view.offset_y) / view.scale_y));
+    }
+    if (status == SULFUR_STATUS_SUCCESS) status = backdrop(demo->ui, target, 1, demo);
+    return status == SULFUR_STATUS_SUCCESS ? sulfur_ui_render(demo->ui, target, 1) : status;
 }
 
 static sulfur_status headless_input(gallery *demo, sulfur_event_context *events)
@@ -316,23 +338,25 @@ static sulfur_status check_pixels(sulfur_graphics_target *target)
 }
 
 static sulfur_status headless_frames(gallery *demo, sulfur_event_context *events,
-    sulfur_graphics_context *graphics, const sulfur_window_information *info)
+    sulfur_graphics_context *graphics)
 {
     sulfur_graphics_target *direct = NULL;
     sulfur_status status = sulfur_graphics_offscreen_target_create(graphics, width, height, &direct);
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_begin(direct, width, height, 1);
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = draw(demo, direct, info);
+        status = draw_by_hand(demo, direct);
         sulfur_status end = sulfur_graphics_end(direct);
         if (status == SULFUR_STATUS_SUCCESS) status = end;
     }
     if (status == SULFUR_STATUS_SUCCESS) status = check_pixels(direct);
     if (status == SULFUR_STATUS_SUCCESS) status = headless_input(demo, events);
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_pane_create_virtual(graphics, width, height, &demo->buffered);
+    if (status == SULFUR_STATUS_SUCCESS) status = draw(demo, demo->buffered);
+    /* The primitives draw the same pane, and give the target back for the pixel check. */
     sulfur_graphics_target *buffered = NULL;
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_pane_frame_begin(demo->buffered, &buffered);
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = draw(demo, buffered, info);
+        status = draw_by_hand(demo, buffered);
         sulfur_status end = sulfur_pane_frame_end(demo->buffered);
         if (status == SULFUR_STATUS_SUCCESS) status = end;
     }
@@ -374,16 +398,8 @@ static sulfur_status window_frames(gallery *demo, sulfur_event_loop *loop,
                 status = sulfur_window_frame_begin(demo->window, &target);
             }
             if (status == SULFUR_STATUS_SUCCESS) {
-                status = sulfur_pane_frame_begin(pane, &target);
-                if (status == SULFUR_STATUS_SUCCESS) {
-                    status = draw(demo, target, info);
-                    if (status != SULFUR_STATUS_SUCCESS) fprintf(stderr, "Control rendering: %s\n", sulfur_status_string(status));
-                    sulfur_status end = sulfur_pane_frame_end(pane);
-                    if (end != SULFUR_STATUS_SUCCESS) fprintf(stderr, "Pane frame end: %s\n", sulfur_status_string(end));
-                    if (status == SULFUR_STATUS_SUCCESS) status = end;
-                } else {
-                    fprintf(stderr, "Pane frame begin: %s\n", sulfur_status_string(status));
-                }
+                status = draw(demo, pane);
+                if (status != SULFUR_STATUS_SUCCESS) fprintf(stderr, "Control rendering: %s\n", sulfur_status_string(status));
                 sulfur_status end = sulfur_window_frame_end(demo->window);
                 if (status == SULFUR_STATUS_SUCCESS) status = end;
             }
@@ -453,7 +469,7 @@ int main(int argc, char **argv)
     }
     if (status == SULFUR_STATUS_SUCCESS) status = setup(&demo, events);
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = headless ? headless_frames(&demo, events, graphics, &info)
+        status = headless ? headless_frames(&demo, events, graphics)
                           : window_frames(&demo, loop, events, &info, limit);
     }
     if (headless) sulfur_pane_destroy(demo.buffered);

@@ -31,6 +31,8 @@ static const char popup_svg[] =
     "<svg xmlns='http://www.w3.org/2000/svg' width='180' height='120'>"
     "<rect x='1' y='1' width='178' height='118' rx='7' fill='#243b55' stroke='#5e9bd1' stroke-width='2'/></svg>";
 
+static const sulfur_graphics_color backdrop = {0.16f, 0.20f, 0.26f, 1.0f};
+
 static void keep(gallery *demo, sulfur_status status)
 {
     if (demo->status == SULFUR_STATUS_SUCCESS) {
@@ -98,6 +100,7 @@ static void setup(gallery *demo)
     const sulfur_layout_size field_width = {SULFUR_LAYOUT_SIZE_FIXED, 238};
     keep(demo, demo->window == NULL ? sulfur_pane_create_detached(&demo->root)
         : sulfur_window_get_default_pane(demo->window, &demo->root));
+    keep(demo, sulfur_pane_set_appearance(demo->root, &(sulfur_pane_appearance){.background = backdrop, .opacity = 1}));
     keep(demo, sulfur_pane_set_layout(demo->root, &(sulfur_pane_layout){
         .mode = SULFUR_PANE_LAYOUT_ROW, .padding = {24, 18, 24, 18}, .gap = 20,
         .overflow = SULFUR_LAYOUT_CLIP,
@@ -209,10 +212,15 @@ static sulfur_status frame(gallery *demo, sulfur_graphics_target *target, sulfur
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
-    keep(demo, sulfur_graphics_set_orthographic(target, 0, (float)info.logical_width, 0, (float)info.logical_height));
-    keep(demo, sulfur_graphics_clear(target, (sulfur_graphics_color){0.16f, 0.20f, 0.26f, 1.0f}));
+    if (demo->window != NULL) {
+        keep(demo, sulfur_ui_render_pane(demo->ui, demo->root, NULL, NULL, NULL));
+        keep(demo, sulfur_window_frame_end(demo->window));
+        return demo->status;
+    }
+    /* An offscreen target has no pane to reuse, so the headless check draws by hand. */
+    keep(demo, sulfur_graphics_clear(target, backdrop));
     keep(demo, sulfur_ui_render(demo->ui, target, info.display_scale));
-    keep(demo, demo->window == NULL ? sulfur_graphics_end(target) : sulfur_window_frame_end(demo->window));
+    keep(demo, sulfur_graphics_end(target));
     return demo->status;
 }
 

@@ -47,6 +47,8 @@ static sulfur_event_flow activated(const void *payload, void *user)
         }
         if (enabled == SULFUR_UI_CHECKBOX_CHECKED) {
             ++state->activations;
+            /* The interface redraws itself; the count is drawn by this application. */
+            if (state->pane != NULL) (void)sulfur_pane_invalidate(state->pane);
             (void)sulfur_runtime_request_render(state->runtime);
         }
     }
@@ -165,6 +167,24 @@ static sulfur_event_flow runtime_window_changed(const void *payload, void *user)
     return SULFUR_EVENT_CONTINUE;
 }
 
+static sulfur_status draw_labels(sulfur_ui_context *ui, sulfur_graphics_target *target, float scale, void *user)
+{
+    (void)ui;
+    (void)scale;
+    const demo_state *state = user;
+    sulfur_status status = sulfur_ui_example_label(target, "Event-driven Runtime", 24, 45, 25, false);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_example_label(target, "Interact with a control to request a frame.", 24, 76, 16, false);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        char result[120];
+        snprintf(result, sizeof result, "Activations %zu   |   Rendered frames %zu",
+            state->activations, state->renders + 1U);
+        status = sulfur_ui_example_label(target, result, 24, 185, 16, false);
+    }
+    return status;
+}
+
 static sulfur_status render_window(sulfur_runtime *runtime,
     const sulfur_runtime_context *context, void *user)
 {
@@ -184,30 +204,7 @@ static sulfur_status render_window(sulfur_runtime *runtime,
     sulfur_graphics_target *target = NULL;
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_frame_begin(state->window, &target);
     if (status != SULFUR_STATUS_SUCCESS) return status;
-    status = sulfur_pane_frame_begin(state->pane, &target);
-    if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_graphics_clear(target, (sulfur_graphics_color){.94f, .96f, .98f, 1});
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_graphics_set_orthographic(target, 0, (float)state->region_width,
-                                                      0, (float)state->region_height);
-        }
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_ui_example_label(target, "Event-driven Runtime", 24, 45, 25, false);
-        }
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_ui_example_label(target, "Interact with a control to request a frame.",
-                24, 76, 16, false);
-        }
-        if (status == SULFUR_STATUS_SUCCESS) {
-            char result[120];
-            snprintf(result, sizeof result, "Activations %zu   |   Rendered frames %zu",
-                state->activations, state->renders + 1U);
-            status = sulfur_ui_example_label(target, result, 24, 185, 16, false);
-        }
-        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_render(state->ui, target, state->info.display_scale);
-        sulfur_status end = sulfur_pane_frame_end(state->pane);
-        if (status == SULFUR_STATUS_SUCCESS) status = end;
-    }
+    status = sulfur_ui_render_pane(state->ui, state->pane, draw_labels, state, NULL);
     bool presented = false;
     sulfur_status end = sulfur_window_frame_present(state->window, &presented);
     if (status == SULFUR_STATUS_SUCCESS) status = end;
@@ -249,6 +246,10 @@ int main(int argc, char **argv)
     }
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_get_information(state.window, &state.info);
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_get_default_pane(state.window, &state.pane);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_pane_set_appearance(state.pane, &(sulfur_pane_appearance){
+            .background = {.94f, .96f, .98f, 1}, .opacity = 1});
+    }
     state.region_width = state.info.logical_width;
     state.region_height = state.info.logical_height;
     const sulfur_ui_configuration ui_config = {

@@ -1002,7 +1002,10 @@ sulfur_status sulfur_window_frame_present(sulfur_window *window, bool *presented
         sulfur_graphics_target_cancel_frame(native->target);
         return SULFUR_STATUS_SUCCESS;
     }
-    sulfur_status status = sulfur_graphics_present_result(native->target, presented);
+    sulfur_status status = sulfur_window_record_empty_frame(native->target);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_present_result(native->target, presented);
+    }
     if (status == SULFUR_STATUS_SUCCESS) {
         sulfur_window_reap_panes(window);
     }
