@@ -961,8 +961,8 @@ sulfur_status sulfur_scheduler_resident_exchange(sulfur_scheduler *scheduler,
 static double resident_device_estimate(const sulfur_scheduler_device *cand,
                                        const sulfur_compute_program *program,
                                        uint64_t profile_key,
-                                       uint64_t element_count,
-                                       uint64_t total_buffer_bytes)
+                                       double element_count,
+                                       double total_buffer_bytes)
 {
     for (uint32_t p = 0U; p < cand->profile_count; ++p) {
         const sulfur_scheduler_profile *prof = &cand->profiles[p];
@@ -1005,6 +1005,36 @@ static uint64_t resident_reusable_bytes(const sulfur_scheduler_device *cand)
         }
     }
     return sum;
+}
+
+size_t sulfur_scheduler_resident_plan(const sulfur_scheduler *scheduler,
+    const sulfur_compute_program *program, uint64_t profile_key, uint64_t element_count,
+    uint64_t total_buffer_bytes, uint64_t comm_bytes_per_step, uint32_t steps,
+    const size_t *indices, const double *estimates, size_t count)
+{
+    if (count < 2U) return count;
+    const double communication = ((double)comm_bytes_per_step / 6.0e9 + 0.00025) * steps;
+    double best = estimates[0] * 0.92;
+    double rate = 1.0 / estimates[0];
+    size_t chosen = 1U;
+    for (size_t k = 1U; k < count && k < element_count; ++k) {
+        rate += 1.0 / estimates[k];
+        if ((double)element_count / estimates[k] / rate < 0.5) break;
+        double longest = 0.0;
+        for (size_t i = 0U; i <= k; ++i) {
+            const double share = (1.0 / estimates[i]) / rate;
+            const double elapsed = resident_device_estimate(&scheduler->devices[indices[i]],
+                program, profile_key, ceil(share * (double)element_count),
+                ceil(share * (double)total_buffer_bytes));
+            longest = fmax(longest, elapsed);
+        }
+        const double elapsed = longest + communication * (double)k;
+        if (elapsed < best) {
+            chosen = k + 1U;
+            best = elapsed;
+        }
+    }
+    return chosen;
 }
 
 sulfur_status sulfur_scheduler_select_devices(sulfur_scheduler *scheduler,
@@ -1069,7 +1099,7 @@ sulfur_status sulfur_scheduler_select_devices(sulfur_scheduler *scheduler,
         }
         eligible_idx[eligible_n] = i;
         eligible_est[eligible_n] = resident_device_estimate(cand, program, profile_key,
-                                                            element_count, total_buffer_bytes);
+            (double)element_count, (double)total_buffer_bytes);
         ++eligible_n;
     }
     if (eligible_n == 0U) {
@@ -1089,27 +1119,9 @@ sulfur_status sulfur_scheduler_select_devices(sulfur_scheduler *scheduler,
             }
         }
     }
-    const double best_single = eligible_est[0];
-    size_t chosen = 1U;
-    if (allow_heterogeneous && eligible_n >= 2U && max_devices >= 2U && element_count >= 2U) {
-        const double comm_cost = (double)comm_bytes_per_step * (double)steps / 6.0e9 +
-                                 0.00025 * (double)steps;
-        double rate_sum = 1.0 / eligible_est[0];
-        for (size_t k = 1U; k < eligible_n && k < max_devices && (k + 1U) <= element_count; ++k) {
-            const double new_rate = rate_sum + 1.0 / eligible_est[k];
-            const double candidate_share = (1.0 / eligible_est[k]) / new_rate;
-            if ((uint64_t)llround((double)element_count * candidate_share) == 0U) {
-                break;
-            }
-            const double hetero_time = (1.0 / new_rate) + comm_cost;
-            if (hetero_time < best_single * 0.92) {
-                rate_sum = new_rate;
-                chosen = k + 1U;
-            } else {
-                break;
-            }
-        }
-    }
+    const size_t chosen = allow_heterogeneous ? sulfur_scheduler_resident_plan(scheduler,
+        program, profile_key, element_count, total_buffer_bytes, comm_bytes_per_step, steps,
+        eligible_idx, eligible_est, eligible_n < max_devices ? eligible_n : max_devices) : 1U;
     size_t opened = 0U;
     double total_rate = 0.0;
     for (size_t i = 0U; i < chosen; ++i) {
