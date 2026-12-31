@@ -1039,8 +1039,6 @@ static int peer(bool listening, char **argv)
         uni = accept_stream(session, endpoint, NULL);
         stream_bytes(uni, request, sizeof(request), endpoint, NULL);
     }
-    sulfur_webtransport_stream_destroy(bidi);
-    sulfur_webtransport_stream_destroy(uni);
     uint8_t bytes[sizeof(response)];
     size_t received = 0;
     for (unsigned i = 0; i < 2000 && received == 0; ++i) {
@@ -1052,6 +1050,8 @@ static int peer(bool listening, char **argv)
         check(status == SULFUR_STATUS_RESOURCE_BUSY || status == SULFUR_STATUS_SUCCESS, "read peer datagram", NULL);
     }
     check(received == sizeof(request) && !memcmp(bytes, request, received), "compare peer datagram", NULL);
+    sulfur_webtransport_stream_destroy(bidi);
+    sulfur_webtransport_stream_destroy(uni);
     if (listening) {
         check(sulfur_webtransport_datagram_send(session, bytes, received) == SULFUR_STATUS_SUCCESS,
             "echo peer datagram", NULL);
