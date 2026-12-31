@@ -1534,6 +1534,17 @@ layout(std430, set = 0, binding = 0) readonly buffer Primitives {
 layout(std430, set = 0, binding = 1) readonly buffer Edges {
     vec4 edges[];
 };
+#ifdef SULFUR_COUNT_EDGE_READS
+/* Built for a test only, which adds up how many edges each pixel reads. */
+uint edge_reads = 0u;
+vec4 read_edge(uint index)
+{
+    ++edge_reads;
+    return edges[index];
+}
+#else
+#define read_edge(index) edges[index]
+#endif
 layout(std430, set = 0, binding = 2) readonly buffer Aux {
     vec4 aux[];
 };
@@ -1572,7 +1583,7 @@ bool sample_in_clip_stack(vec2 sample_pt, uint clip_head)
         uint ecount = uint(sh.y + 0.5);
         int winding = 0;
         for (uint e = estart; e < estart + ecount; ++e) {
-            vec4 edge = edges[e];
+            vec4 edge = read_edge(e);
             if ((edge.y <= sample_pt.y && edge.w > sample_pt.y) ||
                 (edge.w <= sample_pt.y && edge.y > sample_pt.y)) {
                 float cx = edge.x + (sample_pt.y - edge.y) *
@@ -2061,7 +2072,7 @@ float glyph_coverage(vec2 pixel, Primitive primitive, uint clip_head)
     vec4 columns = corner.x + vec4(0.125, 0.375, 0.625, 0.875);
     ivec4 winding[4] = ivec4[4](ivec4(0), ivec4(0), ivec4(0), ivec4(0));
     for (uint i = start; i < start + count; ++i) {
-        vec4 edge = edges[i];
+        vec4 edge = read_edge(i);
         if (max(edge.y, edge.w) <= rows.x || min(edge.y, edge.w) > rows.w ||
             max(edge.x, edge.z) < corner.x) {
             continue;
@@ -2238,6 +2249,11 @@ void main()
     } else if (kind == 3u) {
         coverage = glyph_coverage(point, primitive, clip_head);
     }
+#ifdef SULFUR_COUNT_EDGE_READS
+    /* Zero alpha makes the blend add up the reads and the shaded fragments. */
+    output_color = vec4(edge_reads, 1.0, 0.0, 0.0);
+    return;
+#endif
     if (coverage <= 0.0) {
         discard;
     }
