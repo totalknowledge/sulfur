@@ -48,3 +48,13 @@ cc_test(
     copts = ["-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur_ui", "@cmocka//:cmocka"],
 )
+
+cc_test(
+    name = "draw_count_test",
+    srcs = ["draw_count_test.c"],
+    args = ["$(rootpath @dejavu_test_fonts//:DejaVuSerif.ttf)"],
+    copts = ["-Wextra", "-Wpedantic", "-Werror"],
+    data = ["@dejavu_test_fonts//:DejaVuSerif.ttf"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = ["//:edge_read_shaders", "//:sulfur_ui", "//tools/dependencies/vulkan:headers", "@cmocka//:cmocka"],
+)

@@ -1450,6 +1450,33 @@ spirv_embed(
     aligned = True,
 )
 
+# draw.frag as shipped, and built to count its glyph edge reads, for draw_count_test.
+spirv_compile(
+    name = "graphics_edge_reads_frag_spv",
+    srcs = ["src/graphics/draw.frag"],
+    out = "src/graphics/edge_reads.frag.spv",
+    flags = "-DSULFUR_COUNT_EDGE_READS",
+)
+
+spirv_embed(
+    name = "graphics_edge_reads_frag_embed",
+    src = ":graphics_edge_reads_frag_spv",
+    out = "src/graphics/edge_reads_frag_spirv.h",
+    symbol = "sulfur_graphics_edge_reads_frag_spirv",
+    aligned = True,
+)
+
+cc_library(
+    name = "edge_read_shaders",
+    testonly = True,
+    hdrs = [
+        ":graphics_edge_reads_frag_embed",
+        ":graphics_frag_embed",
+    ],
+    includes = ["src"],
+    visibility = ["//tests/integration/ui:__pkg__"],
+)
+
 spirv_compile(
     name = "graphics_composite_frag_spv",
     srcs = ["src/graphics/draw.frag"],

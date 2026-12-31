@@ -29,7 +29,6 @@ cc_binary(
     srcs = ["ui_bench.c"],
     copts = ["-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur_ui"],
-    target_compatible_with = ["@platforms//os:linux"],
 )
 
 cc_binary(
