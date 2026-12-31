@@ -31,6 +31,7 @@ struct sulfur_graphics_aux_vec4 {
 struct sulfur_graphics_font {
     sulfur_graphics_context *context;
     sulfur_font *native;
+    struct hb_font_t *shaper; /* Created by the first shaping call. Reads native's bytes. */
     uint64_t revision;
     bool owned;
 };
