@@ -55,6 +55,7 @@ cc_test(
     args = ["$(rootpath @dejavu_test_fonts//:DejaVuSerif.ttf)"],
     copts = ["-Wextra", "-Wpedantic", "-Werror"],
     data = ["@dejavu_test_fonts//:DejaVuSerif.ttf"],
+    linkopts = ["-Wl,--wrap=hb_face_create"],
     target_compatible_with = ["@platforms//os:linux"],
     deps = ["//:edge_read_shaders", "//:sulfur_ui", "//tools/dependencies/vulkan:headers", "@cmocka//:cmocka"],
 )

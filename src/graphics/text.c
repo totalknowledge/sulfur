@@ -84,16 +84,38 @@ struct text_run {
     unsigned byte_offset;
 };
 
+/* Building a face reads and checks the font's tables, so each font keeps its own. */
+static sulfur_status font_shaper(sulfur_graphics_font *font, hb_font_t **shaper)
+{
+    if (font->shaper == NULL) {
+        const sulfur_font *native = font->native;
+        if (native->size > UINT_MAX) return SULFUR_STATUS_INVALID_RANGE;
+        hb_blob_t *blob = hb_blob_create((const char *)native->data, (unsigned)native->size,
+            HB_MEMORY_MODE_READONLY, NULL, NULL);
+        hb_face_t *face = hb_face_create(blob, 0);
+        hb_font_t *created = hb_font_create(face);
+        const bool allocated = blob != hb_blob_get_empty() && face != hb_face_get_empty() &&
+            created != hb_font_get_empty();
+        hb_face_destroy(face);
+        hb_blob_destroy(blob);
+        if (!allocated) {
+            hb_font_destroy(created);
+            return SULFUR_STATUS_ALLOCATION_FAILED;
+        }
+        hb_ot_font_set_funcs(created);
+        font->shaper = created;
+    }
+    *shaper = font->shaper;
+    return SULFUR_STATUS_SUCCESS;
+}
+
 static sulfur_status shape_run(const struct text_run *run, const FriBidiChar *chars,
     int length, bool rtl, float size, struct text_glyph **output, size_t *count, float *width)
 {
     sulfur_font *native = run->font->native;
-    if (native->size > UINT_MAX) return SULFUR_STATUS_INVALID_RANGE;
-    hb_blob_t *blob = hb_blob_create((const char *)native->data, (unsigned)native->size,
-        HB_MEMORY_MODE_READONLY, NULL, NULL);
-    hb_face_t *face = hb_face_create(blob, 0);
-    hb_font_t *font = hb_font_create(face);
-    hb_ot_font_set_funcs(font);
+    hb_font_t *font = NULL;
+    sulfur_status status = font_shaper(run->font, &font);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
     hb_buffer_t *buffer = hb_buffer_create();
     hb_buffer_set_direction(buffer, rtl ? HB_DIRECTION_RTL : HB_DIRECTION_LTR);
     hb_buffer_set_script(buffer, run->script);
@@ -102,7 +124,7 @@ static sulfur_status shape_run(const struct text_run *run, const FriBidiChar *ch
     unsigned n = 0;
     hb_glyph_info_t *info = hb_buffer_get_glyph_infos(buffer, &n);
     hb_glyph_position_t *pos = hb_buffer_get_glyph_positions(buffer, NULL);
-    sulfur_status status = SULFUR_STATUS_ALLOCATION_FAILED;
+    status = SULFUR_STATUS_ALLOCATION_FAILED;
     if (hb_buffer_allocation_successful(buffer) && n <= SIZE_MAX / sizeof(**output) - *count) {
         struct text_glyph *grown = n ? realloc(*output, (*count + n) * sizeof(**output)) : *output;
         if (grown || !n) {
@@ -122,9 +144,6 @@ static sulfur_status shape_run(const struct text_run *run, const FriBidiChar *ch
         }
     }
     hb_buffer_destroy(buffer);
-    hb_font_destroy(font);
-    hb_face_destroy(face);
-    hb_blob_destroy(blob);
     return status;
 }
 
@@ -235,6 +254,7 @@ sulfur_status sulfur_graphics_font_create(sulfur_graphics_context *context,
 
 void sulfur_graphics_font_release(sulfur_graphics_font *font)
 {
+    hb_font_destroy(font->shaper);
     sulfur_font_destroy(font->native);
     *font = (sulfur_graphics_font){0};
 }

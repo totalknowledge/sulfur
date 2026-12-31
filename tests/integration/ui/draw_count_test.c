@@ -27,6 +27,18 @@ static const char *font_path;
 static bool count_reads;
 static unsigned counting_shaders;
 static unsigned draw_calls;
+static unsigned faces_created;
+
+struct hb_blob_t;
+struct hb_face_t;
+struct hb_face_t *__real_hb_face_create(struct hb_blob_t *blob, unsigned index);
+struct hb_face_t *__wrap_hb_face_create(struct hb_blob_t *blob, unsigned index);
+
+struct hb_face_t *__wrap_hb_face_create(struct hb_blob_t *blob, unsigned index)
+{
+    ++faces_created;
+    return __real_hb_face_create(blob, index);
+}
 
 /* These replace the Vulkan loader's functions for the whole process. */
 VKAPI_ATTR void VKAPI_CALL vkCmdDraw(VkCommandBuffer command, uint32_t vertices, uint32_t instances,
@@ -64,7 +76,7 @@ static int setup(void **state)
 {
     static fixture f;
     f = (fixture){0};
-    draw_calls = counting_shaders = 0U;
+    draw_calls = counting_shaders = faces_created = 0U;
     ok(sulfur_graphics_context_create(&f.graphics));
     /* The default font differs between machines, so the test brings its own. */
     ok(sulfur_font_load(font_path, &f.graphics->font.native));
@@ -183,6 +195,20 @@ static void test_idle(void **state)
     sulfur_pane_destroy(pane);
 }
 
+static void test_font_setup(void **state)
+{
+    fixture *f = *state;
+    sulfur_graphics_target *target = NULL;
+    ok(sulfur_graphics_offscreen_target_create(f->graphics, width, height, &target));
+    size_t primitives = 0U;
+    draw(f, target, &primitives);
+    ok(sulfur_ui_control_set_text(f->first, "Full name"));
+    draw(f, target, &primitives);
+    /* Every label uses the same font, which is set up for shaping once. */
+    assert_int_equal(faces_created, 1);
+    sulfur_graphics_target_destroy(target);
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2) return 2;
@@ -191,6 +217,7 @@ int main(int argc, char **argv)
         cmocka_unit_test_setup_teardown(test_draws, setup, teardown),
         cmocka_unit_test_setup_teardown(test_edge_reads, setup_counting, teardown),
         cmocka_unit_test_setup_teardown(test_idle, setup, teardown),
+        cmocka_unit_test_setup_teardown(test_font_setup, setup, teardown),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }
