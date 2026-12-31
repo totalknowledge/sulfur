@@ -15,6 +15,63 @@ import tempfile
 from distribution import ADAPTERS, COMPANIONS, DIST, MAJOR, NETWORK_COMPANIONS, PRIMARY, ROOT, VERSION, run
 from validate_distribution import loader_environment, require
 
+MATH_WORK = """#include <sulfur/math.h>
+#include <stdio.h>
+
+static int scheduled_math(void)
+{
+    static uint32_t iterations[1024U * 1024U];
+    sulfur_math_context *context = NULL;
+    sulfur_math_diagnostics diagnostics = {0};
+    if (sulfur_math_context_create(&context) != SULFUR_STATUS_SUCCESS) return 1;
+    const sulfur_status status = sulfur_mandelbrot_f32(context, 1024U, 1024U,
+        0.0f, 4.0f, 0.0f, 0.125f, 128U, iterations);
+    const sulfur_status inspected = sulfur_math_last_diagnostics(context, &diagnostics);
+    sulfur_math_context_destroy(context);
+    if (status != SULFUR_STATUS_SUCCESS || inspected != SULFUR_STATUS_SUCCESS) return 2;
+    if (diagnostics.path != SULFUR_MATH_EXECUTION_SCHEDULED ||
+        !diagnostics.participating_devices || !diagnostics.dispatches ||
+        !diagnostics.queue_submissions) {
+        fprintf(stderr, "Math path %d, discovered %zu, eligible %zu, participating %zu, %s %s\\n",
+            (int)diagnostics.path, diagnostics.discovered_devices, diagnostics.eligible_devices,
+            diagnostics.participating_devices, diagnostics.selection_reason, diagnostics.exclusion_reason);
+        return 3;
+    }
+    for (size_t row = 0; row < 1024U; ++row) {
+        if (iterations[row * 1024U] != 128U || iterations[row * 1024U + 1023U] != 1U) return 4;
+    }
+    return 0;
+}
+"""
+
+MATH_CLIENT = MATH_WORK + "int main(void) { return scheduled_math(); }\n"
+MIXED_CLIENT = MATH_WORK + """#include <sulfur/graphics.h>
+#include <sulfur/compute.h>
+
+int main(void)
+{
+    sulfur_graphics_context *graphics = NULL;
+    sulfur_graphics_target *target = NULL;
+    sulfur_compute_program *program = NULL;
+    const sulfur_compute_program_description invalid = {0};
+    if (sulfur_compute_program_create(&invalid, &program) != SULFUR_STATUS_INVALID_PROGRAM) return 5;
+    if (sulfur_graphics_context_create(&graphics) != SULFUR_STATUS_SUCCESS) return 6;
+    int result = 7;
+    if (sulfur_graphics_offscreen_target_create(graphics, 16U, 16U, &target) == SULFUR_STATUS_SUCCESS) {
+        uint8_t pixels[16 * 16 * 4] = {0};
+        result = scheduled_math();
+        if (!result && (sulfur_graphics_begin(target, 16U, 16U, 1.0f) != SULFUR_STATUS_SUCCESS ||
+            sulfur_graphics_clear(target, (sulfur_graphics_color){1, 0, 0, 1}) != SULFUR_STATUS_SUCCESS ||
+            sulfur_graphics_end(target) != SULFUR_STATUS_SUCCESS ||
+            sulfur_graphics_target_read_rgba8(target, pixels, sizeof(pixels)) != SULFUR_STATUS_SUCCESS ||
+            pixels[0] != 255U || pixels[1] || pixels[2] || pixels[3] != 255U)) result = 8;
+        sulfur_graphics_target_destroy(target);
+    }
+    if (sulfur_graphics_context_destroy(graphics) != SULFUR_STATUS_SUCCESS) return 9;
+    return result;
+}
+"""
+
 # Companions the general consumer links. WebTransport companions get their own consumer with system OpenSSL.
 LINKED_COMPANIONS = tuple(name for name in COMPANIONS if name not in NETWORK_COMPANIONS)
 
@@ -194,6 +251,9 @@ def consumer(source, cwd, sdk, packages, runtimes, *, static, mono, forbidden=No
         if source.stem == "consumer":
             expected |= {f"libsulfur-{name}.so.{MAJOR}" for name in LINKED_COMPANIONS}
         require(sulfur == expected, f"monolithic application loaded an incorrect set of libraries: {sulfur}")
+    elif source.stem == "scheduled_math":
+        require(f"libsulfur-compute.so.{MAJOR}" in sulfur, loaded)
+        require("libvulkan.so.1" in loaded, loaded)
     elif source.stem == "consumer":
         expected = {f"libsulfur-{name}.so.{MAJOR}" for name in (*PRIMARY, *LINKED_COMPANIONS)}
         require(sulfur == expected, f"modular application loaded an incorrect set of libraries: {sulfur}")
@@ -365,10 +425,16 @@ def main():
                    ROOT / "tests/integration/format/gltf_distribution_test.c"]
         for source in sources:
             shutil.copy2(source, cwd / source.name)
+        math_client = cwd / "scheduled_math.c"
+        math_client.write_text(MATH_CLIENT)
+        mixed_client = cwd / "mixed_math.c"
+        mixed_client.write_text(MIXED_CLIENT)
         for mono in (False, True) if (sdk / "monolithic").is_dir() else (False,):
             aggregate = "sulfur-monolithic" if mono else "sulfur"
             adapters = [f"{aggregate}-{name}" for name in LINKED_COMPANIONS]
             for static in (False, True):
+                consumer(math_client, cwd, sdk, [aggregate], {}, static=static, mono=mono)
+                consumer(mixed_client, cwd, sdk, [aggregate], {}, static=static, mono=mono)
                 consumer(sources[0], cwd, sdk, [aggregate, *adapters], runtimes, static=static, mono=mono)
                 consumer(sources[1], cwd, sdk, [aggregate] if mono else ["sulfur-format-model", "sulfur-graphics"], runtimes, static=static, mono=mono)
                 if mono:
