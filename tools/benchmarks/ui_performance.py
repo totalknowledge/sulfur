@@ -56,6 +56,8 @@ def build(tree, options):
         shutil.copy(ROOT / "benchmarks/ui_bench.c", package)
         (package / "BUILD.bazel").write_text(PACKAGE)
     options = ["--config=release", *options]
+    if tree != ROOT:
+        options.append("--symlink_prefix=/")  # No bazel-* links into Bazel's shared files.
     subprocess.run([BAZEL, "build", *options, "//" + target.replace("/ui_b", ":ui_b")], cwd=tree, check=True)
     directory = subprocess.run([BAZEL, "info", *options, "bazel-bin"], cwd=tree, check=True, text=True,
                                stdout=subprocess.PIPE).stdout.strip()
@@ -74,6 +76,9 @@ def checkout(commit):
             yield tree
         finally:
             subprocess.run([BAZEL, "shutdown"], cwd=tree, check=False)
+            # Git for Windows follows directory links when it removes a worktree, and deletes what they point to.
+            # Python removes the links alone, which leaves git only its own record to remove.
+            shutil.rmtree(tree)
             git("worktree", "remove", "--force", str(tree))
 
 
@@ -149,8 +154,10 @@ def gpu_environment(vendor):
 
 def record(arguments):
     samples = {}
+    names = ("record_ms", "frame_ms")
     with checkout(arguments.commit) as release, checkout(f"v{arguments.previous}") as previous:
         binaries = [build(tree, arguments.bazel_option) for tree in (release, previous)]
+        same = binaries[0].read_bytes() == binaries[1].read_bytes()
         for vendor in VENDORS:
             for index in range(arguments.rounds):
                 for side in (0, 1) if index % 2 == 0 else (1, 0):
@@ -162,15 +169,18 @@ def record(arguments):
                     entry["driver"] = re.search(r"^driver: (.*)$", output, re.MULTILINE)[1]
                     times = {name.split()[1]: value for name, (value, _) in timings(output).items()}
                     entry["runs"][side].append(times)
+    gpus = {}
+    for vendor, entry in samples.items():
+        runs = entry["runs"]
+        if same:  # Any difference between identical programs is noise, so both sides get all the runs.
+            runs = [runs[0] + runs[1]] * 2
+        gpus[vendor] = {"gpu": entry["gpu"], "driver": entry["driver"]}
+        for side, times in zip(("release", "previous"), runs):
+            values = {name: [run[name] for run in times] for name in names}
+            gpus[vendor][side] = {name: round(statistics.median(values[name]), 3) for name in names}
+            gpus[vendor][side]["range"] = {name: [min(values[name]), max(values[name])] for name in names}
     records = json.loads(RECORDS.read_text()) if RECORDS.exists() else {}
-    records[arguments.version] = {
-        "previous": arguments.previous,
-        "gpus": {vendor: {"gpu": entry["gpu"], "driver": entry["driver"], **{
-            side: {name: round(statistics.median(times[name] for times in entry["runs"][index]), 3)
-                   for name in ("record_ms", "frame_ms")}
-            for index, side in enumerate(("release", "previous"))}}
-            for vendor, entry in samples.items()},
-    }
+    records[arguments.version] = {"previous": arguments.previous, "same_program": same, "gpus": gpus}
     RECORDS.write_text(json.dumps(records, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(records[arguments.version], indent=2))
 
@@ -198,7 +208,7 @@ def main():
     command.add_argument("version")
     command.add_argument("previous")
     command.add_argument("--commit", help="measure this commit as VERSION instead of the working tree")
-    command.add_argument("--rounds", type=int, default=5)
+    command.add_argument("--rounds", type=int, default=15)
     command.set_defaults(run=record)
     for command in commands.choices.values():
         command.add_argument("--bazel-option", action="append", default=[])
