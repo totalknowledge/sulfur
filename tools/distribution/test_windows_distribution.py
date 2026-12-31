@@ -116,6 +116,8 @@ static sulfur_sandbox *start(const char *path)
     policy.grant_count = 2;
     policy.limits.memory_bytes = (size_t)1536 << 20;
     policy.session.startup_wall_ns = 8000000000ULL;
+    policy.session.startup_cpu_ns = 2000000000ULL;
+    policy.session.cpu_ns.burst = 2000000000ULL;
     sulfur_sandbox *worker;
     sulfur_sandbox_diagnostic d;
     if (sulfur_sandbox_create(path, &policy, &worker, &d) != SULFUR_STATUS_SUCCESS) {
