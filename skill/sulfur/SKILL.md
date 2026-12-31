@@ -61,6 +61,12 @@ Read **only** the reference file(s) required for the current task before writing
 | `<sulfur/audio.h>`, `<sulfur/format/audio.h>`, resources/sources/sounds, real-time lock-free node graphs, channel/object/Ambisonics/HRTF/binaural rendering, acoustics/reverb/physical synthesis, `<sulfur/scene_audio.h>`, and PipeWire (`//:sulfur_audio_pipewire`) | [references/audio.md](references/audio.md) |
 | `<sulfur/video.h>`, `<sulfur/video_playback.h>`, `<sulfur/format/video/recording.h>`, `<sulfur/graphics_video.h>`, Vulkan Video AV1 discovery (`<sulfur/video_vulkan.h>`), automatic `libaom` fallback, WebM mux/demux, and `sulfur_audio_video_sync` A/V timing | [references/video.md](references/video.md) |
 
+## Release 0.26.1231
+
+- **Automatic UI frame reuse**: Use `sulfur_ui_render_pane(ui, pane, NULL, NULL, NULL)` every frame; it reuses unchanged pane frames (including virtual panes) without application dirty flags. See [references/ui.md](references/ui.md).
+- **Multilingual text shaping and RTL**: Load fonts with `sulfur_graphics_font_load`, configure ordered fonts and paragraph direction with `sulfur_ui_set_text_preferences` / `sulfur_graphics_set_text_preferences`, query shaped caret edges with `sulfur_graphics_font_positions`, override built-in labels with `sulfur_ui_configuration.widget_label`, and mirror layout with `sulfur_pane_layout.rtl`.
+- **Windows isolated workers**: JavaScript, Python, Java, WebAssembly, and X3D scripts now run in AppContainer workers on x64 Windows (install the SDK where **ALL APPLICATION PACKAGES** has read/execute access).
+
 ## SXI in 0.26.1229
 
 Read the [SXI guide](references/events-loop-time.md#sxi) before wiring a script to host state or async work. Create a `sulfur_sxi_scope` before script evaluation. Expose only authorized named endpoints. Publish portable values from the owner thread and receive one `sxi_receive(batch)` at `END_TICK` when updates are ready. Release subscription and completion tokens, and retire the scope on unload.

@@ -13,6 +13,29 @@
 </div></header>
 <main id="content" class="layout"><article class="prose"><h1 id="changelog">Changelog</h1>
 <p>Each release lists its changes by capability. Download releases from <a href="https://github.com/totalknowledge/sulfur/releases">GitHub Releases</a>.</p>
+<h2 id="0261231">0.26.1231</h2>
+<p><time datetime="2026-12-31">December 31, 2026</time> · <a href="https://github.com/totalknowledge/sulfur/issues/154">Release issue</a></p>
+<h3 id="graphics-1231">Faster text drawing and performance checks</h3>
+<ul>
+<li>The draw shader now reads each glyph outline edge once per pixel and tests it against all 16 coverage samples, skipping edges that cross none of the pixel's rows. Coverage output is unchanged. (<a href="https://github.com/totalknowledge/sulfur/issues/150">Issue 150</a>, <a href="https://github.com/totalknowledge/sulfur/pull/151">PR 151</a>)</li>
+<li>Each graphics font now initializes its HarfBuzz shaping face and font once and reuses it until the font is released, instead of rebuilding it on every measured or drawn label.</li>
+<li><code>draw_count_test</code> enforces fixed draw-call, primitive, shaded-fragment, and glyph edge-read budgets and checks that an idle pane issues no draws. Pull requests compare UI benchmark timings against their base on software Vulkan, and <code>tools/benchmarks/ui_performance.py</code> records NVIDIA and Intel GPU frame times. (<a href="https://github.com/totalknowledge/sulfur/issues/153">Issue 153</a>)</li>
+</ul>
+<h3 id="ui-1231">Automatic interface reuse and multilingual UI</h3>
+<ul>
+<li><code>sulfur_ui_render_pane</code> draws a UI context into a pane and reuses the pane's last frame while nothing has changed. Pane visibility, scroll, bounds, layout, appearance, stacking, and children mark affected UI contexts dirty once per change, no-op setters skip invalidation, empty frames succeed cleanly, and virtual panes support reuse. Manual rendering primitives remain public. (<a href="https://github.com/totalknowledge/sulfur/issues/152">Issue 152</a>)</li>
+<li>Added HarfBuzz and FriBidi shaping and bidirectional layout support with <code>sulfur_graphics_font_load</code>, <code>sulfur_graphics_set_text_preferences</code>, <code>sulfur_graphics_font_positions</code>, <code>sulfur_ui_set_text_preferences</code>, <code>sulfur_ui_configuration.widget_label</code>, and <code>sulfur_pane_layout.rtl</code>. Caret placement aligns with shaped text, content-sized controls and dialog actions wrap cleanly, and RTL panes and menus mirror automatically.</li>
+</ul>
+<h3 id="sandbox-1231">Sandbox workers</h3>
+<ul>
+<li>Windows embedded scripts (JavaScript, Python, Java, WebAssembly, and X3D scripts via JavaScript) now run in isolated AppContainer workers with brokered IPC and job limits. Install the SDK in a directory readable and executable by <strong>ALL APPLICATION PACKAGES</strong>.</li>
+<li>Linux runtime-thread sandbox workers now allow <code>rseq</code> in their seccomp policy so background threads started before <code>seccomp_load(TSYNC)</code> do not abort in glibc. (<a href="https://github.com/totalknowledge/sulfur/issues/142">Issue 142</a>)</li>
+</ul>
+<h3 id="network-scheduler-1231">WebTransport, Scheduler, and SDK verification</h3>
+<ul>
+<li>Windows WebTransport delivery is verified in the distributed SDK, peer streams stay alive until datagram confirmation completes, and socket startup errors expose the failing operation and native error code.</li>
+<li>Scheduler preserves fixed costs and peer transfers when estimating resident Math splits. Packaged Linux and Windows SDK tests verify scheduled Math and Graphics teardown using SwiftShader on the hosted Windows runner.</li>
+</ul>
 <h2 id="0261230">0.26.1230</h2>
 <p><time datetime="2026-12-30">December 30, 2026</time> · <a href="https://github.com/totalknowledge/sulfur/issues/141">Release issue</a></p>
 <h3 id="window-1230">Win32 window sizing on scaled displays</h3>
