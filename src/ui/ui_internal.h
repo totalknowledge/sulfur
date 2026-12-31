@@ -387,6 +387,18 @@ struct sulfur_ui_modal {
     struct sulfur_ui_modal_variation *variation;
 };
 
+/* What sulfur_ui_render_pane last drew into one pane. */
+typedef struct sulfur_ui_pane_link {
+    sulfur_pane_lifetime watch;
+    struct sulfur_ui_pane_link *next;
+    sulfur_ui_context *context;
+    sulfur_pane *pane;
+    uint64_t revision, frame_serial;
+    double offset_x, offset_y;
+    sulfur_ui_draw_function draw;
+    void *user;
+} sulfur_ui_pane_link;
+
 struct sulfur_ui_context {
     bool rtl;
     uint64_t text_revision;
@@ -454,6 +466,9 @@ struct sulfur_ui_context {
     double touch_x, touch_y;
     bool dirty;
     bool notification_pending;
+    /* revision advances with every change; drawn_revision is the one the last render drew. */
+    uint64_t revision, drawn_revision;
+    sulfur_ui_pane_link *pane_links;
     double render_scale;
     sulfur_ui_scaling scaling;
     bool scaling_enabled;
@@ -572,6 +587,15 @@ sulfur_ui_insets sulfur_ui_control_padding(const sulfur_ui_control *control);
 sulfur_ui_modal *sulfur_ui_control_modal(const sulfur_ui_control *control);
 sulfur_status sulfur_ui_render_control(sulfur_ui_control *control, sulfur_graphics_target *target, double scale);
 void sulfur_ui_mark_dirty(sulfur_ui_context *context);
+void sulfur_ui_mark_clean(sulfur_ui_context *context);
+void sulfur_ui_pane_changed(sulfur_ui_context *context, bool notify);
+/* Renders like sulfur_ui_render, shifted by the link's offsets, with the link's pane backgrounds
+   and draw callback behind the controls. */
+sulfur_status sulfur_ui_render_link(sulfur_ui_context *context, sulfur_graphics_target *target,
+    float scale, const sulfur_ui_pane_link *link);
+sulfur_status sulfur_ui_pane_link_draw(const sulfur_ui_pane_link *link, sulfur_graphics_target *target,
+    float scale);
+void sulfur_ui_pane_links_destroy(sulfur_ui_context *context);
 void sulfur_ui_resort(sulfur_ui_context *context);
 void sulfur_ui_notify_dirty(sulfur_ui_context *context);
 sulfur_status sulfur_ui_queue(sulfur_ui_context *context,

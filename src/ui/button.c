@@ -176,7 +176,8 @@ sulfur_status sulfur_ui_pane_set_buttons_connected(sulfur_pane *pane, bool conne
     if (pane->buttons_connected != connected) {
         pane->buttons_connected = connected;
         sulfur_pane_layout_dirty(pane);
-        sulfur_pane_lifetime lifetime = {pane->lifetime, connected_pane_destroyed, &pane};
+        sulfur_pane_lifetime lifetime = {
+            .next = pane->lifetime, .destroyed = connected_pane_destroyed, .user = &pane};
         pane->lifetime = &lifetime;
         for (size_t i = 0; pane != NULL && i < pane->child_count; ++i) {
             sulfur_ui_control *control = pane->children[i].child.control;

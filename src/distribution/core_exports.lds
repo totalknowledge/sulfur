@@ -176,6 +176,7 @@
     sulfur_graphics_offscreen_target_create_budgeted;
     sulfur_window_configure;
     sulfur_window_config_resolve;
+    sulfur_window_record_empty_frame;
     sulfur_window_pane_release_buffer;
     sulfur_pane_layout_destroy;
     sulfur_graphics_set_modulation;
@@ -202,6 +203,8 @@
     graphics_texture_upload_rgba_buffer;
     sulfur_x3d_scene_document_adapter;
     sulfur_pane_allocate_id;
+    sulfur_pane_changes_observed;
+    sulfur_pane_frame_cancel;
     sulfur_input_edit_text_mode;
     sulfur_input_clipboard_attach;
     sulfur_input_clipboard_detach;

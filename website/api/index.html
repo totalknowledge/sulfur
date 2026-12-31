@@ -349,11 +349,15 @@ sulfur_status sulfur_window_set_fullscreen_mode(sulfur_window *window,
         <p>Use logical dimensions for pane layout and input. The default pane and the Graphics context returned by Window are borrowed. Destroy application-owned Graphics resources and additional panes before their owners.</p>
 
         <h3>Create and draw controls</h3>
-        <p>Link <code>sulfur-ui</code> and include <code>&lt;sulfur/ui.h&gt;</code> and the headers for the controls you use. Route input to the UI and render it during an active target frame.</p>
+        <p>Link <code>sulfur-ui</code> and include <code>&lt;sulfur/ui.h&gt;</code> and the headers for the controls you use. Route input to the UI and call <code>sulfur_ui_render_pane</code> once per frame. It reuses the pane's last frame while the interface is unchanged. Use <code>sulfur_ui_render</code> to draw into any active target yourself.</p>
         <pre class="codehilite"><code>sulfur_status sulfur_ui_context_create(const sulfur_ui_configuration *config, sulfur_ui_context **context);
 sulfur_status sulfur_ui_button_create(sulfur_ui_context *context, sulfur_ui_button **button);
 sulfur_status sulfur_ui_handle_input(sulfur_ui_context *context,
     const sulfur_input_event *event, bool *handled);
+typedef sulfur_status (*sulfur_ui_draw_function)(sulfur_ui_context *context,
+    sulfur_graphics_target *target, float scale, void *user);
+sulfur_status <span id="sulfur_ui_render_pane">sulfur_ui_render_pane</span>(sulfur_ui_context *context, sulfur_pane *pane,
+    sulfur_ui_draw_function draw, void *user, bool *redrawn);
 sulfur_status sulfur_ui_render(sulfur_ui_context *context, sulfur_graphics_target *target,
     float scale);
 void sulfur_ui_button_destroy(sulfur_ui_button *button);

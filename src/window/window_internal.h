@@ -13,6 +13,8 @@ typedef struct sulfur_pane_lifetime {
     struct sulfur_pane_lifetime *next;
     void (*destroyed)(void *user);
     void *user;
+    /* Optional; see sulfur_pane_mark_changed. */
+    void (*changed)(void *user, bool notify);
 } sulfur_pane_lifetime;
 
 typedef struct sulfur_pane_visual {
@@ -36,6 +38,7 @@ typedef struct sulfur_pane_control_ops {
     void (*attach)(void *control, sulfur_pane *parent);
     bool (*allows_parent)(const void *control, const sulfur_pane *parent);
     void (*location_changed)(void *control);
+    void (*changed)(void *control, bool notify);
 } sulfur_pane_control_ops;
 
 typedef struct sulfur_pane_layout_child {
@@ -51,6 +54,15 @@ sulfur_status sulfur_pane_insert_control_internal(sulfur_pane *parent, sulfur_pa
     const sulfur_layout_item *item);
 void sulfur_pane_detach_control(sulfur_pane *parent, sulfur_ui_control *control);
 void sulfur_pane_layout_dirty(sulfur_pane *pane);
+/* Pane geometry, visibility, scroll and appearance are drawn by the UI contexts whose controls,
+   decorations or rendered panes share the pane's tree. Marking calls every changed callback in that
+   tree with notify false, and returns false when they were all told since the last observation.
+   Notifying calls them with notify true once the pane is consistent again. */
+bool sulfur_pane_mark_changed(sulfur_pane *pane);
+void sulfur_pane_notify_changed(sulfur_pane *pane);
+void sulfur_pane_changes_observed(void);
+/* Abandons the frame opened by sulfur_pane_frame_begin and drops the retained content. */
+void sulfur_pane_frame_cancel(sulfur_pane *pane);
 void sulfur_pane_layout_destroy(sulfur_pane *pane);
 double sulfur_pane_scroll_by(sulfur_pane *pane, bool vertical, double delta);
 bool sulfur_pane_layout_contains(const sulfur_pane *pane, double x, double y);
@@ -75,6 +87,7 @@ typedef struct sulfur_pane_decoration_ops {
     void (*child_order_changed)(void *decoration);
     bool (*allows_parent)(void *decoration, const sulfur_pane *parent);
     void (*location_changed)(void *decoration);
+    void (*changed)(void *decoration, bool notify);
     void (*destroy)(void *decoration);
     bool (*replaces_appearance)(void *decoration);
     sulfur_status (*render_background)(void *decoration, sulfur_graphics_target *target, sulfur_layout_rect bounds);
@@ -153,6 +166,9 @@ struct sulfur_pane {
     uint32_t cache_height;
     uint64_t render_count;
     uint64_t reuse_count;
+    uint64_t frame_serial;
+    uint64_t change_epoch;
+    uint64_t background_pass;
     struct sulfur_graphics_texture_watcher *watchers;
     struct sulfur_graphics_pane_cache *direct_cache;
     sulfur_layout_rect cached_layout_clip;
@@ -241,6 +257,9 @@ sulfur_status sulfur_window_wayland_minimize(sulfur_window *window);
 
 void sulfur_window_configure(sulfur_window *window, uint32_t width,
                              uint32_t height, bool fullscreen, bool maximized);
+/* Presentation rejects a frame that records nothing, but an empty pane, or a window whose panes are
+   all hidden, is still a valid one: records a transparent clear when there is nothing else. */
+sulfur_status sulfur_window_record_empty_frame(sulfur_graphics_target *target);
 sulfur_status sulfur_window_config_resolve(const sulfur_window_configuration *config,
                                            sulfur_window_configuration *effective);
 sulfur_status sulfur_window_pane_release_buffer(sulfur_pane *pane);

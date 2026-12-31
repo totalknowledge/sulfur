@@ -29,27 +29,20 @@ static sulfur_event_flow observe(const void *payload, void *user)
     return SULFUR_EVENT_CONTINUE;
 }
 
+static sulfur_status draw_card(sulfur_ui_context *ui, sulfur_graphics_target *target, float scale, void *user)
+{
+    (void)ui;
+    (void)scale;
+    const sulfur_graphics_color *accent = user;
+    return sulfur_graphics_fill_rounded_rect(target, 12.0f, 12.0f, 296.0f, 176.0f, 14.0f, *accent);
+}
+
 static sulfur_status render_pane(sulfur_pane *pane, sulfur_ui_context *ui,
     sulfur_graphics_color background, sulfur_graphics_color accent)
 {
-    sulfur_graphics_target *target = NULL;
-    sulfur_status status = sulfur_pane_frame_begin(pane, &target);
-    bool active = status == SULFUR_STATUS_SUCCESS;
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_clear(target, background);
-    if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_graphics_set_orthographic(target,
-            0.0f, 320.0f, 0.0f, 200.0f);
-    }
-    if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_graphics_fill_rounded_rect(target, 12.0f, 12.0f,
-            296.0f, 176.0f, 14.0f, accent);
-    }
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_render(ui, target, 1.0);
-    if (active) {
-        sulfur_status end = sulfur_pane_frame_end(pane);
-        if (status == SULFUR_STATUS_SUCCESS) status = end;
-    }
-    return status;
+    sulfur_status status = sulfur_pane_set_appearance(pane, &(sulfur_pane_appearance){
+        .background = background, .opacity = 1});
+    return status == SULFUR_STATUS_SUCCESS ? sulfur_ui_render_pane(ui, pane, draw_card, &accent, NULL) : status;
 }
 
 static int run_headless(void)
@@ -230,6 +223,7 @@ typedef struct pane_demo {
     sulfur_window_rect bounds;
     sulfur_graphics_color color;
     sulfur_ui_rect button_bounds;
+    bool texture;
     sulfur_pane *pane;
     sulfur_ui_context *ui;
 } pane_demo;
@@ -270,31 +264,23 @@ static sulfur_event_flow pane_interacted(const void *payload, void *user)
     return SULFUR_EVENT_CONTINUE;
 }
 
-static sulfur_status draw_panel(pane_demo *panel, double scale, bool window_pane)
+static sulfur_status draw_panel_content(sulfur_ui_context *ui, sulfur_graphics_target *target,
+    float scale, void *user)
 {
-    if (window_pane && !sulfur_ui_is_dirty(panel->ui)) {
-        sulfur_status status = sulfur_pane_frame_reuse(panel->pane);
-        if (status != SULFUR_STATUS_RESOURCE_BUSY) return status;
-    }
-    sulfur_graphics_target *target = NULL;
-    sulfur_status status = sulfur_pane_frame_begin(panel->pane, &target);
-    if (status != SULFUR_STATUS_SUCCESS) return status;
-    float width = (float)panel->bounds.width;
-    float height = (float)panel->bounds.height;
-    status = sulfur_graphics_clear(target, panel->color);
-    if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_graphics_set_orthographic(target, 0, width, 0, height);
-    }
-    if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_graphics_fill_ellipse(target, width - 70, window_pane ? -54 : height - 58,
-            136, 114, (sulfur_graphics_color){.80f, .88f, 1, .16f});
-    }
-    if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_ui_example_label(target, panel->name, 16, 29, 20, true);
-    }
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_render(panel->ui, target, scale);
-    sulfur_status end = sulfur_pane_frame_end(panel->pane);
-    return status == SULFUR_STATUS_SUCCESS ? end : status;
+    (void)ui;
+    (void)scale;
+    const pane_demo *panel = user;
+    const float width = (float)panel->bounds.width, height = (float)panel->bounds.height;
+    sulfur_status status = sulfur_graphics_fill_ellipse(target, width - 70,
+        panel->texture ? height - 58 : -54, 136, 114, (sulfur_graphics_color){.80f, .88f, 1, .16f});
+    return status == SULFUR_STATUS_SUCCESS
+        ? sulfur_ui_example_label(target, panel->name, 16, 29, 20, true) : status;
+}
+
+/* One call draws the panel, or reuses its last frame when its interface has not changed. */
+static sulfur_status draw_panel(pane_demo *panel)
+{
+    return sulfur_ui_render_pane(panel->ui, panel->pane, draw_panel_content, panel, NULL);
 }
 
 static sulfur_status draw_background(const pane_gallery *gallery, const sulfur_window_information *info)
@@ -331,19 +317,16 @@ static sulfur_status draw_background(const pane_gallery *gallery, const sulfur_w
 static sulfur_status draw_panes(pane_gallery *gallery, const sulfur_window_information *info)
 {
     pane_demo *virtual_panel = &gallery->panels[2];
-    bool refresh_texture = sulfur_ui_is_dirty(virtual_panel->ui);
-    sulfur_status status = refresh_texture ? draw_panel(virtual_panel, 1.0, false)
-                                           : SULFUR_STATUS_SUCCESS;
-    if (status == SULFUR_STATUS_SUCCESS && refresh_texture) {
-        status = sulfur_pane_invalidate(gallery->texture_view);
-    }
+    /* Redrawing a virtual pane also invalidates the panes that show its texture. */
+    sulfur_status status = draw_panel(virtual_panel);
     sulfur_graphics_target *target = NULL;
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_frame_begin(gallery->window, &target);
     if (status != SULFUR_STATUS_SUCCESS) return status;
     status = draw_background(gallery, info);
     for (size_t i = 0U; i < 2U && status == SULFUR_STATUS_SUCCESS; ++i) {
-        status = draw_panel(&gallery->panels[i], info->display_scale, true);
+        status = draw_panel(&gallery->panels[i]);
     }
+    /* The texture view draws no interface, so it uses the primitives directly. */
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_pane_frame_reuse(gallery->texture_view);
         if (status == SULFUR_STATUS_RESOURCE_BUSY) {
@@ -383,7 +366,8 @@ int main(int argc, char **argv)
             {.name = "Buffered pane", .bounds = {224, 167, 348, 167},
              .color = {.23f, .20f, .42f, 1}, .button_bounds = {12, 34, 146, 50}},
             {.name = "Virtual pane texture", .bounds = {480, 267, 256, 149},
-             .color = {.13f, .37f, .34f, 1}, .button_bounds = {18, 66, 161, 44}},
+             .color = {.13f, .37f, .34f, 1}, .button_bounds = {18, 66, 161, 44},
+             .texture = true},
         },
         .last_activation = "none", .redraw = true,
     };
@@ -412,6 +396,10 @@ int main(int argc, char **argv)
         if (status == SULFUR_STATUS_SUCCESS && i == 2U) {
             status = sulfur_pane_create_virtual(graphics, panel->bounds.width,
                 panel->bounds.height, &panel->pane);
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_pane_set_appearance(panel->pane, &(sulfur_pane_appearance){
+                .background = panel->color, .opacity = 1});
         }
         const sulfur_ui_configuration ui_config = {
             .events = events, .loop = loop, .input = input, .graphics = graphics,

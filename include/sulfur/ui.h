@@ -158,6 +158,29 @@ sulfur_status sulfur_ui_focus_control(sulfur_ui_context *context,
                                       sulfur_ui_control *control, bool visible);
 sulfur_status sulfur_ui_get_focus(const sulfur_ui_context *context,
                                   sulfur_ui_control **control);
+/* Draws an interface into a pane and reuses the pane's last frame while nothing has changed, so an
+   application calls it once per frame without tracking what is dirty. It opens and closes the pane
+   frame itself. A pane should show one context.
+
+   A redraw records, back to front: the pane's own background; the backgrounds of the panes inside
+   it, and of the detached pane trees that hold the context's controls; the optional draw callback;
+   the controls; and the modals. Panes that have been given frames of their own are left out.
+   Coordinates follow the context's region, so a pane may sit anywhere in its window.
+
+   Changes to the controls, modals and decorations, and to the visibility, scroll, bounds, layout,
+   appearance and children of the panes above, are noticed. What the draw callback reads is not:
+   call sulfur_pane_invalidate when it would draw something else.
+
+   Window panes are drawn inside a window frame. Draw a virtual pane before the panes that show its
+   texture. A hidden or empty-sized pane succeeds without drawing. draw, user and redrawn may be
+   NULL; redrawn reports whether the interface was recorded again.
+
+   For full control, use sulfur_ui_is_dirty, sulfur_pane_frame_reuse, sulfur_pane_frame_begin,
+   sulfur_ui_render and sulfur_pane_frame_end, which this is built from. */
+typedef sulfur_status (*sulfur_ui_draw_function)(sulfur_ui_context *context,
+    sulfur_graphics_target *target, float scale, void *user);
+sulfur_status sulfur_ui_render_pane(sulfur_ui_context *context, sulfur_pane *pane,
+    sulfur_ui_draw_function draw, void *user, bool *redrawn);
 sulfur_status sulfur_ui_render(sulfur_ui_context *context,
                                 sulfur_graphics_target *target, float scale);
 bool sulfur_ui_is_dirty(const sulfur_ui_context *context);

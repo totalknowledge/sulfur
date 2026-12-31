@@ -33,13 +33,28 @@ sulfur_ui_context *ui = NULL;
 sulfur_ui_context_create(&cfg, &ui);
 ```
 - **Resize & Multiple Contexts**: Update bounds on window configure with `sulfur_ui_set_region(ui, window_id, x, y, w, h)`. One window can host multiple `sulfur_ui_context`s (e.g., per pane); for virtual panes composited into a window, route mapped events via `sulfur_ui_handle_input(ui, &ev, &handled)`.
-- **Rendering**: Inside an active Graphics frame, set logical pixels (`sulfur_graphics_set_orthographic(target, 0, logical_w, 0, logical_h)`) and call `sulfur_ui_render(ui, target, (float)info.display_scale)` (`sulfur_ui_render` takes `float scale` to match `sulfur_graphics_begin` and `sulfur_graphics_draw_visual`). Preserves/restores Graphics mapping and clip state. Track redraws with `sulfur_ui_is_dirty` / `sulfur_ui_clear_dirty`; check `sulfur_ui_last_error`.
+- **Rendering (default)**: Call `sulfur_ui_render_pane(ui, pane, draw, user, &redrawn)` once per frame, inside the window frame for window panes. It opens and closes the pane frame, draws the interface, and reuses the pane's last frame while nothing has changed, so **do not write dirty flags or a reuse branch around it**. `draw`, `user` and `redrawn` may be `NULL`.
+  ```c
+  /* Set the window color once: the pane's own background is part of the frame. */
+  sulfur_pane_set_appearance(pane, &(sulfur_pane_appearance){.background = backdrop, .opacity = 1});
+  /* Each frame: */
+  sulfur_window_frame_begin(window, &target);
+  sulfur_ui_render_pane(ui, pane, NULL, NULL, NULL);
+  sulfur_window_frame_end(window);
+  ```
+  - A redraw records, back to front: the pane's background; the backgrounds of layout panes inside it and of the detached trees holding the context's controls; `draw`; the controls; and the modals. Panes that have been given frames of their own are left out. Use one context per pane.
+  - Noticed automatically: control, modal, tab, splitter, scrollbar, theme and region changes, plus `sulfur_pane_set_{visible,scroll,layout,appearance,size,bounds,stacking_order}`, `sulfur_pane_arrange`, and inserting, moving or removing children. Setting the same value again costs nothing.
+  - Not noticed: application state that `draw`, or a custom modal or collection renderer, reads. Call `sulfur_pane_invalidate(pane)` when it would draw something else.
+  - `draw` gets the interface's logical coordinates, and its clip and mapping changes are undone. Do not call `sulfur_graphics_clear` in it, because that covers the backgrounds.
+  - Render a virtual pane before the window frame that samples it; panes showing its texture are then redrawn by themselves. Hidden panes and empty interfaces are fine.
+  - To sleep between frames, wake on `cfg.invalidate` or check `sulfur_ui_is_dirty`, which cover the same changes.
+- **Rendering (manual)**: Drop down when drawing to a target without a pane, sharing one pane between contexts, or replacing the reuse policy. The harness is built from public calls: reuse with `sulfur_pane_frame_reuse(pane)` when `!sulfur_ui_is_dirty(ui)`; on `SULFUR_STATUS_RESOURCE_BUSY` or a dirty interface call `sulfur_pane_frame_begin`, draw, call `sulfur_ui_render(ui, target, (float)info.display_scale)`, then `sulfur_pane_frame_end`. `sulfur_ui_render` draws only controls and modals, in the region's coordinates, so draw pane backgrounds with `sulfur_pane_draw_background`. It preserves the mapping and clip and clears the dirty state. Both styles mix freely between panes. Check `sulfur_ui_last_error` either way.
 - **Resolution-Independent Scaling**: `sulfur_ui_set_scaling(ui, &(sulfur_ui_scaling){ref_w, ref_h, SULFUR_UI_SCALE_FIT})` lays out in logical units (modes FIXED, STRETCH, FIT, FILL, WIDTH, HEIGHT; NULL clears). Keep the window projection for the region; UI composes its logical mapping, converts input, raster scale and clips. Read `sulfur_ui_get_presentation`, convert with `sulfur_ui_to_logical`; `sulfur_ui_hit_test` takes logical coordinates. Clip in mapped space with `sulfur_graphics_set_clip_mapped`.
 - **Semantic Events**: Controls enqueue semantic events carrying numeric `{ context_id, control_id }` (never raw pointers) onto `events`. Run `sulfur_event_dispatch` after input dispatch so semantic events deliver cleanly (see [events-loop-time.md](events-loop-time.md)).
 
 ### Row/Column Pane Layout & Scrolling (`<sulfur/window.h>`)
 Build responsive layouts with `sulfur_pane_set_layout` instead of manual coordinate math:
-- **Roots**: Native windows provide a default root (`sulfur_window_get_default_pane`); virtual panes size via `sulfur_pane_set_size`; detached layout roots use `sulfur_pane_create_detached` + `sulfur_pane_arrange(root, bounds)` (draw background with `sulfur_pane_draw_background`).
+- **Roots**: Native windows provide a default root (`sulfur_window_get_default_pane`); virtual panes size via `sulfur_pane_set_size`; detached layout roots use `sulfur_pane_create_detached` + `sulfur_pane_arrange(root, bounds)` (`sulfur_ui_render_pane` draws their backgrounds; draw them yourself with `sulfur_pane_draw_background` when rendering manually).
 - **Layout Modes (`sulfur_pane_layout`)**: `SULFUR_PANE_LAYOUT_{ABSOLUTE,ROW,COLUMN}`, `horizontal` (`LEFT`, `CENTER`, `RIGHT`, `STRETCH_X`), `vertical` (`TOP`, `MIDDLE`, `BOTTOM`, `STRETCH_Y`), `overflow` (`CLIP`, `SCROLL`, `VISIBLE`), `wrap`, `gap`, `line_gap`, `padding`/`border`/`margin` (`sulfur_layout_insets_{uniform,axes}`), min/max/preferred dimensions.
 - **Children & Sizing (`sulfur_layout_item`)**: Insert child panes (`sulfur_pane_insert_pane`) or controls (`sulfur_pane_insert_control`) with `SULFUR_LAYOUT_SIZE_{CONTENT,FIXED,PERCENT,FILL}` (`value` = fill weight for `FILL`), opt-in `shrink`, `absolute` positioning, and per-item alignment.
   - Width/height include padding and borders; margins and gaps are additional.

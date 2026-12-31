@@ -4,7 +4,7 @@ cc_test(
     name = "window_test",
     srcs = ["window_test.c"],
     copts = ["-Wextra", "-Wpedantic", "-Werror"],
-    deps = ["//:sulfur_format_image", "//:sulfur_window"],
+    deps = ["//:sulfur_format_image", "//:sulfur_ui", "//:sulfur_window"],
     tags = ["exclusive"],
 )
 

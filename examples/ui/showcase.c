@@ -1433,16 +1433,20 @@ static sulfur_status frame(gallery *demo, sulfur_graphics_target *target, sulfur
     if (status != SULFUR_STATUS_SUCCESS) return status;
     sulfur_graphics_color background = demo->dark ? (sulfur_graphics_color){0.09f, 0.13f, 0.19f, 1}
         : (sulfur_graphics_color){0.88f, 0.91f, 0.95f, 1};
+    if (demo->window != NULL) {
+        keep(demo, sulfur_pane_set_appearance(demo->root, &(sulfur_pane_appearance){
+            .background = background, .opacity = 1}));
+        keep(demo, sulfur_ui_render_pane(demo->ui, demo->root, NULL, NULL, NULL));
+        keep(demo, sulfur_window_frame_present(demo->window, presented));
+        return demo->status;
+    }
+    /* An offscreen target has no pane to reuse, so the headless check draws by hand. */
     keep(demo, sulfur_graphics_clear(target, background));
     keep(demo, sulfur_pane_draw_background(demo->card, target));
     keep(demo, sulfur_pane_draw_background(demo->skinned_card, target));
     keep(demo, sulfur_ui_render(demo->ui, target, info.display_scale));
-    if (demo->window == NULL) {
-        keep(demo, sulfur_graphics_end(target));
-        *presented = demo->status == SULFUR_STATUS_SUCCESS;
-    } else {
-        keep(demo, sulfur_window_frame_present(demo->window, presented));
-    }
+    keep(demo, sulfur_graphics_end(target));
+    *presented = demo->status == SULFUR_STATUS_SUCCESS;
     return demo->status;
 }
 

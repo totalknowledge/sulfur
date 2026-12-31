@@ -3,6 +3,7 @@
 #include <sulfur/math/arithmetic.h>
 #include <sulfur/format/image.h>
 #include <sulfur/graphics.h>
+#include <sulfur/ui.h>
 #include <sulfur/window.h>
 
 #include <float.h>
@@ -928,6 +929,71 @@ static sulfur_status test_headless_polygon_geometry(void)
             status = destroyed;
         }
     }
+    return status;
+}
+
+/* An interface in a window pane is drawn only when it changes, even while it draws nothing. */
+static sulfur_status test_interface_pane(sulfur_window *window, sulfur_graphics_context *graphics, bool buffered)
+{
+    sulfur_pane *pane = NULL;
+    sulfur_pane *child = NULL;
+    sulfur_event_context *events = NULL;
+    sulfur_ui_context *ui = NULL;
+    sulfur_ui_button *button = NULL;
+    sulfur_status status = sulfur_pane_create(window, &(sulfur_pane_configuration){
+        .bounds = {60, 50, 160U, 90U}, .stacking_order = 3, .visible = true, .buffered = buffered}, &pane);
+    if (status == SULFUR_STATUS_SUCCESS && !buffered) {
+        status = sulfur_pane_set_retention_override(pane, 0.0f);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_pane_create(window, &(sulfur_pane_configuration){.bounds = {0, 0, 40U, 40U}}, &child);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_event_context_create(NULL, &events);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_context_create(&(sulfur_ui_configuration){.events = events, .graphics = graphics,
+            .context_id = 1U, .origin_x = 60, .origin_y = 50, .width = 160, .height = 90}, &ui);
+    }
+    enum { empty, control, hide_pane, show_pane, insert, show_child, move, change_count };
+    for (int change = empty; change < change_count && status == SULFUR_STATUS_SUCCESS; ++change) {
+        if (change == control) {
+            status = sulfur_ui_button_create(ui, &button);
+        } else if (change == hide_pane || change == show_pane) {
+            status = sulfur_pane_set_visible(pane, change == show_pane);
+        } else if (change == insert) {
+            status = sulfur_pane_insert_pane(pane, child, 0U, &(sulfur_layout_item){
+                .width = {SULFUR_LAYOUT_SIZE_FIXED, 40}, .height = {SULFUR_LAYOUT_SIZE_FIXED, 40}});
+        } else if (change == show_child) {
+            status = sulfur_pane_set_visible(child, true);
+        } else if (change == move) {
+            status = sulfur_pane_set_bounds(pane, &(sulfur_window_rect){70, 60, 160U, 90U});
+        }
+        bool dirty = sulfur_ui_is_dirty(ui);
+        unsigned drawn = 0U;
+        for (unsigned frame = 0U; frame < 4U && status == SULFUR_STATUS_SUCCESS; ++frame) {
+            sulfur_graphics_target *target = NULL;
+            bool redrawn = false;
+            status = sulfur_window_frame_begin(window, &target);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                status = sulfur_ui_render_pane(ui, pane, NULL, NULL, &redrawn);
+                drawn += redrawn ? 1U : 0U;
+                sulfur_status end = sulfur_window_frame_end(window);
+                if (status == SULFUR_STATUS_SUCCESS) {
+                    status = end;
+                }
+            }
+        }
+        if (status == SULFUR_STATUS_SUCCESS && (!dirty || drawn != (change == hide_pane ? 0U : 1U))) {
+            fprintf(stderr, "Interface change %d (buffered %d): dirty %d, drawn %u times\n",
+                change, buffered, dirty, drawn);
+            status = SULFUR_STATUS_INITIALIZATION_FAILED;
+        }
+    }
+    sulfur_ui_context_destroy(ui);
+    sulfur_event_context_destroy(events);
+    sulfur_pane_destroy(child);
+    sulfur_pane_destroy(pane);
     return status;
 }
 
@@ -2742,6 +2808,9 @@ int main(int argc, char **argv)
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         status = test_buffered_pane(first, shared_graphics, true, false);
+    }
+    for (unsigned buffered = 0U; buffered < 2U && status == SULFUR_STATUS_SUCCESS; ++buffered) {
+        status = test_interface_pane(first, shared_graphics, buffered != 0U);
     }
     const sulfur_graphics_shading_model shading[] = {
         SULFUR_GRAPHICS_SHADING_UNLIT, SULFUR_GRAPHICS_SHADING_TRADITIONAL, SULFUR_GRAPHICS_SHADING_PBR,
