@@ -27,7 +27,7 @@ bazel<span class="w"> </span><span class="nb">test</span><span class="w"> </span
 <h2 id="publish-the-sdk-and-site">Publish the SDK and site</h2>
 <p>In the repository’s Pages settings, select GitHub Actions as the publishing source. The website workflow publishes the files in <code>website/</code> from <code>main</code>. It can also be run manually.</p>
 <p>Use <code>python3 tools/release/update_version.py major.YY.MMDD</code> to prepare a version. Publish from a <code>v&lt;version&gt;</code> tag whose checkout has the same <code>MODULE.bazel</code> version. The Linux SDK workflow verifies and uploads the raw archive and checksum to GitHub Releases, then refreshes the website’s download links. Manual Linux SDK runs produce workflow artifacts.</p>
-<p>Before tagging, record the release’s frame times on a machine with an NVIDIA and an Intel GPU, and commit <code>benchmarks/release_frame_times.json</code>. The script draws a text-heavy interface on both GPUs with the release and with the release before it. The SDK workflow stops a tag without these times.</p>
+<p>You can record a release’s frame times on a machine with an NVIDIA and an Intel GPU in <code>benchmarks/release_frame_times.json</code>:</p>
 <div class="codehilite"><pre><span></span><code>python3 tools/benchmarks/ui_performance.py record &lt;version&gt; &lt;previous version&gt;
 </code></pre></div>
 <h2 id="support-development">Support development</h2>
