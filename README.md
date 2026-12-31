@@ -98,6 +98,8 @@ Turn on Windows Developer Mode, which Bazel needs to create symbolic links. Inst
 
 The wildcard build includes every example. The native demo uses the Vulkan runtime supplied by the graphics driver. Pass `-- --smoke` to present one frame and close. The Windows language example runs Python, JavaScript and WebAssembly in process. Windows sandbox requests use AppContainer workers for JavaScript, Python, Java and WebAssembly. X3D uses the JavaScript worker. Install the SDK in a directory readable and executable by **ALL APPLICATION PACKAGES**. Keep private application data outside that directory. The workers are in `bin`, with the Java worker in `bin/server` beside the JVM. Worker launch fails if Windows cannot establish isolation. Windows audio playback uses WASAPI; PipeWire remains the Linux backend.
 
+For Windows WebTransport, link the libraries listed for `network-webtransport` in the SDK manifest, including `lib/libcrypto.lib`. Deploy `bin/libcrypto-3-x64.dll` beside the executable. Allow UDP on the server port. Run `bazel test //:webtransport_test //:webtransport_audio_test` with the OpenSSL CLI available to generate test certificates.
+
 ## Explore the examples
 
 | Area | Command | What it shows |

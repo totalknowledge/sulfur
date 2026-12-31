@@ -67,7 +67,7 @@ static void pump(sulfur_webtransport_endpoint *client, sulfur_webtransport_endpo
     sulfur_webtransport_diagnostic diagnostic;
     check(sulfur_webtransport_endpoint_poll(client, 1, &diagnostic) == SULFUR_STATUS_SUCCESS,
         "poll client", &diagnostic);
-    check(sulfur_webtransport_endpoint_poll(server, 1, &diagnostic) == SULFUR_STATUS_SUCCESS,
+    if (server) check(sulfur_webtransport_endpoint_poll(server, 1, &diagnostic) == SULFUR_STATUS_SUCCESS,
         "poll server", &diagnostic);
 }
 
@@ -791,7 +791,6 @@ static void handshake(sulfur_webtransport_endpoint *server, const char *host, co
         sulfur_webtransport_stream_destroy(final_peer);
         sulfur_webtransport_stream_destroy(final_stream);
         sulfur_webtransport_session_destroy(accepted);
-#ifdef SULFUR_WEBTRANSPORT_TEST_AUDIO
         sulfur_webtransport_session_destroy(session);
         check(sulfur_webtransport_connect(client, host, sulfur_webtransport_endpoint_port(server), path,
             &session, &diagnostic) == SULFUR_STATUS_SUCCESS, "reconnect using the same client endpoint", &diagnostic);
@@ -799,10 +798,12 @@ static void handshake(sulfur_webtransport_endpoint *server, const char *host, co
             pump(client, server);
         }
         check(sulfur_webtransport_session_state(session, &diagnostic) == SULFUR_WEBTRANSPORT_OPEN &&
-            sulfur_webtransport_accept(server, &accepted) == SULFUR_STATUS_SUCCESS, "accept replacement audio session", &diagnostic);
+            sulfur_webtransport_accept(server, &accepted) == SULFUR_STATUS_SUCCESS, "accept replacement session", &diagnostic);
+        datagram_round_trip(client, server, session, accepted);
+#ifdef SULFUR_WEBTRANSPORT_TEST_AUDIO
         managed_round_trip(client, server, session, accepted);
-        sulfur_webtransport_session_destroy(accepted);
 #endif
+        sulfur_webtransport_session_destroy(accepted);
     } else {
         check(diagnostic.status == SULFUR_STATUS_TRANSFER_FAILED && diagnostic.message[0] != '\0',
             "require failed-handshake diagnostic", &diagnostic);
@@ -979,8 +980,98 @@ static void multiple_paths(const sulfur_webtransport_configuration *single, cons
     sulfur_webtransport_endpoint_destroy(server);
 }
 
+static void send_stream(sulfur_webtransport_stream *stream, const uint8_t *data, size_t size)
+{
+    size_t written = 0;
+    check(sulfur_webtransport_stream_write(stream, data, size, &written) == SULFUR_STATUS_SUCCESS &&
+        written == size && sulfur_webtransport_stream_finish(stream) == SULFUR_STATUS_SUCCESS,
+        "send peer stream", NULL);
+}
+
+static int peer(bool listening, char **argv)
+{
+    sulfur_webtransport_configuration config = {.max_sessions = 2, .bind_address = "0.0.0.0"};
+    if (listening) {
+        config.certificate_file = argv[2];
+        config.private_key_file = argv[3];
+        config.server_path = "/session";
+        config.allow_native_clients = true;
+    } else {
+        config.ca_file = argv[4];
+    }
+    sulfur_webtransport_endpoint *endpoint;
+    sulfur_webtransport_diagnostic diagnostic = {0};
+    check(sulfur_webtransport_endpoint_create(&config, &endpoint, &diagnostic) == SULFUR_STATUS_SUCCESS,
+        "start peer", &diagnostic);
+    sulfur_webtransport_session *session = NULL;
+    if (listening) {
+        printf("%u%c", (unsigned)sulfur_webtransport_endpoint_port(endpoint), 10);
+        fflush(stdout);
+        for (unsigned i = 0; i < 30000 && !session; ++i) {
+            pump(endpoint, NULL);
+            sulfur_status status = sulfur_webtransport_accept(endpoint, &session);
+            check(status == SULFUR_STATUS_SUCCESS || status == SULFUR_STATUS_RESOURCE_BUSY, "accept peer", NULL);
+        }
+        check(session != NULL, "peer connection timed out", NULL);
+    } else {
+        unsigned long port = strtoul(argv[3], NULL, 10);
+        check(port && port <= UINT16_MAX && sulfur_webtransport_connect(endpoint, argv[2], (uint16_t)port,
+            "/session", &session, &diagnostic) == SULFUR_STATUS_SUCCESS, "connect peer", &diagnostic);
+        for (unsigned i = 0; i < 5000 && sulfur_webtransport_session_state(session, NULL) ==
+            SULFUR_WEBTRANSPORT_CONNECTING; ++i) pump(endpoint, NULL);
+        check(sulfur_webtransport_session_state(session, &diagnostic) == SULFUR_WEBTRANSPORT_OPEN,
+            "open peer", &diagnostic);
+    }
+    const uint8_t request[] = {0, 146, 255}, response[] = {2, 0, 6, 7};
+    sulfur_webtransport_stream *bidi, *uni;
+    if (listening) {
+        bidi = accept_stream(session, endpoint, NULL);
+        stream_bytes(bidi, request, sizeof(request), endpoint, NULL);
+        send_stream(bidi, response, sizeof(response));
+        check(sulfur_webtransport_stream_open(session, SULFUR_WEBTRANSPORT_UNIDIRECTIONAL, &uni) ==
+            SULFUR_STATUS_SUCCESS, "open unidirectional peer stream", NULL);
+        send_stream(uni, request, sizeof(request));
+    } else {
+        check(sulfur_webtransport_stream_open(session, SULFUR_WEBTRANSPORT_BIDIRECTIONAL, &bidi) ==
+            SULFUR_STATUS_SUCCESS, "open bidirectional peer stream", NULL);
+        send_stream(bidi, request, sizeof(request));
+        stream_bytes(bidi, response, sizeof(response), endpoint, NULL);
+        uni = accept_stream(session, endpoint, NULL);
+        stream_bytes(uni, request, sizeof(request), endpoint, NULL);
+    }
+    sulfur_webtransport_stream_destroy(bidi);
+    sulfur_webtransport_stream_destroy(uni);
+    uint8_t bytes[sizeof(response)];
+    size_t received = 0;
+    for (unsigned i = 0; i < 2000 && received == 0; ++i) {
+        if (!listening && i % 100 == 0)
+            check(sulfur_webtransport_datagram_send(session, request, sizeof(request)) == SULFUR_STATUS_SUCCESS,
+                "send peer datagram", NULL);
+        pump(endpoint, NULL);
+        sulfur_status status = sulfur_webtransport_datagram_receive(session, bytes, sizeof(bytes), &received);
+        check(status == SULFUR_STATUS_RESOURCE_BUSY || status == SULFUR_STATUS_SUCCESS, "read peer datagram", NULL);
+    }
+    check(received == sizeof(request) && !memcmp(bytes, request, received), "compare peer datagram", NULL);
+    if (listening) {
+        check(sulfur_webtransport_datagram_send(session, bytes, received) == SULFUR_STATUS_SUCCESS,
+            "echo peer datagram", NULL);
+        for (unsigned i = 0; i < 3000 && sulfur_webtransport_session_state(session, NULL) ==
+            SULFUR_WEBTRANSPORT_OPEN; ++i) pump(endpoint, NULL);
+        check(sulfur_webtransport_session_state(session, NULL) == SULFUR_WEBTRANSPORT_CLOSED, "peer close", NULL);
+    } else {
+        check(sulfur_webtransport_session_shutdown(session, 47, "finished") == SULFUR_STATUS_SUCCESS,
+            "close peer", NULL);
+        for (unsigned i = 0; i < 100; ++i) pump(endpoint, NULL);
+    }
+    sulfur_webtransport_session_destroy(session);
+    sulfur_webtransport_endpoint_destroy(endpoint);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 4 && !strcmp(argv[1], "--listen")) return peer(true, argv);
+    if (argc == 5 && !strcmp(argv[1], "--connect")) return peer(false, argv);
     check(argc == 5, "expected CA, certificate, key and unrelated CA paths", NULL);
     sulfur_webtransport_diagnostic diagnostic = {0};
     sulfur_webtransport_configuration config = {
@@ -990,6 +1081,11 @@ int main(int argc, char **argv)
     sulfur_webtransport_endpoint *server;
     check(sulfur_webtransport_endpoint_create(&config, &server, &diagnostic) == SULFUR_STATUS_SUCCESS,
         "create server", &diagnostic);
+    sulfur_webtransport_endpoint *invalid = server;
+    const sulfur_webtransport_configuration bad = {.max_sessions = 1, .bind_address = "invalid-address"};
+    check(sulfur_webtransport_endpoint_create(&bad, &invalid, &diagnostic) == SULFUR_STATUS_INITIALIZATION_FAILED &&
+        !invalid && diagnostic.status == SULFUR_STATUS_INITIALIZATION_FAILED &&
+        strstr(diagnostic.message, "bind address") != NULL, "report invalid bind address", &diagnostic);
     handshake(server, "localhost", "/session", argv[1], true);
     handshake(server, "127.0.0.1", "/session", argv[1], false);
     handshake(server, "localhost", "/session", argv[4], false);
@@ -1010,6 +1106,7 @@ int main(int argc, char **argv)
 
     config.certificate_file = argv[4];
     check(sulfur_webtransport_endpoint_create(&config, &server, &diagnostic) == SULFUR_STATUS_INITIALIZATION_FAILED &&
-        server == NULL, "reject mismatched certificate and key", &diagnostic);
+        server == NULL && diagnostic.status == SULFUR_STATUS_INITIALIZATION_FAILED && diagnostic.message[0],
+        "reject mismatched certificate and key", &diagnostic);
     return 0;
 }
