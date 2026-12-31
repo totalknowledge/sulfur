@@ -259,6 +259,10 @@ sulfur_status sulfur_scheduler_resident_exchange(sulfur_scheduler *scheduler,
                                                  uint64_t size,
                                                  double *elapsed_seconds,
                                                  uint64_t *cross_device_bytes);
+size_t sulfur_scheduler_resident_plan(const sulfur_scheduler *scheduler,
+    const sulfur_compute_program *program, uint64_t profile_key, uint64_t element_count,
+    uint64_t total_buffer_bytes, uint64_t comm_bytes_per_step, uint32_t steps,
+    const size_t *indices, const double *estimates, size_t count);
 sulfur_status sulfur_scheduler_select_devices(sulfur_scheduler *scheduler,
                                               const sulfur_compute_program *program,
                                               uint64_t profile_key,

@@ -805,7 +805,27 @@ static void test_resident_selector_element_count_and_device_cap(void **state)
     const double d18_large = sulfur_scheduler_cost(&devs[18], 1000000U);
     assert_true(d18_small < d0_small);
     assert_true(d0_large < d18_large);
-    (void)scheduler;
+    const size_t indices[] = {0U, 1U, 2U};
+    devs[1].info.type = SULFUR_DEVICE_TYPE_INTEGRATED_GPU;
+    devs[2].info.type = SULFUR_DEVICE_TYPE_CPU;
+    for (size_t i = 0U; i < 3U; ++i) {
+        devs[i].profiles[0] = devs[0].profiles[0];
+    }
+    const double fixed_bound[] = {0.011, 0.011, 0.011};
+    assert_int_equal(sulfur_scheduler_resident_plan(&scheduler, &prog, 55U, 1000000U,
+        4000000U, 0U, 1U, indices, fixed_bound, 2U), 1U);
+    for (size_t i = 0U; i < 3U; ++i) {
+        devs[i].profiles[0].variable_seconds_per_element = 1.0e-7;
+    }
+    const double estimates[] = {0.11, 0.11, 0.11};
+    assert_int_equal(sulfur_scheduler_resident_plan(&scheduler, &prog, 55U, 1000000U,
+        4000000U, 0U, 1U, indices, estimates, 1U), 1U);
+    assert_int_equal(sulfur_scheduler_resident_plan(&scheduler, &prog, 55U, 1000000U,
+        4000000U, 4000000U, 100U, indices, estimates, 3U), 1U);
+    assert_int_equal(sulfur_scheduler_resident_plan(&scheduler, &prog, 55U, 1000000U,
+        4000000U, 4000000U, 1U, indices, estimates, 3U), 3U);
+    assert_int_equal(sulfur_scheduler_resident_plan(&scheduler, &prog, 55U, 1000000U,
+        4000000U, 4000000U, 25U, indices, estimates, 3U), 2U);
 }
 
 typedef struct pool_test_state {
