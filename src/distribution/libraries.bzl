@@ -134,9 +134,9 @@ SDK_LIBRARIES = {
         "symbol": "sulfur_x3d_document_destroy",
     },
     "graphics": {
-        "owners": [":sulfur_graphics", ":sulfur_graphics_mesh", ":sulfur_graphics_scene"],
+        "owners": [":sulfur_graphics", ":sulfur_graphics_mesh", ":sulfur_graphics_scene", "@harfbuzz", "@fribidi"],
         "requires": ["compute", "image", "scene", "math", "network", "core"],
-        "linkopts": ["-l:libvulkan.so.1", "-lm"],
+        "linkopts": ["-l:libvulkan.so.1", "-lm", "-lstdc++"],
         "symbol": "sulfur_graphics_context_create",
     },
     "graphics-svg": {

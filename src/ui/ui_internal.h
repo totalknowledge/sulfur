@@ -330,6 +330,7 @@ struct sulfur_ui_text_field {
     sulfur_ui_text_line *lines;
     size_t stop_count, stop_capacity, line_count, line_capacity;
     size_t dirty_at;
+    uint64_t text_revision;
     sulfur_graphics_font *font;
     double font_size, line_height, baseline, wrap_width, extent_width, goal_x;
     bool cached_multiline, trailing, dragging, reveal, viewport_geometry_valid;
@@ -387,6 +388,8 @@ struct sulfur_ui_modal {
 };
 
 struct sulfur_ui_context {
+    bool rtl;
+    uint64_t text_revision;
     sulfur_ui_configuration config;
     sulfur_ui_datetime_selector *datetime_selectors;
     sulfur_event_subscription subscription;
@@ -623,6 +626,7 @@ sulfur_status sulfur_ui_content_set_content_layout(sulfur_ui_control *control, s
                                                     sulfur_ui_content_layout layout);
 sulfur_status sulfur_ui_content_set_alignment(sulfur_ui_control *control, sulfur_ui_content *content,
     sulfur_ui_alignment horizontal, sulfur_ui_alignment vertical);
+sulfur_status sulfur_ui_label_height(sulfur_ui_control *control, double width, double *height);
 sulfur_status sulfur_ui_content_measure(const sulfur_ui_control *control, const sulfur_ui_content *content,
     const sulfur_ui_style_values *values, double *width, double *height);
 sulfur_status sulfur_ui_content_draw(sulfur_ui_control *control, sulfur_ui_content *content,

@@ -766,6 +766,8 @@ sulfur_status sulfur_graphics_sprite_geometry_get_geometry(
     sulfur_graphics_geometry **borrowed_geometry);
 sulfur_status sulfur_graphics_sprite_geometry_destroy(
     sulfur_graphics_sprite_geometry *sprite);
+sulfur_status sulfur_graphics_font_load(sulfur_graphics_context *context,
+    const char *location, sulfur_graphics_font **font);
 sulfur_status sulfur_graphics_font_create(sulfur_graphics_context *context,
                                           const uint8_t *ttf_data, size_t byte_count,
                                           sulfur_graphics_font **font);
@@ -775,6 +777,8 @@ sulfur_status sulfur_graphics_get_default_font(sulfur_graphics_context *context,
 sulfur_status sulfur_graphics_font_get_metrics(const sulfur_graphics_font *font,
                                                float size,
                                                sulfur_graphics_font_metrics *metrics);
+sulfur_status sulfur_graphics_set_text_preferences(sulfur_graphics_context *context,
+    sulfur_graphics_font *const *fonts, size_t count, bool rtl);
 sulfur_status sulfur_graphics_font_measure(const sulfur_graphics_font *font,
                                            const char *utf8, float size,
                                            float *width);

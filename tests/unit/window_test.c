@@ -1459,6 +1459,18 @@ static void test_general_text_and_fonts(void **state)
         10.0f, 20.0f, 16.0f, 0.0f, SULFUR_GRAPHICS_TEXT_LEFT, white),
         SULFUR_STATUS_INVALID_ARGUMENT);
 
+    assert_int_equal(sulfur_graphics_set_text_preferences(&context, &other_font, 1, true),
+        SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_graphics_set_text_preferences(&context, &font, 1, true), SULFUR_STATUS_SUCCESS);
+    const char *mixed = "Caf\u00e9 \u4e2d\u6587 \u0633\u0644\u0627\u0645 123";
+    float mixed_width;
+    assert_int_equal(sulfur_graphics_font_measure(default_font, mixed, 20, &mixed_width), SULFUR_STATUS_SUCCESS);
+    assert_true(mixed_width > 0);
+    target.primitive_count = target.edge_count = 0;
+    assert_int_equal(sulfur_graphics_draw_font_text(&target, default_font, mixed, 0, 30, 20,
+        mixed_width, SULFUR_GRAPHICS_TEXT_LEFT, white), SULFUR_STATUS_SUCCESS);
+    assert_true(target.primitive_count >= 10);
+    assert_int_equal(sulfur_graphics_set_text_preferences(&context, NULL, 0, false), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_graphics_font_destroy(other_font), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_graphics_font_destroy(font), SULFUR_STATUS_SUCCESS);
     assert_int_equal(context.font_count, 0U);

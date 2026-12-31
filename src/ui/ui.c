@@ -469,6 +469,28 @@ sulfur_status sulfur_ui_set_region(sulfur_ui_context *context,
     return SULFUR_STATUS_SUCCESS;
 }
 
+sulfur_status sulfur_ui_set_text_preferences(sulfur_ui_context *context,
+    sulfur_graphics_font *const *fonts, size_t count, bool rtl)
+{
+    if (!context || (!context->config.graphics && count)) return SULFUR_STATUS_INVALID_ARGUMENT;
+    if (context->config.graphics) {
+        sulfur_status status = sulfur_graphics_set_text_preferences(context->config.graphics, fonts, count, rtl);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+    }
+    context->rtl = rtl;
+    ++context->text_revision;
+    for (size_t i = 0; i < context->modal_count; ++i)
+        sulfur_pane_layout_dirty(context->modals[i]->layout_pane);
+    for (size_t i = 0; i < context->control_count; ++i) {
+        sulfur_ui_control *control = context->controls[i];
+        control->layout_measure_valid = false;
+        if (control->layout_parent) sulfur_pane_layout_dirty(control->layout_parent);
+    }
+    sulfur_ui_mark_dirty(context);
+    sulfur_ui_notify_dirty(context);
+    return SULFUR_STATUS_SUCCESS;
+}
+
 sulfur_status sulfur_ui_set_theme(sulfur_ui_context *context, sulfur_ui_theme theme)
 {
     if (context == NULL || (theme != SULFUR_UI_THEME_LIGHT &&

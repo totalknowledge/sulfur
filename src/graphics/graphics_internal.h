@@ -60,6 +60,10 @@ struct sulfur_graphics_context {
     struct sulfur_graphics_font font;
     struct sulfur_graphics_font symbol_font;
     bool symbol_font_ready;
+    sulfur_graphics_font **preferences;
+    size_t preference_count;
+    bool rtl;
+    uint64_t text_revision;
     uint32_t font_count;
     uint32_t target_count;
     uint32_t geometry_count;
@@ -398,6 +402,7 @@ struct sulfur_graphics_pane_segment {
 };
 
 struct sulfur_graphics_text_cache {
+    uint64_t revision;
     char *text;
     float x;
     float baseline;

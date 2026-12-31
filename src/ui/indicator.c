@@ -249,6 +249,10 @@ void sulfur_ui_indicator_layout(const sulfur_ui_control *control, const sulfur_u
         label->height = fmax(0.0, label->height - indicator->height - gap);
         break;
     }
+    if (control->context->rtl) {
+        indicator->x = 2 * bounds.x + bounds.width - indicator->x - indicator->width;
+        label->x = 2 * bounds.x + bounds.width - label->x - label->width;
+    }
 }
 
 sulfur_status sulfur_ui_indicator_draw_label(sulfur_ui_control *control, sulfur_ui_content *content,

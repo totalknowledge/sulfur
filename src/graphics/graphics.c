@@ -247,6 +247,7 @@ sulfur_status sulfur_graphics_context_destroy(sulfur_graphics_context *context)
             return status;
         }
     }
+    free(context->preferences);
     sulfur_graphics_font_release(&context->symbol_font);
     sulfur_graphics_font_release(&context->font);
     sulfur_device_destroy(context->device_context);

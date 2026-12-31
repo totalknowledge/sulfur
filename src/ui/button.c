@@ -660,7 +660,7 @@ static bool button_is_default(const sulfur_ui_control *control)
 static const sulfur_ui_control_ops button_ops = {
     .destroy = button_destroy,
     .release_graphics = button_release_graphics,
-    .measure = button_measure,
+    .measure = button_measure, .height_for_width = sulfur_ui_label_height,
     .render = button_render,
     .accessibility = button_accessibility,
     .interact = button_interact,

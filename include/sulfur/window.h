@@ -170,6 +170,7 @@ typedef struct sulfur_pane_layout {
     sulfur_layout_insets padding, border, margin;
     double min_width, min_height, max_width, max_height;
     double preferred_width, preferred_height;
+    bool rtl;
 } sulfur_pane_layout;
 
 typedef struct sulfur_pane_scroll {

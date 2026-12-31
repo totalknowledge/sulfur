@@ -20,6 +20,9 @@ typedef struct gallery {
     sulfur_ui_button *theme;
     bool dark;
     bool redraw;
+    sulfur_graphics_font *fonts[2];
+    size_t font_count;
+    bool localized;
 } gallery;
 
 static sulfur_event_flow window_changed(const void *payload, void *user)
@@ -39,6 +42,13 @@ static sulfur_event_flow change_theme(const void *payload, void *user)
     if (event->kind == SULFUR_UI_ACTIVATED && event->control_id ==
         sulfur_ui_control_id(sulfur_ui_button_control(demo->theme))) {
         demo->dark = !demo->dark;
+        if (demo->localized && demo->font_count == 2) {
+            sulfur_graphics_font *first = demo->fonts[0];
+            demo->fonts[0] = demo->fonts[1];
+            demo->fonts[1] = first;
+        }
+        if (demo->localized && sulfur_ui_set_text_preferences(demo->ui, demo->fonts, demo->font_count, demo->dark)
+            != SULFUR_STATUS_SUCCESS) return SULFUR_EVENT_CONTINUE;
         (void)sulfur_ui_set_theme(demo->ui, demo->dark ? SULFUR_UI_THEME_DARK : SULFUR_UI_THEME_LIGHT);
         (void)sulfur_ui_button_set_text(demo->theme, demo->dark ? "Light theme" : "Dark theme");
     }
@@ -141,7 +151,7 @@ int sulfur_ui_example_run(int argc, char **argv, const char *title, uint32_t wid
         return 1;
     }
 
-    gallery demo = {.redraw = true};
+    gallery demo = {.redraw = true, .localized = strcmp(title, "Sulfur Buttons") == 0};
     sulfur_event_subscription subscription = 0U;
     sulfur_window_context *windows = NULL;
     sulfur_graphics_context *graphics = NULL;
@@ -198,8 +208,19 @@ int sulfur_ui_example_run(int argc, char **argv, const char *title, uint32_t wid
     if (status == SULFUR_STATUS_SUCCESS && !headless) {
         status = sulfur_event_on(events, &sulfur_window_event_type, 0, window_changed, &demo, &subscription);
     }
-    if (status == SULFUR_STATUS_SUCCESS) {
+    if (status == SULFUR_STATUS_SUCCESS && demo.localized) {
         stage = "loading the gallery";
+        const char *paths[] = {getenv("SULFUR_UI_FONT"), getenv("SULFUR_UI_FALLBACK")};
+        for (size_t i = 0; i < 2; ++i) {
+            if (!paths[i]) continue;
+            status = sulfur_graphics_font_load(graphics, paths[i], &demo.fonts[demo.font_count]);
+            if (status != SULFUR_STATUS_SUCCESS) break;
+            ++demo.font_count;
+        }
+        if (status == SULFUR_STATUS_SUCCESS && demo.font_count)
+            status = sulfur_ui_set_text_preferences(demo.ui, demo.fonts, demo.font_count, false);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
         status = setup(demo.ui, graphics, events, user);
     }
     size_t rendered = 0U;
@@ -290,6 +311,10 @@ int sulfur_ui_example_run(int argc, char **argv, const char *title, uint32_t wid
     sulfur_window_destroy(demo.window);
     sulfur_graphics_target_destroy(offscreen);
     sulfur_ui_context_destroy(demo.ui);
+    while (demo.font_count) {
+        sulfur_status released = sulfur_graphics_font_destroy(demo.fonts[--demo.font_count]);
+        if (status == SULFUR_STATUS_SUCCESS) status = released;
+    }
     sulfur_window_context_destroy(windows);
     if (headless && graphics != NULL) {
         sulfur_status released = sulfur_graphics_context_destroy(graphics);

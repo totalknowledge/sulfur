@@ -7,6 +7,7 @@ bazel_dep(name = "rules_cc", version = "0.2.28")
 bazel_dep(name = "bazel_skylib", version = "1.9.0")
 bazel_dep(name = "platforms", version = "1.0.0")
 bazel_dep(name = "rules_python", version = "1.7.0")
+bazel_dep(name = "fribidi", version = "1.0.18")
 
 single_version_override(
     module_name = "rules_cc",
@@ -76,6 +77,29 @@ http_archive(
     build_file = "//tools/dependencies:webtransport/picoquic.BUILD.bazel",
     patches = ["//tools/dependencies:webtransport/picoquic-openssl-only.patch"],
     patch_args = ["-p1"],
+)
+
+http_archive(
+    name = "harfbuzz",
+    urls = ["https://github.com/harfbuzz/harfbuzz/releases/download/14.2.1/harfbuzz-14.2.1.tar.xz"],
+    integrity = "sha256-pUpdjpOApB+7dizjZ7y/dwR5Lfyg2T8bvKhsWleQLg4=",
+    strip_prefix = "harfbuzz-14.2.1",
+    build_file_content = """
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+exports_files(["COPYING"])
+cc_library(
+    name = "harfbuzz",
+    srcs = ["src/harfbuzz.cc"],
+    textual_hdrs = glob(["src/**/*.cc"], exclude = ["src/harfbuzz.cc"]),
+    hdrs = glob(["src/**/*.h", "src/**/*.hh"]),
+    includes = ["src"],
+    copts = select({
+        "@platforms//os:windows": ["/std:c++17", "/bigobj"],
+        "//conditions:default": ["-std=c++17", "-fPIC"],
+    }),
+    visibility = ["//visibility:public"],
+)
+""",
 )
 
 http_archive(
