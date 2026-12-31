@@ -53,13 +53,19 @@ cc_library(
 
 cc_library(
     name = "sulfur_sandbox",
-    srcs = ["src/sandbox/budget_linux.c", "src/sandbox/sandbox_linux.c", "src/sandbox/transport_linux.c", "src/sandbox/worker_linux.c"],
+    srcs = ["src/sandbox/budget_linux.c", "src/sandbox/sandbox_linux.c"] + select({
+        "@platforms//os:windows": [],
+        "//conditions:default": ["src/sandbox/transport_linux.c", "src/sandbox/worker_linux.c"],
+    }),
     hdrs = ["include/sulfur/sandbox.h", "src/sandbox/budget.h", "src/sandbox/transport.h"],
     copts = ["-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
-    linkopts = ["-lseccomp", "-pthread"],
+    linkopts = select({
+        "@platforms//os:windows": ["bcrypt.lib", "userenv.lib", "advapi32.lib", "shell32.lib"],
+        "//conditions:default": ["-lseccomp", "-pthread"],
+    }),
     deps = [":sulfur_event", ":sulfur_execution_policy"],
-    target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
+    target_compatible_with = ["@platforms//cpu:x86_64"],
     visibility = ["//visibility:public"],
 )
 
@@ -85,10 +91,10 @@ cc_library(
 cc_library(
     name = "sulfur_embed_sandbox",
     srcs = ["src/embed/sandbox_value.c", "src/embed/sandbox_broker.c", "src/embed/sandbox_execution.c"],
-    hdrs = ["include/sulfur/embed/sandbox.h", "src/sandbox/transport.h"] + select({"@platforms//os:windows": ["include/sulfur/sandbox.h"], "//conditions:default": []}),
+    hdrs = ["include/sulfur/embed/sandbox.h", "src/sandbox/transport.h"],
     copts = ["-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
-    deps = [":sulfur_embed", ":sulfur_math_core"] + select({"@platforms//os:windows": [":sulfur_event", ":sulfur_embed_javascript"], "//conditions:default": [":sulfur_sandbox"]}),
+    deps = [":sulfur_embed", ":sulfur_math_core", ":sulfur_sandbox"],
     linkopts = select({"@platforms//os:windows": ["bcrypt.lib"], "//conditions:default": []}),
     visibility = ["//visibility:public"],
 )
@@ -196,7 +202,34 @@ cc_binary(
     srcs = ["src/embed/sandbox_worker.c"],
     copts = ["-Wextra", "-Wpedantic", "-Werror"],
     deps = [":sulfur_embed_javascript", ":sulfur_embed_sandbox"],
-    target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
+    target_compatible_with = ["@platforms//cpu:x86_64"],
+    visibility = ["//visibility:public"],
+)
+
+genrule(
+    name = "windows_javascript_worker_files",
+    srcs = [":sulfur_embed_javascript_worker", "@windows_curl//:bin/libcurl-x64.dll"],
+    outs = ["sandbox/sulfur_embed_javascript_worker.exe", "sandbox/libcurl-x64.dll"],
+    cmd = """
+cp "$(location :sulfur_embed_javascript_worker)" "$(@D)/sandbox/sulfur_embed_javascript_worker.exe"
+cp "$(location @windows_curl//:bin/libcurl-x64.dll)" "$(@D)/sandbox/libcurl-x64.dll"
+for file in $(OUTS); do
+    MSYS2_ARG_CONV_EXCL='*' icacls.exe "$$(cygpath -w "$$file")" /grant '*S-1-15-2-1:RX'
+done
+""",
+    target_compatible_with = ["@platforms//os:windows"],
+)
+
+filegroup(
+    name = "javascript_worker_runfiles",
+    srcs = select({
+        "@platforms//os:windows": [":sandbox/sulfur_embed_javascript_worker.exe"],
+        "//conditions:default": [":sulfur_embed_javascript_worker"],
+    }),
+    data = select({
+        "@platforms//os:windows": [":sandbox/libcurl-x64.dll"],
+        "//conditions:default": [],
+    }),
     visibility = ["//visibility:public"],
 )
 
@@ -206,7 +239,7 @@ cc_binary(
     copts = ["-Wextra", "-Wpedantic", "-Werror"],
     local_defines = ["SULFUR_SANDBOX_PYTHON"],
     deps = [":sulfur_embed_python", ":sulfur_embed_sandbox"],
-    target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
+    target_compatible_with = ["@platforms//cpu:x86_64"],
     visibility = ["//visibility:public"],
 )
 
@@ -216,7 +249,7 @@ cc_binary(
     copts = ["-Wextra", "-Wpedantic", "-Werror"],
     local_defines = ["SULFUR_SANDBOX_WEBASSEMBLY"],
     deps = [":sulfur_embed_webassembly", ":sulfur_embed_sandbox"],
-    target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
+    target_compatible_with = ["@platforms//cpu:x86_64"],
     visibility = ["//visibility:public"],
 )
 
@@ -226,7 +259,7 @@ cc_binary(
     copts = ["-Wextra", "-Wpedantic", "-Werror"],
     local_defines = ["SULFUR_SANDBOX_JAVA"],
     deps = [":sulfur_embed_java", ":sulfur_embed_sandbox"],
-    target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
+    target_compatible_with = ["@platforms//cpu:x86_64"],
     visibility = ["//visibility:public"],
 )
 

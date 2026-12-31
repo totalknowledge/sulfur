@@ -58,10 +58,8 @@ cc_test(
         "@platforms//os:linux": ["-Wl,--wrap=vkQueueWaitIdle"],
         "//conditions:default": [],
     }),
-    data = select({
-        "@platforms//os:linux": ["//:sulfur_embed_javascript_worker"],
-        "//conditions:default": [],
-    }),
+    data = ["//:javascript_worker_runfiles"],
+    env = {"SULFUR_TEST_WORKER": "$(rootpath //:javascript_worker_runfiles)"},
     copts = ["-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur_format_x3d_static_scene", "//:sulfur_graphics", "//:sulfur_graphics_scene", "//:sulfur_math_native", "//:sulfur_scene", "@cmocka//:cmocka"],
 )

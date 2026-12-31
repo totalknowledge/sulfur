@@ -443,8 +443,10 @@ the C++ workload and Windows SDK, then open a new terminal. Run
 <code>bazelisk run --config=release //examples/window:native</code> for the Win32 and
 Vulkan window demo. Pass <code>-- --smoke</code> to present one frame and close. The Windows
 language example runs Python and JavaScript in process. WebAssembly scripting builds
-in process on Windows. Isolated language workers,
-X3D script execution requires Linux. Windows audio playback uses WASAPI.
+in process on Windows. The Windows SDK includes isolated JavaScript, Python and WebAssembly workers in
+<code>bin</code> and a Java worker in <code>bin/server</code>. X3D scripts use the JavaScript worker.
+Install the SDK with read and execute access for ALL APPLICATION PACKAGES. Keep private data
+outside the SDK. Windows uses a separate AppContainer with no network capabilities for each worker. Windows audio playback uses WASAPI.
 PipeWire remains the Linux backend. Each release also publishes a Windows x64 SDK, <code>sulfur-windows-x86_64.zip</code>, built and checked by <code>tools/distribution/stage_windows.py</code> and <code>test_windows_distribution.py</code>.</p>
 <h2 id="linux-sdk-distribution">Linux SDK distribution</h2>
 <div class="codehilite"><pre><span></span><code>./scripts/distribute

@@ -2428,7 +2428,11 @@ int main(int argc, char **argv)
 {
     gallery state = {.redraw = true};
 #ifdef _WIN32
-    if (GetModuleFileNameA(NULL, state.script_worker, (DWORD)sizeof(state.script_worker)) == 0) {
+    char executable[MAX_PATH];
+    DWORD length = GetModuleFileNameA(NULL, executable, MAX_PATH);
+    if (!length || length >= MAX_PATH ||
+        snprintf(state.script_worker, sizeof(state.script_worker), "%s.runfiles/_main/sandbox/sulfur_embed_javascript_worker.exe",
+            executable) >= (int)sizeof(state.script_worker)) {
         state.script_worker[0] = '\0';
     }
 #else

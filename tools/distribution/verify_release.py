@@ -153,6 +153,10 @@ def verify_windows(entries, manifest):
     files = {windows_library(name).as_posix() for name in (*WINDOWS_LIBRARIES, "monolithic")}
     files |= {path.as_posix() for path in public_headers(release_configuration())}
     files |= {"include/vulkan/vulkan.h", "include/vulkan/vulkan_core.h", WINDOWS_VULKAN_LOADER.as_posix()}
+    files |= {"bin/sulfur_embed_javascript_worker.exe", "bin/sulfur_embed_python_worker.exe",
+              "bin/sulfur_embed_webassembly_worker.exe", "bin/server/sulfur_embed_java_worker.exe",
+              "bin/Lib/encodings/__init__.py", "bin/python314.dll", "bin/server/jvm.dll",
+              "bin/server/libcurl-x64.dll", "lib/modules"}
     files |= {path.as_posix() for path in windows_license_paths()} | {"VERSION", "manifest.json"}
     if manifest is not None:
         for entry in manifest.get("libraries", []):

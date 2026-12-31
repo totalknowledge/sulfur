@@ -79,12 +79,12 @@ cc_test(
 cc_test(
     name = "x3d_test",
     env = select({
-        "@platforms//os:linux": {"SULFUR_TEST_DEJAVU_SERIF": "$(rootpath @dejavu_test_fonts//:DejaVuSerif.ttf)"},
-        "//conditions:default": {},
+        "@platforms//os:linux": {"SULFUR_TEST_WORKER": "$(rootpath //:javascript_worker_runfiles)", "SULFUR_TEST_DEJAVU_SERIF": "$(rootpath @dejavu_test_fonts//:DejaVuSerif.ttf)"},
+        "//conditions:default": {"SULFUR_TEST_WORKER": "$(rootpath //:javascript_worker_runfiles)"},
     }),
     srcs = ["x3d_test.c"],
-    data = ["jpeg_fixtures/rgb_scans.jpg"] + select({
-        "@platforms//os:linux": ["@dejavu_test_fonts//:DejaVuSerif.ttf", "//:sulfur_embed_javascript_worker"],
+    data = ["jpeg_fixtures/rgb_scans.jpg", "//:javascript_worker_runfiles"] + select({
+        "@platforms//os:linux": ["@dejavu_test_fonts//:DejaVuSerif.ttf"],
         "//conditions:default": [],
     }),
     copts = ["-Wextra", "-Wpedantic", "-Werror"],
@@ -100,10 +100,8 @@ cc_test(
 cc_test(
     name = "x3d_script_test",
     srcs = ["x3d_script_test.c"],
-    data = select({
-        "@platforms//os:linux": ["//:sulfur_embed_javascript_worker"],
-        "//conditions:default": [],
-    }),
+    data = ["//:javascript_worker_runfiles"],
+    env = {"SULFUR_TEST_WORKER": "$(rootpath //:javascript_worker_runfiles)"},
     copts = ["-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur_execution_policy", "//:sulfur_format_scene_document", "//:sulfur_format_x3d_static_scene", "@cmocka//:cmocka"],
 )

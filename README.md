@@ -96,7 +96,7 @@ Turn on Windows Developer Mode, which Bazel needs to create symbolic links. Inst
     bazelisk build --config=release //...
     bazelisk run --config=release //examples/window:native
 
-The wildcard build includes every example. The native demo uses the Vulkan runtime supplied by the graphics driver. Pass `-- --smoke` to present one frame and close. The Windows language example runs Python, JavaScript and WebAssembly in process. Isolated language workers require Linux. X3D script execution on Windows runs in process. Windows audio playback uses WASAPI; PipeWire remains the Linux backend.
+The wildcard build includes every example. The native demo uses the Vulkan runtime supplied by the graphics driver. Pass `-- --smoke` to present one frame and close. The Windows language example runs Python, JavaScript and WebAssembly in process. Windows sandbox requests use AppContainer workers for JavaScript, Python, Java and WebAssembly. X3D uses the JavaScript worker. Install the SDK in a directory readable and executable by **ALL APPLICATION PACKAGES**. Keep private application data outside that directory. The workers are in `bin`, with the Java worker in `bin/server` beside the JVM. Worker launch fails if Windows cannot establish isolation. Windows audio playback uses WASAPI; PipeWire remains the Linux backend.
 
 ## Explore the examples
 
