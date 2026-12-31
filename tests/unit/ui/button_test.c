@@ -701,6 +701,38 @@ static void test_layout_control_hit_and_modal(void **state)
     sulfur_pane_destroy(child);
 }
 
+static void test_localized_row(void **state)
+{
+    fixture *test = *state;
+    sulfur_pane *row = NULL;
+    sulfur_ui_control *first = sulfur_ui_button_control(test->first);
+    sulfur_ui_control *second = sulfur_ui_button_control(test->second);
+    assert_int_equal(sulfur_ui_button_set_text(test->first, "Caf\u00e9 \u4e2d\u6587 \u062d\u0630\u0641 123"),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_button_set_text(test->second, "Extended label"), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_pane_create_detached(&row), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_pane_set_layout(row, &(sulfur_pane_layout){
+        .mode = SULFUR_PANE_LAYOUT_ROW, .padding = {.left = 8, .right = 2}, .gap = 10}), SULFUR_STATUS_SUCCESS);
+    sulfur_layout_item item = {.width = {SULFUR_LAYOUT_SIZE_FIXED, 90}, .height = {SULFUR_LAYOUT_SIZE_CONTENT, 0}};
+    assert_int_equal(sulfur_pane_insert_control(row, first, 0, &item), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_pane_insert_control(row, second, 1, &item), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_pane_arrange(row, (sulfur_layout_rect){0, 0, 200, 150}), SULFUR_STATUS_SUCCESS);
+    for (int pass = 0; pass < 3; ++pass) {
+        bool rtl = pass == 1;
+        assert_int_equal(sulfur_ui_set_text_preferences(test->ui, NULL, 0, rtl), SULFUR_STATUS_SUCCESS);
+        sulfur_ui_rect a, b;
+        assert_int_equal(sulfur_ui_control_get_bounds(first, &a), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_ui_control_get_bounds(second, &b), SULFUR_STATUS_SUCCESS);
+        assert_float_equal(a.x, rtl ? 102 : 8, 0.01);
+        assert_true(a.height > 34 && a.y + a.height <= 150);
+        assert_true(rtl ? b.x + b.width <= a.x : a.x + a.width <= b.x);
+        sulfur_ui_control *hit = NULL;
+        assert_int_equal(sulfur_ui_hit_test(test->ui, a.x + 10, a.y + 10, &hit), SULFUR_STATUS_SUCCESS);
+        assert_ptr_equal(hit, first);
+    }
+    sulfur_pane_destroy(row);
+}
+
 static void test_static_label(void **state)
 {
     fixture *test = *state;
@@ -1050,6 +1082,7 @@ int main(void)
         cmocka_unit_test_setup_teardown(test_layout_control_hit_and_modal, setup, teardown),
         cmocka_unit_test_setup_teardown(test_common_controls_and_navigation, setup, teardown),
         cmocka_unit_test_setup_teardown(test_passive_control, setup, teardown),
+        cmocka_unit_test_setup_teardown(test_localized_row, setup, teardown),
         cmocka_unit_test_setup_teardown(test_static_label, setup, teardown),
         cmocka_unit_test_setup_teardown(test_capture_ownership_and_destruction, setup, teardown),
         cmocka_unit_test_setup_teardown(test_destroy_from_hit_callback, setup, teardown),

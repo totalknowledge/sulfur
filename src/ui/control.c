@@ -65,7 +65,7 @@ static void label_accessibility(const sulfur_ui_control *control, sulfur_ui_acce
 static const sulfur_ui_control_ops label_ops = {
     .destroy = label_destroy,
     .release_graphics = label_release_graphics,
-    .measure = label_measure,
+    .measure = label_measure, .height_for_width = sulfur_ui_label_height,
     .render = label_render,
     .accessibility = label_accessibility,
 };
@@ -126,7 +126,7 @@ static sulfur_status measure_layout_control(void *object, sulfur_pane_layout_met
     *metrics = (sulfur_pane_layout_metrics){
         .min_width = control->min_width, .min_height = control->min_height,
         .max_width = control->max_width, .max_height = control->max_height,
-        .margin = control->margin,
+        .margin = control->margin, .rtl = control->context->rtl,
         .visible = control->visible || control->context->preview.show_hidden,
     };
     if (control->layout_measure_valid) {
@@ -1574,6 +1574,65 @@ static sulfur_status content_metrics(const sulfur_ui_control *control,
     return SULFUR_STATUS_SUCCESS;
 }
 
+static sulfur_status wrap_label(const sulfur_ui_control *control, const sulfur_ui_content *content,
+    const sulfur_ui_style_values *values, double width, char **lines, size_t *count)
+{
+    *lines = strdup(content->text);
+    if (!*lines) return SULFUR_STATUS_ALLOCATION_FAILED;
+    *count = 1;
+    sulfur_ui_content span = *content;
+    span.text = *lines;
+    char *last_space = NULL;
+    for (char *end = span.text; *end;) {
+        if (*end == ' ') last_space = end;
+        if (*end == '\n') {
+            ++*count;
+            span.text = ++end;
+            last_space = NULL;
+            continue;
+        }
+        ++end;
+        if (*end && *end != ' ' && *end != '\n') continue;
+        char saved = *end;
+        *end = 0;
+        sulfur_ui_content_metrics metrics;
+        sulfur_status status = content_metrics(control, &span, values, true, &metrics);
+        *end = saved;
+        if (status != SULFUR_STATUS_SUCCESS) {
+            free(*lines);
+            return status;
+        }
+        if (metrics.width > width && last_space && last_space != span.text) {
+            *last_space = '\n';
+            span.text = last_space + 1;
+            last_space = NULL;
+            ++*count;
+        }
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_ui_label_height(sulfur_ui_control *control, double width, double *height)
+{
+    if (!control->content || !control->content->text || !control->style) return SULFUR_STATUS_SUCCESS;
+    sulfur_ui_style_values values;
+    sulfur_ui_style_resolve(control->context->theme, control->style, &(sulfur_ui_visual){.enabled = true}, &values);
+    sulfur_ui_insets padding = sulfur_ui_control_padding(control);
+    width -= padding.left + padding.right + 2 * values.padding_x;
+    sulfur_ui_content_metrics size;
+    sulfur_status status = content_metrics(control, control->content, &values, true, &size);
+    if (status != SULFUR_STATUS_SUCCESS || size.has_image || width <= 0 ||
+        (size.width <= width && !strchr(control->content->text, '\n'))) return status;
+    char *lines;
+    size_t count;
+    status = wrap_label(control, control->content, &values, width, &lines, &count);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        *height = fmax(*height, count * size.text_height + padding.top + padding.bottom + 2 * values.padding_y);
+        free(lines);
+    }
+    return status;
+}
+
 sulfur_status sulfur_ui_content_measure(const sulfur_ui_control *control, const sulfur_ui_content *content,
     const sulfur_ui_style_values *values, double *width, double *height)
 {
@@ -1642,7 +1701,7 @@ static sulfur_status ensure_icon_texture(sulfur_ui_control *control, sulfur_ui_c
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_ui_content_draw(sulfur_ui_control *control, sulfur_ui_content *content,
+static sulfur_status draw_line(sulfur_ui_control *control, sulfur_ui_content *content,
     sulfur_ui_rect bounds, sulfur_ui_insets padding, sulfur_graphics_target *target, double scale,
     const sulfur_ui_style_values *values)
 {
@@ -1652,12 +1711,15 @@ sulfur_status sulfur_ui_content_draw(sulfur_ui_control *control, sulfur_ui_conte
         return status;
     }
     sulfur_ui_context *context = control->context;
-    double inner_x = bounds.x + values->padding_x + padding.left;
+    double inner_x = bounds.x + values->padding_x + (context->rtl ? padding.right : padding.left);
     double inner_y = bounds.y + values->padding_y + padding.top;
     double inner_width = fmax(0.0, bounds.width - 2.0 * values->padding_x -
         padding.left - padding.right);
     double inner_height = fmax(0.0, bounds.height - 2.0 * values->padding_y -
         padding.top - padding.bottom);
+    if (!size.has_image) {
+        size.width = size.text_width = fmin(size.text_width, inner_width);
+    }
     double group_x = inner_x + (inner_width - size.width) *
         (content->horizontal_alignment == SULFUR_UI_ALIGN_START ? 0.0 :
          content->horizontal_alignment == SULFUR_UI_ALIGN_END ? 1.0 : 0.5);
@@ -1684,6 +1746,10 @@ sulfur_status sulfur_ui_content_draw(sulfur_ui_control *control, sulfur_ui_conte
         } else {
             text_x = group_x + content->image_width + size.gap;
         }
+    }
+    if (context->rtl) {
+        image_x = 2 * inner_x + inner_width - image_x - content->image_width;
+        text_x = 2 * inner_x + inner_width - text_x - size.text_width;
     }
     float previous[4];
     status = sulfur_graphics_get_clip_mapped(target, &previous[0], &previous[1], &previous[2], &previous[3]);
@@ -1730,4 +1796,44 @@ sulfur_status sulfur_ui_content_draw(sulfur_ui_control *control, sulfur_ui_conte
     sulfur_status restored = sulfur_graphics_set_clip_mapped(target,
         previous[0], previous[1], previous[2], previous[3]);
     return status == SULFUR_STATUS_SUCCESS ? restored : status;
+}
+
+sulfur_status sulfur_ui_content_draw(sulfur_ui_control *control, sulfur_ui_content *content,
+    sulfur_ui_rect bounds, sulfur_ui_insets padding, sulfur_graphics_target *target, double scale,
+    const sulfur_ui_style_values *values)
+{
+    double width = bounds.width - padding.left - padding.right - 2 * values->padding_x;
+    double height = bounds.height - padding.top - padding.bottom - 2 * values->padding_y;
+    double line = values->font_size * 1.3;
+    if (width <= 0 || height <= 0) return SULFUR_STATUS_SUCCESS;
+    if (!content->text || content->image_width > 0 || height < 2 * line ||
+        !strpbrk(content->text, " \n"))
+        return draw_line(control, content, bounds, padding, target, scale, values);
+    char *lines;
+    size_t count;
+    sulfur_status status = wrap_label(control, content, values, width, &lines, &count);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    if (count == 1) {
+        free(lines);
+        return draw_line(control, content, bounds, padding, target, scale, values);
+    }
+    sulfur_ui_style_values row = *values;
+    row.padding_y = 0;
+    bounds.y += padding.top + values->padding_y + fmax(0, height - count * line) *
+        (content->vertical_alignment == SULFUR_UI_ALIGN_START ? 0 :
+         content->vertical_alignment == SULFUR_UI_ALIGN_END ? 1 : 0.5);
+    padding.top = padding.bottom = 0;
+    bounds.height = line;
+    sulfur_ui_content span = *content;
+    span.text = lines;
+    while (span.text && height + 0.001 >= line && status == SULFUR_STATUS_SUCCESS) {
+        char *next = strchr(span.text, '\n');
+        if (next) *next++ = 0;
+        status = draw_line(control, &span, bounds, padding, target, scale, &row);
+        bounds.y += line;
+        height -= line;
+        span.text = next;
+    }
+    free(lines);
+    return status;
 }

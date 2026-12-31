@@ -26,7 +26,7 @@ typedef struct sulfur_pane_layout_metrics {
     double width, height;
     double min_width, min_height, max_width, max_height;
     sulfur_layout_insets margin;
-    bool visible;
+    bool visible, rtl;
 } sulfur_pane_layout_metrics;
 
 typedef struct sulfur_pane_control_ops {
@@ -128,6 +128,7 @@ struct sulfur_pane {
     sulfur_pane_scroll scroll;
     double measured_width, measured_height;
     uint64_t layout_revision;
+    bool resolved_rtl;
     bool has_layout, layout_dirty, measurement_dirty, has_appearance;
     bool measure_scroll_content;
     bool buttons_connected;

@@ -4,12 +4,17 @@
 #include <sulfur/math/convolution.h>
 #include <sulfur/math/hash.h>
 
+#include <hb.h>
+#include <hb-ot.h>
+#include <fribidi.h>
+#include <limits.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
 struct text_glyph {
     uint16_t id;
+    float advance, dx, dy;
     sulfur_graphics_font *font;
 };
 
@@ -38,21 +43,136 @@ static sulfur_graphics_font *graphics_symbol_font(sulfur_graphics_context *conte
     return context->symbol_font.native != NULL ? &context->symbol_font : NULL;
 }
 
-static struct text_glyph text_resolve_glyph(sulfur_graphics_context *context,
-    sulfur_graphics_font *font, uint32_t codepoint)
+sulfur_status sulfur_graphics_set_text_preferences(sulfur_graphics_context *context,
+    sulfur_graphics_font *const *fonts, size_t count, bool rtl)
 {
-    uint16_t glyph = sulfur_font_glyph(font->native, codepoint);
-    if (glyph != 0U) {
-        return (struct text_glyph){glyph, font};
+    if (!context || (count && !fonts) || count > SIZE_MAX / sizeof(*fonts))
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    for (size_t i = 0; i < count; ++i) {
+        if (!fonts[i] || fonts[i]->context != context) return SULFUR_STATUS_INVALID_ARGUMENT;
     }
+    sulfur_graphics_font **copy = count ? malloc(count * sizeof(*copy)) : NULL;
+    if (count && !copy) return SULFUR_STATUS_ALLOCATION_FAILED;
+    if (count) memcpy(copy, fonts, count * sizeof(*copy));
+    free(context->preferences);
+    context->preferences = copy;
+    context->preference_count = count;
+    context->rtl = rtl;
+    ++context->text_revision;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_graphics_font *resolve_face(sulfur_graphics_font *font, uint32_t cp)
+{
+    sulfur_graphics_context *context = font->context;
+    if (font->owned && sulfur_font_glyph(font->native, cp)) return font;
+    for (size_t i = 0; i < context->preference_count; ++i) {
+        sulfur_graphics_font *candidate = context->preferences[i];
+        if (sulfur_font_glyph(candidate->native, cp)) return candidate;
+    }
+    if (sulfur_font_glyph(font->native, cp)) return font;
     sulfur_graphics_font *symbols = graphics_symbol_font(context);
-    if (symbols != NULL && symbols->native != font->native) {
-        glyph = sulfur_font_glyph(symbols->native, codepoint);
-        if (glyph != 0U) {
-            return (struct text_glyph){glyph, symbols};
+    return symbols && sulfur_font_glyph(symbols->native, cp) ? symbols : font;
+}
+
+struct text_run {
+    sulfur_graphics_font *font;
+    hb_script_t script;
+    int start, end;
+};
+
+static sulfur_status shape_run(const struct text_run *run, const FriBidiChar *chars,
+    int length, bool rtl, float size, struct text_glyph **output, size_t *count, float *width)
+{
+    sulfur_font *native = run->font->native;
+    if (native->size > UINT_MAX) return SULFUR_STATUS_INVALID_RANGE;
+    hb_blob_t *blob = hb_blob_create((const char *)native->data, (unsigned)native->size,
+        HB_MEMORY_MODE_READONLY, NULL, NULL);
+    hb_face_t *face = hb_face_create(blob, 0);
+    hb_font_t *font = hb_font_create(face);
+    hb_ot_font_set_funcs(font);
+    hb_buffer_t *buffer = hb_buffer_create();
+    hb_buffer_set_direction(buffer, rtl ? HB_DIRECTION_RTL : HB_DIRECTION_LTR);
+    hb_buffer_set_script(buffer, run->script);
+    hb_buffer_add_utf32(buffer, chars, length, run->start, run->end - run->start);
+    hb_shape(font, buffer, NULL, 0);
+    unsigned n = 0;
+    hb_glyph_info_t *info = hb_buffer_get_glyph_infos(buffer, &n);
+    hb_glyph_position_t *pos = hb_buffer_get_glyph_positions(buffer, NULL);
+    sulfur_status status = SULFUR_STATUS_ALLOCATION_FAILED;
+    if (hb_buffer_allocation_successful(buffer) && n <= SIZE_MAX / sizeof(**output) - *count) {
+        struct text_glyph *grown = n ? realloc(*output, (*count + n) * sizeof(**output)) : *output;
+        if (grown || !n) {
+            *output = grown;
+            float scale = size / native->units_per_em;
+            for (unsigned i = 0; i < n; ++i) {
+                uint32_t id = info[i].codepoint;
+                bool missing = !id || id >= native->glyph_count;
+                if (missing) id = sulfur_font_glyph(native, '?');
+                float advance = scale * (missing ? sulfur_font_advance(native, id) : pos[i].x_advance);
+                grown[(*count)++] = (struct text_glyph){.font = run->font, .id = id,
+                    .advance = advance, .dx = scale * pos[i].x_offset, .dy = -scale * pos[i].y_offset};
+                *width += advance;
+            }
+            status = isfinite(*width) ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_INVALID_RANGE;
         }
     }
-    return (struct text_glyph){sulfur_font_glyph(font->native, '?'), font};
+    hb_buffer_destroy(buffer);
+    hb_font_destroy(font);
+    hb_face_destroy(face);
+    hb_blob_destroy(blob);
+    return status;
+}
+
+static sulfur_status shape_text(sulfur_graphics_font *font, const char *text, float size,
+    struct text_glyph **output, size_t *count, float *width)
+{
+    *output = NULL;
+    *count = 0;
+    *width = 0;
+    size_t bytes = strlen(text);
+    if (!bytes) return SULFUR_STATUS_SUCCESS;
+    if (bytes > INT_MAX || bytes > SIZE_MAX / sizeof(struct text_run)) return SULFUR_STATUS_INVALID_RANGE;
+    FriBidiChar *chars = malloc(bytes * sizeof(*chars));
+    FriBidiLevel *levels = malloc(bytes * sizeof(*levels));
+    FriBidiStrIndex *map = malloc(bytes * sizeof(*map));
+    struct text_run *runs = calloc(bytes, sizeof(*runs));
+    sulfur_status status = SULFUR_STATUS_ALLOCATION_FAILED;
+    if (!chars || !levels || !map || !runs) goto done;
+    int length = 0;
+    while (*text) chars[length++] = sulfur_font_next_codepoint(&text);
+    FriBidiParType base = font->context->rtl ? FRIBIDI_PAR_RTL : FRIBIDI_PAR_LTR;
+    if (!fribidi_log2vis(chars, length, &base, NULL, NULL, map, levels)) goto done;
+    for (int i = 0; i < length;) {
+        int start = i;
+        sulfur_graphics_font *face = resolve_face(font, chars[i]);
+        hb_script_t script = HB_SCRIPT_COMMON;
+        do {
+            hb_script_t next = hb_unicode_script(hb_unicode_funcs_get_default(), chars[i]);
+            if (next != HB_SCRIPT_COMMON && next != HB_SCRIPT_INHERITED) {
+                if (script != HB_SCRIPT_COMMON && script != next) break;
+                script = next;
+            }
+            ++i;
+        } while (i < length && levels[i] == levels[start] && resolve_face(font, chars[i]) == face);
+        for (int j = start; j < i; ++j) runs[j] = (struct text_run){face, script, start, i};
+    }
+    status = SULFUR_STATUS_SUCCESS;
+    for (int i = 0; i < length && status == SULFUR_STATUS_SUCCESS; ++i) {
+        struct text_run *run = &runs[map[i]];
+        if (run->start != map[i]) continue;
+        status = shape_run(run, chars, length, levels[run->start] & 1, size, output, count, width);
+    }
+done:
+    free(chars);
+    free(levels);
+    free(map);
+    free(runs);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        free(*output);
+        *output = NULL;
+    }
+    return status;
 }
 
 static float text_glyph_scale(const struct text_glyph *glyph, float size)
@@ -60,7 +180,7 @@ static float text_glyph_scale(const struct text_glyph *glyph, float size)
     return size / (float)glyph->font->native->units_per_em;
 }
 
-sulfur_status sulfur_graphics_font_create(sulfur_graphics_context *context,
+static sulfur_status create_font(sulfur_graphics_context *context, const char *location,
     const uint8_t *ttf_data, size_t byte_count, sulfur_graphics_font **font)
 {
     if (font == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -68,7 +188,8 @@ sulfur_status sulfur_graphics_font_create(sulfur_graphics_context *context,
     if (context == NULL || context->font_count == UINT32_MAX) return SULFUR_STATUS_INVALID_ARGUMENT;
     sulfur_graphics_font *created = calloc(1, sizeof(*created));
     if (created == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
-    const sulfur_status status = sulfur_font_create(ttf_data, byte_count, &created->native);
+    const sulfur_status status = location ? sulfur_font_load(location, &created->native) :
+        sulfur_font_create(ttf_data, byte_count, &created->native);
     if (status != SULFUR_STATUS_SUCCESS) {
         free(created);
         return status;
@@ -81,6 +202,18 @@ sulfur_status sulfur_graphics_font_create(sulfur_graphics_context *context,
     return SULFUR_STATUS_SUCCESS;
 }
 
+sulfur_status sulfur_graphics_font_load(sulfur_graphics_context *context,
+    const char *location, sulfur_graphics_font **font)
+{
+    return create_font(context, location, NULL, 0, font);
+}
+
+sulfur_status sulfur_graphics_font_create(sulfur_graphics_context *context,
+    const uint8_t *ttf_data, size_t byte_count, sulfur_graphics_font **font)
+{
+    return create_font(context, NULL, ttf_data, byte_count, font);
+}
+
 void sulfur_graphics_font_release(sulfur_graphics_font *font)
 {
     sulfur_font_destroy(font->native);
@@ -90,6 +223,13 @@ void sulfur_graphics_font_release(sulfur_graphics_font *font)
 sulfur_status sulfur_graphics_font_destroy(sulfur_graphics_font *font)
 {
     if (font == NULL || !font->owned || font->context == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    sulfur_graphics_context *context = font->context;
+    size_t kept = 0;
+    for (size_t i = 0; i < context->preference_count; ++i) {
+        if (context->preferences[i] != font) context->preferences[kept++] = context->preferences[i];
+    }
+    if (kept != context->preference_count) ++context->text_revision;
+    context->preference_count = kept;
     --font->context->font_count;
     sulfur_graphics_font_release(font);
     free(font);
@@ -123,7 +263,12 @@ sulfur_status sulfur_graphics_font_get_metrics(const sulfur_graphics_font *font,
 
 sulfur_status sulfur_graphics_font_measure(const sulfur_graphics_font *font, const char *utf8, float size, float *width)
 {
-    return sulfur_font_measure(font != NULL ? font->native : NULL, utf8, size, width);
+    if (!font || !utf8 || !width || !isfinite(size) || size <= 0) return SULFUR_STATUS_INVALID_ARGUMENT;
+    struct text_glyph *glyphs;
+    size_t count;
+    sulfur_status status = shape_text((sulfur_graphics_font *)font, utf8, size, &glyphs, &count, width);
+    free(glyphs);
+    return status;
 }
 
 sulfur_status sulfur_graphics_font_has_glyph(const sulfur_graphics_font *font, uint32_t codepoint, bool *supported)
@@ -248,7 +393,7 @@ sulfur_status sulfur_graphics_draw_text(sulfur_graphics_target *target, const ch
     }
     sulfur_graphics_context *context = target->context;
     struct sulfur_graphics_text_cache *cache = &target->text_cache;
-    if (target->clip_path_head == 0U && cache->text != NULL && strcmp(cache->text, text) == 0 &&
+    if (target->clip_path_head == 0U && cache->revision == context->text_revision && cache->text != NULL && strcmp(cache->text, text) == 0 &&
         cache->x == x && cache->baseline == baseline && cache->size == size &&
         cache->max_width == max_width && cache->scale == target->scale &&
         memcmp(cache->clip, target->clip, sizeof(cache->clip)) == 0 &&
@@ -282,29 +427,13 @@ sulfur_status sulfur_graphics_draw_text(sulfur_graphics_target *target, const ch
     if (font_status != SULFUR_STATUS_SUCCESS) {
         return font_status;
     }
-    size_t bytes = strlen(text);
-    if (bytes > SIZE_MAX / sizeof(uint16_t)) {
-        return SULFUR_STATUS_INVALID_RANGE;
-    }
-    struct text_glyph *glyphs = malloc((bytes + 1U) * sizeof(*glyphs));
-    if (glyphs == NULL) {
-        return SULFUR_STATUS_ALLOCATION_FAILED;
-    }
-    float pixels_per_unit = size / (float)font->native->units_per_em;
+    struct text_glyph *glyphs;
+    size_t count;
+    float measured;
+    sulfur_status shaped = shape_text(font, text, size, &glyphs, &count, &measured);
+    if (shaped != SULFUR_STATUS_SUCCESS) return shaped;
+    float pixels_per_unit = size / font->native->units_per_em;
     float available = max_width;
-    if (!isfinite(pixels_per_unit) || !isfinite(available)) {
-        free(glyphs);
-        return SULFUR_STATUS_INVALID_RANGE;
-    }
-    const char *cursor = text;
-    size_t count = 0U;
-    float measured = 0.0f;
-    while (*cursor != '\0') {
-        glyphs[count] = text_resolve_glyph(context, font, sulfur_font_next_codepoint(&cursor));
-        const float scale = text_glyph_scale(&glyphs[count], size);
-        measured += sulfur_font_advance(glyphs[count].font->native, glyphs[count].id) * scale;
-        ++count;
-    }
     uint16_t ellipsis = sulfur_font_glyph(font->native, 0x2026U);
     float ellipsis_width = ellipsis != 0U ?
         sulfur_font_advance(font->native, ellipsis) * pixels_per_unit : 0.0f;
@@ -312,8 +441,7 @@ sulfur_status sulfur_graphics_draw_text(sulfur_graphics_target *target, const ch
     if (truncated) {
         while (count != 0U && measured + ellipsis_width > available) {
             --count;
-            measured -= sulfur_font_advance(glyphs[count].font->native, glyphs[count].id) *
-                text_glyph_scale(&glyphs[count], size);
+            measured -= glyphs[count].advance;
         }
     }
     float pen_x = x;
@@ -323,11 +451,12 @@ sulfur_status sulfur_graphics_draw_text(sulfur_graphics_target *target, const ch
     sulfur_status status = SULFUR_STATUS_SUCCESS;
     for (size_t i = 0U; i < count; ++i) {
         const float scale = text_glyph_scale(&glyphs[i], size);
-        status = graphics_emit_glyph(target, glyphs[i].font, glyphs[i].id, pen_x, pen_y, scale, color);
+        status = graphics_emit_glyph(target, glyphs[i].font, glyphs[i].id, pen_x + glyphs[i].dx,
+            pen_y + glyphs[i].dy, scale, color);
         if (status != SULFUR_STATUS_SUCCESS) {
             break;
         }
-        pen_x += sulfur_font_advance(glyphs[i].font->native, glyphs[i].id) * scale;
+        pen_x += glyphs[i].advance;
     }
     if (status == SULFUR_STATUS_SUCCESS && truncated && ellipsis != 0U &&
         pen_x + ellipsis_width <= x + max_width) {
@@ -344,6 +473,7 @@ sulfur_status sulfur_graphics_draw_text(sulfur_graphics_target *target, const ch
     size_t generated_edges = target->edge_count - edge_start;
     bool cache_sizes_valid = generated_primitives <= SIZE_MAX / sizeof(*target->primitives) &&
                              generated_edges <= SIZE_MAX / sizeof(*target->edges);
+    size_t bytes = strlen(text);
     char *cache_text = cache_sizes_valid ? malloc(bytes + 1U) : NULL;
     struct sulfur_graphics_primitive *cache_primitives = !cache_sizes_valid ||
         generated_primitives == 0U
@@ -369,7 +499,7 @@ sulfur_status sulfur_graphics_draw_text(sulfur_graphics_target *target, const ch
         free(cache->primitives);
         free(cache->edges);
         *cache = (struct sulfur_graphics_text_cache){
-            .text = cache_text,
+            .revision = context->text_revision, .text = cache_text,
             .x = x,
             .baseline = baseline,
             .size = size,
@@ -411,28 +541,12 @@ sulfur_status sulfur_graphics_draw_font_text(
         color.alpha < 0.0f || color.alpha > 1.0f) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    size_t bytes = strlen(utf8);
-    if (bytes >= SIZE_MAX / sizeof(uint16_t)) {
-        return SULFUR_STATUS_INVALID_RANGE;
-    }
-    struct text_glyph *glyphs = malloc((bytes + 1U) * sizeof(*glyphs));
-    if (glyphs == NULL) {
-        return SULFUR_STATUS_ALLOCATION_FAILED;
-    }
+    struct text_glyph *glyphs;
+    size_t count;
+    float measured;
+    sulfur_status shaped = shape_text(font, utf8, size, &glyphs, &count, &measured);
+    if (shaped != SULFUR_STATUS_SUCCESS) return shaped;
     float pixels_per_unit = size / font->native->units_per_em;
-    float measured = 0.0f;
-    size_t count = 0U;
-    const char *cursor = utf8;
-    while (*cursor != '\0') {
-        glyphs[count] = text_resolve_glyph(font->context, font, sulfur_font_next_codepoint(&cursor));
-        measured += sulfur_font_advance(glyphs[count].font->native, glyphs[count].id) *
-            text_glyph_scale(&glyphs[count], size);
-        ++count;
-    }
-    if (!isfinite(measured) || !isfinite(pixels_per_unit)) {
-        free(glyphs);
-        return SULFUR_STATUS_INVALID_RANGE;
-    }
     uint16_t ellipsis = sulfur_font_glyph(font->native, 0x2026U);
     float ellipsis_width = ellipsis != 0U ?
         sulfur_font_advance(font->native, ellipsis) * pixels_per_unit : 0.0f;
@@ -440,8 +554,7 @@ sulfur_status sulfur_graphics_draw_font_text(
     if (truncated) {
         while (count != 0U && measured + ellipsis_width > max_width) {
             --count;
-            measured -= sulfur_font_advance(glyphs[count].font->native, glyphs[count].id) *
-                text_glyph_scale(&glyphs[count], size);
+            measured -= glyphs[count].advance;
         }
     }
     bool append_ellipsis = truncated && ellipsis != 0U &&
@@ -461,11 +574,12 @@ sulfur_status sulfur_graphics_draw_font_text(
     sulfur_status status = SULFUR_STATUS_SUCCESS;
     for (size_t i = 0U; i < count; ++i) {
         const float scale = text_glyph_scale(&glyphs[i], size);
-        status = graphics_emit_glyph(target, glyphs[i].font, glyphs[i].id, pen_x, baseline, scale, color);
+        status = graphics_emit_glyph(target, glyphs[i].font, glyphs[i].id, pen_x + glyphs[i].dx,
+            baseline + glyphs[i].dy, scale, color);
         if (status != SULFUR_STATUS_SUCCESS) {
             break;
         }
-        pen_x += sulfur_font_advance(glyphs[i].font->native, glyphs[i].id) * scale;
+        pen_x += glyphs[i].advance;
     }
     if (status == SULFUR_STATUS_SUCCESS && append_ellipsis) {
         status = graphics_emit_glyph(target, font, ellipsis, pen_x, baseline,
@@ -594,7 +708,7 @@ static sulfur_status destroy_text_shadow(void *object)
 static sulfur_status text_shadow_key(const struct text_shadow_request *request, float pixel_scale,
     char *key)
 {
-    const uint64_t properties[] = {request->font != NULL ? request->font->revision : UINT64_MAX,
+    const uint64_t properties[] = {request->context->text_revision, request->font != NULL ? request->font->revision : UINT64_MAX,
         (uint64_t)request->alignment, request->texture_width, request->texture_height, request->radius};
     const float values[] = {request->size, request->max_width, request->sigma, pixel_scale, request->color.red,
         request->color.green, request->color.blue, request->color.alpha};

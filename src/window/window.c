@@ -995,6 +995,7 @@ sulfur_status sulfur_pane_measure(sulfur_pane *pane, double *width, double *heig
         return SULFUR_STATUS_SUCCESS;
     }
     bool row = pane->layout.mode == SULFUR_PANE_LAYOUT_ROW;
+    pane->resolved_rtl = pane->layout.rtl;
     double children_width = 0.0, children_height = 0.0;
     double absolute_width = 0.0, absolute_height = 0.0;
     size_t count = 0U;
@@ -1028,6 +1029,7 @@ sulfur_status sulfur_pane_measure(sulfur_pane *pane, double *width, double *heig
             return status;
         }
         const sulfur_layout_item *item = &entry->child.item;
+        pane->resolved_rtl |= child ? child->resolved_rtl : m->rtl;
         entry->participating = m->visible || item->reserve_hidden;
         if (!entry->participating) {
             continue;
@@ -1317,7 +1319,13 @@ static sulfur_status place_layout_child(sulfur_pane *parent, sulfur_pane_layout_
         bounds.x + bounds.width + entry->metrics.margin.right);
     parent->scroll.content_height = fmax(parent->scroll.content_height,
         bounds.y + bounds.height + entry->metrics.margin.bottom);
-    bounds.x += parent->layout_content.x - parent->scroll.x;
+    if (parent->resolved_rtl && parent->layout.mode != SULFUR_PANE_LAYOUT_ABSOLUTE &&
+        !entry->child.item.absolute) {
+        bounds.x = parent->layout_content.width - bounds.x - bounds.width + parent->scroll.x;
+    } else {
+        bounds.x -= parent->scroll.x;
+    }
+    bounds.x += parent->layout_content.x;
     bounds.y += parent->layout_content.y - parent->scroll.y;
     if (entry->child.pane == NULL) {
         entry->ops->arrange(entry->child.control, bounds, previous_in_line);
@@ -1479,7 +1487,7 @@ static sulfur_status resolve_pane(sulfur_pane *pane)
     }
     sulfur_layout_insets inset = pane_content_insets(pane);
     sulfur_layout_rect outer = pane->layout_outer;
-    sulfur_layout_rect inner = {outer.x + inset.left, outer.y + inset.top,
+    sulfur_layout_rect inner = {outer.x + (pane->resolved_rtl ? inset.right : inset.left), outer.y + inset.top,
         fmax(0.0, outer.width - inset.left - inset.right), fmax(0.0, outer.height - inset.top - inset.bottom)};
     const sulfur_pane_decoration_ops *ops = pane->decoration_ops;
     unsigned decoration_state = UINT_MAX;

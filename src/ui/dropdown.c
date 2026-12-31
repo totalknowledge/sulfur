@@ -737,12 +737,14 @@ static sulfur_status navigate(dropdown_popup *popup, const sulfur_input_event *e
     if (!controller && pressed && code == keys->tab) {
         return sulfur_ui_modal_close(dropdown->items->root.modal, SULFUR_UI_MODAL_CLOSED_PROGRAMMATIC);
     }
-    if (pressed && code == (controller ? BTN_DPAD_LEFT : keys->left) && popup->opener != NULL) {
+    uint32_t left = controller ? BTN_DPAD_LEFT : keys->left;
+    uint32_t right = controller ? BTN_DPAD_RIGHT : keys->right;
+    if (pressed && code == (context->rtl ? right : left) && popup->opener != NULL) {
         *handled = true;
         return sulfur_ui_modal_close(popup->modal, SULFUR_UI_MODAL_CLOSED_PROGRAMMATIC);
     }
     dropdown_row *row = popup->highlight;
-    if (pressed && code == (controller ? BTN_DPAD_RIGHT : keys->right) &&
+    if (pressed && code == (context->rtl ? left : right) &&
         row != NULL && row->child.modal != NULL) {
         *handled = true;
         return open_popup(&row->child);
@@ -959,16 +961,32 @@ static sulfur_status row_measure(const sulfur_ui_control *control, double *width
     return measure_surface(control, row->item.shortcut, 38.0, 132.0, width, height);
 }
 
-static sulfur_status chevron(sulfur_graphics_target *target, sulfur_ui_rect area, bool side,
+static sulfur_status row_height(sulfur_ui_control *control, double width, double *height)
+{
+    const dropdown_row *row = (const dropdown_row *)control->binary;
+    if (row->item.shortcut) {
+        sulfur_ui_content shortcut = {.text = (char *)row->item.shortcut};
+        sulfur_ui_style_values values;
+        sulfur_ui_style_resolve(control->context->theme, control->style, &(sulfur_ui_visual){.enabled = true}, &values);
+        double w, h;
+        sulfur_status status = sulfur_ui_content_measure(control, &shortcut, &values, &w, &h);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        width -= w + 12;
+    }
+    return sulfur_ui_label_height(control, width - 36, height);
+}
+
+static sulfur_status chevron(sulfur_graphics_target *target, sulfur_ui_rect area, bool side, bool rtl,
     sulfur_graphics_color color)
 {
     float x = (float)(area.x + area.width * 0.5);
     float y = (float)(area.y + area.height * 0.5);
+    float dx = rtl ? -2 : 2;
     sulfur_status status = side
-        ? sulfur_graphics_stroke_line(target, x - 2, y - 4, x + 2, y, 1.5f, color)
+        ? sulfur_graphics_stroke_line(target, x - dx, y - 4, x + dx, y, 1.5f, color)
         : sulfur_graphics_stroke_line(target, x - 4, y - 2, x, y + 2, 1.5f, color);
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = side ? sulfur_graphics_stroke_line(target, x + 2, y, x - 2, y + 4, 1.5f, color)
+        status = side ? sulfur_graphics_stroke_line(target, x + dx, y, x - dx, y + 4, 1.5f, color)
             : sulfur_graphics_stroke_line(target, x, y + 2, x + 4, y - 2, 1.5f, color);
     }
     return status;
@@ -1008,34 +1026,37 @@ static sulfur_status render_surface(sulfur_ui_control *control, const dropdown_r
         }
     }
     sulfur_ui_insets padding = sulfur_ui_control_padding(control);
-    double left = bounds.x + padding.left + values.padding_x;
-    double right = bounds.x + bounds.width - padding.right - values.padding_x;
+    bool rtl = control->context->rtl;
+    double left = bounds.x + (rtl ? padding.right : padding.left) + values.padding_x;
+    double right = bounds.x + bounds.width - (rtl ? padding.left : padding.right) - values.padding_x;
     sulfur_ui_rect label = {left, bounds.y + padding.top, fmax(0.0, right - left),
         fmax(0.0, bounds.height - padding.top - padding.bottom)};
     sulfur_graphics_color ink = values.text;
     ink.alpha *= (float)values.opacity;
     if (row != NULL) {
+        double check = rtl ? right - 12 : left;
         double mid = label.y + label.height * 0.5;
         if (status == SULFUR_STATUS_SUCCESS && visual.selected) {
-            status = sulfur_graphics_stroke_line(target, (float)left, (float)mid,
-                (float)(left + 4.0), (float)(mid + 4.0), 1.5f, ink);
+            status = sulfur_graphics_stroke_line(target, (float)check, (float)mid,
+                (float)(check + 4.0), (float)(mid + 4.0), 1.5f, ink);
             if (status == SULFUR_STATUS_SUCCESS) {
-                status = sulfur_graphics_stroke_line(target, (float)(left + 4.0), (float)(mid + 4.0),
-                    (float)(left + 11.0), (float)(mid - 4.0), 1.5f, ink);
+                status = sulfur_graphics_stroke_line(target, (float)(check + 4.0), (float)(mid + 4.0),
+                    (float)(check + 11.0), (float)(mid - 4.0), 1.5f, ink);
             }
         }
-        label.x += 17.0;
+        if (!rtl) label.x += 17.0;
         label.width = fmax(0.0, label.width - 17.0);
     }
     bool arrow = row == NULL || row->child.modal != NULL;
     if (arrow) {
-        sulfur_ui_rect glyph = {right - 16.0, label.y, 16.0, label.height};
+        sulfur_ui_rect glyph = {rtl ? left : right - 16.0, label.y, 16.0, label.height};
+        if (rtl) label.x += 19;
         label.width = fmax(0.0, label.width - 19.0);
         if (status == SULFUR_STATUS_SUCCESS) {
             status = sulfur_ui_artwork_draw(binary, SULFUR_UI_ARTWORK_INDICATOR,
                 &visual, glyph, target, scale, values.opacity, &drawn);
             if (status == SULFUR_STATUS_SUCCESS && !drawn) {
-                status = chevron(target, glyph, row != NULL, ink);
+                status = chevron(target, glyph, row != NULL, rtl, ink);
             }
         }
     }
@@ -1047,8 +1068,9 @@ static sulfur_status render_surface(sulfur_ui_control *control, const dropdown_r
         status = sulfur_ui_content_measure(control, &shortcut, &values, &w, &h);
         if (status == SULFUR_STATUS_SUCCESS && w + 12.0 < label.width) {
             status = sulfur_ui_indicator_draw_label(control, &shortcut,
-                (sulfur_ui_rect){label.x + label.width - w, label.y, w, label.height},
+                (sulfur_ui_rect){rtl ? label.x : label.x + label.width - w, label.y, w, label.height},
                 &values, target, scale);
+            if (rtl) label.x += w + 12.0;
             label.width -= w + 12.0;
         }
     }
@@ -1125,7 +1147,7 @@ static const sulfur_ui_control_ops dropdown_ops = {
 
 static const sulfur_ui_control_ops row_ops = {
     .destroy = row_destroy, .release_graphics = sulfur_ui_binary_release_graphics,
-    .measure = row_measure, .render = row_render, .accessibility = row_accessibility,
+    .measure = row_measure, .height_for_width = row_height, .render = row_render, .accessibility = row_accessibility,
     .interact = sulfur_ui_binary_interact, .input = row_input, .activate = row_activate,
     .pointer_entered = row_entered, .focus_changed = row_focus,
 };

@@ -93,6 +93,8 @@ typedef struct sulfur_ui_configuration {
     double height;
     sulfur_ui_invalidate_function invalidate;
     void *invalidate_user;
+    const char *(*widget_label)(const char *default_label, void *user);
+    void *widget_label_user;
 } sulfur_ui_configuration;
 
 typedef enum sulfur_ui_scale_mode {
@@ -141,6 +143,8 @@ sulfur_status sulfur_ui_get_preview_options(const sulfur_ui_context *context,
     sulfur_ui_preview_options *options);
 sulfur_status sulfur_ui_to_logical(const sulfur_ui_context *context, double x, double y,
     double *logical_x, double *logical_y);
+sulfur_status sulfur_ui_set_text_preferences(sulfur_ui_context *context,
+    sulfur_graphics_font *const *fonts, size_t count, bool rtl);
 sulfur_status sulfur_ui_set_theme(sulfur_ui_context *context, sulfur_ui_theme theme);
 sulfur_status sulfur_ui_set_animations_enabled(sulfur_ui_context *context, bool enabled);
 sulfur_status sulfur_ui_set_graphics(sulfur_ui_context *context,

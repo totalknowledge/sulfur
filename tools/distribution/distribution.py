@@ -30,6 +30,8 @@ LICENSES = {
     "vulkan": "Vulkan-SDK-LICENSE",
     "apache": "Vulkan-Headers-Apache-2.0",
     "xdg_toplevel_icon": "xdg-toplevel-icon-LICENSE",
+    "harfbuzz": "HarfBuzz-COPYING",
+    "fribidi": "FriBidi-COPYING",
     "ufbx": "ufbx-LICENSE",
     "cgltf": "cgltf-LICENSE",
     "meshoptimizer": "meshoptimizer-LICENSE",
@@ -72,7 +74,7 @@ PYTHON_NOTICES = LICENSE_ROOT / "Python-Build-Standalone"
 REDISTRIBUTED_NOTICES = {
     "math": ("monocypher",),
     "compute": ("apache",),
-    "graphics": ("apache",),
+    "graphics": ("apache", "harfbuzz", "fribidi"),
     "graphics-svg": ("apache",),
     "graphics-video": ("apache",),
     "video-vulkan": ("apache",),

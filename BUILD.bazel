@@ -1783,7 +1783,7 @@ cc_library(
     ],
     copts = ["-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include", "src"],
-    deps = [":sulfur", ":sulfur_appearance", ":sulfur_image", ":sulfur_mesh", ":sulfur_platform", ":sulfur_text"],
+    deps = [":sulfur", ":sulfur_appearance", ":sulfur_image", ":sulfur_mesh", ":sulfur_platform", ":sulfur_text", "@harfbuzz", "@fribidi"],
     linkstatic = True,
     visibility = ["//visibility:public"],
 )
@@ -2042,6 +2042,8 @@ filegroup(
         "sulfur": "LICENSE",
         "vulkan": "@vulkan_sdk_tools//:distribution_licenses",
         "apache": "//tools/dependencies/vulkan:Apache-2.0",
+        "harfbuzz": "@harfbuzz//:COPYING",
+        "fribidi": "@fribidi//:COPYING",
         "ufbx": "@ufbx//:LICENSE",
         "cgltf": "@cgltf//:LICENSE",
         "meshoptimizer": "@meshoptimizer//:LICENSE.md",

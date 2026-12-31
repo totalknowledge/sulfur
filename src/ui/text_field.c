@@ -626,9 +626,11 @@ static sulfur_status layout_text(sulfur_ui_text_field *field, double width,
     field->line_height = field->config.line_height > 0.0 ? field->config.line_height
         : fmax(1.0, metrics.line_height);
     field->baseline = (field->line_height - (metrics.ascent - metrics.descent)) * 0.5 + metrics.ascent;
-    bool new_font = field->font != font || field->font_size != values->font_size ||
+    bool new_font = field->text_revision != field->control->context->text_revision ||
+        field->font != font || field->font_size != values->font_size ||
         field->cached_multiline != multiline;
     if (new_font) {
+        field->text_revision = field->control->context->text_revision;
         field->font = font;
         field->font_size = values->font_size;
         field->dirty_at = 0;
@@ -810,7 +812,8 @@ static sulfur_status arrange_viewport(sulfur_ui_text_field *field, sulfur_ui_rec
     double saved_width = pane->layout_outer.width;
     double saved_height = pane->layout_outer.height;
     bool wraps = field->config.multiline && field->config.wrap != SULFUR_UI_TEXT_WRAP_NONE;
-    bool reflow = !field->viewport_geometry_valid || field->dirty_at != SIZE_MAX ||
+    bool reflow = field->text_revision != field->control->context->text_revision ||
+        !field->viewport_geometry_valid || field->dirty_at != SIZE_MAX ||
         field->font_size != style->font_size || (style->font != NULL && field->font != style->font) ||
         field->cached_multiline != field->config.multiline ||
         (wraps && (field->cached_wrap != field->config.wrap || field->wrap_width != pane->layout_content.width)) ||
@@ -1751,6 +1754,7 @@ static sulfur_status text_field_measure(const sulfur_ui_control *control, double
         field->config.multiline ? 320 : 200);
     *width = fmax(control->min_width, natural);
     if (field->viewport != NULL && field->viewport->layout_outer.width > 0 &&
+        field->text_revision == field->control->context->text_revision &&
         field->dirty_at == SIZE_MAX && field->font_size == style.font_size) {
         *height = field_preferred_height(field, &style, padding, 0);
         return SULFUR_STATUS_SUCCESS;

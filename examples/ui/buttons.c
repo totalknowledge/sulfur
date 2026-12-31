@@ -1,4 +1,5 @@
 #include <sulfur/ui.h>
+#include <sulfur/window.h>
 
 #include <stdio.h>
 #include <string.h>
@@ -13,6 +14,7 @@ sulfur_status sulfur_ui_example_label(sulfur_graphics_target *target, const char
 
 typedef struct button_gallery {
     sulfur_ui_button *buttons[12];
+    sulfur_pane *row;
     sulfur_svg *icon;
     sulfur_svg *game;
     sulfur_image *image;
@@ -21,7 +23,7 @@ typedef struct button_gallery {
 } button_gallery;
 
 static const char *const names[] = {
-    "Standard", "Continue", "Delete", "Flat action", "Pill toggle", "Favorite",
+    "Caf\u00e9", "\u4e2d\u6587", "\u062d\u0630\u0641 123", "Extended label", "Pill toggle", "Favorite",
     "With icon", "Image after text", "Disabled", "Launch", "Longer action", "Fire",
 };
 
@@ -109,7 +111,9 @@ static sulfur_status setup(sulfur_ui_context *ui, sulfur_graphics_context *graph
         SULFUR_UI_STYLE_DESTRUCTIVE, SULFUR_UI_STYLE_FLAT,
         SULFUR_UI_STYLE_PILL, SULFUR_UI_STYLE_CIRCULAR,
     };
-    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    sulfur_status status = sulfur_pane_create_detached(&demo->row);
+    if (status == SULFUR_STATUS_SUCCESS)
+        status = sulfur_pane_set_layout(demo->row, &(sulfur_pane_layout){.mode = SULFUR_PANE_LAYOUT_ROW, .gap = 18});
     for (size_t i = 0U; status == SULFUR_STATUS_SUCCESS && i < sizeof(names) / sizeof(names[0]); ++i) {
         status = sulfur_ui_button_create(ui, &demo->buttons[i]);
         if (status == SULFUR_STATUS_SUCCESS && i != 5U) {
@@ -121,9 +125,14 @@ static sulfur_status setup(sulfur_ui_context *ui, sulfur_graphics_context *graph
             status = sulfur_ui_button_set_style(demo->buttons[i], &style);
         }
         if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_ui_button_set_bounds(demo->buttons[i], bounds[i]);
+            status = i < 4 ? sulfur_pane_insert_control(demo->row, sulfur_ui_button_control(demo->buttons[i]),
+                i, &(sulfur_layout_item){.width = {SULFUR_LAYOUT_SIZE_FILL, 1},
+                    .height = {SULFUR_LAYOUT_SIZE_FIXED, 44}}) :
+                sulfur_ui_button_set_bounds(demo->buttons[i], bounds[i]);
         }
     }
+    if (status == SULFUR_STATUS_SUCCESS)
+        status = sulfur_pane_arrange(demo->row, (sulfur_layout_rect){24, 113, 758, 44});
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_svg_load_string(
             "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'>"
@@ -153,7 +162,7 @@ static sulfur_status setup(sulfur_ui_context *ui, sulfur_graphics_context *graph
 static sulfur_status labels(sulfur_graphics_target *target, bool dark, void *user)
 {
     const button_gallery *demo = user;
-    const char *headings[] = {"Standard appearances", "Content and toggle behavior", "SVG game skins and inline artwork"};
+    const char *headings[] = {"Multilingual labels (switch theme to reverse direction and fonts)", "Content and toggle behavior", "SVG game skins and inline artwork"};
     sulfur_status status = SULFUR_STATUS_SUCCESS;
     for (size_t i = 0U; status == SULFUR_STATUS_SUCCESS && i < 3U; ++i) {
         status = sulfur_ui_example_label(target, headings[i], 24, 97.0f + 115.0f * i, 18, dark);
@@ -171,6 +180,7 @@ int main(int argc, char **argv)
 {
     button_gallery demo = {0};
     int result = sulfur_ui_example_run(argc, argv, "Sulfur Buttons", 810U, 495U, setup, labels, &demo);
+    sulfur_pane_destroy(demo.row);
     sulfur_svg_destroy(demo.icon);
     sulfur_svg_destroy(demo.game);
     sulfur_image_destroy(demo.image);
