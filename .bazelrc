@@ -3,6 +3,7 @@ build --enable_bzlmod
 build --enable_platform_specific_config
 build --incompatible_enable_cc_toolchain_resolution
 build:linux --repo_env=CC=clang
+build:linux --per_file_copt=external/.*fribidi.*/lib/.*[.]c$@-Wno-keyword-macro
 build:linux --conlyopt=-std=c23
 build:linux --per_file_copt=^(src|examples|tests|benchmarks)/@-Wall
 
@@ -12,6 +13,7 @@ build:windows --features=compiler_param_file
 build:windows --features=-default_c_std
 build:windows --per_file_copt=external/.*sulfur_libwebp/.*_sse41.c$@/clang:-msse4.1
 build:windows --per_file_copt=external/.*sulfur_libwebp/.*_avx2.c$@/clang:-mavx2
+build:windows --per_file_copt=external/.*fribidi.*/lib/.*[.]c$@/clang:-Wno-keyword-macro
 build:windows --conlyopt=/clang:-std=c23
 build:windows --repo_env=BAZEL_WIN32_WINNT=/D_WIN32_WINNT=0x0A00
 build:windows --per_file_copt=^(src|examples|tests|benchmarks)/@/clang:-Wall
