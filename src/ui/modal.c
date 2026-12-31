@@ -134,6 +134,21 @@ static sulfur_status modal_reposition(sulfur_ui_modal *modal)
         if (status != SULFUR_STATUS_SUCCESS) {
             return status;
         }
+        double available = modal->boundary.restrict_dimensions ? right - left : INFINITY;
+        if (modal->max_width > 0) available = fmin(available, modal->max_width);
+        double inner = fmax(0, available - 2 * border - padding.left - padding.right);
+        if (modal->variation && width > inner) {
+            sulfur_pane *footer = modal->variation->footer;
+            if (footer) {
+                double natural, original;
+                status = sulfur_pane_measure(footer, &natural, &original);
+                if (status != SULFUR_STATUS_SUCCESS) return status;
+                double wrapped = original;
+                status = sulfur_pane_wrapped_height(footer, inner, &wrapped);
+                if (status != SULFUR_STATUS_SUCCESS) return status;
+                height += wrapped - original;
+            }
+        }
         width += 2 * border + padding.left + padding.right;
         height += 2 * border + padding.top + padding.bottom;
     }
@@ -266,7 +281,7 @@ static sulfur_status modal_reposition(sulfur_ui_modal *modal)
     }
     if (modal->layout_pane != NULL) {
         sulfur_status status = sulfur_pane_arrange(modal->layout_pane,
-            (sulfur_layout_rect){x + border + padding.left, y + border + padding.top,
+            (sulfur_layout_rect){x + border + (modal->context->rtl ? padding.right : padding.left), y + border + padding.top,
                 fmax(0.0, width - 2 * border - padding.left - padding.right),
                 fmax(0.0, height - 2 * border - padding.top - padding.bottom)});
         if (status != SULFUR_STATUS_SUCCESS) {
@@ -1390,6 +1405,7 @@ sulfur_status sulfur_ui_card_configure(sulfur_pane *pane, sulfur_pane *header, s
         if (regions[i] != NULL) {
             status = sulfur_pane_insert_pane(pane, regions[i], pane->child_count, &(sulfur_layout_item){
                 .width = {SULFUR_LAYOUT_SIZE_FILL, 1},
+                .shrink = i == 2 ? 1 : 0,
                 .height = i == 1 ? (sulfur_layout_size){SULFUR_LAYOUT_SIZE_FILL, 1} : (sulfur_layout_size){0},
             });
         }
@@ -1463,9 +1479,9 @@ static sulfur_event_flow variation_action(const void *payload, void *user)
     return SULFUR_EVENT_CONTINUE;
 }
 
-static const char *widget_label(const sulfur_ui_modal *modal, const char *label)
+static const char *widget_label(const sulfur_ui_context *context, const char *label)
 {
-    const sulfur_ui_configuration *config = &modal->context->config;
+    const sulfur_ui_configuration *config = &context->config;
     const char *override = config->widget_label ? config->widget_label(label, config->widget_label_user) : NULL;
     return override ? override : label;
 }
@@ -1507,7 +1523,7 @@ sulfur_status sulfur_ui_modal_add_action(sulfur_ui_modal *modal, uint64_t id, co
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_ui_pane_modal(v->footer) == modal ? sulfur_pane_insert_control(v->footer, base,
-            v->footer->child_count, &(sulfur_layout_item){0}) : SULFUR_STATUS_INVALID_ARGUMENT;
+            v->footer->child_count, &(sulfur_layout_item){.shrink = 1}) : SULFUR_STATUS_INVALID_ARGUMENT;
     }
     if (status == SULFUR_STATUS_SUCCESS && default_action) {
         status = sulfur_ui_button_set_default(button, true);
@@ -1685,7 +1701,8 @@ static sulfur_status modal_label(sulfur_ui_modal *modal, sulfur_pane *pane, cons
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_pane_insert_control(pane, control, pane->child_count, &(sulfur_layout_item){
-            .width = interactive && !resize ? (sulfur_layout_size){SULFUR_LAYOUT_SIZE_FILL, 1}
+            .shrink = 1,
+            .width = (interactive && !resize) || pane->layout.mode == SULFUR_PANE_LAYOUT_COLUMN ? (sulfur_layout_size){SULFUR_LAYOUT_SIZE_FILL, 1}
                 : (sulfur_layout_size){0},
         });
     }
@@ -1753,11 +1770,12 @@ sulfur_status sulfur_ui_modal_configure(sulfur_ui_modal *modal, const sulfur_ui_
     for (size_t i = 0; status == SULFUR_STATUS_SUCCESS && i < 3; ++i) {
         status = sulfur_pane_create_detached(regions[i]);
         if (status == SULFUR_STATUS_SUCCESS) {
+            if (i != 0) (*regions[i])->measure_scroll_content = true;
             status = sulfur_pane_set_layout(*regions[i], &(sulfur_pane_layout){
                 .mode = i == 1 ? SULFUR_PANE_LAYOUT_COLUMN : SULFUR_PANE_LAYOUT_ROW, .gap = 6,
                 .wrap = i == 2, .line_gap = 4,
                 .horizontal = i == 2 ? SULFUR_LAYOUT_RIGHT : SULFUR_LAYOUT_LEFT,
-                .overflow = i == 1 ? SULFUR_LAYOUT_CLIP : i == 2 ? SULFUR_LAYOUT_SCROLL : SULFUR_LAYOUT_VISIBLE,
+                .overflow = i == 0 ? SULFUR_LAYOUT_VISIBLE : SULFUR_LAYOUT_SCROLL,
             });
         }
     }
@@ -1789,7 +1807,7 @@ sulfur_status sulfur_ui_modal_configure(sulfur_ui_modal *modal, const sulfur_ui_
     }
     if (status == SULFUR_STATUS_SUCCESS && config->close_button) {
         sulfur_ui_control *button = NULL;
-        status = sulfur_ui_modal_add_action(modal, UINT64_MAX, widget_label(modal, "Close"), false, true, true, &button);
+        status = sulfur_ui_modal_add_action(modal, UINT64_MAX, widget_label(modal->context, "Close"), false, true, true, &button);
         if (status == SULFUR_STATUS_SUCCESS && notification) {
             button->focusable = false;
         }
@@ -2435,7 +2453,7 @@ static sulfur_status selector_action(file_selector *selector, uint64_t id)
     if (id == selector->hidden->id) {
         selector->show_hidden = !selector->show_hidden;
         sulfur_status status = sulfur_ui_control_set_text(selector->hidden,
-            selector->show_hidden ? "Hide hidden" : "Show hidden");
+            widget_label(selector->modal->context, selector->show_hidden ? "Hide hidden" : "Show hidden"));
         return status == SULFUR_STATUS_SUCCESS ? selector_visit(selector, selector->directory, SELECTOR_BROWSE) : status;
     }
     const char *path = sulfur_ui_text_field_text(selector->location);
@@ -2568,26 +2586,27 @@ static sulfur_status selector_controls(file_selector *selector)
         status = sulfur_pane_insert_pane(body, toolbar, 0, &(sulfur_layout_item){.width = fill});
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = selector_navigation_button(selector, "Home", home, &selector->home_icon, &selector->home);
+        status = selector_navigation_button(selector, widget_label(context, "Home"), home, &selector->home_icon, &selector->home);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = selector_navigation_button(selector, "Up", up, &selector->up_icon, &selector->up);
+        status = selector_navigation_button(selector, widget_label(context, "Up"), up, &selector->up_icon, &selector->up);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_ui_text_field_create(context, &selector->location);
     }
     sulfur_ui_control *location = sulfur_ui_text_field_control(selector->location);
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_ui_control_set_accessibility(location, "Location", "Enter a path and press Enter");
+        status = sulfur_ui_control_set_accessibility(location, widget_label(context, "Location"),
+            widget_label(context, "Enter a path and press Enter"));
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_pane_insert_control(toolbar, location, 2, &(sulfur_layout_item){.width = fill});
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = selector_button(context, toolbar, "Go", &selector->go);
+        status = selector_button(context, toolbar, widget_label(context, "Go"), &selector->go);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = selector_button(context, toolbar, selector->show_hidden ? "Hide hidden" : "Show hidden",
+        status = selector_button(context, toolbar, widget_label(selector->modal->context, selector->show_hidden ? "Hide hidden" : "Show hidden"),
             &selector->hidden);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
@@ -2610,11 +2629,11 @@ static sulfur_status selector_controls(file_selector *selector)
             &(sulfur_layout_item){.width = fill, .height = {SULFUR_LAYOUT_SIZE_FIXED, 30}});
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_ui_modal_add_action(modal, 1, widget_label(modal, "Cancel"), false, true, true, NULL);
+        status = sulfur_ui_modal_add_action(modal, 1, widget_label(modal->context, "Cancel"), false, true, true, NULL);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         status = selector_button(context, footer,
-            widget_label(modal, selector->mode == SULFUR_UI_SELECT_DIRECTORY ? "Select directory" : "Open"), &selector->confirm);
+            widget_label(modal->context, selector->mode == SULFUR_UI_SELECT_DIRECTORY ? "Select directory" : "Open"), &selector->confirm);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         sulfur_ui_style style;
@@ -2645,7 +2664,7 @@ sulfur_status sulfur_ui_file_selector_create(sulfur_ui_context *context,
     if (status == SULFUR_STATUS_SUCCESS) {
         const char *title = config->mode == SULFUR_UI_SELECT_DIRECTORY ? "Select directory" : "Open file";
         status = sulfur_ui_modal_configure(dialog, &(sulfur_ui_modal_variant_configuration){
-            .variant = SULFUR_UI_MODAL_DIALOG, .title = config->title == NULL ? title : config->title,
+            .variant = SULFUR_UI_MODAL_DIALOG, .title = config->title == NULL ? widget_label(context, title) : config->title,
             .blocking = true, .dim_background = true});
     }
     if (status == SULFUR_STATUS_SUCCESS) {
@@ -3106,7 +3125,7 @@ static sulfur_status color_controls(color_selector *picker)
     for (size_t i = 0; i < 2 && status == SULFUR_STATUS_SUCCESS; ++i) {
         status = color_pane(picker->visual, &picker->tracks[i], SULFUR_PANE_LAYOUT_ROW, color_fill, auto_size);
         if (status == SULFUR_STATUS_SUCCESS) {
-            status = color_label(context, picker->tracks[i], tracks[i], caption, &picker->track_labels[i]);
+            status = color_label(context, picker->tracks[i], widget_label(context, tracks[i]), caption, &picker->track_labels[i]);
         }
         if (status == SULFUR_STATUS_SUCCESS) {
             status = sulfur_ui_slider_create(context, &picker->sliders[i]);
@@ -3143,7 +3162,7 @@ static sulfur_status color_controls(color_selector *picker)
         status = color_pane(picker->values, &picker->comparison, SULFUR_PANE_LAYOUT_ROW, color_fill, auto_size);
     }
     for (size_t i = 0; i < 2 && status == SULFUR_STATUS_SUCCESS; ++i) {
-        status = color_label(context, picker->comparison, i == 0 ? "Current" : "New", color_fill,
+        status = color_label(context, picker->comparison, widget_label(context, i == 0 ? "Current" : "New"), color_fill,
             &picker->preview_labels[i]);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
@@ -3153,14 +3172,14 @@ static sulfur_status color_controls(color_selector *picker)
     for (size_t i = 0; i < COLOR_FIELDS && status == SULFUR_STATUS_SUCCESS; ++i) {
         status = color_pane(picker->values, &picker->rows[i], SULFUR_PANE_LAYOUT_ROW, color_fill, auto_size);
         if (status == SULFUR_STATUS_SUCCESS) {
-            status = color_label(context, picker->rows[i], fields[i], caption, &picker->labels[i]);
+            status = color_label(context, picker->rows[i], widget_label(context, fields[i]), caption, &picker->labels[i]);
         }
         if (status == SULFUR_STATUS_SUCCESS) {
             status = sulfur_ui_text_field_create(context, &picker->fields[i]);
         }
         sulfur_ui_control *control = sulfur_ui_text_field_control(picker->fields[i]);
         if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_ui_control_set_accessibility(control, fields[i],
+            status = sulfur_ui_control_set_accessibility(control, widget_label(context, fields[i]),
                 i == COLOR_HEX ? "RRGGBB or RRGGBBAA" : "0 to 255");
         }
         if (status == SULFUR_STATUS_SUCCESS) {
@@ -3171,10 +3190,10 @@ static sulfur_status color_controls(color_selector *picker)
         status = color_label(context, picker->values, "RGBA channels 0–255", color_fill, &picker->message);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_ui_modal_add_action(modal, 1, widget_label(modal, "Cancel"), false, true, true, NULL);
+        status = sulfur_ui_modal_add_action(modal, 1, widget_label(modal->context, "Cancel"), false, true, true, NULL);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_ui_modal_add_action(modal, 2, widget_label(modal, "Select color"), true, false, true, &picker->confirm);
+        status = sulfur_ui_modal_add_action(modal, 2, widget_label(modal->context, "Select color"), true, false, true, &picker->confirm);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         sulfur_ui_style style;
@@ -3208,7 +3227,7 @@ sulfur_status sulfur_ui_color_selector_create(sulfur_ui_context *context,
     sulfur_status status = sulfur_ui_modal_create(context, &dialog);
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_ui_modal_configure(dialog, &(sulfur_ui_modal_variant_configuration){
-            .variant = SULFUR_UI_MODAL_DIALOG, .title = config->title == NULL ? "Choose color" : config->title,
+            .variant = SULFUR_UI_MODAL_DIALOG, .title = config->title == NULL ? widget_label(context, "Choose color") : config->title,
             .blocking = true, .dim_background = true});
     }
     if (status == SULFUR_STATUS_SUCCESS) {
@@ -3659,7 +3678,7 @@ static sulfur_status calendar_controls(sulfur_ui_datetime_selector *picker)
     }
     static const char *const week[] = {"Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"};
     for (size_t i = 0; status == SULFUR_STATUS_SUCCESS && i < week_length; ++i) {
-        status = color_label(context, picker->weekdays, week[i], color_fill, &picker->labels[i]);
+        status = color_label(context, picker->weekdays, widget_label(context, week[i]), color_fill, &picker->labels[i]);
         if (status == SULFUR_STATUS_SUCCESS) {
             status = sulfur_ui_control_set_alignment(picker->labels[i], SULFUR_UI_ALIGN_CENTER, SULFUR_UI_ALIGN_CENTER);
         }
@@ -3680,10 +3699,10 @@ static sulfur_status calendar_controls(sulfur_ui_datetime_selector *picker)
         }
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = selector_button(context, modal->variation->footer, widget_label(modal, "Today"), &picker->today);
+        status = selector_button(context, modal->variation->footer, widget_label(modal->context, "Today"), &picker->today);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_ui_modal_add_action(modal, 1, widget_label(modal, "Cancel"), false, true, true, NULL);
+        status = sulfur_ui_modal_add_action(modal, 1, widget_label(modal->context, "Cancel"), false, true, true, NULL);
     }
     return status;
 }
@@ -3725,7 +3744,7 @@ static sulfur_status date_controls(sulfur_ui_datetime_selector *picker)
         status = sulfur_svg_load_memory(svg, sizeof svg - 1, &picker->icon);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = selector_button(picker->context, picker->row, "Open calendar", &picker->opener);
+        status = selector_button(picker->context, picker->row, widget_label(picker->context, "Open calendar"), &picker->opener);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_ui_control_set_content_layout(picker->opener, SULFUR_UI_CONTENT_IMAGE_ONLY);

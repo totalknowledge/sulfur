@@ -283,10 +283,12 @@ typedef struct sulfur_ui_text_stop {
     size_t display_offset;
     double x;
     uint32_t codepoint;
+    double leading, trailing;
 } sulfur_ui_text_stop;
 
 typedef struct sulfur_ui_text_line {
     size_t first, last;
+    double width;
 } sulfur_ui_text_line;
 
 typedef struct sulfur_ui_text_snapshot {
@@ -626,6 +628,7 @@ sulfur_status sulfur_ui_content_set_content_layout(sulfur_ui_control *control, s
                                                     sulfur_ui_content_layout layout);
 sulfur_status sulfur_ui_content_set_alignment(sulfur_ui_control *control, sulfur_ui_content *content,
     sulfur_ui_alignment horizontal, sulfur_ui_alignment vertical);
+size_t next_boundary(const char *text, size_t offset);
 sulfur_status sulfur_ui_label_height(sulfur_ui_control *control, double width, double *height);
 sulfur_status sulfur_ui_content_measure(const sulfur_ui_control *control, const sulfur_ui_content *content,
     const sulfur_ui_style_values *values, double *width, double *height);

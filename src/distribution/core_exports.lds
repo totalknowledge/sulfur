@@ -234,6 +234,7 @@
     sulfur_pane_layout_contains;
     sulfur_pane_layout_dirty;
     sulfur_pane_layout_visible;
+    sulfur_pane_wrapped_height;
     sulfur_pane_resize_pair;
     sulfur_pane_scroll_by;
     sulfur_pane_set_tab_inactive;

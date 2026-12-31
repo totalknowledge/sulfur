@@ -15,6 +15,8 @@
 struct text_glyph {
     uint16_t id;
     float advance, dx, dy;
+    unsigned cluster;
+    bool rtl;
     sulfur_graphics_font *font;
 };
 
@@ -79,6 +81,7 @@ struct text_run {
     sulfur_graphics_font *font;
     hb_script_t script;
     int start, end;
+    unsigned byte_offset;
 };
 
 static sulfur_status shape_run(const struct text_run *run, const FriBidiChar *chars,
@@ -111,6 +114,7 @@ static sulfur_status shape_run(const struct text_run *run, const FriBidiChar *ch
                 if (missing) id = sulfur_font_glyph(native, '?');
                 float advance = scale * (missing ? sulfur_font_advance(native, id) : pos[i].x_advance);
                 grown[(*count)++] = (struct text_glyph){.font = run->font, .id = id,
+                    .cluster = info[i].cluster, .rtl = rtl,
                     .advance = advance, .dx = scale * pos[i].x_offset, .dy = -scale * pos[i].y_offset};
                 *width += advance;
             }
@@ -140,7 +144,11 @@ static sulfur_status shape_text(sulfur_graphics_font *font, const char *text, fl
     sulfur_status status = SULFUR_STATUS_ALLOCATION_FAILED;
     if (!chars || !levels || !map || !runs) goto done;
     int length = 0;
-    while (*text) chars[length++] = sulfur_font_next_codepoint(&text);
+    const char *cursor = text;
+    while (*cursor) {
+        runs[length].byte_offset = (unsigned)(cursor - text);
+        chars[length++] = sulfur_font_next_codepoint(&cursor);
+    }
     FriBidiParType base = font->context->rtl ? FRIBIDI_PAR_RTL : FRIBIDI_PAR_LTR;
     if (!fribidi_log2vis(chars, length, &base, NULL, NULL, map, levels)) goto done;
     for (int i = 0; i < length;) {
@@ -155,13 +163,24 @@ static sulfur_status shape_text(sulfur_graphics_font *font, const char *text, fl
             }
             ++i;
         } while (i < length && levels[i] == levels[start] && resolve_face(font, chars[i]) == face);
-        for (int j = start; j < i; ++j) runs[j] = (struct text_run){face, script, start, i};
+        for (int j = start; j < i; ++j) {
+            runs[j].font = face;
+            runs[j].script = script;
+            runs[j].start = start;
+            runs[j].end = i;
+        }
     }
     status = SULFUR_STATUS_SUCCESS;
     for (int i = 0; i < length && status == SULFUR_STATUS_SUCCESS; ++i) {
         struct text_run *run = &runs[map[i]];
         if (run->start != map[i]) continue;
         status = shape_run(run, chars, length, levels[run->start] & 1, size, output, count, width);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        for (size_t i = 0; i < *count; ++i) {
+            struct text_glyph *glyph = *output + i;
+            glyph->cluster = runs[glyph->cluster].byte_offset;
+        }
     }
 done:
     free(chars);
@@ -259,6 +278,59 @@ sulfur_status sulfur_graphics_font_get_metrics(const sulfur_graphics_font *font,
         *metrics = (sulfur_graphics_font_metrics){native.ascent, native.descent, native.line_gap, native.line_height};
     }
     return status;
+}
+
+sulfur_status sulfur_graphics_font_positions(const sulfur_graphics_font *font, const char *utf8,
+    float size, sulfur_graphics_text_position *positions, size_t count)
+{
+    if (!font || !utf8 || !positions || !count || !isfinite(size) || size <= 0 ||
+        positions[0].byte_offset != 0) return SULFUR_STATUS_INVALID_ARGUMENT;
+    size_t bytes = strlen(utf8);
+    for (size_t i = 0; i < count; ++i) {
+        size_t offset = positions[i].byte_offset;
+        if (offset >= bytes || (i && positions[i - 1].byte_offset >= offset) ||
+            ((unsigned char)utf8[offset] & 0xc0) == 0x80) return SULFUR_STATUS_INVALID_ARGUMENT;
+        positions[i].leading = NAN;
+    }
+    struct text_glyph *glyphs;
+    size_t n;
+    float width;
+    sulfur_status status = shape_text((sulfur_graphics_font *)font, utf8, size, &glyphs, &n, &width);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    float pen = 0;
+    for (size_t i = 0; i < n; ++i) {
+        size_t lo = 0, hi = count;
+        while (lo + 1 < hi) {
+            size_t mid = lo + (hi - lo) / 2;
+            if (positions[mid].byte_offset <= glyphs[i].cluster) lo = mid;
+            else hi = mid;
+        }
+        sulfur_graphics_text_position *pos = positions + lo;
+        float end = pen + glyphs[i].advance;
+        if (isnan(pos->leading)) {
+            pos->leading = glyphs[i].rtl ? end : pen;
+            pos->trailing = glyphs[i].rtl ? pen : end;
+        } else if (glyphs[i].rtl) {
+            pos->leading = end;
+        } else {
+            pos->trailing = end;
+        }
+        pen = end;
+    }
+    free(glyphs);
+    if (isnan(positions[0].leading)) positions[0].leading = positions[0].trailing = 0;
+    for (size_t i = 0; i < count;) {
+        size_t end = i + 1;
+        while (end < count && isnan(positions[end].leading)) ++end;
+        float start = positions[i].leading;
+        float advance = (positions[i].trailing - start) / (float)(end - i);
+        for (size_t j = i; j < end; ++j) {
+            positions[j].leading = start + (j - i) * advance;
+            positions[j].trailing = start + (j - i + 1) * advance;
+        }
+        i = end;
+    }
+    return SULFUR_STATUS_SUCCESS;
 }
 
 sulfur_status sulfur_graphics_font_measure(const sulfur_graphics_font *font, const char *utf8, float size, float *width)

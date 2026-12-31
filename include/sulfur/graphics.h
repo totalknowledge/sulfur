@@ -779,6 +779,13 @@ sulfur_status sulfur_graphics_font_get_metrics(const sulfur_graphics_font *font,
                                                sulfur_graphics_font_metrics *metrics);
 sulfur_status sulfur_graphics_set_text_preferences(sulfur_graphics_context *context,
     sulfur_graphics_font *const *fonts, size_t count, bool rtl);
+typedef struct sulfur_graphics_text_position {
+    size_t byte_offset;
+    float leading, trailing;
+} sulfur_graphics_text_position;
+
+sulfur_status sulfur_graphics_font_positions(const sulfur_graphics_font *font, const char *utf8,
+    float size, sulfur_graphics_text_position *positions, size_t count);
 sulfur_status sulfur_graphics_font_measure(const sulfur_graphics_font *font,
                                            const char *utf8, float size,
                                            float *width);
