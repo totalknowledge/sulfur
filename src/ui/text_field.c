@@ -243,7 +243,7 @@ static bool grapheme_joins(unsigned a, unsigned b, unsigned flags, size_t region
         (a == GB_REGIONAL && b == GB_REGIONAL && regional % 2 != 0);
 }
 
-static size_t next_boundary(const char *text, size_t offset)
+size_t next_boundary(const char *text, size_t offset)
 {
     if (text[offset] == '\0') {
         return offset;
@@ -599,6 +599,64 @@ static bool word_break(uint32_t cp)
         cp == 0x205fU || cp == 0x3000U;
 }
 
+static sulfur_status position_line(sulfur_ui_text_field *field, size_t first, size_t last,
+    double *width)
+{
+    *width = 0;
+    if (first == last) return SULFUR_STATUS_SUCCESS;
+    sulfur_ui_text_stop *stops = field->stops;
+    if (!field->font) {
+        *width = span_width(field, first, last);
+        for (size_t i = first; i < last; ++i) {
+            stops[i].leading = span_width(field, first, i);
+            stops[i].trailing = span_width(field, first, i + 1);
+        }
+        return SULFUR_STATUS_SUCCESS;
+    }
+    const char *display = field->display ? field->display : field->text;
+    size_t begin = stops[first].display_offset;
+    size_t bytes = stops[last].display_offset - begin;
+    if (bytes > (SIZE_MAX - 1) / 4) return SULFUR_STATUS_INVALID_RANGE;
+    char *text = malloc(4 * bytes + 1);
+    sulfur_graphics_text_position *positions = calloc(last - first, sizeof(*positions));
+    if (!text || !positions) {
+        free(text);
+        free(positions);
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    size_t written = 0;
+    for (size_t i = first; i < last; ++i) {
+        positions[i - first].byte_offset = written;
+        for (size_t j = stops[i].display_offset; j < stops[i + 1].display_offset; ++j) {
+            if (display[j] == '\t') {
+                memset(text + written, ' ', 4);
+                written += 4;
+            } else {
+                text[written++] = display[j] == '\n' ? ' ' : display[j];
+            }
+        }
+    }
+    text[written] = 0;
+    sulfur_status status = sulfur_graphics_font_positions(field->font, text, (float)field->font_size,
+        positions, last - first);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        for (size_t i = first; i < last; ++i) {
+            stops[i].leading = positions[i - first].leading;
+            stops[i].trailing = positions[i - first].trailing;
+            *width = fmax(*width, fmax(stops[i].leading, stops[i].trailing));
+        }
+    }
+    free(text);
+    free(positions);
+    return status;
+}
+
+static double caret_position(const sulfur_ui_text_field *field, sulfur_ui_text_line line, size_t stop)
+{
+    if (line.first == line.last) return 0;
+    return stop == line.last ? field->stops[stop - 1].trailing : field->stops[stop].leading;
+}
+
 static sulfur_status layout_text(sulfur_ui_text_field *field, double width,
     const sulfur_ui_style_values *values)
 {
@@ -686,17 +744,15 @@ static sulfur_status layout_text(sulfur_ui_text_field *field, double width,
                 if (field->display != NULL) {
                     field->display[shown] = '\0';
                 }
-                field->stops[i++] = (sulfur_ui_text_stop){offset, shown, x, 0};
+                field->stops[i++] = (sulfur_ui_text_stop){offset, shown, x, 0, 0, 0};
                 break;
             }
             size_t after = next_boundary(field->text, offset);
-            const char *span = field->text + offset;
             size_t bytes = after - offset;
             if (field->config.password) {
                 cp = 0x2022;
-                span = "•";
                 bytes = sizeof "•" - 1;
-                memcpy(field->display + display_at, span, bytes);
+                memcpy(field->display + display_at, "•", bytes);
                 display_at += bytes;
             } else if (pattern != NULL) {
                 while (*pattern != '\0' && !digit_slot(*pattern)) {
@@ -708,30 +764,37 @@ static sulfur_status layout_text(sulfur_ui_text_field *field, double width,
                 char digit = *pattern++ == '*' ? '*' : field->text[offset];
                 field->display[display_at++] = digit;
                 cp = (uint32_t)digit;
-                span = field->display + shown;
                 bytes = display_at - shown;
             }
-            field->stops[i++] = (sulfur_ui_text_stop){offset, shown, x, cp};
-            double advance = 0;
-            if (cp == '\t') {
-                status = measure_span(field, "    ", 4U, false, &advance);
-            } else if (cp != '\n' || !multiline) {
-                status = measure_span(field, span, bytes, !multiline, &advance);
+            field->stops[i++] = (sulfur_ui_text_stop){offset, shown, x, cp, 0, 0};
+            if (!font && (cp != '\n' || !multiline)) {
+                x += field->font_size * 0.55 * (cp == '\t' ? 4 : bytes);
             }
-            if (status != SULFUR_STATUS_SUCCESS) {
-                return status;
-            }
-            x += advance;
             offset = after;
         }
         field->stop_count = i;
     }
 
+    if (font && isfinite(limit)) {
+        for (size_t first = start; first < field->stop_count;) {
+            size_t last = first;
+            while (last + 1 < field->stop_count && field->stops[last].codepoint != '\n') ++last;
+            double width_used;
+            status = position_line(field, first, last, &width_used);
+            if (status != SULFUR_STATUS_SUCCESS) return status;
+            field->stops[first].x = 0;
+            for (size_t k = first; k < last; ++k) {
+                sulfur_ui_text_stop s = field->stops[k];
+                field->stops[k + 1].x = s.x + fabs(s.trailing - s.leading);
+            }
+            first = last + 1;
+        }
+    }
     size_t i = stable_lines == 0 ? 0 : start;
     size_t count = stable_lines;
     double extent = 0;
     for (size_t j = 0; j < count; ++j) {
-        extent = fmax(extent, span_width(field, field->lines[j].first, field->lines[j].last));
+        extent = fmax(extent, field->lines[j].width);
     }
     while (i < field->stop_count) {
         size_t first = i, last = i, break_at = i;
@@ -745,15 +808,22 @@ static sulfur_status layout_text(sulfur_ui_text_field *field, double width,
                 break_at = i;
             }
         }
-        last = i;
+        double used;
+        do {
+            last = i;
+            status = position_line(field, first, last, &used);
+            if (status != SULFUR_STATUS_SUCCESS) return status;
+            if (used <= limit || last <= first + 1) break;
+            --i;
+        } while (true);
         void *lines = field->lines;
         status = reserve(&lines, &field->line_capacity, count + 1U, sizeof(*field->lines));
         if (status != SULFUR_STATUS_SUCCESS) {
             return status;
         }
         field->lines = lines;
-        field->lines[count++] = (sulfur_ui_text_line){first, last};
-        extent = fmax(extent, span_width(field, first, last));
+        field->lines[count++] = (sulfur_ui_text_line){first, last, used};
+        extent = fmax(extent, used);
         if (field->stops[i].codepoint == 0 || (multiline && field->stops[i].codepoint == '\n')) {
             ++i;
         }
@@ -786,7 +856,7 @@ static sulfur_ui_rect stepper_bounds(const sulfur_ui_control *control)
 {
     sulfur_ui_rect b = control->bounds;
     double width = fmin(30, b.width / 3);
-    return (sulfur_ui_rect){b.x + b.width - width, b.y, width, b.height};
+    return (sulfur_ui_rect){control->context->rtl ? b.x : b.x + b.width - width, b.y, width, b.height};
 }
 
 static sulfur_ui_rect field_content(sulfur_ui_text_field *field, const sulfur_ui_style_values *style)
@@ -797,7 +867,7 @@ static sulfur_ui_rect field_content(sulfur_ui_text_field *field, const sulfur_ui
     if (field->config.numeric != NULL) {
         p.right += stepper_bounds(control).width;
     }
-    return (sulfur_ui_rect){bounds.x + p.left, bounds.y + p.top,
+    return (sulfur_ui_rect){bounds.x + (control->context->rtl ? p.right : p.left), bounds.y + p.top,
         fmax(0, bounds.width - p.left - p.right), fmax(0, bounds.height - p.top - p.bottom)};
 }
 
@@ -863,8 +933,9 @@ static double alignment_offset(sulfur_ui_alignment alignment, double extra)
 static double line_x(const sulfur_ui_text_field *field, sulfur_ui_rect bounds, size_t line)
 {
     sulfur_ui_text_line range = field->lines[line];
-    return bounds.x + alignment_offset(field->control->content->horizontal_alignment,
-        bounds.width - span_width(field, range.first, range.last));
+    double extra = fmax(0, bounds.width - range.width);
+    double offset = alignment_offset(field->control->content->horizontal_alignment, extra);
+    return bounds.x + (field->control->context->rtl ? extra - offset : offset);
 }
 
 static double text_y(const sulfur_ui_text_field *field, sulfur_ui_rect bounds)
@@ -886,7 +957,7 @@ static sulfur_ui_rect caret_rect(sulfur_ui_text_field *field, sulfur_ui_rect bou
 {
     size_t stop = find_stop(field, field->caret);
     size_t line = find_line(field, stop, field->trailing);
-    double x = line_x(field, bounds, line) + span_width(field, field->lines[line].first, stop);
+    double x = line_x(field, bounds, line) + caret_position(field, field->lines[line], stop);
     double y = text_y(field, bounds) + line * field->line_height;
     sulfur_pane *pane = field->viewport;
     if (pane == NULL) {
@@ -1294,18 +1365,16 @@ static sulfur_status restore_history(sulfur_ui_text_field *field, bool redo)
 static size_t closest_stop(const sulfur_ui_text_field *field, size_t line, double x)
 {
     sulfur_ui_text_line range = field->lines[line];
-    size_t low = range.first, high = range.last;
-    while (low < high) {
-        size_t middle = low + (high - low) / 2U;
-        double midpoint = (span_width(field, range.first, middle) +
-            span_width(field, range.first, middle + 1U)) * 0.5;
-        if (x < midpoint) {
-            high = middle;
-        } else {
-            low = middle + 1U;
+    size_t closest = range.first;
+    double distance = INFINITY;
+    for (size_t i = range.first; i <= range.last; ++i) {
+        double delta = fabs(x - caret_position(field, range, i));
+        if (delta <= distance) {
+            distance = delta;
+            closest = i;
         }
     }
-    return low;
+    return closest;
 }
 
 static sulfur_status move_caret(sulfur_ui_text_field *field, uint32_t key, bool shift, bool command)
@@ -1326,7 +1395,7 @@ static sulfur_status move_caret(sulfur_ui_text_field *field, uint32_t key, bool 
     bool vertical = key == keys->up || key == keys->down || key == keys->page_up || key == keys->page_down;
     if (vertical) {
         if (!isfinite(field->goal_x)) {
-            field->goal_x = line_x(field, bounds, line) + span_width(field, range.first, stop);
+            field->goal_x = line_x(field, bounds, line) + caret_position(field, range, stop);
         }
         bool back = key == keys->up || key == keys->page_up;
         size_t step = key == keys->up || key == keys->down ? 1U
@@ -1367,7 +1436,19 @@ static sulfur_status move_caret(sulfur_ui_text_field *field, uint32_t key, bool 
                 ++stop;
             }
         } else {
-            stop = left ? (stop > 0U ? stop - 1U : 0U) : (stop < last ? stop + 1U : last);
+            size_t next = stop;
+            double distance = INFINITY;
+            double x = caret_position(field, range, stop);
+            for (size_t i = range.first; i <= range.last; ++i) {
+                double delta = caret_position(field, range, i) - x;
+                if ((left ? delta < 0 : delta > 0) && fabs(delta) < distance) {
+                    next = i;
+                    distance = fabs(delta);
+                }
+            }
+            if (next != stop) stop = next;
+            else if (left && stop == range.first && stop > 0) --stop;
+            else if (!left && stop == range.last && stop < last) ++stop;
             trailing = !left && stop == range.last && line + 1U < field->line_count &&
                 field->lines[line + 1U].first == stop;
         }
@@ -1576,8 +1657,11 @@ static sulfur_status draw_colored(const sulfur_ui_text_field *field, sulfur_grap
         if (range_color(field, offset, &span)) span.alpha *= opacity;
         size_t shown = field->stops[first].display_offset;
         const char *display = field->display == NULL ? field->text : field->display;
+        double left = INFINITY;
+        for (size_t i = first; i < next; ++i)
+            left = fmin(left, fmin(field->stops[i].leading, field->stops[i].trailing));
         status = draw_span(field, target, display + shown, field->stops[next].display_offset - shown,
-            origin_x + field->stops[first].x, baseline, span, shadow);
+            origin_x + left, baseline, span, shadow);
         first = next;
     }
     return status;
@@ -1610,7 +1694,7 @@ sulfur_status sulfur_ui_text_field_draw(sulfur_ui_text_field *field, sulfur_grap
     size_t last_selected = cursor > anchor ? cursor : anchor;
     bool focused = field->control->focused;
     double scroll_x = field->viewport != NULL ? field->viewport->scroll.x
-        : fmax(0.0, span_width(field, 0, cursor) + 2.0 - bounds.width);
+        : fmax(0.0, caret_position(field, field->lines[0], cursor) + 2.0 - bounds.width);
     double scroll_y = field->viewport != NULL ? field->viewport->scroll.y : 0;
     double y = text_y(field, bounds) - scroll_y;
     sulfur_graphics_color color = values->text, selection = values->focus;
@@ -1631,24 +1715,21 @@ sulfur_status sulfur_ui_text_field_draw(sulfur_ui_text_field *field, sulfur_grap
         bool newline_selected = field->stops[range.last].codepoint == '\n' && field->config.multiline &&
             first_selected <= range.last && last_selected > range.last;
         if (focused && (a < b || newline_selected)) {
-            double width = span_width(field, a, b) + (newline_selected ? field->font_size * 0.32 : 0);
-            status = sulfur_graphics_fill_rect(target, (float)(x + span_width(field, range.first, a)),
-                (float)line_y, (float)width, (float)field->line_height, selection);
+            for (size_t k = a; k < b && status == SULFUR_STATUS_SUCCESS; ++k) {
+                sulfur_ui_text_stop s = field->stops[k];
+                double width = fabs(s.trailing - s.leading);
+                if (width > 0)
+                    status = sulfur_graphics_fill_rect(target, (float)(x + fmin(s.leading, s.trailing)),
+                        (float)line_y, (float)width, (float)field->line_height, selection);
+            }
+            if (status == SULFUR_STATUS_SUCCESS && newline_selected)
+                status = sulfur_graphics_fill_rect(target, (float)(x + caret_position(field, range, range.last)),
+                    (float)line_y, (float)(field->font_size * 0.32), (float)field->line_height, selection);
         }
-        if (status != SULFUR_STATUS_SUCCESS) {
-            break;
-        }
+        if (status != SULFUR_STATUS_SUCCESS) break;
         if (range.first != range.last) {
-            size_t visible_first = closest_stop(field, line, left - x);
-            size_t visible_last = closest_stop(field, line, right - x);
-            if (visible_first > range.first) {
-                --visible_first;
-            }
-            if (visible_last < range.last) {
-                ++visible_last;
-            }
-            status = draw_colored(field, target, visible_first, visible_last,
-                x - field->stops[range.first].x, line_y + field->baseline, color, (float)values->opacity, &shadow);
+            status = draw_colored(field, target, range.first, range.last,
+                x, line_y + field->baseline, color, (float)values->opacity, &shadow);
         } else if (field->text[0] == '\0' && field->placeholder != NULL && field->preedit == NULL) {
             double width = 0;
             size_t length = strlen(field->placeholder);
@@ -1939,7 +2020,8 @@ static sulfur_status draw_stepper(sulfur_ui_text_field *field, sulfur_graphics_t
     }
     sulfur_graphics_color line = style->border;
     line.alpha *= (float)style->opacity;
-    sulfur_status status = sulfur_graphics_fill_rect(target, b.x, b.y + 2, 1, b.height - 4, line);
+    double divider = control->context->rtl ? b.x + b.width - 1 : b.x;
+    sulfur_status status = sulfur_graphics_fill_rect(target, divider, b.y + 2, 1, b.height - 4, line);
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_graphics_fill_rect(target, b.x + 1, b.y + b.height / 2, b.width - 3, 1, line);
     }

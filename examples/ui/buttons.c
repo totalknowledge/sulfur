@@ -19,11 +19,12 @@ typedef struct button_gallery {
     sulfur_svg *game;
     sulfur_image *image;
     size_t activations;
+    bool expanded;
     const char *last;
 } button_gallery;
 
 static const char *const names[] = {
-    "Caf\u00e9", "\u4e2d\u6587", "\u062d\u0630\u0641 123", "Extended label", "Pill toggle", "Favorite",
+    "Caf\u00e9", "\u4e2d\u6587", "\u062d\u0630\u0641 123", "Save draft", "Pill toggle", "Favorite",
     "With icon", "Image after text", "Disabled", "Launch", "Longer action", "Fire",
 };
 
@@ -34,7 +35,7 @@ static sulfur_event_flow activated(const void *payload, void *user)
     if (event->kind == SULFUR_UI_ACTIVATED) {
         for (size_t i = 0U; i < sizeof(names) / sizeof(names[0]); ++i) {
             if (event->control_id == sulfur_ui_control_id(sulfur_ui_button_control(demo->buttons[i]))) {
-                demo->last = names[i];
+                demo->last = i == 3 && demo->expanded ? "Save my draft" : names[i];
                 ++demo->activations;
                 break;
             }
@@ -161,8 +162,13 @@ static sulfur_status setup(sulfur_ui_context *ui, sulfur_graphics_context *graph
 
 static sulfur_status labels(sulfur_graphics_target *target, bool dark, void *user)
 {
-    const button_gallery *demo = user;
-    const char *headings[] = {"Multilingual labels (switch theme to reverse direction and fonts)", "Content and toggle behavior", "SVG game skins and inline artwork"};
+    button_gallery *demo = user;
+    if (demo->expanded != dark) {
+        sulfur_status changed = sulfur_ui_button_set_text(demo->buttons[3], dark ? "Save my draft" : names[3]);
+        if (changed != SULFUR_STATUS_SUCCESS) return changed;
+        demo->expanded = dark;
+    }
+    const char *headings[] = {"Switch theme for RTL, reversed fonts and a 30% longer label", "Content and toggle behavior", "SVG game skins and inline artwork"};
     sulfur_status status = SULFUR_STATUS_SUCCESS;
     for (size_t i = 0U; status == SULFUR_STATUS_SUCCESS && i < 3U; ++i) {
         status = sulfur_ui_example_label(target, headings[i], 24, 97.0f + 115.0f * i, 18, dark);

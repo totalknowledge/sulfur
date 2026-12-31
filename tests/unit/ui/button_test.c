@@ -709,7 +709,7 @@ static void test_localized_row(void **state)
     sulfur_ui_control *second = sulfur_ui_button_control(test->second);
     assert_int_equal(sulfur_ui_button_set_text(test->first, "Caf\u00e9 \u4e2d\u6587 \u062d\u0630\u0641 123"),
         SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_ui_button_set_text(test->second, "Extended label"), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_button_set_text(test->second, "Save draft"), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_pane_create_detached(&row), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_pane_set_layout(row, &(sulfur_pane_layout){
         .mode = SULFUR_PANE_LAYOUT_ROW, .padding = {.left = 8, .right = 2}, .gap = 10}), SULFUR_STATUS_SUCCESS);
@@ -719,6 +719,8 @@ static void test_localized_row(void **state)
     assert_int_equal(sulfur_pane_arrange(row, (sulfur_layout_rect){0, 0, 200, 150}), SULFUR_STATUS_SUCCESS);
     for (int pass = 0; pass < 3; ++pass) {
         bool rtl = pass == 1;
+        assert_int_equal(sulfur_ui_button_set_text(test->second, rtl ? "Save my draft" : "Save draft"),
+            SULFUR_STATUS_SUCCESS);
         assert_int_equal(sulfur_ui_set_text_preferences(test->ui, NULL, 0, rtl), SULFUR_STATUS_SUCCESS);
         sulfur_ui_rect a, b;
         assert_int_equal(sulfur_ui_control_get_bounds(first, &a), SULFUR_STATUS_SUCCESS);
@@ -730,6 +732,11 @@ static void test_localized_row(void **state)
         assert_int_equal(sulfur_ui_hit_test(test->ui, a.x + 10, a.y + 10, &hit), SULFUR_STATUS_SUCCESS);
         assert_ptr_equal(hit, first);
     }
+    assert_int_equal(sulfur_ui_button_set_text(test->first,
+        "\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587"), SULFUR_STATUS_SUCCESS);
+    sulfur_ui_rect wrapped;
+    assert_int_equal(sulfur_ui_control_get_bounds(first, &wrapped), SULFUR_STATUS_SUCCESS);
+    assert_true(wrapped.height > 34 && wrapped.height <= 150);
     sulfur_pane_destroy(row);
 }
 

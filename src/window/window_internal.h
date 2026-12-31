@@ -50,6 +50,7 @@ sulfur_status sulfur_pane_insert_control_internal(sulfur_pane *parent, sulfur_pa
     sulfur_ui_control *control, const sulfur_pane_control_ops *ops, size_t position,
     const sulfur_layout_item *item);
 void sulfur_pane_detach_control(sulfur_pane *parent, sulfur_ui_control *control);
+sulfur_status sulfur_pane_wrapped_height(sulfur_pane *pane, double width, double *height);
 void sulfur_pane_layout_dirty(sulfur_pane *pane);
 void sulfur_pane_layout_destroy(sulfur_pane *pane);
 double sulfur_pane_scroll_by(sulfur_pane *pane, bool vertical, double delta);

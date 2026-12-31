@@ -4,6 +4,7 @@
 #include <cmocka.h>
 
 #include "ui/ui_internal.h"
+#include "graphics/graphics_internal.h"
 
 #include "input/input_codes.h"
 #include <math.h>
@@ -97,6 +98,87 @@ static sulfur_ui_dropdown_choice selection(fixture *test)
     return choice;
 }
 
+static void multilingual_positions(void **state)
+{
+    (void)state;
+    sulfur_graphics_context graphics = {0};
+    sulfur_graphics_font *font = NULL;
+    if (sulfur_graphics_get_default_font(&graphics, &font) != SULFUR_STATUS_SUCCESS) {
+        skip();
+        return;
+    }
+    fixture test = {0};
+    setup(&test, SULFUR_UI_DROPDOWN_SELECT);
+    assert_int_equal(sulfur_ui_set_graphics(test.ui, &graphics), SULFUR_STATUS_SUCCESS);
+    sulfur_graphics_font *fonts[2] = {0};
+    size_t count = 0;
+#ifdef _WIN32
+    const char *paths[] = {"C:/Windows/Fonts/arial.ttf", "C:/Windows/Fonts/malgun.ttf"};
+#else
+    const char *paths[] = {"/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttf"};
+#endif
+    for (size_t i = 0; i < 2; ++i) {
+        if (sulfur_graphics_font_load(&graphics, paths[i], &fonts[count]) == SULFUR_STATUS_SUCCESS)
+            ++count;
+    }
+    sulfur_ui_text_field *field = NULL;
+    assert_int_equal(sulfur_ui_text_field_create(test.ui, &field), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_control_set_bounds(sulfur_ui_text_field_control(field),
+        (sulfur_ui_rect){10, 10, 300, 44}), SULFUR_STATUS_SUCCESS);
+    const char *mixed = "\u0633\u0644\u0627\u0645 123";
+    assert_int_equal(sulfur_ui_text_field_set_text(field, mixed), SULFUR_STATUS_SUCCESS);
+    for (int pass = 0; pass < 2; ++pass) {
+        assert_int_equal(sulfur_ui_set_text_preferences(test.ui, fonts, pass ? count : 0, pass != 0),
+            SULFUR_STATUS_SUCCESS);
+        sulfur_graphics_text_position positions[] = {
+            {.byte_offset=0}, {.byte_offset=2}, {.byte_offset=4}, {.byte_offset=6},
+            {.byte_offset=8}, {.byte_offset=9}, {.byte_offset=10}, {.byte_offset=11},
+        };
+        assert_int_equal(sulfur_graphics_font_positions(font, mixed, 20, positions, 8), SULFUR_STATUS_SUCCESS);
+        assert_true(positions[0].leading > positions[1].leading);
+        assert_true(positions[5].leading < positions[6].leading && positions[6].leading < positions[7].leading);
+        float width;
+        assert_int_equal(sulfur_graphics_font_measure(font, mixed, 20, &width), SULFUR_STATUS_SUCCESS);
+        assert_float_equal(positions[0].leading, width, 0.01);
+        double x = pass ? 305 : 15;
+        pointer(&test, SULFUR_INPUT_POINTER_MOVED, x, 30);
+        pointer(&test, SULFUR_INPUT_BUTTON_PRESSED, x, 30);
+        pointer(&test, SULFUR_INPUT_BUTTON_RELEASED, x, 30);
+        size_t anchor, caret;
+        assert_int_equal(sulfur_ui_text_field_get_selection(field, &anchor, &caret), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(caret, pass ? 0 : 9);
+        key(&test, pass ? KEY_LEFT : KEY_RIGHT, 0U);
+        assert_int_equal(sulfur_ui_text_field_get_selection(field, &anchor, &caret), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(caret, pass ? 2 : 10);
+    }
+    if (count) {
+        bool arabic;
+        assert_int_equal(sulfur_graphics_font_has_glyph(fonts[0], 0x0644, &arabic), SULFUR_STATUS_SUCCESS);
+        if (arabic) {
+            float joined, lam, alef;
+            assert_int_equal(sulfur_graphics_font_measure(font, "\u0644\u0627", 20, &joined), SULFUR_STATUS_SUCCESS);
+            assert_int_equal(sulfur_graphics_font_measure(font, "\u0644", 20, &lam), SULFUR_STATUS_SUCCESS);
+            assert_int_equal(sulfur_graphics_font_measure(font, "\u0627", 20, &alef), SULFUR_STATUS_SUCCESS);
+            assert_true(joined < lam + alef);
+        }
+    }
+    if (count == 2) {
+        bool covered;
+        assert_int_equal(sulfur_graphics_font_has_glyph(fonts[1], 0x4e2d, &covered), SULFUR_STATUS_SUCCESS);
+        assert_true(covered);
+        float actual, expected;
+        assert_int_equal(sulfur_graphics_font_measure(font, "\u4e2d\u6587", 20, &actual), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_graphics_font_measure(fonts[1], "\u4e2d\u6587", 20, &expected), SULFUR_STATUS_SUCCESS);
+        assert_float_equal(actual, expected, 0.01);
+    }
+    assert_int_equal(sulfur_ui_set_text_preferences(test.ui, NULL, 0, false), SULFUR_STATUS_SUCCESS);
+    release(&test);
+    while (count) assert_int_equal(sulfur_graphics_font_destroy(fonts[--count]), SULFUR_STATUS_SUCCESS);
+    sulfur_graphics_font_release(&graphics.symbol_font);
+    sulfur_graphics_font_release(font);
+}
+
 static void menu_nested_and_placement(void **state)
 {
     (void)state;
@@ -137,6 +219,15 @@ static void menu_nested_and_placement(void **state)
     assert_int_equal(sulfur_ui_modal_get_bounds(test.ui->modals[test.ui->modal_count - 1U], &sub),
         SULFUR_STATUS_SUCCESS);
     assert_true(sub.x > root.x);
+    key(&test, KEY_LEFT, 0U);
+    assert_int_equal(sulfur_ui_set_text_preferences(test.ui, NULL, 0, true), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_control_set_bounds(sulfur_ui_dropdown_control(test.dropdown),
+        (sulfur_ui_rect){180, 144, 168, 36}), SULFUR_STATUS_SUCCESS);
+    key(&test, KEY_LEFT, 0U);
+    assert_int_equal(sulfur_ui_dropdown_get_popup_bounds(test.dropdown, &root), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_modal_get_bounds(test.ui->modals[test.ui->modal_count - 1U], &sub),
+        SULFUR_STATUS_SUCCESS);
+    assert_true(sub.x >= 0 && sub.x < root.x && sub.y + sub.height <= 200);
     key(&test, KEY_DOWN, 0U);
     key(&test, KEY_ENTER, 0U);
     assert_false(sulfur_ui_dropdown_is_open(test.dropdown));
@@ -845,6 +936,7 @@ static void numeric_pointer_repeat(void **state)
 int main(void)
 {
     const struct CMUnitTest tests[] = {
+        cmocka_unit_test(multilingual_positions),
         cmocka_unit_test(menu_nested_and_placement),
         cmocka_unit_test(select_navigation_scroll_and_events),
         cmocka_unit_test(typeahead_filter_cancel_and_custom),

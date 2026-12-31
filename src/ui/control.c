@@ -1577,38 +1577,64 @@ static sulfur_status content_metrics(const sulfur_ui_control *control,
 static sulfur_status wrap_label(const sulfur_ui_control *control, const sulfur_ui_content *content,
     const sulfur_ui_style_values *values, double width, char **lines, size_t *count)
 {
-    *lines = strdup(content->text);
+    size_t bytes = strlen(content->text);
+    if (bytes > (SIZE_MAX - 1) / 2) return SULFUR_STATUS_INVALID_RANGE;
+    *lines = malloc(2 * bytes + 1);
     if (!*lines) return SULFUR_STATUS_ALLOCATION_FAILED;
     *count = 1;
+    char *out = *lines;
     sulfur_ui_content span = *content;
-    span.text = *lines;
-    char *last_space = NULL;
-    for (char *end = span.text; *end;) {
-        if (*end == ' ') last_space = end;
-        if (*end == '\n') {
+    for (size_t start = 0; start < bytes;) {
+        size_t end = start, space = start;
+        while (end < bytes && content->text[end] != '\n') {
+            size_t next = next_boundary(content->text, end);
+            if (content->text[end] == ' ') space = end;
+            if (next < bytes && content->text[next] != ' ' && content->text[next] != '\n') {
+                end = next;
+                continue;
+            }
+            span.text = out;
+            memcpy(out, content->text + start, next - start);
+            out[next - start] = 0;
+            sulfur_ui_content_metrics metrics;
+            sulfur_status status = content_metrics(control, &span, values, true, &metrics);
+            if (status != SULFUR_STATUS_SUCCESS) {
+                free(*lines);
+                return status;
+            }
+            if (metrics.width > width) {
+                if (space > start) {
+                    end = space;
+                    break;
+                }
+                end = start;
+                while (end < next) {
+                    size_t boundary = next_boundary(content->text, end);
+                    char saved = out[boundary - start];
+                    out[boundary - start] = 0;
+                    status = content_metrics(control, &span, values, true, &metrics);
+                    out[boundary - start] = saved;
+                    if (status != SULFUR_STATUS_SUCCESS) {
+                        free(*lines);
+                        return status;
+                    }
+                    if (end > start && metrics.width > width) break;
+                    end = boundary;
+                }
+                break;
+            }
+            end = next;
+        }
+        memcpy(out, content->text + start, end - start);
+        out += end - start;
+        if (end < bytes) {
+            *out++ = '\n';
             ++*count;
-            span.text = ++end;
-            last_space = NULL;
-            continue;
+            if (content->text[end] == ' ' || content->text[end] == '\n') ++end;
         }
-        ++end;
-        if (*end && *end != ' ' && *end != '\n') continue;
-        char saved = *end;
-        *end = 0;
-        sulfur_ui_content_metrics metrics;
-        sulfur_status status = content_metrics(control, &span, values, true, &metrics);
-        *end = saved;
-        if (status != SULFUR_STATUS_SUCCESS) {
-            free(*lines);
-            return status;
-        }
-        if (metrics.width > width && last_space && last_space != span.text) {
-            *last_space = '\n';
-            span.text = last_space + 1;
-            last_space = NULL;
-            ++*count;
-        }
+        start = end;
     }
+    *out = 0;
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -1806,8 +1832,7 @@ sulfur_status sulfur_ui_content_draw(sulfur_ui_control *control, sulfur_ui_conte
     double height = bounds.height - padding.top - padding.bottom - 2 * values->padding_y;
     double line = values->font_size * 1.3;
     if (width <= 0 || height <= 0) return SULFUR_STATUS_SUCCESS;
-    if (!content->text || content->image_width > 0 || height < 2 * line ||
-        !strpbrk(content->text, " \n"))
+    if (!content->text || content->image_width > 0 || height + 0.001 < 2 * line)
         return draw_line(control, content, bounds, padding, target, scale, values);
     char *lines;
     size_t count;

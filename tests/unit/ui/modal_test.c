@@ -207,9 +207,9 @@ static void variant_timing_focus_and_ownership(void **state)
         .variant = SULFUR_UI_MODAL_DIALOG, .tone = SULFUR_UI_MODAL_CONFIRMATION, .blocking = true,
     }), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_ui_modal_set_fixed_size(dialog, 230, 140), SULFUR_STATUS_SUCCESS);
-    sulfur_ui_control *accept = NULL;
-    assert_int_equal(sulfur_ui_modal_add_action(dialog, 41, "Continue", true, false, true, &accept), SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_ui_modal_add_action(dialog, 42, "Cancel", false, true, true, NULL), SULFUR_STATUS_SUCCESS);
+    sulfur_ui_control *accept = NULL, *cancel = NULL;
+    assert_int_equal(sulfur_ui_modal_add_action(dialog, 41, "Continue to settings", true, false, true, &accept), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_modal_add_action(dialog, 42, "Cancel changes", false, true, true, &cancel), SULFUR_STATUS_SUCCESS);
     sulfur_ui_modal_result_event result = {0};
     sulfur_event_subscription subscription;
     assert_int_equal(sulfur_event_on(events, &sulfur_ui_modal_result_event_type, 0, result_event, &result, &subscription),
@@ -218,6 +218,16 @@ static void variant_timing_focus_and_ownership(void **state)
     assert_int_equal(sulfur_ui_modal_open(dialog), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_ui_get_focus(ui, &focused), SULFUR_STATUS_SUCCESS);
     assert_ptr_equal(focused, accept);
+    sulfur_ui_rect primary, secondary;
+    assert_int_equal(sulfur_ui_modal_get_bounds(dialog, &bounds), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_control_get_bounds(accept, &primary), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_control_get_bounds(cancel, &secondary), SULFUR_STATUS_SUCCESS);
+    assert_true(primary.height > 0 && secondary.height > 0);
+    assert_true(primary.y + primary.height <= secondary.y);
+    assert_true(secondary.y + secondary.height <= bounds.y + bounds.height);
+    sulfur_ui_control *hit = NULL;
+    assert_int_equal(sulfur_ui_hit_test(ui, secondary.x + 8, secondary.y + 8, &hit), SULFUR_STATUS_SUCCESS);
+    assert_ptr_equal(hit, cancel);
     bool handled;
     assert_int_equal(sulfur_ui_handle_input(ui, &(sulfur_input_event){
         .kind = SULFUR_INPUT_KEY_PRESSED, .control_index = KEY_ESC,
@@ -278,6 +288,13 @@ static void selector_press(sulfur_ui_context *ui, sulfur_event_context *events, 
     assert_int_equal(sulfur_ui_last_error(ui), SULFUR_STATUS_SUCCESS);
 }
 
+static const char *translated_action(const char *label, void *user)
+{
+    if (strcmp(label, "Open") == 0) return user;
+    if (strcmp(label, "Cancel") == 0) return "Annuler";
+    return NULL;
+}
+
 static bool accept_text(const char *name, void *user)
 {
     return strstr(name, user) != NULL;
@@ -310,6 +327,7 @@ static void selector_navigation_and_confirmation(void **state)
     sulfur_ui_context *ui = NULL;
     assert_int_equal(sulfur_event_context_create(NULL, &events), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_ui_context_create(&(sulfur_ui_configuration){
+        .widget_label = translated_action, .widget_label_user = "Ouvrir",
         .events = events, .context_id = 91, .width = 620, .height = 420,
     }, &ui), SULFUR_STATUS_SUCCESS);
     sulfur_ui_file_selector_configuration config = {.initial_directory = root, .mode = SULFUR_UI_SELECT_FILE,
@@ -323,6 +341,12 @@ static void selector_navigation_and_confirmation(void **state)
     sulfur_ui_control *location = selector_child(toolbar, 2).control;
     sulfur_ui_control *list = selector_child(body, 1).control;
     sulfur_ui_control *confirm = selector_child(footer, 1).control;
+    sulfur_ui_accessibility action;
+    assert_int_equal(sulfur_ui_control_get_accessibility(confirm, &action), SULFUR_STATUS_SUCCESS);
+    assert_string_equal(action.name, "Ouvrir");
+    assert_int_equal(sulfur_ui_control_get_accessibility(selector_child(footer, 0).control, &action),
+        SULFUR_STATUS_SUCCESS);
+    assert_string_equal(action.name, "Annuler");
     assert_int_equal(sulfur_ui_modal_open(modal), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_ui_control_activate(confirm), SULFUR_STATUS_INVALID_ARGUMENT);
     sulfur_ui_rect bounds, field_bounds;

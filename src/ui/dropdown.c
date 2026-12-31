@@ -435,7 +435,7 @@ static sulfur_status add_row(dropdown_popup *popup, const sulfur_ui_dropdown_ite
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_pane_insert_control(popup->pane, control, sulfur_pane_child_count(popup->pane),
-            &(sulfur_layout_item){.height = {SULFUR_LAYOUT_SIZE_FIXED, separator ? 8.0 : 32.0}});
+            &(sulfur_layout_item){.width = {SULFUR_LAYOUT_SIZE_FILL, 1}});
     }
     if (status == SULFUR_STATUS_SUCCESS && popup->group != NULL && item->id != 0U && !separator) {
         status = sulfur_ui_selection_group_add(popup->group, control);
@@ -932,7 +932,8 @@ static sulfur_status measure_surface(const sulfur_ui_control *control, const cha
         sulfur_ui_insets padding = sulfur_ui_control_padding(control);
         *width = fmax(fmax(minimum_width, values.min_width),
             label_width + decorations + 2.0 * values.padding_x + padding.left + padding.right);
-        *height = fmax(fmax(34.0, values.min_height),
+        bool row = control->role == SULFUR_UI_ROLE_MENU_ITEM || control->role == SULFUR_UI_ROLE_OPTION;
+        *height = fmax(fmax(row ? 32.0 : 34.0, values.min_height),
             label_height + 2.0 * values.padding_y + padding.top + padding.bottom);
     }
     return status;
@@ -973,7 +974,7 @@ static sulfur_status row_height(sulfur_ui_control *control, double width, double
         if (status != SULFUR_STATUS_SUCCESS) return status;
         width -= w + 12;
     }
-    return sulfur_ui_label_height(control, width - 36, height);
+    return sulfur_ui_label_height(control, width - (row->child.modal ? 36 : 17), height);
 }
 
 static sulfur_status chevron(sulfur_graphics_target *target, sulfur_ui_rect area, bool side, bool rtl,

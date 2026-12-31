@@ -1335,18 +1335,35 @@ static sulfur_status place_layout_child(sulfur_pane *parent, sulfur_pane_layout_
     return resolve_pane(entry->child.pane);
 }
 
+static sulfur_status arrange_children(sulfur_pane *pane, double width, double *wrapped_height);
+
+sulfur_status sulfur_pane_wrapped_height(sulfur_pane *pane, double width, double *height)
+{
+    sulfur_layout_insets inset = pane_content_insets(pane);
+    double wrapped = 0;
+    sulfur_status status = arrange_children(pane, fmax(0, width - inset.left - inset.right), &wrapped);
+    if (status == SULFUR_STATUS_SUCCESS)
+        *height = fmax(*height, wrapped + inset.top + inset.bottom);
+    return status;
+}
+
 static sulfur_status content_height(sulfur_pane_layout_child *entry, double width, double *height)
 {
+    sulfur_pane *child = entry->child.pane;
+    if (child && child->layout.wrap && child->layout.mode == SULFUR_PANE_LAYOUT_ROW &&
+        entry->child.item.height.mode == SULFUR_LAYOUT_SIZE_CONTENT) {
+        return sulfur_pane_wrapped_height(child, width, height);
+    }
     return entry->ops != NULL && entry->child.item.height.mode == SULFUR_LAYOUT_SIZE_CONTENT &&
         entry->ops->height_for_width != NULL
         ? entry->ops->height_for_width(entry->child.control, width, height) : SULFUR_STATUS_SUCCESS;
 }
 
-static sulfur_status arrange_children(sulfur_pane *pane)
+static sulfur_status arrange_children(sulfur_pane *pane, double width, double *wrapped_height)
 {
     bool row = pane->layout.mode == SULFUR_PANE_LAYOUT_ROW;
     bool absolute = pane->layout.mode == SULFUR_PANE_LAYOUT_ABSOLUTE;
-    double width = pane->layout_content.width, height = pane->layout_content.height;
+    double height = pane->layout_content.height;
     double main_space = row ? width : height, cross_space = row ? height : width;
     double line_origin = 0.0;
     pane->fill_unit = 0.0;
@@ -1410,6 +1427,12 @@ static sulfur_status arrange_children(sulfur_pane *pane)
                 line_cross = fmax(line_cross, entry->cross + m.margin.top + m.margin.bottom);
             }
         }
+        if (wrapped_height) {
+            *wrapped_height = line_origin + line_cross;
+            line_origin = *wrapped_height + pane->layout.line_gap;
+            begin = end;
+            continue;
+        }
         double total = line_base(pane, begin, end, row, main_space, false);
         for (size_t i = begin; i < end; ++i) {
             if (in_line(&pane->children[i])) {
@@ -1450,6 +1473,7 @@ static sulfur_status arrange_children(sulfur_pane *pane)
         line_origin += line_cross + pane->layout.line_gap;
         begin = end;
     }
+    if (wrapped_height) return SULFUR_STATUS_SUCCESS;
     for (size_t i = 0; i < pane->child_count; ++i) {
         sulfur_pane_layout_child *entry = &pane->children[i];
         const sulfur_layout_item *item = &entry->child.item;
@@ -1500,7 +1524,7 @@ static sulfur_status resolve_pane(sulfur_pane *pane)
             fmax(0.0, inner.height - occupied.top - occupied.bottom)};
         pane->scroll.content_width = fmax(pane->layout_content.width, pane->layout.preferred_width);
         pane->scroll.content_height = fmax(pane->layout_content.height, pane->layout.preferred_height);
-        status = arrange_children(pane);
+        status = arrange_children(pane, pane->layout_content.width, NULL);
         if (status != SULFUR_STATUS_SUCCESS) {
             return status;
         }
