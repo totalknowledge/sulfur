@@ -431,7 +431,7 @@ target platform.</p>
 <tbody>
 <tr><td>Vulkan SDK</td><td>Linux uses the pinned LunarG archive and the system Vulkan loader. Windows uses <code>VULKAN_SDK</code> when set. Otherwise Bazel extracts checksum-pinned conda-forge win-64 packages for shader tools, headers and the loader import library. The graphics driver supplies the Windows runtime.</td></tr>
 <tr><td>Wayland protocols, libdecor, PipeWire, DejaVu test fonts</td><td>Linux-compatible rules use system paths and pkg-config.</td></tr>
-<tr><td>CPython, Temurin, WAMR, libcurl, OpenSSL and WebTransport</td><td>Windows uses pinned x64 CPython, curl and OpenSSL packages. WebTransport uses Winsock. WAMR builds with its Windows platform sources. Temurin and isolated language workers require Linux.</td></tr>
+<tr><td>CPython, Temurin, WAMR, libcurl, OpenSSL and WebTransport</td><td>Windows uses pinned x64 CPython, curl and OpenSSL packages. WebTransport uses Winsock. WAMR builds with its Windows platform sources. Windows uses pinned Temurin and AppContainer workers for all four Embed languages.</td></tr>
 <tr><td>libaom, FLAC, Ogg, minimp3 and other media dependencies</td><td>Both platforms compile the codec sources with platform-specific configuration and link options.</td></tr>
 <tr><td>Monocypher</td><td>Both platforms compile the same sources as C17.</td></tr>
 </tbody>
