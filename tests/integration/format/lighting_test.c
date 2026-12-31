@@ -2785,7 +2785,7 @@ static void test_x3d_script_geometry_pixels(void **state)
     const char *runfiles = getenv("TEST_SRCDIR"), *workspace = getenv("TEST_WORKSPACE");
     assert_non_null(runfiles);
     assert_non_null(workspace);
-    assert_true(snprintf(worker,sizeof(worker),"%s/%s/sulfur_embed_javascript_worker",runfiles,workspace) < (int)sizeof(worker));
+    assert_true(snprintf(worker,sizeof(worker),"%s/%s/%s",runfiles,workspace, getenv("SULFUR_TEST_WORKER")) < (int)sizeof(worker));
     const sulfur_x3d_script_configuration scripts = {.worker_path = worker};
     assert_int_equal(sulfur_x3d_runtime_enable_scripts(runtime,&scripts),SULFUR_STATUS_SUCCESS);
     sulfur_graphics_scene_draw draw = {.depth = {.test = true,.write = true}};
@@ -3874,8 +3874,8 @@ static void test_x3d_runtime_image_pixels(void **state)
     sulfur_x3d_runtime *runtime;
     assert_int_equal(sulfur_x3d_runtime_create(scene.model,scene.instance,&runtime),SULFUR_STATUS_SUCCESS);
     char worker[4096];
-    assert_true(snprintf(worker,sizeof(worker),"%s/%s/sulfur_embed_javascript_worker",getenv("TEST_SRCDIR"),
-        getenv("TEST_WORKSPACE")) < (int)sizeof(worker));
+    assert_true(snprintf(worker,sizeof(worker),"%s/%s/%s",getenv("TEST_SRCDIR"),
+        getenv("TEST_WORKSPACE"), getenv("SULFUR_TEST_WORKER")) < (int)sizeof(worker));
     const sulfur_x3d_script_configuration scripts = {.worker_path = worker};
     assert_int_equal(sulfur_x3d_runtime_enable_scripts(runtime,&scripts),SULFUR_STATUS_SUCCESS);
     sulfur_graphics_scene_draw draw = {.depth = {.test = true,.write = true}};

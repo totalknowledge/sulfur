@@ -8,10 +8,8 @@ load("//:src/distribution/libraries.bzl", "SDK_LIBRARIES")
 _LINUX_X86_64 = ["@platforms//os:linux", "@platforms//cpu:x86_64"]
 _X86_64 = ["@platforms//cpu:x86_64"]
 
-# Static archives build for Linux and Windows. PipeWire and isolated workers need Linux services,
-# so the Windows SDK leaves them out.
 WINDOWS_UNSUPPORTED = ["audio-pipewire"]
-_LINUX_ONLY_OWNERS = [":sulfur_sandbox"]
+_LINUX_ONLY_OWNERS = []
 
 def _platform_owners(owners):
     windows = [owner for owner in owners if owner not in _LINUX_ONLY_OWNERS]

@@ -20,6 +20,7 @@ enum sandbox_packet_type {
     SANDBOX_PACKET_REPLY_PAYLOAD,
     SANDBOX_PACKET_CALL_PAYLOAD,
     SANDBOX_PACKET_RETURN_PAYLOAD,
+    SANDBOX_PACKET_CLOSE,
 };
 
 typedef struct sandbox_packet {

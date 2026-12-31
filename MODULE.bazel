@@ -762,6 +762,12 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
+filegroup(
+    name = "worker_runtime",
+    srcs = glob(["Lib/**", "DLLs/**", "*.dll"]),
+    visibility = ["//visibility:public"],
+)
+
 cc_import(
     name = "runtime",
     shared_library = "python314.dll",
@@ -826,6 +832,8 @@ http_archive(
 load("@rules_cc//cc:cc_import.bzl", "cc_import")
 
 load("@bazel_skylib//rules:copy_file.bzl", "copy_file")
+
+exports_files(["bin/libcurl-x64.dll"])
 
 copy_file(
     name = "curl_import",

@@ -119,6 +119,9 @@ def stage(output, bazel, temporary):
     header_groups = ["//:sdk_headers", "//:sdk_webtransport_headers", "//:sdk_webtransport_audio_headers",
                      "//:sdk_windows_vulkan_headers"]
     targets = [*archives.values(), *header_groups, "//:sdk_windows_vulkan_loader", *license_targets.values()]
+    workers = [f"sulfur_embed_{language}_worker" for language in ("javascript", "python", "java", "webassembly")]
+    targets.extend("//:" + worker for worker in workers)
+    targets.extend(["@windows_temurin_embed//:compiler", "@windows_cpython//:worker_runtime"])
     bazel.build(targets)
     execroot = Path(bazel.run("info", *bazel.options, "execution_root").strip())
     output_base = Path(bazel.run("info", *bazel.options, "output_base").strip())
@@ -137,6 +140,20 @@ def stage(output, bazel, temporary):
         target = output / destination
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(resolve(source), target)
+
+    for worker in workers:
+        executable, = [path for path in files[worker] if path.suffix == ".exe"]
+        folder = "bin/server" if worker == "sulfur_embed_java_worker" else "bin"
+        copy(executable, Path(folder) / executable.name)
+    for group in ("compiler", "worker_runtime"):
+        for source in files[group]:
+            relative = repository_path(source)
+            if group == "compiler":
+                if relative.parts[0] == "bin" and source.suffix != ".dll":
+                    continue
+                copy(source, relative)
+            else:
+                copy(source, Path("bin") / relative)
 
     for group in header_groups:
         for header in files[group.removeprefix("//:")]:
@@ -218,6 +235,7 @@ def stage(output, bazel, temporary):
             "runtime": runtime,
         })
 
+    shutil.copyfile(output / "bin/libcurl-x64.dll", output / "bin/server/libcurl-x64.dll")
     (output / "VERSION").write_text(VERSION + "\n")
     runtime_kind = msvc_runtime(output / windows_library("core"))
     artifacts = []
@@ -248,6 +266,9 @@ def validate(sdk):
     expected = {windows_library(name).as_posix() for name in (*WINDOWS_LIBRARIES, "monolithic")}
     expected |= {path.as_posix() for path in public_headers(release_configuration())}
     expected |= {"include/vulkan/vulkan.h", "include/vulkan/vulkan_core.h", WINDOWS_VULKAN_LOADER.as_posix()}
+    expected |= {"bin/sulfur_embed_javascript_worker.exe", "bin/sulfur_embed_python_worker.exe",
+                 "bin/sulfur_embed_webassembly_worker.exe", "bin/server/sulfur_embed_java_worker.exe",
+                 "bin/python314.dll", "bin/Lib/encodings/__init__.py", "bin/server/jvm.dll", "bin/server/libcurl-x64.dll", "lib/modules"}
     expected |= set(manifest["licenses"]) | {"VERSION", "manifest.json"}
     for entry in manifest["libraries"]:
         expected |= {item for item in (*entry["link"], *entry["runtime"]) if "/" in item}

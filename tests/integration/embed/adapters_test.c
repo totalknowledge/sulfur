@@ -788,7 +788,7 @@ static void test_sxi_adapters(void **unused)
         "   sxi([['release',token]]);"
         " }}",
         "import asyncio\n"
-        "loop = asyncio.new_event_loop()\n"
+        "loop = asyncio.SelectorEventLoop()\n"
         "ready = loop.create_future()\n"
         "total = 0\n"
         "watch, task = sxi([['subscribe','slider'], ['request','load',40]])\n"

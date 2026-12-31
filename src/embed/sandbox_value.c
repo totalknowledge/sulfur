@@ -147,7 +147,6 @@ void embed_sandbox_call_failed(const char *name, sulfur_status status, const voi
     }
 }
 
-#ifndef _WIN32
 sulfur_status embed_sandbox_worker_call(sulfur_sandbox_worker *worker, const char *name,
     const sulfur_embed_value *arguments, size_t count, sulfur_embed_value *result, sulfur_embed_diagnostic *diagnostic)
 {
@@ -191,4 +190,3 @@ sulfur_status sulfur_embed_sandbox_worker_call(sulfur_sandbox_worker *worker, co
 {
     return embed_sandbox_worker_call(worker, name, arguments, count, result, NULL);
 }
-#endif

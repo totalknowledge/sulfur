@@ -23,12 +23,21 @@ genrule(
     name = "java_workload",
     srcs = ["Workload.java"],
     outs = ["Workload.class", "workload.jar"],
-    cmd = """
+    cmd = select({
+        "@platforms//os:windows": """
+$(execpath @windows_temurin_embed//:bin/javac.exe) --release 25 -d $(@D) $(location Workload.java)
+$(execpath @windows_temurin_embed//:bin/jar.exe) --create --file $(@D)/workload.jar -C $(@D) Workload.class
+""",
+        "//conditions:default": """
 $(location @temurin_embed//:bin/javac) --release 25 -d $(@D) $(location Workload.java)
 $(location @temurin_embed//:bin/jar) --create --file $(@D)/workload.jar -C $(@D) Workload.class
 """,
-    tools = ["@temurin_embed//:bin/jar", "@temurin_embed//:bin/javac", "@temurin_embed//:compiler"],
-    target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
+    }),
+    tools = select({
+        "@platforms//os:windows": ["@windows_temurin_embed//:bin/jar.exe", "@windows_temurin_embed//:bin/javac.exe", "@windows_temurin_embed//:compiler"],
+        "//conditions:default": ["@temurin_embed//:bin/jar", "@temurin_embed//:bin/javac", "@temurin_embed//:compiler"],
+    }),
+    target_compatible_with = ["@platforms//cpu:x86_64"],
     visibility = ["//visibility:public"],
 )
 
@@ -54,8 +63,11 @@ genrule(
     name = "webassembly_workload",
     srcs = ["workload.c"],
     outs = ["workload.wasm"],
-    cmd = "clang --target=wasm32 -O2 -nostdlib -Wl,--no-entry,--export=add,--export=through_host,--export=grow,--export=count,--export=spin,--max-memory=1048576 $(location workload.c) -o $@",
-    target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
+    cmd = select({
+        "@platforms//os:windows": 'clang_path=$$(command -v clang || echo "/c/Program Files/LLVM/bin/clang.exe"); "$$clang_path"',
+        "//conditions:default": "clang",
+    }) + " --target=wasm32 -O2 -nostdlib -Wl,--no-entry,--export=add,--export=through_host,--export=grow,--export=count,--export=spin,--max-memory=1048576 $(location workload.c) -o $@",
+    target_compatible_with = ["@platforms//cpu:x86_64"],
     visibility = ["//visibility:public"],
 )
 

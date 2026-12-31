@@ -13,7 +13,9 @@
 #include <sulfur/embed/javascript.h>
 #endif
 
+#ifndef _WIN32
 #include <endian.h>
+#endif
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -91,7 +93,11 @@ static sulfur_status encode_callback(const sulfur_embed_value *value, const void
         free(callback);
         return status;
     }
+#ifdef _WIN32
+    callback->id = ++state->next_callback;
+#else
     callback->id = htole64(++state->next_callback);
+#endif
     callback->next = state->callbacks;
     state->callbacks = callback;
     ++state->callback_count;

@@ -6970,7 +6970,7 @@ static void test_script_routes(void **state)
     const char *root = getenv("TEST_SRCDIR"), *workspace = getenv("TEST_WORKSPACE");
     assert_non_null(root);
     assert_non_null(workspace);
-    assert_true(snprintf(worker,sizeof(worker),"%s/%s/sulfur_embed_javascript_worker",root,workspace) < (int)sizeof(worker));
+    assert_true(snprintf(worker,sizeof(worker),"%s/%s/%s",root,workspace, getenv("SULFUR_TEST_WORKER")) < (int)sizeof(worker));
     const sulfur_x3d_script_configuration scripts = {.worker_path = worker};
     assert_int_equal(sulfur_x3d_runtime_enable_scripts(runtime,&scripts),SULFUR_STATUS_SUCCESS);
     sulfur_x3d_runtime_trace(runtime,true);
@@ -7070,8 +7070,8 @@ static void test_script_typed_geometry(void **state)
     sulfur_x3d_runtime *runtime;
     assert_int_equal(sulfur_x3d_runtime_create(model,instance,&runtime),SULFUR_STATUS_SUCCESS);
     char worker[4096];
-    assert_true(snprintf(worker,sizeof(worker),"%s/%s/sulfur_embed_javascript_worker",getenv("TEST_SRCDIR"),
-        getenv("TEST_WORKSPACE")) < (int)sizeof(worker));
+    assert_true(snprintf(worker,sizeof(worker),"%s/%s/%s",getenv("TEST_SRCDIR"),
+        getenv("TEST_WORKSPACE"), getenv("SULFUR_TEST_WORKER")) < (int)sizeof(worker));
     const sulfur_x3d_script_configuration scripts = {.worker_path = worker};
     assert_int_equal(sulfur_x3d_runtime_enable_scripts(runtime,&scripts),SULFUR_STATUS_SUCCESS);
     drain_scripts(runtime,2);
@@ -7166,8 +7166,8 @@ static void test_script_scene_access(void **state)
     sulfur_x3d_runtime *runtime = NULL;
     assert_int_equal(sulfur_x3d_runtime_create(model,instance,&runtime),SULFUR_STATUS_SUCCESS);
     char worker[4096];
-    assert_true(snprintf(worker,sizeof(worker),"%s/%s/sulfur_embed_javascript_worker",getenv("TEST_SRCDIR"),
-        getenv("TEST_WORKSPACE")) < (int)sizeof(worker));
+    assert_true(snprintf(worker,sizeof(worker),"%s/%s/%s",getenv("TEST_SRCDIR"),
+        getenv("TEST_WORKSPACE"), getenv("SULFUR_TEST_WORKER")) < (int)sizeof(worker));
     const unsigned char bytes[] = {42};
     const sulfur_x3d_node *program = sulfur_x3d_find_def(document,"Program");
     const sulfur_x3d_script_resource resources[] = {
@@ -7263,8 +7263,8 @@ static void test_script_cascade_and_replacement(void **state)
     assert_int_equal(sulfur_scene_instance_create(asset,&instance),SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_x3d_runtime_create(model,instance,&runtime),SULFUR_STATUS_SUCCESS);
     char worker[4096];
-    assert_true(snprintf(worker,sizeof(worker),"%s/%s/sulfur_embed_javascript_worker",getenv("TEST_SRCDIR"),
-        getenv("TEST_WORKSPACE")) < (int)sizeof(worker));
+    assert_true(snprintf(worker,sizeof(worker),"%s/%s/%s",getenv("TEST_SRCDIR"),
+        getenv("TEST_WORKSPACE"), getenv("SULFUR_TEST_WORKER")) < (int)sizeof(worker));
     double shutdown_time = -1;
     const sulfur_x3d_script_configuration scripts = {.worker_path = worker,.print = record_script_shutdown,
         .print_user = &shutdown_time};
@@ -7396,8 +7396,8 @@ static void test_script_inline_lifecycle(void **state)
     assert_int_equal(sulfur_scene_instance_create(asset,&instance),SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_x3d_runtime_create(model,instance,&runtime),SULFUR_STATUS_SUCCESS);
     char worker[4096];
-    assert_true(snprintf(worker,sizeof(worker),"%s/%s/sulfur_embed_javascript_worker",getenv("TEST_SRCDIR"),
-        getenv("TEST_WORKSPACE")) < (int)sizeof(worker));
+    assert_true(snprintf(worker,sizeof(worker),"%s/%s/%s",getenv("TEST_SRCDIR"),
+        getenv("TEST_WORKSPACE"), getenv("SULFUR_TEST_WORKER")) < (int)sizeof(worker));
     double shutdown_time = -1;
     const sulfur_x3d_script_configuration scripts = {.worker_path = worker,.print = record_script_shutdown,
         .print_user = &shutdown_time};

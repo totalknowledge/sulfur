@@ -868,6 +868,12 @@ static char *discover_python_home(void)
     char path[MAX_PATH];
     const DWORD length = GetModuleFileNameA(NULL, path, sizeof(path));
     if (!length || length >= sizeof(path)) return NULL;
+    char *separator = strrchr(path, '\\');
+    if (separator) {
+        *separator = '\0';
+        if (python_platlibdir(path)) return _strdup(path);
+        *separator = '\\';
+    }
     char manifest[MAX_PATH];
     const int count = snprintf(manifest, sizeof(manifest), "%s.runfiles_manifest", path);
     if (count < 0 || (size_t)count >= sizeof(manifest)) return NULL;
