@@ -106,6 +106,14 @@ jobs:
         run: |
           python -B tools/distribution/stage_windows.py --output "$RUNNER_TEMP/windows-sdk" \
             --bazel-startup-option=--output_user_root=C:/b --bazel-option=--config=release
+      - name: Select the hosted runner's SwiftShader Vulkan driver for SDK tests
+        shell: pwsh
+        run: |
+          $driver = Get-ChildItem "$env:ProgramFiles/Google/Chrome/Application/*/vk_swiftshader_icd.json" |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          if (!$driver) { throw "Chrome SwiftShader Vulkan driver is missing" }
+          "VK_DRIVER_FILES=$($driver.FullName)" >> $env:GITHUB_ENV
+          "VK_ICD_FILENAMES=$($driver.FullName)" >> $env:GITHUB_ENV
       - name: Test and verify the Windows SDK archive
         run: |
           archive=$(ls "$(cygpath -u "$RUNNER_TEMP")"/windows-sdk/*.zip)
